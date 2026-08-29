@@ -1,0 +1,180 @@
+//! GOM — a Graphical OS MUD server.
+//!
+//! A TinyMUSH-style text world that simultaneously serves a desktop-metaphor
+//! GUI to web browsers, with telnet, TLS-telnet, HTTP and HTTPS all multiplexed
+//! onto a single port.
+
+mod config;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::Result;
+
+use crate::config::Config;
+
+const DEFAULT_CONFIG: &str = "gom.toml";
+
+const USAGE: &str = "\
+gom — Graphical OS MUD server
+
+USAGE:
+    gom [OPTIONS]
+
+OPTIONS:
+    -c, --config <PATH>    Configuration file [default: gom.toml]
+        --check            Load and validate configuration, then exit
+    -h, --help             Print this help
+    -V, --version          Print version
+";
+
+/// Parsed command line. Subcommands (notably `restore`) arrive in later phases.
+struct Args {
+    config: PathBuf,
+    check_only: bool,
+}
+
+enum Parsed {
+    Run(Args),
+    /// Print this text and exit successfully.
+    Exit(String),
+}
+
+fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
+    let mut config = PathBuf::from(DEFAULT_CONFIG);
+    let mut check_only = false;
+    let mut it = argv.into_iter();
+
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Parsed::Exit(USAGE.to_string())),
+            "-V" | "--version" => {
+                return Ok(Parsed::Exit(format!("gom {}", env!("CARGO_PKG_VERSION"))));
+            }
+            "--check" => check_only = true,
+            "-c" | "--config" => {
+                config = it
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("{arg} requires a path"))?
+                    .into();
+            }
+            other => anyhow::bail!("unrecognized argument: {other}\n\n{USAGE}"),
+        }
+    }
+
+    Ok(Parsed::Run(Args { config, check_only }))
+}
+
+fn init_tracing() {
+    use tracing_subscriber::{EnvFilter, fmt};
+
+    let filter = EnvFilter::try_from_env("GOM_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    fmt().with_env_filter(filter).with_target(false).init();
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // Tracing may not be initialized yet if argument parsing failed.
+            eprintln!("gom: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let args = match parse_args(std::env::args().skip(1))? {
+        Parsed::Exit(text) => {
+            print!("{text}");
+            return Ok(());
+        }
+        Parsed::Run(args) => args,
+    };
+
+    init_tracing();
+
+    let config = Config::load(&args.config)?;
+    config.validate()?;
+
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        config = %args.config.display(),
+        "gom starting"
+    );
+    tracing::info!(
+        bind = %config.server.bind,
+        port = config.server.port,
+        tls = config.tls.enabled,
+        "listener"
+    );
+    tracing::info!(
+        dir = %config.db.dir.display(),
+        journal_flush_secs = config.db.journal_flush_secs,
+        snapshot_hour = config.db.snapshot_hour,
+        "database"
+    );
+    tracing::debug!(?config, "full configuration");
+
+    if args.check_only {
+        tracing::info!("configuration valid");
+        return Ok(());
+    }
+
+    // Phase 1 onwards replaces this with database bootstrap and the listener.
+    tracing::warn!("no subsystems wired yet; exiting (see PROGRESS.md)");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Result<Parsed> {
+        parse_args(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn defaults_when_no_arguments() {
+        let Parsed::Run(a) = args(&[]).unwrap() else {
+            panic!("expected Run")
+        };
+        assert_eq!(a.config, PathBuf::from(DEFAULT_CONFIG));
+        assert!(!a.check_only);
+    }
+
+    #[test]
+    fn config_flag_takes_a_path() {
+        for flag in ["-c", "--config"] {
+            let Parsed::Run(a) = args(&[flag, "/etc/gom.toml"]).unwrap() else {
+                panic!("expected Run")
+            };
+            assert_eq!(a.config, PathBuf::from("/etc/gom.toml"));
+        }
+    }
+
+    #[test]
+    fn config_flag_without_path_is_an_error() {
+        assert!(args(&["--config"]).is_err());
+    }
+
+    #[test]
+    fn help_and_version_exit_early() {
+        assert!(matches!(args(&["--help"]).unwrap(), Parsed::Exit(_)));
+        assert!(matches!(args(&["-V"]).unwrap(), Parsed::Exit(_)));
+    }
+
+    #[test]
+    fn unknown_argument_is_an_error() {
+        assert!(args(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn check_flag_is_recognized() {
+        let Parsed::Run(a) = args(&["--check"]).unwrap() else {
+            panic!("expected Run")
+        };
+        assert!(a.check_only);
+    }
+}

@@ -1,0 +1,106 @@
+# GOM build progress
+
+**NEXT:** step 1.1 — Object model (`src/db/object.rs`)
+
+## How to resume
+
+A fresh session picks up here. Read this file, then:
+
+```sh
+git log --oneline -5
+cargo test
+```
+
+Start work at the **NEXT** pointer above. Nothing else needs reconstructing.
+
+The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
+
+### Rules applied at the end of every step
+
+1. `cargo check` clean and `cargo test` green — never end a step on a broken tree.
+   If a step cannot be finished, revert its partial work rather than committing a
+   build that does not compile.
+2. Commit as `step <N.M>: <deliverable>` — one commit per step.
+3. Update this file: tick the box, move **NEXT**, and add a line under Notes for
+   anything that deviated from the plan.
+
+---
+
+## Phase 0 — Foundation
+- [x] 0.1 Cargo skeleton, config, logging, PROGRESS.md
+
+## Phase 1 — Database core
+- [ ] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
+- [ ] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
+- [ ] 1.3 World store and the single mutation choke point
+- [ ] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
+- [ ] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
+
+## Phase 2 — Commands and telnet
+- [ ] 2.1 Command dispatcher — builtin table, exit match, error
+- [ ] 2.2 Movement and `look`
+- [ ] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
+- [ ] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set`
+- [ ] 2.5 Telnet listener — login banner, `connect`, `create`
+
+## Phase 3 — Web GUI and port multiplexing
+- [ ] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
+- [ ] 3.2 TLS + self-signed dev cert; peek-again inside TLS
+- [ ] 3.3 axum router, `POST /login`, session cookie, splash screen
+- [ ] 3.4 WebSocket protocol + `app.js` skeleton
+- [ ] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
+- [ ] 3.6 Icon column + `room` payload
+- [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
+- [ ] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
+
+> Vertical slice complete after 3.8 — server usable by both telnet and browser.
+
+## Phase 4 — Persistence
+- [ ] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
+- [ ] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
+- [ ] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
+- [ ] 4.4 Loader — snapshot + journal replay, all six integrity checks
+- [ ] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
+
+## Phase 5 — Permissions
+- [ ] 5.1 `Profile`, the six seeded profiles, assignment storage
+- [ ] 5.2 `perm::can` choke point, wired into every command
+- [ ] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
+
+## Phase 6 — GOMTalk language
+- [ ] 6.1 Lexer
+- [ ] 6.2 Parser + AST
+- [ ] 6.3 Compiler → bytecode
+- [ ] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
+- [ ] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
+- [ ] 6.6 Event dispatch + attaching code to an object
+- [ ] 6.7 Builtins — say/tell/move/attr access, `wait` on a timer wheel
+
+## Phase 7 — Scripted networking and GUI depth
+- [ ] 7.1 Outbound http/https, `Waiting` state, per-profile host allowlist
+- [ ] 7.2 Outbound telnet from scripts
+- [ ] 7.3 Double-click object detail windows
+- [ ] 7.4 Picture objects; owner-settable icon size
+- [ ] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
+- [ ] 7.6 Shortcuts bar sourced from master room `#0`
+- [ ] 7.7 Prefs persistence to `_ui_*`
+- [ ] 7.8 Settings window generated from the attribute registry
+
+## Phase 8 — Polish
+- [ ] 8.1 Help system from `AttrSpec` docs and the command table
+- [ ] 8.2 Remaining TinyMUSH-alike commands
+- [ ] 8.3 Standby replication feed
+- [ ] 8.4 Test broadening and README
+
+---
+
+## Notes
+
+- 0.1: Hand-rolled the argument parser rather than adding `clap` — the CLI surface
+  is small (`--config`, `--check`, `--help`, `--version`) and `restore` in step 4.5
+  will only add one subcommand.
+- 0.1: Config uses struct-level `#[serde(default)]` plus `deny_unknown_fields`, so a
+  partial `gom.toml` keeps every other default while a typo'd key is a hard error
+  rather than a silently ignored setting.
+- 0.1: Full dependency set resolved up front (Cargo.toml) so later phases hit no
+  version surprises. `image` is only used by the `fetch-art` bin added in 3.8.

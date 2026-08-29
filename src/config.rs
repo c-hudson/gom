@@ -1,0 +1,276 @@
+//! Runtime configuration.
+//!
+//! Every field has a default, so `gom.toml` may be partial or absent entirely.
+//! This mirrors the world-level rule that every object and attribute has a
+//! default value: nothing in GOM requires explicit configuration to start.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Top-level configuration, deserialized from `gom.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: Server,
+    pub tls: Tls,
+    pub db: Db,
+    pub script: Script,
+    pub web: Web,
+    pub world: World,
+}
+
+/// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    /// Address to bind. Defaults to all interfaces.
+    pub bind: IpAddr,
+    /// The one port that serves every protocol.
+    pub port: u16,
+    /// Shown on the login banner and splash screen.
+    pub name: String,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            bind: IpAddr::from([0, 0, 0, 0]),
+            port: 4201,
+            name: "GOM".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tls {
+    pub enabled: bool,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    /// Generate a self-signed certificate at `cert`/`key` when they are missing.
+    /// Convenient for development; point at a real certificate in production.
+    pub self_signed: bool,
+}
+
+impl Default for Tls {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cert: PathBuf::from("data/cert.pem"),
+            key: PathBuf::from("data/key.pem"),
+            self_signed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Db {
+    /// Root directory holding `snapshot/` and `journal/`.
+    pub dir: PathBuf,
+    /// How often to write a change file, when there are changes to write.
+    pub journal_flush_secs: u64,
+    /// Local hour (0-23) at which the daily full dump runs.
+    pub snapshot_hour: u8,
+    /// fsync each journal write. Shrinks the crash window at a throughput cost.
+    pub sync_writes: bool,
+}
+
+impl Default for Db {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from("data"),
+            journal_flush_secs: 600,
+            snapshot_hour: 4,
+            sync_writes: false,
+        }
+    }
+}
+
+/// Limits for the preemptively multitasked script VM.
+///
+/// A script's per-tick statement budget is `11 - priority`, so priority 1 runs
+/// ten statements per tick and priority 10 runs one. These values bound the
+/// aggregate so that scripts can never starve interactive play.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Script {
+    pub tick_ms: u64,
+    /// Aggregate ceiling across all processes in one tick.
+    pub max_ops_per_tick: u64,
+    /// Lifetime ceiling for a single process, to catch runaways.
+    pub max_ops_per_process: u64,
+    pub max_recursion_depth: u32,
+    /// Instruction ceiling within one statement, so a pathological expression
+    /// cannot monopolize the statement budget.
+    pub max_ops_per_statement: u64,
+    pub net_timeout_secs: u64,
+    pub net_max_response_bytes: u64,
+    /// Queued events per object before further events are dropped.
+    pub max_queue_per_object: usize,
+}
+
+impl Default for Script {
+    fn default() -> Self {
+        Self {
+            tick_ms: 100,
+            max_ops_per_tick: 20_000,
+            max_ops_per_process: 1_000_000,
+            max_recursion_depth: 64,
+            max_ops_per_statement: 10_000,
+            net_timeout_secs: 30,
+            net_max_response_bytes: 1_048_576,
+            max_queue_per_object: 64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// Directory containing `login.html`, `index.html`, `app.js`, `desktop.css`
+    /// and `assets/`.
+    pub root: PathBuf,
+    pub session_ttl_secs: u64,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from("web"),
+            session_ttl_secs: 86_400,
+        }
+    }
+}
+
+/// World-shape constants. The dbrefs here are fixed by the bootstrap and are
+/// exposed as configuration only so an operator can point at replacements.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct World {
+    /// Holds global shortcut objects, visible from every room.
+    pub master_room: i64,
+    /// Where new characters appear and where homeless objects land.
+    pub default_home: i64,
+    pub start_room: i64,
+    /// Above this many players in a room, icons begin to consolidate.
+    pub icons_before_crowd: usize,
+    /// How many least-idle players keep their own icon once consolidation kicks in.
+    pub crowd_individual: usize,
+    /// Mini-icons drawn on the crowd icon itself.
+    pub crowd_thumbnails: usize,
+    /// Map is a (2 * radius + 1) square centred on the player.
+    pub map_radius: i32,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            master_room: 0,
+            default_home: 2,
+            start_room: 2,
+            icons_before_crowd: 6,
+            crowd_individual: 4,
+            crowd_thumbnails: 4,
+            map_radius: 3,
+        }
+    }
+}
+
+impl Config {
+    /// Load from `path`. A missing file is not an error: it yields the defaults,
+    /// which are sufficient to run a server.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text)
+                .with_context(|| format!("parsing config file {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::info!(path = %path.display(), "no config file; using defaults");
+                Ok(Self::default())
+            }
+            Err(e) => Err(e).with_context(|| format!("reading config file {}", path.display())),
+        }
+    }
+
+    /// Directory for daily full dumps. Consumed by the snapshot writer in phase 4.
+    #[allow(dead_code)]
+    pub fn snapshot_dir(&self) -> PathBuf {
+        self.db.dir.join("snapshot")
+    }
+
+    /// Directory for the 10-minute change files. Consumed by the journal writer in phase 4.
+    #[allow(dead_code)]
+    pub fn journal_dir(&self) -> PathBuf {
+        self.db.dir.join("journal")
+    }
+
+    /// Reject values that would misbehave at runtime rather than failing later
+    /// in a harder-to-diagnose place.
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(self.server.port != 0, "server.port must not be 0");
+        anyhow::ensure!(
+            self.db.snapshot_hour < 24,
+            "db.snapshot_hour must be 0-23, got {}",
+            self.db.snapshot_hour
+        );
+        anyhow::ensure!(self.script.tick_ms > 0, "script.tick_ms must be > 0");
+        anyhow::ensure!(
+            self.world.crowd_individual <= self.world.icons_before_crowd,
+            "world.crowd_individual ({}) must not exceed world.icons_before_crowd ({})",
+            self.world.crowd_individual,
+            self.world.icons_before_crowd
+        );
+        anyhow::ensure!(self.world.map_radius >= 0, "world.map_radius must be >= 0");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        Config::default().validate().unwrap();
+    }
+
+    #[test]
+    fn missing_file_yields_defaults() {
+        let c = Config::load(Path::new("/nonexistent/gom.toml")).unwrap();
+        assert_eq!(c.server.port, 4201);
+    }
+
+    #[test]
+    fn partial_config_keeps_other_defaults() {
+        let c: Config = toml::from_str("[server]\nport = 9999\n").unwrap();
+        assert_eq!(c.server.port, 9999);
+        assert_eq!(c.server.name, "GOM");
+        assert_eq!(c.db.journal_flush_secs, 600);
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        assert!(toml::from_str::<Config>("[server]\nprot = 9999\n").is_err());
+    }
+
+    #[test]
+    fn validate_catches_bad_values() {
+        let mut c = Config::default();
+        c.db.snapshot_hour = 24;
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.world.crowd_individual = 99;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn db_subdirectories_hang_off_dir() {
+        let c = Config::default();
+        assert!(c.snapshot_dir().ends_with("data/snapshot"));
+        assert!(c.journal_dir().ends_with("data/journal"));
+    }
+}

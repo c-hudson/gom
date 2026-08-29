@@ -1,0 +1,51 @@
+# GOM server configuration.
+#
+# Every value below is also the built-in default, so this file may be trimmed to
+# only what you want to change, or deleted entirely.
+
+[server]
+bind = "0.0.0.0"
+# One port serves telnet, TLS-telnet, HTTP and HTTPS alike.
+port = 4201
+name = "GOM"
+
+[tls]
+enabled = true
+cert = "data/cert.pem"
+key = "data/key.pem"
+# Generate a self-signed pair when cert/key are missing. Fine for development;
+# point at a real certificate in production.
+self_signed = true
+
+[db]
+dir = "data"
+# Write a change file this often, when there are changes to write.
+journal_flush_secs = 600
+# Local hour for the daily full dump.
+snapshot_hour = 4
+sync_writes = false
+
+[script]
+tick_ms = 100
+max_ops_per_tick = 20000
+max_ops_per_process = 1000000
+max_recursion_depth = 64
+max_ops_per_statement = 10000
+net_timeout_secs = 30
+net_max_response_bytes = 1048576
+max_queue_per_object = 64
+
+[web]
+root = "web"
+session_ttl_secs = 86400
+
+[world]
+master_room = 0
+default_home = 2
+start_room = 2
+# Above this many players in a room, icons consolidate.
+icons_before_crowd = 6
+# The least-idle players who keep an individual icon once that happens.
+crowd_individual = 4
+crowd_thumbnails = 4
+map_radius = 3
