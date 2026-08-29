@@ -7,5 +7,7 @@
 #![allow(dead_code)]
 
 pub mod attr;
+pub mod bootstrap;
 pub mod object;
+pub mod password;
 pub mod world;

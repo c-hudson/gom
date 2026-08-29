@@ -13,6 +13,8 @@ use std::process::ExitCode;
 use anyhow::Result;
 
 use crate::config::Config;
+use crate::db::bootstrap;
+use crate::db::world::World;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
 
@@ -123,8 +125,34 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Phase 1 onwards replaces this with database bootstrap and the listener.
-    tracing::warn!("no subsystems wired yet; exiting (see PROGRESS.md)");
+    let mut world = World::new();
+    boot_world(&mut world)?;
+
+    // Phase 2 onwards replaces this with the listener and the command loop.
+    tracing::warn!("no listener wired yet; exiting (see PROGRESS.md)");
+    Ok(())
+}
+
+/// Bring a world into existence.
+///
+/// Loading an existing database is the snapshot loader's job in phase 4; until
+/// then every start is a first boot.
+fn boot_world(world: &mut World) -> Result<()> {
+    // An operator-supplied password stays out of the command line, where it
+    // would be visible in the process list.
+    let supplied = std::env::var("GOM_GOD_PASSWORD").ok();
+    let report = bootstrap::bootstrap(world, supplied.as_deref())
+        .map_err(|e| anyhow::anyhow!("creating the world: {e}"))?;
+
+    tracing::info!(objects = world.len(), "world created");
+
+    if let Some(password) = report.generated_password {
+        // Shown once and never recoverable: the world stores only the hash.
+        tracing::warn!(
+            "God's password was generated: {password}  \
+             (shown once — set GOM_GOD_PASSWORD to choose your own)"
+        );
+    }
     Ok(())
 }
 

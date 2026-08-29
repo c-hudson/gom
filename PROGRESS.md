@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 1.4 — Bootstrap `#0`/`#1`/`#2` and argon2 password hashing
+**NEXT:** step 1.5 — Grid: coordinates, `@dig` mechanics, `normalize_exit_aliases`
 
 ## How to resume
 
@@ -33,7 +33,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
 - [x] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
 - [x] 1.3 World store and the single mutation choke point
-- [ ] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
+- [x] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
 - [ ] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
 
 ## Phase 2 — Commands and telnet
@@ -136,3 +136,11 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   pointing at the destroyed room are cleared rather than left dangling.
 - 1.3: A `contents_and_location_never_disagree` test walks the whole store and
   checks every containment link in both directions after a mixed workload.
+- 1.4: God's first-boot password comes from `GOM_GOD_PASSWORD` if set, otherwise
+  the server generates one and logs it once. Kept out of argv so it never shows
+  up in the process list. The generated alphabet omits 0/O and 1/l/I because
+  that password gets read off a terminal and typed back by hand.
+- 1.4: `bootstrap` panics on a non-empty world rather than returning an error —
+  bootstrapping over existing data would allocate the wrong dbrefs and quietly
+  produce a broken database. Loading an existing world is phase 4's job.
+- 1.4: Limbo is created ABODE so any player may set their home there.
