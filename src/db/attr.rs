@@ -1,0 +1,620 @@
+//! The attribute schema.
+//!
+//! This table is the single answer to "every object, item, or attribute shall
+//! have a default value". One [`AttrSpec`] drives four things at once:
+//!
+//! 1. the defaults applied when an object is created,
+//! 2. validation when someone sets a value,
+//! 3. the generated settings window in the GUI, and
+//! 4. `help` text.
+//!
+//! Adding an attribute here makes it exist everywhere. Do not scatter defaults
+//! through construction code.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use super::object::{Attr, AttrFlags, Dbref, ObjType, canon_attr_name, is_reserved_attr_name};
+
+/// Which object types an attribute applies to, as a bitmask.
+pub mod applies {
+    pub const ROOM: u8 = 1 << 0;
+    pub const PLAYER: u8 = 1 << 1;
+    pub const THING: u8 = 1 << 2;
+    pub const EXIT: u8 = 1 << 3;
+    pub const ALL: u8 = ROOM | PLAYER | THING | EXIT;
+    /// Things that occupy a room and can be looked at.
+    pub const TANGIBLE: u8 = ROOM | PLAYER | THING;
+}
+
+/// The bit for one object type.
+pub fn type_bit(otype: ObjType) -> u8 {
+    match otype {
+        ObjType::Room => applies::ROOM,
+        ObjType::Player => applies::PLAYER,
+        ObjType::Thing => applies::THING,
+        ObjType::Exit => applies::EXIT,
+    }
+}
+
+/// What sort of value an attribute holds.
+///
+/// Values are stored as strings throughout — this drives validation and tells
+/// the settings window which editor to render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrKind {
+    /// Free text, may contain newlines. Rendered as a textarea.
+    Text,
+    /// Single-line text. Rendered as a text input.
+    Line,
+    /// Whole number, optionally bounded.
+    Int { min: i64, max: i64 },
+    /// `yes`/`no`. Rendered as a checkbox.
+    Bool,
+    /// An object reference, `#123`.
+    Ref,
+    /// One of a fixed set. Rendered as a dropdown.
+    Enum(&'static [&'static str]),
+}
+
+/// One attribute's schema.
+#[derive(Debug, Clone, Copy)]
+pub struct AttrSpec {
+    /// Canonical (uppercase) name.
+    pub name: &'static str,
+    /// Bitmask of object types this applies to.
+    pub applies_to: u8,
+    pub kind: AttrKind,
+    /// Applied at creation to every object of a matching type.
+    pub default: &'static str,
+    /// Server-maintained. Refused to every writer including God.
+    pub internal: bool,
+    /// Shown by `help` and in the settings window.
+    pub doc: &'static str,
+}
+
+impl AttrSpec {
+    pub fn applies(&self, otype: ObjType) -> bool {
+        self.applies_to & type_bit(otype) != 0
+    }
+
+    /// Attribute flags an object should carry for this spec.
+    pub fn flags(&self) -> AttrFlags {
+        if self.internal {
+            AttrFlags::INTERNAL
+        } else {
+            AttrFlags::EMPTY
+        }
+    }
+
+    /// True if a player may change this through normal commands, permissions
+    /// permitting. Server-maintained attributes never are.
+    pub fn user_settable(&self) -> bool {
+        !self.internal
+    }
+}
+
+const YES_NO: &[&str] = &["yes", "no"];
+
+/// The schema. Grouped by audience: player-facing first, then the reserved
+/// server-maintained namespace.
+pub const ATTR_SPECS: &[AttrSpec] = &[
+    // ---- Descriptive, settable by whoever controls the object ----
+    AttrSpec {
+        name: "DESC",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "You see nothing special.",
+        internal: false,
+        doc: "What is shown when someone looks at this.",
+    },
+    AttrSpec {
+        name: "SUCC",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "Shown to you when you successfully use this.",
+    },
+    AttrSpec {
+        name: "OSUCC",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "Shown to everyone else when you successfully use this.",
+    },
+    AttrSpec {
+        name: "FAIL",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "Shown to you when you fail to use this.",
+    },
+    AttrSpec {
+        name: "OFAIL",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "Shown to everyone else when you fail to use this.",
+    },
+    AttrSpec {
+        name: "SEX",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "neuter",
+        internal: false,
+        doc: "Pronoun set used when the world refers to you.",
+    },
+    // ---- Graphical environment ----
+    AttrSpec {
+        name: "ICON",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: false,
+        doc: "Image shown as this object's desktop icon. Empty picks a default \
+              icon for the object's type.",
+    },
+    AttrSpec {
+        name: "ICON_SIZE",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Int { min: 16, max: 512 },
+        default: "64",
+        internal: false,
+        doc: "Icon edge length in pixels. Picture objects use this to show \
+              themselves larger or smaller on the desktop.",
+    },
+    AttrSpec {
+        name: "PICTURE",
+        applies_to: applies::THING,
+        kind: AttrKind::Line,
+        default: "",
+        internal: false,
+        doc: "Full-size image for a picture object. Double-clicking a picture \
+              object shows this and nothing else.",
+    },
+    AttrSpec {
+        name: "BACKGROUND",
+        applies_to: applies::ROOM,
+        kind: AttrKind::Line,
+        default: "",
+        internal: false,
+        doc: "Background image for this room. Empty means one of the built-in \
+              scenes was assigned at creation.",
+    },
+    // ---- Reserved namespace: maintained by the server, refused to everyone ----
+    AttrSpec {
+        name: "_PASSWORD",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Password hash. Changed only through the password command.",
+    },
+    AttrSpec {
+        name: "_PROFILES",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "player",
+        internal: true,
+        doc: "Permission profiles assigned to this character, space separated.",
+    },
+    AttrSpec {
+        name: "_LAST_HOST",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Host this character last connected from.",
+    },
+    AttrSpec {
+        name: "_LOGIN_HISTORY",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Text,
+        default: "",
+        internal: true,
+        doc: "Recent connections, one per line: timestamp, host, outcome.",
+    },
+    AttrSpec {
+        name: "_FAILED_LOGINS",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Int { min: 0, max: i64::MAX },
+        default: "0",
+        internal: true,
+        doc: "Failed connection attempts since the last successful one.",
+    },
+    AttrSpec {
+        name: "_LAST_ON",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "When this character last connected.",
+    },
+    AttrSpec {
+        name: "_IDLE_SINCE",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "When this character last did anything. Orders the room's icons.",
+    },
+    AttrSpec {
+        name: "_ARRIVED",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "When this character entered its current room. Chooses which faces \
+              appear on a crowded room's consolidated icon.",
+    },
+    AttrSpec {
+        name: "_VISITED",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Text,
+        default: "",
+        internal: true,
+        doc: "Rooms this character has entered. The map shows only these.",
+    },
+    AttrSpec {
+        name: "_UI",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Text,
+        default: "",
+        internal: true,
+        doc: "Saved desktop layout: text window size and minimized state.",
+    },
+    AttrSpec {
+        name: "_GX",
+        applies_to: applies::ROOM,
+        kind: AttrKind::Int { min: i64::MIN, max: i64::MAX },
+        default: "0",
+        internal: true,
+        doc: "Grid column. Maintained by digging; the grid owns it, not you.",
+    },
+    AttrSpec {
+        name: "_GY",
+        applies_to: applies::ROOM,
+        kind: AttrKind::Int { min: i64::MIN, max: i64::MAX },
+        default: "0",
+        internal: true,
+        doc: "Grid row. Maintained by digging; the grid owns it, not you.",
+    },
+    AttrSpec {
+        name: "_PLANE",
+        applies_to: applies::ROOM,
+        kind: AttrKind::Int { min: i64::MIN, max: i64::MAX },
+        default: "0",
+        internal: true,
+        doc: "Which grid plane this room sits on. Rooms only connect within a plane.",
+    },
+];
+
+/// Why an attribute write was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttrError {
+    /// Server-maintained. Refused to everyone, God included.
+    Internal(String),
+    /// Registered, but not for this kind of object.
+    WrongType { name: String, otype: ObjType },
+    /// Failed its kind's validation.
+    BadValue { name: String, reason: String },
+}
+
+impl fmt::Display for AttrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AttrError::Internal(name) => write!(
+                f,
+                "{name} is maintained by the server and cannot be set."
+            ),
+            AttrError::WrongType { name, otype } => {
+                write!(f, "{name} does not apply to a {otype}.")
+            }
+            AttrError::BadValue { name, reason } => write!(f, "{name}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for AttrError {}
+
+/// Look up a spec by name, case-insensitively.
+pub fn spec(name: &str) -> Option<&'static AttrSpec> {
+    let canon = canon_attr_name(name);
+    ATTR_SPECS.iter().find(|s| s.name == canon)
+}
+
+/// Every spec that applies to a given object type.
+pub fn specs_for(otype: ObjType) -> impl Iterator<Item = &'static AttrSpec> {
+    ATTR_SPECS.iter().filter(move |s| s.applies(otype))
+}
+
+/// Specs a player could reasonably be offered in a settings window.
+pub fn settable_specs_for(otype: ObjType) -> impl Iterator<Item = &'static AttrSpec> {
+    specs_for(otype).filter(|s| s.user_settable())
+}
+
+/// Is this name off limits to every writer?
+///
+/// True for anything the registry marks internal, and — importantly — for *any*
+/// name in the reserved underscore namespace, registered or not. Without the
+/// second half, inventing `_ANYTHING` would sidestep the rule.
+pub fn is_internal(name: &str) -> bool {
+    if is_reserved_attr_name(name) {
+        return true;
+    }
+    spec(name).is_some_and(|s| s.internal)
+}
+
+/// The attributes a newly created object of this type starts with.
+///
+/// Every registered attribute is materialized, including empty ones, so that an
+/// object's full surface is visible and editable from the moment it exists
+/// rather than appearing only once someone sets it.
+pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
+    specs_for(otype)
+        .map(|s| {
+            (
+                s.name.to_string(),
+                Attr {
+                    value: s.default.to_string(),
+                    owner,
+                    flags: s.flags(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Check a proposed value against the schema.
+///
+/// This is the validation half only. It says nothing about whether the *actor*
+/// is allowed to write here — that is `perm::can`, added in phase 5.
+pub fn validate(name: &str, otype: ObjType, value: &str) -> Result<(), AttrError> {
+    let canon = canon_attr_name(name);
+
+    if is_internal(&canon) {
+        return Err(AttrError::Internal(canon));
+    }
+
+    // An unregistered name is a user-defined attribute: free-form text, no
+    // schema to check it against. Scripts rely on being able to invent these.
+    let Some(spec) = spec(&canon) else {
+        return Ok(());
+    };
+
+    if !spec.applies(otype) {
+        return Err(AttrError::WrongType { name: canon, otype });
+    }
+
+    check_kind(&canon, spec.kind, value)
+}
+
+fn check_kind(name: &str, kind: AttrKind, value: &str) -> Result<(), AttrError> {
+    let bad = |reason: String| {
+        Err(AttrError::BadValue {
+            name: name.to_string(),
+            reason,
+        })
+    };
+
+    match kind {
+        AttrKind::Text => Ok(()),
+        AttrKind::Line => {
+            if value.contains(['\n', '\r']) {
+                bad("must be a single line".to_string())
+            } else {
+                Ok(())
+            }
+        }
+        AttrKind::Int { min, max } => match value.trim().parse::<i64>() {
+            Ok(n) if n < min || n > max => {
+                bad(format!("must be between {min} and {max}, got {n}"))
+            }
+            Ok(_) => Ok(()),
+            Err(_) => bad(format!("must be a whole number, got \"{value}\"")),
+        },
+        AttrKind::Bool => {
+            if YES_NO.iter().any(|v| value.trim().eq_ignore_ascii_case(v)) {
+                Ok(())
+            } else {
+                bad(format!("must be yes or no, got \"{value}\""))
+            }
+        }
+        AttrKind::Ref => match value.trim().parse::<Dbref>() {
+            Ok(_) => Ok(()),
+            Err(_) => bad(format!("must be an object reference like #7, got \"{value}\"")),
+        },
+        AttrKind::Enum(options) => {
+            if options.iter().any(|o| value.trim().eq_ignore_ascii_case(o)) {
+                Ok(())
+            } else {
+                bad(format!(
+                    "must be one of {}, got \"{value}\"",
+                    options.join(", ")
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_TYPES: [ObjType; 4] = [
+        ObjType::Room,
+        ObjType::Player,
+        ObjType::Thing,
+        ObjType::Exit,
+    ];
+
+    #[test]
+    fn registry_is_well_formed() {
+        let mut seen = std::collections::HashSet::new();
+        for s in ATTR_SPECS {
+            assert_eq!(
+                s.name,
+                canon_attr_name(s.name),
+                "{} is not in canonical form",
+                s.name
+            );
+            assert!(seen.insert(s.name), "{} appears twice", s.name);
+            assert!(s.applies_to != 0, "{} applies to nothing", s.name);
+            assert!(!s.doc.is_empty(), "{} has no documentation", s.name);
+        }
+    }
+
+    #[test]
+    fn internal_flag_and_underscore_prefix_agree() {
+        // The two markers must never disagree, or the reserved-namespace rule
+        // and the registry would enforce different things.
+        for s in ATTR_SPECS {
+            assert_eq!(
+                s.internal,
+                is_reserved_attr_name(s.name),
+                "{} disagrees about being server-maintained",
+                s.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_default_satisfies_its_own_kind() {
+        // If a default cannot pass validation, freshly created objects start
+        // life invalid.
+        for s in ATTR_SPECS {
+            check_kind(s.name, s.kind, s.default)
+                .unwrap_or_else(|e| panic!("default for {} is invalid: {e}", s.name));
+        }
+    }
+
+    #[test]
+    fn defaults_materialize_per_type() {
+        for otype in ALL_TYPES {
+            let defaults = defaults_for(otype, Dbref::GOD);
+            assert!(!defaults.is_empty(), "{otype} got no attributes");
+
+            for (name, attr) in &defaults {
+                let s = spec(name).expect("materialized an unregistered attribute");
+                assert!(s.applies(otype), "{name} does not apply to {otype}");
+                assert_eq!(attr.value, s.default);
+                assert_eq!(attr.owner, Dbref::GOD);
+                assert_eq!(attr.flags.is_internal(), s.internal);
+            }
+
+            // Nothing applicable is left out.
+            assert_eq!(defaults.len(), specs_for(otype).count());
+        }
+    }
+
+    #[test]
+    fn defaults_are_type_appropriate() {
+        let room = defaults_for(ObjType::Room, Dbref::GOD);
+        assert!(room.contains_key("BACKGROUND"));
+        assert!(room.contains_key("_GX"));
+        assert!(!room.contains_key("_PASSWORD"));
+
+        let player = defaults_for(ObjType::Player, Dbref::GOD);
+        assert!(player.contains_key("_PASSWORD"));
+        assert!(player.contains_key("_VISITED"));
+        assert!(!player.contains_key("BACKGROUND"));
+
+        // An exit is a way between places; it has no icon and no background.
+        let exit = defaults_for(ObjType::Exit, Dbref::GOD);
+        assert!(exit.contains_key("DESC"));
+        assert!(!exit.contains_key("ICON"));
+        assert!(!exit.contains_key("BACKGROUND"));
+    }
+
+    #[test]
+    fn every_object_gets_a_description() {
+        for otype in ALL_TYPES {
+            let d = defaults_for(otype, Dbref::GOD);
+            assert_eq!(
+                d.get("DESC").map(|a| a.value.as_str()),
+                Some("You see nothing special.")
+            );
+        }
+    }
+
+    #[test]
+    fn server_maintained_attributes_are_refused() {
+        for name in ["_PASSWORD", "_profiles", "_Last_Host", "_GX"] {
+            let err = validate(name, ObjType::Player, "x").unwrap_err();
+            assert!(matches!(err, AttrError::Internal(_)), "{name} was allowed");
+        }
+    }
+
+    #[test]
+    fn unregistered_reserved_names_are_refused_too() {
+        // Otherwise inventing a new underscore name would sidestep the rule.
+        assert!(spec("_INVENTED").is_none());
+        assert!(is_internal("_INVENTED"));
+        assert!(matches!(
+            validate("_invented", ObjType::Thing, "x"),
+            Err(AttrError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn unregistered_ordinary_names_are_free_form() {
+        // Scripts need to be able to invent their own attributes.
+        assert!(validate("WEALTH", ObjType::Player, "40").is_ok());
+        assert!(validate("anything at all", ObjType::Thing, "\nmultiline\n").is_ok());
+    }
+
+    #[test]
+    fn wrong_type_is_reported() {
+        let err = validate("BACKGROUND", ObjType::Player, "library").unwrap_err();
+        assert!(matches!(err, AttrError::WrongType { .. }));
+        assert!(err.to_string().contains("player"));
+    }
+
+    #[test]
+    fn integer_bounds_are_enforced() {
+        assert!(validate("ICON_SIZE", ObjType::Thing, "64").is_ok());
+        assert!(validate("ICON_SIZE", ObjType::Thing, " 128 ").is_ok());
+        assert!(validate("ICON_SIZE", ObjType::Thing, "8").is_err());
+        assert!(validate("ICON_SIZE", ObjType::Thing, "9999").is_err());
+        let err = validate("ICON_SIZE", ObjType::Thing, "big").unwrap_err();
+        assert!(err.to_string().contains("whole number"), "{err}");
+    }
+
+    #[test]
+    fn single_line_attributes_reject_newlines() {
+        assert!(validate("ICON", ObjType::Thing, "lamp.png").is_ok());
+        assert!(validate("ICON", ObjType::Thing, "lamp.png\nrock.png").is_err());
+        // Text attributes are happy with them.
+        assert!(validate("DESC", ObjType::Thing, "line one\nline two").is_ok());
+    }
+
+    #[test]
+    fn kind_checks_cover_bool_ref_and_enum() {
+        assert!(check_kind("B", AttrKind::Bool, "yes").is_ok());
+        assert!(check_kind("B", AttrKind::Bool, "NO").is_ok());
+        assert!(check_kind("B", AttrKind::Bool, "maybe").is_err());
+
+        assert!(check_kind("R", AttrKind::Ref, "#7").is_ok());
+        assert!(check_kind("R", AttrKind::Ref, "7").is_ok());
+        assert!(check_kind("R", AttrKind::Ref, "north").is_err());
+
+        const OPTS: &[&str] = &["north", "south"];
+        assert!(check_kind("E", AttrKind::Enum(OPTS), "North").is_ok());
+        let err = check_kind("E", AttrKind::Enum(OPTS), "up").unwrap_err();
+        assert!(err.to_string().contains("north, south"), "{err}");
+    }
+
+    #[test]
+    fn settings_window_never_offers_server_attributes() {
+        for otype in ALL_TYPES {
+            for s in settable_specs_for(otype) {
+                assert!(!s.internal, "{} offered as settable", s.name);
+                assert!(!is_reserved_attr_name(s.name));
+            }
+        }
+    }
+}

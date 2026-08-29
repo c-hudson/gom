@@ -6,4 +6,5 @@
 //! start showing again.
 #![allow(dead_code)]
 
+pub mod attr;
 pub mod object;

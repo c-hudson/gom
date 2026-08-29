@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 1.2 — Attribute registry (`src/db/attr.rs`)
+**NEXT:** step 1.3 — World store and the single mutation choke point (`src/db/mod.rs`)
 
 ## How to resume
 
@@ -31,7 +31,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 1 — Database core
 - [x] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
-- [ ] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
+- [x] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
 - [ ] 1.3 World store and the single mutation choke point
 - [ ] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
 - [ ] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
@@ -115,3 +115,12 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 1.1: `src/db/mod.rs` carries a module-scoped `#![allow(dead_code)]` because the
   database is built bottom-up and nothing calls it yet. **Remove it in phase 2**
   once the command layer consumes the API.
+- 1.2: `is_internal` refuses *any* underscore-prefixed name, registered or not.
+  Checking only the registry would let someone invent `_ANYTHING` and sidestep
+  the reserved-namespace rule. A test asserts the two markers never disagree.
+- 1.2: Unregistered names without an underscore are free-form text on purpose —
+  scripts need to invent their own attributes. The registry validates what it
+  knows and stays out of the way otherwise.
+- 1.2: `defaults_for` materializes every applicable attribute, empty ones
+  included, so an object's full editable surface exists the moment it does.
+  A test asserts every default passes its own kind's validation.
