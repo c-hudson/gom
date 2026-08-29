@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 1.1 — Object model (`src/db/object.rs`)
+**NEXT:** step 1.2 — Attribute registry (`src/db/attr.rs`)
 
 ## How to resume
 
@@ -30,7 +30,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 0.1 Cargo skeleton, config, logging, PROGRESS.md
 
 ## Phase 1 — Database core
-- [ ] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
+- [x] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
 - [ ] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
 - [ ] 1.3 World store and the single mutation choke point
 - [ ] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
@@ -104,3 +104,14 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   rather than a silently ignored setting.
 - 0.1: Full dependency set resolved up front (Cargo.toml) so later phases hit no
   version surprises. `image` is only used by the `fetch-art` bin added in 3.8.
+- 1.1: `Dbref` deliberately does *not* implement `Default` — the derived value
+  would be `#0`, the master room, so a missing serde field would silently point
+  at a real object. Optional references use `#[serde(default = "Dbref::nothing")]`.
+- 1.1: Rooms keep `exits` in a list separate from `contents`, so movement and map
+  building never have to filter. The 1.3 mutation choke point maintains both.
+- 1.1: Attribute names are canonicalized to uppercase and held in a `BTreeMap`, so
+  snapshot output is byte-for-byte reproducible — the journal integrity checks in
+  phase 4 depend on that.
+- 1.1: `src/db/mod.rs` carries a module-scoped `#![allow(dead_code)]` because the
+  database is built bottom-up and nothing calls it yet. **Remove it in phase 2**
+  once the command layer consumes the API.

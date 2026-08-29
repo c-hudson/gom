@@ -5,6 +5,7 @@
 //! onto a single port.
 
 mod config;
+mod db;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
