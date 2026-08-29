@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 1.3 — World store and the single mutation choke point (`src/db/mod.rs`)
+**NEXT:** step 1.4 — Bootstrap `#0`/`#1`/`#2` and argon2 password hashing
 
 ## How to resume
 
@@ -32,7 +32,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 1 — Database core
 - [x] 1.1 Object model — `Dbref`, `ObjType`, `FlagSet`, `Object`, serde round-trip
 - [x] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
-- [ ] 1.3 World store and the single mutation choke point
+- [x] 1.3 World store and the single mutation choke point
 - [ ] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
 - [ ] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
 
@@ -124,3 +124,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 1.2: `defaults_for` materializes every applicable attribute, empty ones
   included, so an object's full editable surface exists the moment it does.
   A test asserts every default passes its own kind's validation.
+- 1.3: `World` lives in `src/db/world.rs`, not `mod.rs`. There is deliberately no
+  public `get_mut`: phase 4 hangs the change journal off the mutator methods, so
+  a mutation that bypassed them would never reach disk or a standby.
+- 1.3: Destruction evacuates contents to the destroyed object's location when
+  that is still a usable container, and to home-or-Limbo otherwise. One rule
+  covers both cases in the spec — destroying a room sends everyone home, and
+  destroying a box spills it into the room.
+- 1.3: Destroying a room also removes exits *leading into* it, not just its own.
+  A one-way door to nowhere is worse than no door. Stale `home` references
+  pointing at the destroyed room are cleared rather than left dangling.
+- 1.3: A `contents_and_location_never_disagree` test walks the whole store and
+  checks every containment link in both directions after a mixed workload.
