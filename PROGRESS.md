@@ -1,6 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 1.5 — Grid: coordinates, `@dig` mechanics, `normalize_exit_aliases`
+**NEXT:** step 2.1 — Command dispatcher (`src/cmd/mod.rs`)
+
+> Phase 1 complete. 118 tests green.
 
 ## How to resume
 
@@ -34,7 +36,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 1.2 Attribute registry — `AttrSpec`, per-type defaults, kinds, `INTERNAL`
 - [x] 1.3 World store and the single mutation choke point
 - [x] 1.4 Bootstrap `#0`/`#1`/`#2`; argon2 password hashing
-- [ ] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
+- [x] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
 
 ## Phase 2 — Commands and telnet
 - [ ] 2.1 Command dispatcher — builtin table, exit match, error
@@ -144,3 +146,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   bootstrapping over existing data would allocate the wrong dbrefs and quietly
   produce a broken database. Loading an existing world is phase 4's job.
 - 1.4: Limbo is created ABODE so any player may set their home there.
+- 1.5: Coordinates are for layout, exits are for travel. The map draws from
+  `_GX`/`_GY`/`_PLANE`; movement walks exits. Only `grid::set_coords` writes
+  them, so `room_at` is needed once per dig and stays off the hot paths.
+- 1.5: **The master room is off-grid** (`Coords::OFFGRID_PLANE`). It used to sit
+  at (0,0,0) like any other room, which squatted on the origin, blocked digging
+  from Limbo, and made `room_at` ambiguous. Digging from an off-grid room is now
+  refused outright. Three regression tests cover this.
+- 1.5: `normalize_exit_aliases` is a pure function so creation and renaming get
+  the same answer. It only ever adds — the owner's own names and their ordering
+  survive — and repeated renames do not accumulate duplicates.
+- 1.5: `dig` unwinds the new room if linking fails, so a refusal leaves nothing
+  behind; `link` checks both ends before creating either exit, so there is never
+  a half link.

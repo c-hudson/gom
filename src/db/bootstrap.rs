@@ -11,6 +11,7 @@
 //! They are created in that order because the order fixes the dbrefs, and the
 //! rest of the server refers to them by number.
 
+use super::grid::{self, Coords};
 use super::object::{Dbref, ObjType};
 use super::password::{self, PasswordError};
 use super::world::World;
@@ -60,6 +61,12 @@ pub fn bootstrap(
     assert_eq!(limbo, Dbref::LIMBO);
 
     world.set_owner(master, god).expect("master room exists");
+
+    // The master room is a container for global objects, not a place. Parking
+    // it off-grid keeps it from squatting on the origin, where it would block
+    // digging and make a coordinate lookup ambiguous.
+    grid::set_coords(world, master, Coords::OFFGRID).expect("master room is a room");
+    grid::set_coords(world, limbo, Coords::ORIGIN).expect("Limbo is a room");
 
     // Anyone may make Limbo their home; it is the fallback for everyone.
     let mut flags = world.get(limbo).expect("Limbo exists").flags;
