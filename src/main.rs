@@ -13,13 +13,14 @@ mod session;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use std::sync::{Arc, Mutex};
 
 use crate::config::Config;
 use crate::db::bootstrap;
 use crate::db::world::World;
+use crate::db::journal::Journal;
 use crate::net::Hub;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
@@ -151,11 +152,49 @@ async fn run() -> Result<()> {
     )));
     let config = Arc::new(config);
 
+    {
+        let journal = Journal::open(config.journal_dir(), config.db.sync_writes)
+            .context("opening the journal")?;
+        tracing::info!(
+            dir = %config.journal_dir().display(),
+            next_file = journal.next_seq(),
+            every_secs = config.db.journal_flush_secs,
+            "journal ready"
+        );
+        hub.lock().expect("hub lock").attach_journal(journal);
+    }
+
+    let flusher = tokio::spawn(flush_periodically(
+        Arc::clone(&hub),
+        config.db.journal_flush_secs,
+    ));
+
     tokio::select! {
         result = net::listen(Arc::clone(&hub), Arc::clone(&config)) => result?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
+
+    flusher.abort();
+    // Whatever happened since the last flush would otherwise be lost, and a
+    // clean shutdown has no excuse for losing anything.
+    let written = hub.lock().expect("hub lock").flush_journal();
+    if written > 0 {
+        tracing::info!(changes = written, "final journal flush");
+    }
     Ok(())
+}
+
+/// Write the change log on a timer for as long as the server runs.
+async fn flush_periodically(hub: net::Shared, every_secs: u64) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(every_secs.max(1)));
+    // The first tick fires immediately; skip it, or a restart would write a
+    // file before anything had happened.
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Ok(mut hub) = hub.lock() else { break };
+        hub.flush_journal();
+    }
 }
 
 /// Bring a world into existence.

@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 4.2 — Journal writer: header/records/footer, crc32, sha256, 10-minute flush
+**NEXT:** step 4.3 — Snapshot dump, `.manifest`, daily timer, dump on shutdown
 
-> **Vertical slice complete.** 425 tests green. `cargo run`, then either
+> **Vertical slice complete.** 437 tests green. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
@@ -66,7 +66,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 4 — Persistence
 - [x] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
-- [ ] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
+- [x] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
 - [ ] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
 - [ ] 4.4 Loader — snapshot + journal replay, all six integrity checks
 - [ ] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
@@ -411,3 +411,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   rebuilt world would not serialize identically to the original.
 - 4.1: A change that changes nothing is not recorded, which saves every caller
   from having to check.
+- 4.2: A quiet ten minutes writes **no file at all**, so a gap in the sequence
+  always means something is missing rather than that nothing happened.
+- 4.2: Files are written to a `.part` name and renamed into place, so a reader
+  never opens one that is still being written. A half-written file would fail
+  its footer check, but never seeing one is better than detecting it.
+- 4.2: `Journal::open` continues the existing chain rather than starting a new
+  one, so a restart does not break the very link a standby uses to check.
+- 4.2: A record's CRC is taken over its canonical serialization; serialization
+  is deterministic (fields in declaration order, attributes in a sorted map), so
+  a record read back and re-serialized checksums identically.
+- 4.2: If a journal write fails the changes are **not** pushed back onto the
+  pending list — they are already applied in memory, and reinserting them would
+  reorder them against whatever happened during the write. Losing them from the
+  journal is bad; corrupting the order of the log is worse.
+- 4.2: `Hub::run_command` sets the world's actor, so the log says who did each
+  thing, not merely what was done. A clean shutdown flushes before exiting.

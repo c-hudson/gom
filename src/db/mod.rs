@@ -5,6 +5,7 @@ pub mod background;
 pub mod bootstrap;
 pub mod change;
 pub mod grid;
+pub mod journal;
 pub mod object;
 pub mod password;
 pub mod world;

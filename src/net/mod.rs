@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use crate::cmd::{self, Ctx, Output};
 use crate::config::Config;
 use crate::db::object::{Dbref, ObjType};
+use crate::db::journal::Journal;
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
 use crate::net::mux::Protocol;
@@ -65,6 +66,8 @@ pub struct Hub {
     pub web: http::WebSessions,
     /// How far the map reaches, from configuration.
     map_radius: i32,
+    /// Where changes are written, once one has been opened.
+    journal: Option<Journal>,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
     /// The last view of each kind each session was sent, as a hash.
@@ -122,6 +125,7 @@ impl Hub {
             presence: Presence::new(),
             web: http::WebSessions::new(),
             map_radius,
+            journal: None,
             senders: HashMap::new(),
             last_view: HashMap::new(),
         }
@@ -297,9 +301,52 @@ impl Hub {
         }
     }
 
+    /// Start writing changes to disk.
+    pub fn attach_journal(&mut self, journal: Journal) {
+        self.journal = Some(journal);
+    }
+
+    /// Write out everything that has changed since the last flush.
+    ///
+    /// Returns how many changes were written. A quiet period writes nothing at
+    /// all, so a gap in the file sequence always means something is missing
+    /// rather than that nothing happened.
+    pub fn flush_journal(&mut self) -> usize {
+        let Some(journal) = self.journal.as_mut() else {
+            return 0;
+        };
+        if self.world.pending().is_empty() {
+            return 0;
+        }
+
+        let records = self.world.take_pending();
+        let count = records.len();
+        match journal.write(&records) {
+            Ok(Some(path)) => {
+                tracing::info!(
+                    file = %path.file_name().unwrap_or_default().to_string_lossy(),
+                    changes = count,
+                    "journal written"
+                );
+                count
+            }
+            Ok(None) => 0,
+            Err(e) => {
+                // The changes are already applied in memory, and putting them
+                // back at the front would reorder them against anything that
+                // happened while we were writing. Losing them from the journal
+                // is bad; corrupting the order of the log is worse.
+                tracing::error!(error = %e, changes = count, "could not write the journal");
+                0
+            }
+        }
+    }
+
     /// Run one line of input and send out everything it produced.
     pub fn run_command(&mut self, who: Dbref, line: &str) {
         self.presence.touch(who);
+        // So the change log says who did each thing, not merely what was done.
+        self.world.set_actor(who);
         let out = {
             let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
             cmd::dispatch(&mut ctx, cmd::commands(), line);
