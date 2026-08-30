@@ -10,4 +10,5 @@ pub mod object;
 pub mod password;
 pub mod restore;
 pub mod snapshot;
+pub mod standby;
 pub mod world;

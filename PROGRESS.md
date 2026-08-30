@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 8.3 — Standby replication feed over the journal envelope
+**NEXT:** step 8.4 — Test broadening and README
 
-> **Phases 1–7 complete.** 892 tests green.
+> **Phases 1–7 complete, and 8.1–8.3.** 908 tests green. One step left.
 
 ## How to resume
 
@@ -91,7 +91,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 8 — Polish
 - [x] 8.1 Help system from `AttrSpec` docs and the command table
 - [x] 8.2 Remaining TinyMUSH-alike commands
-- [ ] 8.3 Standby replication feed
+- [x] 8.3 Standby replication feed
 - [ ] 8.4 Test broadening and README
 
 ---
@@ -806,3 +806,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   disconnected and everyone else is told correctly; the notice to them is a
   flush-ordering matter between the command's output and the closer. The unit
   test asserts the message is produced; the live delivery is not guaranteed.
+- 8.3: `gom standby --from <journal dir>` keeps a copy of another world current
+  by reading its change files. It reuses the loader and the whole integrity
+  envelope, so **anything missing or damaged stops it** rather than being
+  skipped. A standby that quietly diverged would be worse than none, because it
+  would look ready.
+- 8.3: The **whole chain** is checked on every round, not only the new part — a
+  file replaced after it was read would otherwise pass unnoticed, and that is
+  precisely what the digests are for.
+- 8.3: A change is never applied twice, so polling repeatedly is safe. A test
+  catches up five times over one batch and asserts the world is unchanged.
+- 8.3: The standby saves a snapshot now and then, and on shutdown, so restarting
+  does not mean reading the whole chain again.
+- 8.3: Verified live with two servers: a primary built a room and an object, the
+  standby followed within seconds, a server booted from the copy found God in
+  the Observatory carrying the telescope — and deleting one change file made the
+  standby stop with "change file 2 is missing: the sequence jumps from 1 to 3".

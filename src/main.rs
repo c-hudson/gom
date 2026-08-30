@@ -35,6 +35,7 @@ gom — Graphical OS MUD server
 USAGE:
     gom [OPTIONS]
     gom restore --to <TIMESTAMP> [--out <DIR>]
+    gom standby --from <JOURNAL DIR> [--out <DIR>] [--every <SECONDS>]
 
 OPTIONS:
     -c, --config <PATH>    Configuration file [default: gom.toml]
@@ -50,6 +51,16 @@ RESTORE:
 
         --to <TIMESTAMP>   RFC 3339, e.g. 2026-08-30T03:55:00Z
         --out <DIR>        Write the reconstructed world here
+
+STANDBY:
+    Keeps a copy of another server's world current by reading its change
+    files. Every file is checked before it is applied, and anything missing
+    or damaged stops the standby rather than being skipped: a copy that
+    quietly diverged would be worse than none, because it would look ready.
+
+        --from <DIR>       The primary's journal directory
+        --out <DIR>        Where to keep the copy [default: standby]
+        --every <SECONDS>  How often to look for new changes [default: 30]
 ";
 
 /// Parsed command line.
@@ -67,9 +78,19 @@ struct RestoreArgs {
     out: Option<PathBuf>,
 }
 
+/// `gom standby`, which keeps a copy of another world current.
+struct StandbyArgs {
+    /// The primary's journal directory.
+    from: PathBuf,
+    /// Where the copy is kept.
+    out: PathBuf,
+    every: u64,
+}
+
 enum Parsed {
     Run(Args),
     Restore(RestoreArgs),
+    Standby(StandbyArgs),
     /// Print this text and exit successfully.
     Exit(String),
 }
@@ -78,8 +99,11 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
     let mut config = PathBuf::from(DEFAULT_CONFIG);
     let mut check_only = false;
     let mut restoring = false;
+    let mut following = false;
     let mut to: Option<String> = None;
     let mut out: Option<PathBuf> = None;
+    let mut from: Option<PathBuf> = None;
+    let mut every: Option<u64> = None;
     let mut it = argv.into_iter();
 
     while let Some(arg) = it.next() {
@@ -88,6 +112,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             // `gom restore -c world.toml` both work. It cannot be mistaken for
             // an option's value, because values are consumed as they are seen.
             "restore" => restoring = true,
+            "standby" | "follow" => following = true,
             "-h" | "--help" => return Ok(Parsed::Exit(USAGE.to_string())),
             "-V" | "--version" => {
                 return Ok(Parsed::Exit(format!("gom {}", env!("CARGO_PKG_VERSION"))));
@@ -112,19 +137,47 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
                         .into(),
                 );
             }
+            "--from" => {
+                from = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--from requires a directory"))?
+                        .into(),
+                );
+            }
+            "--every" => {
+                every = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--every requires a number of seconds"))?
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("--every takes a number of seconds"))?,
+                );
+            }
             other => anyhow::bail!("unrecognized argument: {other}\n\n{USAGE}"),
         }
     }
 
+    if restoring && following {
+        anyhow::bail!("restore and standby are different things; ask for one of them");
+    }
     if restoring {
         let to = to.ok_or_else(|| anyhow::anyhow!("restore needs --to <TIMESTAMP>"))?;
         return Ok(Parsed::Restore(RestoreArgs { config, to, out }));
     }
+    if following {
+        let from = from.ok_or_else(|| {
+            anyhow::anyhow!("standby needs --from <the primary's journal directory>")
+        })?;
+        return Ok(Parsed::Standby(StandbyArgs {
+            from,
+            out: out.unwrap_or_else(|| PathBuf::from("standby")),
+            every: every.unwrap_or(30),
+        }));
+    }
     // Restore's options mean nothing to the server, so passing one without the
     // subcommand is a mistake rather than a flag to ignore.
     anyhow::ensure!(
-        to.is_none() && out.is_none(),
-        "--to and --out belong to `gom restore`\n\n{USAGE}"
+        to.is_none() && out.is_none() && from.is_none() && every.is_none(),
+        "--to, --out, --from and --every belong to `gom restore` or `gom standby`\n\n{USAGE}"
     );
     Ok(Parsed::Run(Args { config, check_only }))
 }
@@ -157,6 +210,10 @@ async fn run() -> Result<()> {
         Parsed::Restore(args) => {
             init_tracing();
             return run_restore(args);
+        }
+        Parsed::Standby(args) => {
+            init_tracing();
+            return run_standby(args).await;
         }
         Parsed::Run(args) => args,
     };
@@ -330,6 +387,82 @@ fn run_restore(args: RestoreArgs) -> Result<()> {
     Ok(())
 }
 
+/// Keep a copy of another server's world current.
+///
+/// Stops on the first thing it cannot trust. That is the point: a standby that
+/// skipped a missing file would go on looking healthy while holding a world
+/// that never existed.
+async fn run_standby(args: StandbyArgs) -> Result<()> {
+    use crate::db::standby::Follower;
+
+    anyhow::ensure!(
+        args.from.is_dir(),
+        "there is no journal directory at {}",
+        args.from.display()
+    );
+    std::fs::create_dir_all(args.out.join("snapshot"))?;
+    std::fs::create_dir_all(args.out.join("journal"))?;
+
+    let (mut follower, loaded) = Follower::start(&args.from, &args.out)
+        .with_context(|| format!("starting from {}", args.out.display()))?;
+    tracing::info!(
+        from = %args.from.display(),
+        keeping = %args.out.display(),
+        "standby started — {loaded}"
+    );
+
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(args.every.max(1)));
+    let mut since_saved = 0usize;
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            signal = shutdown_signal() => {
+                tracing::info!(signal, "standby stopping");
+                break;
+            }
+        }
+
+        match follower.catch_up() {
+            Ok(caught) => {
+                if caught.changes > 0 {
+                    tracing::info!(objects = follower.world().len(), "{caught}");
+                    since_saved += caught.changes;
+                }
+                // Saved now and then, so restarting does not mean reading the
+                // whole chain again.
+                if since_saved >= 1000 {
+                    match follower.save(&args.out) {
+                        Ok(path) => {
+                            tracing::info!(
+                                file = %path.file_name().unwrap_or_default().to_string_lossy(),
+                                "standby snapshot written"
+                            );
+                            since_saved = 0;
+                        }
+                        Err(e) => tracing::error!(error = %e, "could not save the standby"),
+                    }
+                }
+            }
+            Err(e) => {
+                // Loud, and final. Whoever looks after this needs to know the
+                // copy is no longer trustworthy, not find out at a failover.
+                tracing::error!("the change log cannot be trusted: {e}");
+                anyhow::bail!("standby stopped: {e}");
+            }
+        }
+    }
+
+    match follower.save(&args.out) {
+        Ok(path) => tracing::info!(
+            file = %path.file_name().unwrap_or_default().to_string_lossy(),
+            "standby saved"
+        ),
+        Err(e) => tracing::error!(error = %e, "could not save the standby"),
+    }
+    Ok(())
+}
+
 /// Wait for the operating system to ask the server to stop.
 ///
 /// Both SIGINT and SIGTERM: a person at a terminal sends the first, and every
@@ -476,6 +609,49 @@ mod tests {
     }
 
     #[test]
+    fn standby_is_recognized_with_its_arguments() {
+        let Parsed::Standby(a) = args(&["standby", "--from", "/primary/journal"]).unwrap()
+        else {
+            panic!("expected Standby")
+        };
+        assert_eq!(a.from, PathBuf::from("/primary/journal"));
+        assert_eq!(a.out, PathBuf::from("standby"), "a sensible place by default");
+        assert_eq!(a.every, 30);
+
+        let Parsed::Standby(a) = args(&[
+            "standby",
+            "--from",
+            "/primary/journal",
+            "--out",
+            "/copy",
+            "--every",
+            "5",
+        ])
+        .unwrap() else {
+            panic!("expected Standby")
+        };
+        assert_eq!(a.out, PathBuf::from("/copy"));
+        assert_eq!(a.every, 5);
+    }
+
+    #[test]
+    fn standby_without_a_source_is_refused() {
+        assert!(args(&["standby"]).is_err());
+        assert!(args(&["standby", "--from"]).is_err());
+        assert!(args(&["standby", "--from", "/x", "--every", "soon"]).is_err());
+    }
+
+    #[test]
+    fn restore_and_standby_are_not_asked_for_together() {
+        let outcome = args(&["restore", "standby", "--from", "/x", "--to", "now"]);
+        let err = match outcome {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("asking for both should be refused"),
+        };
+        assert!(err.contains("different things"), "{err}");
+    }
+
+    #[test]
     fn restore_is_recognized_with_its_arguments() {
         let Parsed::Restore(a) = args(&["restore", "--to", "2026-08-30T03:55:00Z"]).unwrap()
         else {
@@ -512,6 +688,8 @@ mod tests {
         // `gom --to ...` is a mistake, not a silently ignored flag.
         assert!(args(&["--to", "2026-08-30T03:55:00Z"]).is_err());
         assert!(args(&["--out", "/tmp/x"]).is_err());
+        assert!(args(&["--from", "/tmp/x"]).is_err());
+        assert!(args(&["--every", "5"]).is_err());
     }
 
     #[test]
