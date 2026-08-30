@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 4.3 — Snapshot dump, `.manifest`, daily timer, dump on shutdown
+**NEXT:** step 4.4 — Loader: snapshot + journal replay, all six integrity checks
 
-> **Vertical slice complete.** 437 tests green. `cargo run`, then either
+> **Vertical slice complete.** 452 tests green. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
@@ -67,7 +67,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 4 — Persistence
 - [x] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
 - [x] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
-- [ ] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
+- [x] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
 - [ ] 4.4 Loader — snapshot + journal replay, all six integrity checks
 - [ ] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
 
@@ -427,3 +427,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   journal is bad; corrupting the order of the log is worse.
 - 4.2: `Hub::run_command` sets the world's actor, so the log says who did each
   thing, not merely what was done. A clean shutdown flushes before exiting.
+- 4.3: A reloaded world **resumes its sequence numbering** where the dump left
+  off. Restarting at 1 would give two different changes the same number, and a
+  standby would have no way to tell them apart.
+- 4.3: The manifest is written **after** the dump, so a dump without one is one
+  that was interrupted — `latest` passes over it. `latest` also chooses by LSN
+  rather than by filename, since a clock that stepped backwards would otherwise
+  pick the wrong file.
+- 4.3: The digest is checked *before* parsing, so an altered file is reported as
+  altered rather than as whatever nonsense it happens to parse into.
+- 4.3: **Bug found: the shutdown snapshot never ran under `pkill`.** Only SIGINT
+  was handled, but every service manager sends SIGTERM — so the shutdown flush
+  and final dump were skipped in exactly the case that matters. Both signals are
+  handled now, and the log names which one arrived.
+- 4.3: On shutdown the journal is flushed *before* the dump, so that even if the
+  dump fails there is still a complete change log.

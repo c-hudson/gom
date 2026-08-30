@@ -21,6 +21,7 @@ use crate::config::Config;
 use crate::db::bootstrap;
 use crate::db::world::World;
 use crate::db::journal::Journal;
+use crate::db::snapshot;
 use crate::net::Hub;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
@@ -168,20 +169,62 @@ async fn run() -> Result<()> {
         Arc::clone(&hub),
         config.db.journal_flush_secs,
     ));
+    let dumper = tokio::spawn(dump_daily(
+        Arc::clone(&hub),
+        Arc::clone(&config),
+    ));
 
     tokio::select! {
         result = net::listen(Arc::clone(&hub), Arc::clone(&config)) => result?,
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+        signal = shutdown_signal() => tracing::info!(signal, "shutting down"),
     }
 
     flusher.abort();
-    // Whatever happened since the last flush would otherwise be lost, and a
-    // clean shutdown has no excuse for losing anything.
+    dumper.abort();
+
+    // A clean shutdown has no excuse for losing anything. The journal goes
+    // first, so that even if the dump fails there is a complete change log.
     let written = hub.lock().expect("hub lock").flush_journal();
     if written > 0 {
         tracing::info!(changes = written, "final journal flush");
     }
+    match snapshot::write(&hub.lock().expect("hub lock").world, &config.snapshot_dir()) {
+        Ok(path) => tracing::info!(
+            file = %path.file_name().unwrap_or_default().to_string_lossy(),
+            "final snapshot written"
+        ),
+        Err(e) => tracing::error!(error = %e, "could not write the final snapshot"),
+    }
     Ok(())
+}
+
+/// Wait for the operating system to ask the server to stop.
+///
+/// Both SIGINT and SIGTERM: a person at a terminal sends the first, and every
+/// service manager sends the second. Listening for only one means the shutdown
+/// flush and final snapshot are skipped in exactly the case that matters.
+async fn shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot listen for SIGTERM");
+                let _ = tokio::signal::ctrl_c().await;
+                return "SIGINT";
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => "SIGINT",
+            _ = terminate.recv() => "SIGTERM",
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
+    }
 }
 
 /// Write the change log on a timer for as long as the server runs.
@@ -195,6 +238,41 @@ async fn flush_periodically(hub: net::Shared, every_secs: u64) {
         let Ok(mut hub) = hub.lock() else { break };
         hub.flush_journal();
     }
+}
+
+/// Take a full dump once a day, at the configured hour.
+async fn dump_daily(hub: net::Shared, config: Arc<Config>) {
+    loop {
+        let wait = seconds_until_hour(config.db.snapshot_hour);
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+
+        // The journal is flushed first, so the dump and the change files meet
+        // exactly rather than overlapping.
+        let result = {
+            let Ok(mut hub) = hub.lock() else { break };
+            hub.flush_journal();
+            snapshot::write(&hub.world, &config.snapshot_dir())
+        };
+        match result {
+            Ok(path) => tracing::info!(
+                file = %path.file_name().unwrap_or_default().to_string_lossy(),
+                "daily snapshot written"
+            ),
+            Err(e) => tracing::error!(error = %e, "could not write the daily snapshot"),
+        }
+    }
+}
+
+/// How long until the next time it is `hour` o'clock, in seconds.
+fn seconds_until_hour(hour: u8) -> u64 {
+    let now = time::OffsetDateTime::now_utc();
+    let seconds_now = now.hour() as i64 * 3600 + now.minute() as i64 * 60 + now.second() as i64;
+    let target = hour as i64 * 3600;
+    let day = 24 * 3600;
+    // Always strictly in the future, so the hour it is right now waits a full
+    // day rather than firing over and over.
+    let delta = (target - seconds_now).rem_euclid(day);
+    if delta == 0 { day as u64 } else { delta as u64 }
 }
 
 /// Bring a world into existence.
@@ -226,6 +304,16 @@ mod tests {
 
     fn args(v: &[&str]) -> Result<Parsed> {
         parse_args(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn the_daily_dump_is_always_scheduled_in_the_future() {
+        // A delay of zero would fire the timer over and over for an hour.
+        for hour in 0..24u8 {
+            let wait = seconds_until_hour(hour);
+            assert!(wait > 0, "hour {hour} scheduled for right now");
+            assert!(wait <= 24 * 3600, "hour {hour} scheduled {wait}s away");
+        }
     }
 
     #[test]
