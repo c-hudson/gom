@@ -410,6 +410,41 @@ pub fn shortcuts_event(world: &World) -> Value {
     })
 }
 
+/// The most a saved desktop layout may take up.
+///
+/// It is journalled like every other attribute, so a page that sent a megabyte
+/// of it would put a megabyte into every change file that followed.
+pub const MAX_PREFS: usize = 4096;
+
+/// A player's saved desktop layout, as the page will read it back.
+///
+/// Sent as whatever the page last saved, uninterpreted: what the layout of a
+/// window means is the page's business, and a server that understood it would
+/// have to be changed every time the page grew a new control.
+pub fn prefs_event(world: &World, viewer: Dbref) -> Value {
+    let saved = world.attr_value(viewer, "_UI").unwrap_or_default();
+    let ui: Value = serde_json::from_str(saved).unwrap_or(Value::Null);
+    serde_json::json!({ "type": "prefs", "ui": ui })
+}
+
+/// Check a layout before it is kept.
+pub fn check_prefs(ui: &Value) -> Result<String, String> {
+    if ui.is_null() {
+        return Ok(String::new());
+    }
+    if !ui.is_object() {
+        return Err("a saved layout should be a set of settings".into());
+    }
+    let encoded = ui.to_string();
+    if encoded.len() > MAX_PREFS {
+        return Err(format!(
+            "that layout is {} bytes, and no more than {MAX_PREFS} are kept",
+            encoded.len()
+        ));
+    }
+    Ok(encoded)
+}
+
 pub fn object_event(
     world: &World,
     presence: &Presence,
@@ -696,6 +731,62 @@ mod tests {
         w.move_to(lamp, Dbref::LIMBO).unwrap();
         let v = room_view(&w, &p, alice).unwrap();
         assert!(v.contents.iter().find(|c| c.name == "Lamp").unwrap().connected);
+    }
+
+    // ---- Remembering a desktop ----
+
+    #[test]
+    fn a_new_character_has_no_saved_layout() {
+        let (w, _, alice) = scene();
+        let event = prefs_event(&w, alice);
+        assert_eq!(event["type"], "prefs");
+        assert_eq!(event["ui"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_layout_comes_back_as_it_was_saved() {
+        // Uninterpreted: what a window's size means is the page's business,
+        // and a server that understood it would need changing every time the
+        // page grew a new control.
+        let (mut w, _, alice) = scene();
+        w.set_attr_internal(alice, "_UI", r#"{"height":320,"minimized":true}"#)
+            .unwrap();
+
+        let event = prefs_event(&w, alice);
+        assert_eq!(event["ui"]["height"], 320);
+        assert_eq!(event["ui"]["minimized"], true);
+    }
+
+    #[test]
+    fn a_layout_that_was_never_valid_reads_as_none() {
+        let (mut w, _, alice) = scene();
+        w.set_attr_internal(alice, "_UI", "not json at all").unwrap();
+        assert_eq!(prefs_event(&w, alice)["ui"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_layout_is_checked_before_it_is_kept() {
+        assert_eq!(check_prefs(&serde_json::json!({"height": 320})).unwrap(),
+                   r#"{"height":320}"#);
+        assert_eq!(check_prefs(&serde_json::Value::Null).unwrap(), "");
+        // Anything that is not a set of settings is refused.
+        assert!(check_prefs(&serde_json::json!("hello")).is_err());
+        assert!(check_prefs(&serde_json::json!([1, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn an_enormous_layout_is_refused() {
+        // It is journalled like every other attribute, so a page that sent a
+        // megabyte would put a megabyte into every change file after it.
+        let huge = serde_json::json!({ "junk": "x".repeat(MAX_PREFS) });
+        let err = check_prefs(&huge).unwrap_err();
+        assert!(err.contains("no more than"), "{err}");
+    }
+
+    #[test]
+    fn a_layout_is_the_servers_to_keep_not_a_players_to_set() {
+        let (mut w, _, alice) = scene();
+        assert!(w.set_attr(alice, "_UI", "{}", alice).is_err());
     }
 
     // ---- The shortcuts bar ----

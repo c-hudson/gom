@@ -29,6 +29,8 @@ pub enum ClientMessage {
     Cmd { line: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
+    /// The desktop's layout, to be remembered on the character.
+    Prefs { ui: Value },
     /// Keep-alive from the page.
     Ping,
 }
@@ -169,6 +171,15 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
                 })),
             }
         }
+        ClientMessage::Prefs { ui } => {
+            let encoded = match crate::net::view::check_prefs(&ui) {
+                Ok(encoded) => encoded,
+                Err(why) => return Some(json!({ "type": "error", "text": why })),
+            };
+            let mut h = hub.lock().ok()?;
+            h.remember_layout(who, &encoded);
+            None
+        }
         ClientMessage::Ping => Some(json!({ "type": "pong" })),
     }
 }
@@ -191,6 +202,12 @@ mod tests {
     fn a_double_click_frame_is_understood() {
         let m = parse(r#"{"type":"open","dbref":7}"#).unwrap();
         assert!(matches!(m, ClientMessage::Open { dbref: 7 }));
+    }
+
+    #[test]
+    fn a_layout_frame_is_understood() {
+        let m = parse(r#"{"type":"prefs","ui":{"height":320}}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Prefs { ui } if ui["height"] == 320));
     }
 
     #[test]

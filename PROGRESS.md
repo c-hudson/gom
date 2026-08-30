@@ -1,9 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 7.7 — Prefs persistence to `_UI`
+**NEXT:** step 7.8 — Settings window generated from the attribute registry
 
-> **Phases 1–6 complete.** 834 tests green. The desktop's four panels are all
-> live: icons, shortcuts, map and the text window.
+> **Phases 1–6 complete.** 844 tests green.
 
 ## How to resume
 
@@ -86,7 +85,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.4 Picture objects; owner-settable icon size
 - [x] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
 - [x] 7.6 Shortcuts bar sourced from master room `#0`
-- [ ] 7.7 Prefs persistence to `_ui_*`
+- [x] 7.7 Prefs persistence to `_UI`
 - [ ] 7.8 Settings window generated from the attribute registry
 
 ## Phase 8 — Polish
@@ -732,3 +731,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   is not a desktop, and buttons are pressed once.
 - 7.6: The bar is compared per session like every other view, so walking between
   rooms does not resend it — a test asserts exactly that.
+- 7.7: The layout is kept in **two** places on purpose. The character carries it
+  so it follows a player to another machine; `localStorage` holds a copy so the
+  window is the right size the instant the page draws, rather than jumping when
+  the socket connects a moment later. The character's copy wins when it arrives.
+- 7.7: The server keeps the layout **uninterpreted**. What a window's size means
+  is the page's business, and a server that understood it would need changing
+  every time the page grew a new control.
+- 7.7: It is **capped at 4 KB and must be a set of settings**. `_UI` is
+  journalled like any other attribute, so a page that sent a megabyte would put
+  a megabyte into every change file after it.
+- 7.7: The page waits 400 ms before saving, so a drag sends one message rather
+  than one per pixel.

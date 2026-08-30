@@ -512,6 +512,7 @@ impl Hub {
             // compared per session, so a browser that has just connected gets
             // it and everyone else does not.
             self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world));
+            self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
         }
     }
 
@@ -539,6 +540,15 @@ impl Hub {
                 self.last_view.insert((id, kind), digest);
             }
         }
+    }
+
+    /// Keep a player's desktop layout on their character.
+    ///
+    /// Server-side, so it follows them to another machine — and through the
+    /// internal attribute path, since it is the server's record of what a page
+    /// asked for rather than something a player sets by hand.
+    pub fn remember_layout(&mut self, who: Dbref, encoded: &str) {
+        let _ = self.world.set_attr_internal(who, "_UI", encoded);
     }
 
     /// Tell a character's room that they came or went.
@@ -2619,5 +2629,63 @@ mod tests {
         let view = windows.last().expect("a window on the shortcut");
         assert_eq!(view["name"], "Help");
         assert_eq!(view["desc"], "Everything you need to know.");
+    }
+
+    // ---- A desktop that follows its owner ----
+
+    #[tokio::test]
+    async fn a_saved_layout_comes_back_on_the_next_visit() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+
+        {
+            let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+            let prefs = ws.drain_of_type("prefs").await;
+            assert_eq!(
+                prefs.last().unwrap()["ui"],
+                serde_json::Value::Null,
+                "a new character should have no layout"
+            );
+
+            ws.send(r#"{"type":"prefs","ui":{"height":320,"minimized":true}}"#).await;
+            ws.drain().await;
+        }
+
+        // A second visit — a different machine, as far as the server knows.
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        let prefs = ws.drain_of_type("prefs").await;
+        let ui = &prefs.last().expect("a layout on connecting")["ui"];
+        assert_eq!(ui["height"], 320);
+        assert_eq!(ui["minimized"], true);
+    }
+
+    #[tokio::test]
+    async fn an_enormous_layout_is_refused_rather_than_kept() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        let huge = "x".repeat(view::MAX_PREFS);
+        ws.send(&format!(r#"{{"type":"prefs","ui":{{"junk":"{huge}"}}}}"#))
+            .await;
+        let errors = ws.drain_of_type("error").await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]["text"].as_str().unwrap().contains("no more than"),
+            "{errors:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_layout_that_is_not_a_set_of_settings_is_refused() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"prefs","ui":"just a string"}"#).await;
+        let errors = ws.drain_of_type("error").await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 }

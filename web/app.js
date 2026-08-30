@@ -53,9 +53,10 @@
   // The window may be made small but never closed: it is how the world speaks
   // to you, so there is no close control anywhere on it.
   //
-  // Geometry is kept in localStorage for now, which makes it per browser.
-  // Step 7.7 moves it onto the character so it follows a player between
-  // machines, and this becomes the fallback for a viewer with no character.
+  // Geometry is kept in two places. The character carries it, so it follows a
+  // player to another machine; localStorage holds a copy so the window is the
+  // right size the instant the page draws, rather than jumping when the socket
+  // connects a moment later. The character's copy wins when it arrives.
 
   const STORE = "gom.textwindow";
   const MIN_HEIGHT = 90;
@@ -85,6 +86,34 @@
       localStorage.setItem(STORE, JSON.stringify(geometry));
     } catch (e) {
       // Private windows and blocked storage both land here. Nothing to do.
+    }
+    rememberOnCharacter();
+  }
+
+  /** Waiting timer, so a drag sends one message rather than a hundred. */
+  let rememberSoon = null;
+
+  /** Save the layout on the character, but not on every pixel of a drag. */
+  function rememberOnCharacter() {
+    if (rememberSoon) clearTimeout(rememberSoon);
+    rememberSoon = setTimeout(function () {
+      rememberSoon = null;
+      send({ type: "prefs", ui: geometry });
+    }, 400);
+  }
+
+  /** Apply a layout the server remembered for this character. */
+  function applySavedPrefs(ui) {
+    if (!ui || typeof ui !== "object") return;
+    if (typeof ui.height === "number") geometry.height = ui.height;
+    if (typeof ui.width === "number") geometry.width = ui.width;
+    if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
+    applyGeometry();
+    // Kept locally too, so the next visit from this browser starts right.
+    try {
+      localStorage.setItem(STORE, JSON.stringify(geometry));
+    } catch (e) {
+      // Nothing to do.
     }
   }
 
@@ -275,6 +304,9 @@
         break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
+        break;
+      case "prefs":
+        applySavedPrefs(message.ui);
         break;
       case "pong":
         break;
