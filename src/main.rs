@@ -8,6 +8,7 @@ mod cmd;
 mod config;
 mod db;
 mod net;
+mod perm;
 mod session;
 
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ use crate::db::bootstrap;
 use crate::db::world::World;
 use crate::db::journal::Journal;
 use crate::db::{restore, snapshot};
+use crate::perm::profile;
 use crate::net::Hub;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
@@ -401,6 +403,12 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
             .with_context(|| format!("loading the world from {}", config.db.dir.display()))?;
         *world = loaded;
         tracing::info!(objects = world.len(), "{report}");
+        // Run on every start, not only at bootstrap, so a world made before a
+        // profile existed gains it rather than quietly lacking it.
+        let added = profile::seed(world);
+        if added > 0 {
+            tracing::info!(added, "added profiles this world did not have");
+        }
         return Ok(());
     }
 
@@ -410,7 +418,12 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
     let report = bootstrap::bootstrap(world, supplied.as_deref())
         .map_err(|e| anyhow::anyhow!("creating the world: {e}"))?;
 
-    tracing::info!(objects = world.len(), "new world created");
+    profile::seed(world);
+    tracing::info!(
+        objects = world.len(),
+        profiles = profile::names(world).len(),
+        "new world created"
+    );
 
     if let Some(password) = report.generated_password {
         // Shown once and never recoverable: the world stores only the hash.

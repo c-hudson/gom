@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 5.1 — `Profile`, the six seeded profiles, assignment storage
+**NEXT:** step 5.2 — `perm::can` choke point, wired into every command
 
-> **Phase 4 complete: persistence works.** 475 tests green. The world survives a
+> **Phase 4 complete: persistence works.** 500 tests green. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
@@ -73,7 +73,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
 
 ## Phase 5 — Permissions
-- [ ] 5.1 `Profile`, the six seeded profiles, assignment storage
+- [x] 5.1 `Profile`, the six seeded profiles, assignment storage
 - [ ] 5.2 `perm::can` choke point, wired into every command
 - [ ] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
 
@@ -469,3 +469,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 4.5: The subcommand is recognized wherever it appears, so `gom -c world.toml
   restore` and `gom restore -c world.toml` both work. `--to` without `restore`
   is an error rather than a silently ignored flag.
+- 5.1: Profiles are stored **in the world**, as `_PROFILE_<NAME>` attributes on
+  the master room. They are therefore journalled, snapshotted and restored
+  exactly like everything else, with no persistence path of their own.
+- 5.1: Rights are the **union** across a character's profiles, so adding one
+  only ever grants and never takes away. `Scope` is ordered so `widest` is just
+  `max`.
+- 5.1: `seed` runs at **every** start, not only at bootstrap, so a world made
+  before a profile existed gains it rather than quietly lacking it. Existing
+  profiles are never replaced.
+- 5.1: A **guest cannot write even its own things** — a guest character is
+  shared and recycled, so what one guest changed the next would inherit.
+- 5.1: An **admin cannot change what God owns**. An admin who could rewrite God
+  could make themselves God, and the distinction would be a formality.
+- 5.1: A deleted profile grants its former holders nothing; the name stays
+  written on them but resolves to no permissions.
+- 5.1: A login **deny always beats an allow** — a blacklist an allow entry could
+  override would not be a blacklist.
