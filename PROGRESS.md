@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.3 — Compiler to bytecode (`src/lang/compiler.rs`)
+**NEXT:** step 6.4 — The VM: frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 
-> **Phases 1–5 complete.** 606 tests green. The world runs, persists, rewinds to
+> **Phases 1–5 complete.** 634 tests green. The world runs, persists, rewinds to
 > any past moment, and enforces per-profile permissions. Phase 6 is the
 > scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
@@ -82,7 +82,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 6 — GOMTalk language
 - [x] 6.1 Lexer
 - [x] 6.2 Parser + AST
-- [ ] 6.3 Compiler → bytecode
+- [x] 6.3 Compiler → bytecode
 - [ ] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 - [ ] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
 - [ ] 6.6 Event dispatch + attaching code to an object
@@ -553,3 +553,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 6.2: A trailing full stop is forgiven — a person writing English will
   sometimes end a line with one, and refusing it would be pedantry.
 - 6.2: Every sample from the design parses, and the tests assert the exact tree.
+- 6.3: The whole reason to compile at all is that **the scheduler must be able
+  to stop a script between any two instructions** and pick it up later. That is
+  easy when "where it got to" is a single number and awkward when it is a
+  position in a tree.
+- 6.3: Every statement emits a `Statement` marker, because the budget is counted
+  in **statements** — the unit a person writing one can see. A budget measured
+  in anything else would be unpredictable to the author.
+- 6.3: `repeat until X` compiles as `repeat while not X`, so the VM needs only
+  one kind of conditional jump.
+- 6.3: `repeat with i = 1 to n` works out its limit **once**, or changing what
+  the limit was computed from partway through would move the finishing line.
+- 6.3: Hidden loop variables are named with a space (`repeat counter`), so no
+  variable a script could write can collide with them.
+- 6.3: A handler always ends with `return-nothing` whether or not the author
+  said so, so the VM can never run off the end.
+- 6.3: A test walks every jump in every loop and branch shape, asserting none
+  points past the end and none was left unpatched.
