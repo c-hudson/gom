@@ -6,4 +6,6 @@
 //! stack becomes reachable from a command; remove it then.
 #![allow(dead_code)]
 
+pub mod ast;
 pub mod lexer;
+pub mod parser;

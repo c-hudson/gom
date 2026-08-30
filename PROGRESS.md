@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.2 — GOMTalk parser and AST (`src/lang/parser.rs`)
+**NEXT:** step 6.3 — Compiler to bytecode (`src/lang/compiler.rs`)
 
-> **Phases 1–5 complete.** 566 tests green. The world runs, persists, rewinds to
+> **Phases 1–5 complete.** 606 tests green. The world runs, persists, rewinds to
 > any past moment, and enforces per-profile permissions. Phase 6 is the
 > scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
@@ -81,7 +81,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 6 — GOMTalk language
 - [x] 6.1 Lexer
-- [ ] 6.2 Parser + AST
+- [x] 6.2 Parser + AST
 - [ ] 6.3 Compiler → bytecode
 - [ ] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 - [ ] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
@@ -536,3 +536,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   silently lose its slashes.
 - 6.1: `src/lang/mod.rs` carries `#![allow(dead_code)]` until step 6.6 makes the
   whole stack reachable from a command.
+- 6.2: The grammar is deliberately shallow. A statement is **a verb and its
+  arguments** unless it starts with one of eleven structural words. What verbs
+  exist is a question for the VM, not the grammar — so a world can add commands
+  without touching the parser, and errors are about spelling rather than syntax.
+- 6.2: **Two expressions side by side are two arguments**, with commas allowed
+  but never required. That is what lets `tell the actor "hi"` read as written.
+- 6.2: `get` has two shapes, told apart by argument count: `get the name of me`
+  fetches a value, `get http "https://…"` runs a verb for its answer. Both were
+  in the design, and one rule covers them.
+- 6.2: `end arrive` must **not** quietly close an `if`. `end_block` refuses a
+  mismatched name and says "is this if missing its end?", so the real mistake is
+  reported where it happened rather than pages later.
+- 6.2: `else if` reads as an `if` nested in the `else`, which is what it means,
+  and so needs only one `end if` at the bottom.
+- 6.2: A trailing full stop is forgiven — a person writing English will
+  sometimes end a line with one, and refusing it would be pedantry.
+- 6.2: Every sample from the design parses, and the tests assert the exact tree.
