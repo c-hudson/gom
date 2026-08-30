@@ -230,6 +230,7 @@ async fn run() -> Result<()> {
         Arc::clone(&hub),
         Arc::clone(&config),
     ));
+    let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
 
     tokio::select! {
         result = net::listen(Arc::clone(&hub), Arc::clone(&config)) => result?,
@@ -238,6 +239,7 @@ async fn run() -> Result<()> {
 
     flusher.abort();
     dumper.abort();
+    ticker.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -355,6 +357,23 @@ async fn flush_periodically(hub: net::Shared, every_secs: u64) {
         ticker.tick().await;
         let Ok(mut hub) = hub.lock() else { break };
         hub.flush_journal();
+    }
+}
+
+/// Give every waiting script a slice, over and over, for as long as the server
+/// runs.
+///
+/// Separate from everything else on purpose: scripts must never be able to
+/// hold up a person connecting or speaking, and the surest way to promise that
+/// is to give them their own turn rather than letting them run inside anyone
+/// else's.
+async fn run_scripts(hub: net::Shared, tick_ms: u64) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms.max(1)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let Ok(mut hub) = hub.lock() else { break };
+        hub.run_scripts();
     }
 }
 

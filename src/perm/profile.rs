@@ -195,6 +195,7 @@ pub fn builtin() -> Vec<Profile> {
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr",
+                "@program", "@prog", "@unprogram", "@check",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -211,6 +212,7 @@ pub fn builtin() -> Vec<Profile> {
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr",
+                "@program", "@prog", "@unprogram", "@check",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -226,6 +228,9 @@ pub fn builtin() -> Vec<Profile> {
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@create", "@name", "@describe",
                 "@desc", "@destroy", "@link", "@set", "@setattr",
+                // A player may already make things; refusing to let them give
+                // one a script would be an odd place to draw a line.
+                "@program", "@prog", "@unprogram", "@check",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -423,6 +428,18 @@ mod tests {
         assert!(guest.commands.allows("say"));
         assert!(!guest.commands.allows("@dig"));
         assert_eq!(guest.write, Scope::Own);
+    }
+
+    #[test]
+    fn the_building_profiles_may_write_scripts() {
+        let w = world();
+        for name in ["player", "builder", "wizard"] {
+            let p = get(&w, name).unwrap();
+            assert!(p.commands.allows("@program"), "{name} cannot write a script");
+            assert!(p.commands.allows("@check"), "{name} cannot check a script");
+        }
+        // A guest may not, having nothing to write one on.
+        assert!(!get(&w, "guest").unwrap().commands.allows("@program"));
     }
 
     #[test]

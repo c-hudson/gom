@@ -28,6 +28,10 @@ use crate::db::object::{Dbref, ObjType};
 use crate::db::journal::Journal;
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
+use crate::lang::host::WorldHost;
+use crate::lang::sched::Scheduler;
+use crate::lang::script::{self, Fired};
+use crate::lang::value::Value;
 use crate::perm;
 use crate::perm::profile;
 use crate::net::mux::Protocol;
@@ -74,6 +78,10 @@ pub struct Hub {
     map_radius: i32,
     /// Where changes are written, once one has been opened.
     journal: Option<Journal>,
+    /// Scripts waiting for their turn.
+    pub scheduler: Scheduler,
+    /// Compiled scripts, kept until their source changes.
+    scripts: script::Scripts,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
     /// The last view of each kind each session was sent, as a hash.
@@ -137,6 +145,8 @@ impl Hub {
             web: http::WebSessions::new(),
             map_radius,
             journal: None,
+            scheduler: Scheduler::default(),
+            scripts: script::Scripts::new(),
             senders: HashMap::new(),
             last_view: HashMap::new(),
         }
@@ -376,13 +386,80 @@ impl Hub {
         self.presence.touch(who);
         // So the change log says who did each thing, not merely what was done.
         self.world.set_actor(who);
-        let out = {
+        let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+
+        let (out, moved, spoke) = {
             let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
-            cmd::dispatch(&mut ctx, cmd::commands(), line);
-            ctx.out
+            let outcome = cmd::dispatch(&mut ctx, cmd::commands(), line);
+            let moved = match outcome {
+                cmd::Outcome::Moved { exit, to } => Some((exit, to)),
+                _ => None,
+            };
+            let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
+            (ctx.out, moved, spoke)
         };
         self.deliver(&out);
+
+        // Whatever the command did, the room may now want to answer it.
+        if let Some((exit, to)) = moved {
+            let _ = exit;
+            self.announce_event(from, &[who], "leave", &[Value::Object(who)]);
+            self.announce_event(to, &[who], "arrive", &[Value::Object(who)]);
+        } else if spoke {
+            self.announce_event(from, &[who], "say_heard", &[Value::Object(who)]);
+        }
+
         self.push_views();
+    }
+
+    /// Offer an event to everything in a room.
+    ///
+    /// Failures are logged rather than shown: a broken script is the builder's
+    /// problem, and telling everyone standing nearby would make one mistake
+    /// everybody's business.
+    pub fn announce_event(&mut self, room: Dbref, except: &[Dbref], event: &str, args: &[Value]) {
+        if !room.is_valid() {
+            return;
+        }
+        let fired = script::fire_in_room(
+            &self.world,
+            &mut self.scripts,
+            &mut self.scheduler,
+            room,
+            except,
+            event,
+            args,
+        );
+        for (object, outcome) in fired {
+            match outcome {
+                Fired::Broken(why) => {
+                    tracing::info!(%object, event, why, "a script will not compile")
+                }
+                Fired::TooBusy => {
+                    tracing::warn!(%object, event, "too many scripts already running")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Give every waiting script a slice, and send out whatever they said.
+    pub fn run_scripts(&mut self) {
+        if self.scheduler.is_empty() {
+            return;
+        }
+        let out = {
+            let mut host = WorldHost::new(&mut self.world, &self.presence);
+            let report = self.scheduler.tick(&mut host);
+            for (pid, why) in &report.failures {
+                tracing::info!(pid, why, "a script stopped");
+            }
+            crate::lang::host::into_output(host)
+        };
+        if !out.is_empty() {
+            self.deliver(&out);
+            self.push_views();
+        }
     }
 
     /// Send every connected player their room, if it has changed since last time.
@@ -1982,5 +2059,127 @@ mod tests {
             h.authenticate("Alice", "wrong", "10.0.0.1"),
             Err(LoginError::BadCredentials)
         );
+    }
+
+    // ---- Scripts answering events ----
+
+    /// Everything sent to one player, by draining their session's channel.
+    fn heard(hub: &mut Hub, who: Dbref, rx: &mut mpsc::UnboundedReceiver<Wire>) -> Vec<String> {
+        let _ = hub;
+        let _ = who;
+        let mut lines = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            if let Wire::Text(text) = message {
+                lines.push(text);
+            }
+        }
+        lines
+    }
+
+    /// A hub with God connected and a channel to listen on.
+    fn listening() -> (Hub, mpsc::UnboundedReceiver<Wire>, u64) {
+        let mut h = hub();
+        let session = h.log_in(Dbref::GOD, "console");
+        let (tx, rx) = mpsc::unbounded_channel();
+        h.attach(session, tx);
+        (h, rx, session)
+    }
+
+    #[test]
+    fn a_room_script_answers_when_someone_speaks() {
+        let (mut h, mut rx, _) = listening();
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n say \"The walls whisper back.\"\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say hello");
+        heard(&mut h, Dbref::GOD, &mut rx);
+
+        assert_eq!(h.scheduler.len(), 1, "the room's script was not set going");
+        h.run_scripts();
+
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        assert!(
+            lines.iter().any(|l| l.contains("The walls whisper back.")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_room_script_greets_someone_arriving() {
+        let (mut h, mut rx, _) = listening();
+        h.run_command(Dbref::GOD, "@dig Hall=north");
+        h.run_command(Dbref::GOD, "north");
+        h.world
+            .set_attr(
+                h.world.get(Dbref::GOD).unwrap().location,
+                "SCRIPT",
+                "on arrive who\n say \"Welcome,\" && the name of who\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "south");
+        h.run_command(Dbref::GOD, "north");
+        heard(&mut h, Dbref::GOD, &mut rx);
+
+        assert_eq!(h.scheduler.len(), 1, "the room did not answer the arrival");
+        // A slice or two, since entering the handler costs a statement.
+        for _ in 0..4 {
+            h.run_scripts();
+        }
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        assert!(lines.iter().any(|l| l.contains("Welcome, God")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_script_does_not_hear_itself_speak() {
+        // Or a talking room would answer its own answer, forever.
+        let (mut h, mut rx, _) = listening();
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n say \"echo\"\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say hello");
+        for _ in 0..6 {
+            h.run_scripts();
+        }
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        let echoes = lines.iter().filter(|l| l.contains("echo")).count();
+        assert_eq!(echoes, 1, "{lines:?}");
+        assert!(h.scheduler.is_empty(), "something is still running");
+    }
+
+    #[test]
+    fn a_broken_script_does_not_disturb_anyone() {
+        // It is the builder's problem; telling everyone standing nearby would
+        // make one mistake everybody's business.
+        let (mut h, mut rx, _) = listening();
+        h.world
+            .set_attr(Dbref::LIMBO, "SCRIPT", "on say_heard\n put 5 count\nend", Dbref::GOD)
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say hello");
+        h.run_scripts();
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        assert!(lines.iter().any(|l| l.contains("You say")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("into")), "{lines:?}");
+    }
+
+    #[test]
+    fn an_object_with_no_script_costs_nothing() {
+        let (mut h, _rx, _) = listening();
+        h.run_command(Dbref::GOD, "say hello");
+        assert!(h.scheduler.is_empty());
     }
 }

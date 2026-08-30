@@ -9,8 +9,10 @@
 pub mod ast;
 pub mod bytecode;
 pub mod compiler;
+pub mod host;
 pub mod lexer;
 pub mod parser;
 pub mod sched;
+pub mod script;
 pub mod value;
 pub mod vm;

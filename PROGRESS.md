@@ -85,7 +85,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 6.3 Compiler → bytecode
 - [x] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 - [x] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
-- [ ] 6.6 Event dispatch + attaching code to an object
+- [x] 6.6 Event dispatch + attaching code to an object
 - [ ] 6.7 Builtins — say/tell/move/attr access, `wait` on a timer wheel
 
 ## Phase 7 — Scripted networking and GUI depth
@@ -605,3 +605,27 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   parks wherever it happens to be.
 - 6.5: `Host::enter` is called before each slice, because one host serves every
   script and each needs `me` to mean its own object.
+- 6.6: A script lives in an ordinary `SCRIPT` attribute, so it is journalled,
+  snapshotted and restored like everything else a builder writes — no separate
+  storage, and `gom restore` winds scripts back with the rest of the world.
+- 6.6: Compiled programs are cached by object **and by source**, so editing a
+  script takes effect at once and nobody is left running yesterday's version. A
+  script that will not compile is not cached as broken, so fixing it and trying
+  again does not hit a stale failure.
+- 6.6: A script's priority comes from its **owner's** profile, not the actor's.
+  A script is its owner's work however it was set off, and should cost them
+  their own share of the machine.
+- 6.6: A script runs **as its owner**. Otherwise leaving a scripted object lying
+  about would be a way to borrow the powers of whoever touched it. A test sets
+  off Alice's script as God and confirms it still cannot touch God's things.
+- 6.6: **Bug found: a room's script spoke into nothing.** `here` was the
+  object's *location*, which for a room is nothing at all. A room is its own
+  place, so `here` now resolves to the room itself.
+- 6.6: Verbs ignore arguments that carry nothing, which is how `wait 2 seconds`
+  and `move me to here` read as English without `to` and `seconds` becoming
+  reserved words by another name.
+- 6.6: Whoever caused an event is not offered it, or a talking room would answer
+  its own answer forever. A test pins that down.
+- 6.6: **Known gap for later:** a script that says something in an endless loop
+  floods everyone in the room. The *scheduler* is bounded, but output is not —
+  worth a per-tick output cap in phase 8.

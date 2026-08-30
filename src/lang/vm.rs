@@ -12,7 +12,7 @@
 //! what lets the machine be tested without a world at all.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::ast::{BinOp, HandlerKind, UnOp};
 use super::bytecode::{Chunk, Instruction, Program};
@@ -108,7 +108,7 @@ impl Default for Limits {
 
 /// One handler being run.
 struct Frame {
-    chunk: Rc<Chunk>,
+    chunk: Arc<Chunk>,
     pc: usize,
     stack: Vec<Value>,
     variables: HashMap<String, Value>,
@@ -118,7 +118,7 @@ struct Frame {
 
 /// A running script.
 pub struct Vm {
-    program: Rc<Program>,
+    program: Arc<Program>,
     frames: Vec<Frame>,
     limits: Limits,
     /// Instructions run since the script began.
@@ -137,7 +137,7 @@ impl Vm {
     /// discarded rather than refused, so a world can add information to an
     /// event without breaking scripts written before it did.
     pub fn start(
-        program: Rc<Program>,
+        program: Arc<Program>,
         kind: HandlerKind,
         name: &str,
         arguments: &[Value],
@@ -149,7 +149,7 @@ impl Vm {
             variables.insert(param.to_lowercase(), value.clone());
         }
         let frame = Frame {
-            chunk: Rc::new(handler.chunk.clone()),
+            chunk: Arc::new(handler.chunk.clone()),
             pc: 0,
             stack: Vec::new(),
             variables,
@@ -410,7 +410,7 @@ impl Vm {
             }
             let line = handler.line;
             self.frames.push(Frame {
-                chunk: Rc::new(handler.chunk.clone()),
+                chunk: Arc::new(handler.chunk.clone()),
                 pc: 0,
                 stack: Vec::new(),
                 variables,
@@ -556,7 +556,7 @@ mod tests {
     }
 
     fn run_with(source: &str, mut host: Recorder) -> (Vec<String>, Value) {
-        let program = Rc::new(build(source).expect("should compile"));
+        let program = Arc::new(build(source).expect("should compile"));
         let mut vm = Vm::start(program, HandlerKind::On, "", &[], generous())
             .expect("the nameless handler should exist");
         match vm.run(&mut host) {
@@ -566,7 +566,7 @@ mod tests {
     }
 
     fn failure(source: &str) -> String {
-        let program = Rc::new(build(source).expect("should compile"));
+        let program = Arc::new(build(source).expect("should compile"));
         let mut host = Recorder::default();
         let mut vm = Vm::start(program, HandlerKind::On, "", &[], generous()).unwrap();
         match vm.run(&mut host) {
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn setting_a_property_hands_over_both_the_object_and_the_value() {
-        let program = Rc::new(build(r#"set the name of #7 to "Lantern""#).unwrap());
+        let program = Arc::new(build(r#"set the name of #7 to "Lantern""#).unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(program, HandlerKind::On, "", &[], generous()).unwrap();
         vm.run(&mut host);
@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn a_script_stops_when_its_budget_runs_out_and_carries_on_later() {
-        let program = Rc::new(build("say \"a\"\nsay \"b\"\nsay \"c\"\nsay \"d\"").unwrap());
+        let program = Arc::new(build("say \"a\"\nsay \"b\"\nsay \"c\"\nsay \"d\"").unwrap());
         let mut host = Recorder::default();
         let limits = Limits {
             statements_per_slice: 2,
@@ -857,7 +857,7 @@ mod tests {
     fn an_endless_loop_yields_instead_of_holding_the_world() {
         // The point of the whole design: a badly written script must not be
         // able to stop everyone else.
-        let program = Rc::new(build("repeat\n say \"x\"\nend repeat").unwrap());
+        let program = Arc::new(build("repeat\n say \"x\"\nend repeat").unwrap());
         let mut host = Recorder::default();
         let limits = Limits {
             statements_per_slice: 5,
@@ -874,7 +874,7 @@ mod tests {
 
     #[test]
     fn a_script_that_runs_far_too_long_is_stopped_for_good() {
-        let program = Rc::new(build("repeat\n say \"x\"\nend repeat").unwrap());
+        let program = Arc::new(build("repeat\n say \"x\"\nend repeat").unwrap());
         let mut host = Recorder::default();
         let limits = Limits {
             statements_per_slice: 100_000,
@@ -897,7 +897,7 @@ mod tests {
 
     #[test]
     fn a_verb_the_world_refuses_stops_the_script() {
-        let program = Rc::new(build("fail\nsay \"never\"").unwrap());
+        let program = Arc::new(build("fail\nsay \"never\"").unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(program, HandlerKind::On, "", &[], generous()).unwrap();
         assert!(matches!(vm.run(&mut host), Outcome::Failed(_)));
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn an_event_handler_is_started_by_name() {
-        let program = Rc::new(build("on arrive\n say \"hello\"\nend arrive").unwrap());
+        let program = Arc::new(build("on arrive\n say \"hello\"\nend arrive").unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(program.clone(), HandlerKind::On, "ARRIVE", &[], generous())
             .expect("names are matched without regard to case");
@@ -920,7 +920,7 @@ mod tests {
 
     #[test]
     fn arguments_are_bound_to_a_handlers_parameters() {
-        let program = Rc::new(build("on greet who\n say who\nend greet").unwrap());
+        let program = Arc::new(build("on greet who\n say who\nend greet").unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(
             program,
@@ -938,7 +938,7 @@ mod tests {
     fn extra_arguments_are_discarded_rather_than_refused() {
         // So a world can add information to an event without breaking scripts
         // written before it did.
-        let program = Rc::new(build("on greet who\n say who\nend greet").unwrap());
+        let program = Arc::new(build("on greet who\n say who\nend greet").unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(
             program,
@@ -956,7 +956,7 @@ mod tests {
     fn the_stack_does_not_grow_as_a_loop_runs() {
         // A statement that left something behind would fill memory over a long
         // enough loop.
-        let program = Rc::new(build("repeat 50 times\n put 1 into x\n say x\nend repeat").unwrap());
+        let program = Arc::new(build("repeat 50 times\n put 1 into x\n say x\nend repeat").unwrap());
         let mut host = Recorder::default();
         let mut vm = Vm::start(program, HandlerKind::On, "", &[], generous()).unwrap();
         vm.run(&mut host);

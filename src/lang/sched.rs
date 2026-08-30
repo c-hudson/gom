@@ -286,7 +286,7 @@ mod tests {
     use std::time::Duration;
     use crate::lang::compiler::build;
     use crate::lang::value::Value;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     /// A world that records who said what, and can be asked to pause.
     struct Recorder {
@@ -362,7 +362,7 @@ mod tests {
     }
 
     fn vm_for(source: &str, priority: u8) -> Vm {
-        let program = Rc::new(build(source).expect("should compile"));
+        let program = Arc::new(build(source).expect("should compile"));
         Vm::start(
             program,
             HandlerKind::On,

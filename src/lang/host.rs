@@ -1,0 +1,595 @@
+//! What a script can actually do to the world.
+//!
+//! This is where GOMTalk stops being a language and becomes part of a MUD. The
+//! VM asks for a verb, a property or a word; here those questions are answered
+//! against the database, under the same permissions a person would face.
+//!
+//! A script acts **as its owner**, never as whoever set it off. Otherwise
+//! leaving a scripted object lying about would be a way to borrow the powers of
+//! anyone who touched it.
+
+use std::time::Duration;
+
+use crate::cmd::Output;
+use crate::db::object::{Dbref, canon_attr_name};
+use crate::db::world::World;
+use crate::lang::value::Value;
+use crate::lang::vm::Host;
+use crate::perm;
+use crate::session::Presence;
+
+/// The world, as a running script sees it.
+pub struct WorldHost<'a> {
+    pub world: &'a mut World,
+    pub presence: &'a Presence,
+    /// Everything the scripts have said this tick.
+    pub out: Output,
+    /// The object whose script is running — what `me` means.
+    me: Dbref,
+    /// Whose permissions it runs under.
+    owner: Dbref,
+    /// Who set the event off, if anyone.
+    actor: Dbref,
+    pause: Option<Duration>,
+}
+
+impl<'a> WorldHost<'a> {
+    pub fn new(world: &'a mut World, presence: &'a Presence) -> Self {
+        WorldHost {
+            world,
+            presence,
+            out: Output::new(),
+            me: Dbref::NOTHING,
+            owner: Dbref::NOTHING,
+            actor: Dbref::NOTHING,
+            pause: None,
+        }
+    }
+
+    /// Who set off the script about to run.
+    pub fn set_actor(&mut self, actor: Dbref) {
+        self.actor = actor;
+    }
+
+    /// Turn a value into an object, by number or by name from where `me` is.
+    fn resolve(&self, value: &Value) -> Option<Dbref> {
+        if let Some(dbref) = value.as_object()
+            && self.world.exists(dbref)
+        {
+            return Some(dbref);
+        }
+        let name = value.as_text();
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        match name.to_lowercase().as_str() {
+            "me" => return Some(self.me),
+            "here" => return Some(self.where_am_i()),
+            "actor" => return Some(self.actor),
+            _ => {}
+        }
+        // Nearby first, then any player anywhere, which is how a script would
+        // reasonably expect a name to be found.
+        crate::cmd::look::resolve(self.world, self.me, name)
+            .or_else(|| self.world.player_by_name(name))
+    }
+
+    /// The place this script's object is in.
+    ///
+    /// A room *is* a place, so a script on one speaks into itself rather than
+    /// into whatever contains it — which is nothing at all.
+    fn where_am_i(&self) -> Dbref {
+        match self.world.get(self.me) {
+            Some(o) if o.otype == crate::db::object::ObjType::Room => o.id,
+            Some(o) => o.location,
+            None => Dbref::NOTHING,
+        }
+    }
+
+    fn my_name(&self) -> String {
+        self.world
+            .get(self.me)
+            .map_or_else(|| "Something".to_string(), |o| o.name.clone())
+    }
+
+    fn text_of(args: &[Value], at: usize) -> String {
+        args.get(at).map(Value::as_text).unwrap_or_default()
+    }
+
+    /// Drop the arguments that carry nothing.
+    ///
+    /// GOMTalk reads as English, and English has words that are there for the
+    /// reader: `wait 2 seconds`, `move me to here`. Those arrive as ordinary
+    /// words that name no variable, and so evaluate to nothing. Dropping them
+    /// lets a verb count its real arguments without the language having to
+    /// reserve `to` and `seconds`, which would be reserved words by another
+    /// name.
+    ///
+    /// An argument the author meant to have a value but which turned out empty
+    /// is dropped too. That is the right reading: a verb's arguments are the
+    /// things that are actually there.
+    fn meaningful(args: &[Value]) -> Vec<Value> {
+        args.iter()
+            .filter(|v| !matches!(v, Value::Nothing))
+            .cloned()
+            .collect()
+    }
+
+    /// Refuse anything the owner would not be allowed to do by hand.
+    fn may(&self, target: Dbref, access: perm::Access) -> bool {
+        perm::can(self.world, self.owner, target, access)
+    }
+}
+
+impl Host for WorldHost<'_> {
+    fn enter(&mut self, object: Dbref, owner: Dbref) {
+        self.me = object;
+        self.owner = owner;
+    }
+
+    fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String> {
+        let args = &Self::meaningful(args)[..];
+        match verb {
+            // ---- Speaking ----
+            "say" => {
+                let text = Self::text_of(args, 0);
+                let name = self.my_name();
+                let here = self.where_am_i();
+                self.out
+                    .to_room(self.world, here, &[], format!("{name} says, \"{text}\""));
+                Ok(Value::Nothing)
+            }
+            "pose" | "emote" => {
+                let text = Self::text_of(args, 0);
+                let name = self.my_name();
+                let here = self.where_am_i();
+                self.out.to_room(self.world, here, &[], format!("{name} {text}"));
+                Ok(Value::Nothing)
+            }
+            "tell" => {
+                // `tell <who> <what>`, which is how the design writes it.
+                let who = args
+                    .first()
+                    .and_then(|v| self.resolve(v))
+                    .ok_or_else(|| format!("I cannot find \"{}\"", Self::text_of(args, 0)))?;
+                self.out.to(who, Self::text_of(args, 1));
+                Ok(Value::Nothing)
+            }
+
+            // ---- Waiting ----
+            "wait" => {
+                let seconds = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                if seconds < 0.0 {
+                    return Err("I cannot wait for less than no time".into());
+                }
+                // Capped, so a script cannot park itself past the heat death of
+                // the universe and sit in the queue forever.
+                self.pause = Some(Duration::from_secs_f64(seconds.min(86_400.0)));
+                Ok(Value::Nothing)
+            }
+
+            // ---- Moving ----
+            "move" => {
+                let what = args
+                    .first()
+                    .and_then(|v| self.resolve(v))
+                    .ok_or_else(|| "move what?".to_string())?;
+                let to = args
+                    .get(1)
+                    .and_then(|v| self.resolve(v))
+                    .ok_or_else(|| "move it where?".to_string())?;
+                if !self.may(what, perm::Access::Write) {
+                    return Err(format!(
+                        "{} may not move that",
+                        self.world.get(self.owner).map_or("this script", |o| &o.name)
+                    ));
+                }
+                self.world.move_to(what, to).map_err(|e| e.to_string())?;
+                Ok(Value::Nothing)
+            }
+
+            other => Err(format!("I do not know how to \"{other}\"")),
+        }
+    }
+
+    fn property(&mut self, name: &str, of: &Value) -> Result<Value, String> {
+        let target = self
+            .resolve(of)
+            .ok_or_else(|| format!("I cannot find \"{}\"", of.as_text()))?;
+        let object = self
+            .world
+            .get(target)
+            .ok_or_else(|| format!("{target} is not there"))?;
+
+        if !self.may(target, perm::Access::Read) {
+            return Err(format!("this script may not look at {}", object.name));
+        }
+
+        Ok(match name.to_lowercase().as_str() {
+            "name" => Value::text(object.name.clone()),
+            "owner" => Value::Object(object.owner),
+            "location" | "where" => Value::Object(object.location),
+            "home" => Value::Object(object.home),
+            "kind" | "type" => Value::text(object.otype.name()),
+            "number" | "dbref" => Value::Object(object.id),
+            "contents" => Value::Number(object.contents.len() as f64),
+            "connected" => Value::Boolean(self.presence.is_connected(target)),
+            // Anything else is an attribute, which is what makes a script able
+            // to use whatever a builder invented without the language knowing.
+            other => {
+                let canon = canon_attr_name(other);
+                if crate::db::attr::is_internal(&canon) {
+                    return Err(format!("{other} is the server's own business"));
+                }
+                match object.attr_value(&canon) {
+                    Some(value) => Value::text(value.to_string()),
+                    None => Value::Nothing,
+                }
+            }
+        })
+    }
+
+    fn set_property(&mut self, name: &str, of: &Value, to: Value) -> Result<(), String> {
+        let target = self
+            .resolve(of)
+            .ok_or_else(|| format!("I cannot find \"{}\"", of.as_text()))?;
+        if !self.may(target, perm::Access::Write) {
+            let what = self
+                .world
+                .get(target)
+                .map_or_else(|| target.to_string(), |o| o.name.clone());
+            return Err(format!("this script may not change {what}"));
+        }
+
+        let canon = canon_attr_name(name);
+        match canon.as_str() {
+            // Structural things a script may set, each through the world's own
+            // checks rather than by writing the field.
+            "NAME" => self
+                .world
+                .set_name(target, to.as_text())
+                .map_err(|e| e.to_string()),
+            "HOME" => {
+                let home = self
+                    .resolve(&to)
+                    .ok_or_else(|| format!("I cannot find \"{}\"", to.as_text()))?;
+                self.world.set_home(target, home).map_err(|e| e.to_string())
+            }
+            // Everything else is an attribute, validated exactly as a person
+            // setting it by hand would be.
+            _ => {
+                let owner = self.owner;
+                self.world
+                    .set_attr(target, &canon, to.as_text(), owner)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn word(&mut self, name: &str) -> Option<Value> {
+        match name {
+            "me" | "self" => Some(Value::Object(self.me)),
+            "actor" => Some(Value::Object(self.actor)),
+            "here" => Some(Value::Object(self.where_am_i())),
+            "owner" => Some(Value::Object(self.owner)),
+            _ => None,
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        Some(match name {
+            "length" => Ok(Value::Number(Self::text_of(args, 0).chars().count() as f64)),
+            "upper" => Ok(Value::text(Self::text_of(args, 0).to_uppercase())),
+            "lower" => Ok(Value::text(Self::text_of(args, 0).to_lowercase())),
+            "trim" => Ok(Value::text(Self::text_of(args, 0).trim().to_string())),
+            "name" => {
+                let who = args.first().and_then(|v| self.resolve(v));
+                Ok(match who.and_then(|w| self.world.get(w)) {
+                    Some(object) => Value::text(object.name.clone()),
+                    None => Value::Nothing,
+                })
+            }
+            "number" => Ok(args
+                .first()
+                .and_then(Value::as_number)
+                .map(Value::Number)
+                .unwrap_or(Value::Nothing)),
+            _ => return None,
+        })
+    }
+
+    fn take_pause(&mut self) -> Option<Duration> {
+        self.pause.take()
+    }
+}
+
+/// Build a context out of what a script produced, so the hub can deliver it.
+pub fn into_output(host: WorldHost<'_>) -> Output {
+    host.out
+}
+
+/// The words a script may use without defining them, for `help`.
+pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
+
+/// The verbs a script may use, for `help`.
+pub const VERBS: &[&str] = &["say", "pose", "tell", "wait", "move"];
+
+/// The functions a script may call, for `help`.
+pub const FUNCTIONS: &[&str] = &["length", "upper", "lower", "trim", "name", "number"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+    use crate::db::object::ObjType;
+    use crate::lang::ast::HandlerKind;
+    use crate::lang::compiler::build;
+    use crate::lang::sched::Scheduler;
+    use crate::lang::vm::{Outcome, Vm};
+    use std::sync::Arc;
+
+    struct Scene {
+        world: World,
+        presence: Presence,
+        lamp: Dbref,
+        alice: Dbref,
+    }
+
+    fn scene() -> Scene {
+        let mut world = World::new();
+        bootstrap(&mut world, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut world);
+
+        let alice = world.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut world, alice, &["builder".into()]).unwrap();
+        world.move_to(alice, Dbref::LIMBO).unwrap();
+
+        let lamp = world.create(ObjType::Thing, "Brass Lamp", alice).unwrap();
+        world.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let mut presence = Presence::new();
+        presence.connect(alice, "10.0.0.1");
+        Scene {
+            world,
+            presence,
+            lamp,
+            alice,
+        }
+    }
+
+    /// Run a script as the lamp, owned by Alice, set off by Alice.
+    fn run(scene: &mut Scene, source: &str) -> Result<Output, String> {
+        let program = Arc::new(build(source).expect("should compile"));
+        let mut vm = Vm::start(
+            program,
+            HandlerKind::On,
+            "",
+            &[],
+            Scheduler::limits_for(1),
+        )
+        .expect("nameless handler");
+
+        let (lamp, alice) = (scene.lamp, scene.alice);
+        let mut host = WorldHost::new(&mut scene.world, &scene.presence);
+        host.set_actor(alice);
+        host.enter(lamp, alice);
+
+        // Generous: these tests are about what a script may do, not about
+        // being interrupted, which the scheduler's own tests cover.
+        loop {
+            match vm.run(&mut host) {
+                Outcome::Finished(_) => return Ok(into_output(host)),
+                Outcome::Paused => continue,
+                Outcome::Waiting(_) => continue,
+                Outcome::Failed(e) => return Err(e.message),
+            }
+        }
+    }
+
+    fn lines(out: &Output, to: Dbref) -> Vec<String> {
+        out.lines_for(to).into_iter().map(str::to_string).collect()
+    }
+
+    // ---- Speaking ----
+
+    #[test]
+    fn a_script_can_speak_and_the_room_hears_it() {
+        let mut s = scene();
+        let out = run(&mut s, r#"say "hello""#).unwrap();
+        // God is standing in Limbo, and hears the lamp.
+        assert_eq!(lines(&out, Dbref::GOD), vec![r#"Brass Lamp says, "hello""#]);
+        assert_eq!(lines(&out, s.alice), vec![r#"Brass Lamp says, "hello""#]);
+    }
+
+    #[test]
+    fn a_script_can_speak_to_one_person() {
+        let mut s = scene();
+        let out = run(&mut s, r#"tell the actor "just for you""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["just for you"]);
+        assert!(lines(&out, Dbref::GOD).is_empty());
+    }
+
+    #[test]
+    fn telling_someone_who_is_not_there_says_so() {
+        let mut s = scene();
+        let err = run(&mut s, r#"tell "Mallory" "hello""#).unwrap_err();
+        assert!(err.contains("cannot find"), "{err}");
+    }
+
+    // ---- The world's own words ----
+
+    #[test]
+    fn me_and_here_and_the_actor_mean_what_they_should() {
+        let mut s = scene();
+        let out = run(
+            &mut s,
+            r#"tell the actor the name of me && "in" && the name of here"#,
+        )
+        .unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["Brass Lamp in Limbo"]);
+    }
+
+    #[test]
+    fn an_attribute_a_builder_invented_is_readable() {
+        // Which is what lets a script use whatever a world has, without the
+        // language knowing anything about it.
+        let mut s = scene();
+        s.world
+            .set_attr(s.lamp, "WICK", "trimmed", Dbref::GOD)
+            .unwrap();
+        let out = run(&mut s, r#"tell the actor the wick of me"#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["trimmed"]);
+    }
+
+    #[test]
+    fn an_attribute_that_is_not_set_is_nothing_rather_than_an_error() {
+        let mut s = scene();
+        let out = run(&mut s, r#"tell the actor "[" & the wingspan of me & "]""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["[]"]);
+    }
+
+    #[test]
+    fn the_servers_own_attributes_are_not_a_scripts_business() {
+        let mut s = scene();
+        let err = run(&mut s, "tell the actor the _password of the actor").unwrap_err();
+        assert!(err.contains("server's own business"), "{err}");
+    }
+
+    // ---- Changing things ----
+
+    #[test]
+    fn a_script_may_change_what_its_owner_owns() {
+        let mut s = scene();
+        run(&mut s, r#"set the desc of me to "Freshly polished.""#).unwrap();
+        assert_eq!(
+            s.world.attr_value(s.lamp, "DESC"),
+            Some("Freshly polished.")
+        );
+    }
+
+    #[test]
+    fn a_script_may_not_change_what_its_owner_does_not_own() {
+        // A scripted object left lying about must not be a way to borrow the
+        // powers of whoever picks it up.
+        let mut s = scene();
+        let idol = s.world.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        s.world.move_to(idol, Dbref::LIMBO).unwrap();
+
+        let err = run(&mut s, r#"set the desc of "Idol" to "Mine now.""#).unwrap_err();
+        assert!(err.contains("may not change"), "{err}");
+        assert_eq!(
+            s.world.attr_value(idol, "DESC"),
+            Some("You see nothing special.")
+        );
+    }
+
+    #[test]
+    fn a_script_runs_as_its_owner_not_as_whoever_set_it_off() {
+        // God sets off a script owned by Alice; it still may not touch God's
+        // things.
+        let mut s = scene();
+        let sceptre = s.world.create(ObjType::Thing, "Sceptre", Dbref::GOD).unwrap();
+        s.world.move_to(sceptre, Dbref::LIMBO).unwrap();
+
+        let program = Arc::new(build(r#"set the desc of "Sceptre" to "Taken.""#).unwrap());
+        let mut vm = Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1))
+            .unwrap();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host = WorldHost::new(&mut s.world, &s.presence);
+        // Set off by God, but owned by Alice.
+        host.set_actor(Dbref::GOD);
+        host.enter(lamp, alice);
+
+        assert!(matches!(vm.run(&mut host), Outcome::Failed(_)));
+        assert_eq!(
+            s.world.attr_value(sceptre, "DESC"),
+            Some("You see nothing special.")
+        );
+    }
+
+    #[test]
+    fn an_attribute_a_script_sets_is_validated_like_any_other() {
+        let mut s = scene();
+        let err = run(&mut s, r#"set the icon_size of me to "enormous""#).unwrap_err();
+        assert!(err.contains("whole number"), "{err}");
+    }
+
+    #[test]
+    fn a_script_may_rename_what_it_owns() {
+        let mut s = scene();
+        run(&mut s, r#"set the name of me to "Lantern""#).unwrap();
+        assert_eq!(s.world.get(s.lamp).unwrap().name, "Lantern");
+    }
+
+    // ---- Moving ----
+
+    #[test]
+    fn a_script_can_move_what_it_owns() {
+        let mut s = scene();
+        let hall = s.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        run(&mut s, &format!("move me to #{}", hall.as_i64())).unwrap();
+        assert_eq!(s.world.get(s.lamp).unwrap().location, hall);
+    }
+
+    // ---- Waiting ----
+
+    #[test]
+    fn waiting_asks_the_scheduler_for_a_pause() {
+        let mut s = scene();
+        let program = Arc::new(build("wait 2\nsay \"later\"").unwrap());
+        let mut vm = Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1))
+            .unwrap();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host = WorldHost::new(&mut s.world, &s.presence);
+        host.enter(lamp, alice);
+
+        match vm.run(&mut host) {
+            Outcome::Waiting(d) => assert_eq!(d, Duration::from_secs(2)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wait_is_capped_so_a_script_cannot_sit_in_the_queue_forever() {
+        let mut s = scene();
+        let program = Arc::new(build("wait 99999999").unwrap());
+        let mut vm = Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1))
+            .unwrap();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host = WorldHost::new(&mut s.world, &s.presence);
+        host.enter(lamp, alice);
+
+        match vm.run(&mut host) {
+            Outcome::Waiting(d) => assert!(d <= Duration::from_secs(86_400), "{d:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // ---- Functions ----
+
+    #[test]
+    fn the_worlds_functions_do_what_they_say() {
+        let mut s = scene();
+        let out = run(
+            &mut s,
+            r#"tell the actor upper("a") & lower("B") & length("abc") & trim("  x  ")"#,
+        )
+        .unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["Ab3x"]);
+    }
+
+    #[test]
+    fn a_name_can_be_asked_for_directly() {
+        let mut s = scene();
+        let out = run(&mut s, "tell the actor name(me)").unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["Brass Lamp"]);
+    }
+
+    #[test]
+    fn an_unknown_verb_says_so_rather_than_doing_nothing() {
+        let mut s = scene();
+        let err = run(&mut s, "frobnicate the actor").unwrap_err();
+        assert!(err.contains("do not know how to"), "{err}");
+    }
+}

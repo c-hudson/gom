@@ -190,6 +190,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         doc: "Background image for this room. Empty means one of the built-in \
               scenes was assigned at creation.",
     },
+    AttrSpec {
+        name: "SCRIPT",
+        applies_to: applies::ALL,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "GOMTalk that runs when things happen to this object. Set it with \
+              @program.",
+    },
     // ---- Reserved namespace: maintained by the server, refused to everyone ----
     AttrSpec {
         name: "_PASSWORD",
