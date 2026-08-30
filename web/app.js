@@ -19,6 +19,7 @@
   const icons = document.getElementById("icons");
   const title = document.getElementById("textwindow-title");
   const mapPanel = document.getElementById("map");
+  const shortcutBar = document.getElementById("shortcuts");
 
   let socket = null;
   let me = null;
@@ -271,6 +272,9 @@
         break;
       case "window":
         openWindow(message);
+        break;
+      case "shortcuts":
+        drawShortcuts(message.shortcuts);
         break;
       case "pong":
         break;
@@ -525,6 +529,41 @@
     const button = event.target.closest(".map-go");
     if (!button) return;
     send({ type: "cmd", line: button.dataset.dir });
+  });
+
+  // ---- The shortcut bar ----
+  //
+  // The same on every desktop, wherever its owner is standing: what lives in
+  // the master room is furniture for the whole world.
+
+  function drawShortcuts(shortcuts) {
+    shortcutBar.replaceChildren();
+    for (const entry of shortcuts) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "shortcut";
+      button.dataset.dbref = entry.dbref;
+      button.title = entry.name;
+
+      if (entry.icon) {
+        const art = document.createElement("span");
+        art.className = "shortcut-art";
+        art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
+        button.appendChild(art);
+      }
+      const label = document.createElement("span");
+      label.textContent = entry.name;
+      button.appendChild(label);
+      shortcutBar.appendChild(button);
+    }
+  }
+
+  // One click, not two: a shortcut is a button on a bar rather than an icon on
+  // a desktop, and buttons are pressed once.
+  shortcutBar.addEventListener("click", function (event) {
+    const button = event.target.closest(".shortcut");
+    if (!button) return;
+    send({ type: "open", dbref: Number(button.dataset.dbref) });
   });
 
   // ---- Detail windows ----

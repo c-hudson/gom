@@ -372,6 +372,44 @@ pub fn object_view(
     })
 }
 
+/// The global objects, which appear on every desktop wherever its owner is
+/// standing.
+///
+/// Kept in the master room, which is not a place: nobody walks into it, and
+/// what is in it is furniture for the whole world rather than for one room.
+/// The same for everyone, so it is worked out once rather than per viewer.
+pub fn shortcuts_view(world: &World) -> Vec<IconView> {
+    let Some(master) = world.get(Dbref::MASTER) else {
+        return Vec::new();
+    };
+    let mut shortcuts: Vec<IconView> = master
+        .contents
+        .iter()
+        .filter_map(|id| world.get(*id))
+        .filter(|o| !o.has_flag("DARK"))
+        .map(|o| IconView {
+            dbref: o.id.as_i64(),
+            name: o.name.clone(),
+            kind: if o.otype == ObjType::Player { "player" } else { "thing" },
+            icon: icon_for(o),
+            size: icon_size(world, o.id),
+            is_self: false,
+            is_picture: is_picture(o),
+            connected: true,
+        })
+        .collect();
+    // In the order they were put there, which is the only order anyone chose.
+    shortcuts.sort_by_key(|s| s.dbref);
+    shortcuts
+}
+
+pub fn shortcuts_event(world: &World) -> Value {
+    serde_json::json!({
+        "type": "shortcuts",
+        "shortcuts": shortcuts_view(world),
+    })
+}
+
 pub fn object_event(
     world: &World,
     presence: &Presence,
@@ -658,6 +696,70 @@ mod tests {
         w.move_to(lamp, Dbref::LIMBO).unwrap();
         let v = room_view(&w, &p, alice).unwrap();
         assert!(v.contents.iter().find(|c| c.name == "Lamp").unwrap().connected);
+    }
+
+    // ---- The shortcuts bar ----
+
+    #[test]
+    fn a_new_world_has_no_shortcuts() {
+        let (w, _, _) = scene();
+        assert!(shortcuts_view(&w).is_empty());
+    }
+
+    #[test]
+    fn what_is_in_the_master_room_appears_on_every_desktop() {
+        let (mut w, _, _) = scene();
+        let help = w.create(ObjType::Thing, "Help", Dbref::GOD).unwrap();
+        w.move_to(help, Dbref::MASTER).unwrap();
+
+        let shortcuts = shortcuts_view(&w);
+        assert_eq!(shortcuts.len(), 1);
+        assert_eq!(shortcuts[0].name, "Help");
+        assert_eq!(shortcuts[0].dbref, help.as_i64());
+    }
+
+    #[test]
+    fn shortcuts_keep_the_order_they_were_put_there_in() {
+        // The only order anyone chose.
+        let (mut w, _, _) = scene();
+        for name in ["Help", "Mail", "Settings"] {
+            let it = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+            w.move_to(it, Dbref::MASTER).unwrap();
+        }
+        let shortcuts = shortcuts_view(&w);
+        let names: Vec<&str> = shortcuts.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["Help", "Mail", "Settings"]);
+    }
+
+    #[test]
+    fn a_hidden_shortcut_is_not_shown() {
+        let (mut w, _, _) = scene();
+        let hidden = w.create(ObjType::Thing, "Secret", Dbref::GOD).unwrap();
+        w.move_to(hidden, Dbref::MASTER).unwrap();
+        let mut flags = w.get(hidden).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(hidden, flags).unwrap();
+        assert!(shortcuts_view(&w).is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_carries_its_picture_like_any_other_icon() {
+        let (mut w, _, _) = scene();
+        let it = w.create(ObjType::Thing, "Map", Dbref::GOD).unwrap();
+        w.move_to(it, Dbref::MASTER).unwrap();
+        w.set_attr(it, "PICTURE", "/assets/map.png", Dbref::GOD).unwrap();
+
+        let shortcuts = shortcuts_view(&w);
+        assert_eq!(shortcuts[0].icon, "/assets/map.png");
+        assert!(shortcuts[0].is_picture);
+    }
+
+    #[test]
+    fn the_shortcuts_serialize_with_the_type_the_page_switches_on() {
+        let (w, _, _) = scene();
+        let event = shortcuts_event(&w);
+        assert_eq!(event["type"], "shortcuts");
+        assert!(event["shortcuts"].is_array());
     }
 
     // ---- Crowded rooms ----

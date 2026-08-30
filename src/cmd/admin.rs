@@ -38,6 +38,18 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_assign,
     },
     Command {
+        name: "@global",
+        aliases: &[],
+        help: "@global <object> — put it on everyone's shortcut bar.",
+        handler: cmd_global,
+    },
+    Command {
+        name: "@unglobal",
+        aliases: &[],
+        help: "@unglobal <object> — take it off the shortcut bar.",
+        handler: cmd_unglobal,
+    },
+    Command {
         name: "@netallow",
         aliases: &[],
         help: "@netallow <profile>=<host> [host…] — where scripts may connect. \
@@ -276,6 +288,82 @@ fn cmd_assign(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     Ok(())
 }
 
+/// Put something on every desktop.
+///
+/// Not restricted to God: the design asks for a profile to be able to grant
+/// this, and the command table is where that is decided. What it *is*
+/// restricted to is things you control — a shortcut is furniture for the whole
+/// world, and hanging someone else's belongings there is not yours to do.
+fn cmd_global(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let what = args.trim();
+    if what.is_empty() {
+        return Err(CmdError::NeedsArgument("@global <object>"));
+    }
+    // Among the shortcuts as well as nearby: something already on the bar is
+    // no longer in the room, and "you see no Beacon here" would be a poor way
+    // to learn that it is already where you were putting it.
+    let id = look::resolve(ctx.world, ctx.actor, what)
+        .or_else(|| shortcut_named(ctx, what))
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+
+    // What kind of thing it is comes first: that is true whoever is asking,
+    // and "you do not control Limbo" would be a confusing way to learn that a
+    // room could never have been a shortcut anyway.
+    if ctx.world.is_type(id, ObjType::Room) || ctx.world.is_type(id, ObjType::Exit) {
+        return Err(fail("Only a thing or a character can be a shortcut."));
+    }
+    if !crate::cmd::controls(ctx.world, ctx.actor, id) {
+        let name = ctx.world.expect(id)?.name.clone();
+        return Err(fail(format!("You do not control {name}.")));
+    }
+
+    let name = ctx.world.expect(id)?.name.clone();
+    if ctx.world.get(id).map(|o| o.location) == Some(Dbref::MASTER) {
+        return Err(fail(format!("{name} is already a shortcut.")));
+    }
+
+    ctx.world.move_to(id, Dbref::MASTER)?;
+    ctx.reply(format!(
+        "{name} is now on everyone's shortcut bar. @unglobal {name} to take it off."
+    ));
+    Ok(())
+}
+
+/// A shortcut answering to a name.
+fn shortcut_named(ctx: &Ctx<'_>, name: &str) -> Option<Dbref> {
+    ctx.world
+        .get(Dbref::MASTER)?
+        .contents
+        .iter()
+        .copied()
+        .find(|id| ctx.world.get(*id).is_some_and(|o| o.matches_name(name)))
+}
+
+fn cmd_unglobal(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let what = args.trim();
+    if what.is_empty() {
+        return Err(CmdError::NeedsArgument("@unglobal <object>"));
+    }
+
+    // Not in the room, so it is found among the shortcuts by name.
+    let id = shortcut_named(ctx, what)
+        .ok_or_else(|| fail(format!("There is no shortcut called \"{what}\".")))?;
+
+    if !crate::cmd::controls(ctx.world, ctx.actor, id) {
+        let name = ctx.world.expect(id)?.name.clone();
+        return Err(fail(format!("You do not control {name}.")));
+    }
+
+    let name = ctx.world.expect(id)?.name.clone();
+    // Back to whoever put it there, since the master room is nowhere and
+    // leaving it adrift would lose it.
+    let home = ctx.world.home_or_limbo(id);
+    let destination = if home.is_valid() { home } else { ctx.location() };
+    ctx.world.move_to(id, destination)?;
+    ctx.reply(format!("{name} is no longer a shortcut."));
+    Ok(())
+}
+
 fn cmd_netallow(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     only_god(ctx)?;
     let (name, hosts) =
@@ -312,6 +400,73 @@ mod tests {
 
     fn said(w: &mut World, p: &Presence, actor: Dbref, line: &str) -> String {
         run(w, p, actor, line).lines_for(actor).join("\n")
+    }
+
+    // ---- Shortcuts ----
+
+    #[test]
+    fn something_of_yours_can_be_put_on_everyones_bar() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Beacon", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let reply = said(&mut w, &p, alice, "@global Beacon");
+        assert!(reply.contains("everyone's shortcut bar"), "{reply}");
+        assert_eq!(w.get(lamp).unwrap().location, Dbref::MASTER);
+        assert_eq!(crate::net::view::shortcuts_view(&w).len(), 1);
+    }
+
+    #[test]
+    fn a_shortcut_can_be_taken_down_again() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Beacon", alice).unwrap();
+        w.set_home(lamp, Dbref::LIMBO).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        run(&mut w, &p, alice, "@global Beacon");
+
+        let reply = said(&mut w, &p, alice, "@unglobal Beacon");
+        assert!(reply.contains("no longer a shortcut"), "{reply}");
+        // Back home rather than left adrift: the master room is nowhere.
+        assert_eq!(w.get(lamp).unwrap().location, Dbref::LIMBO);
+        assert!(crate::net::view::shortcuts_view(&w).is_empty());
+    }
+
+    #[test]
+    fn hanging_someone_elses_belongings_on_the_bar_is_refused() {
+        // A shortcut is furniture for the whole world, and that is not yours
+        // to do with someone else's things.
+        let (mut w, p, alice) = scene();
+        let idol = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(idol, Dbref::LIMBO).unwrap();
+        assert_eq!(
+            said(&mut w, &p, alice, "@global Idol"),
+            "You do not control Idol."
+        );
+        assert!(crate::net::view::shortcuts_view(&w).is_empty());
+    }
+
+    #[test]
+    fn a_room_cannot_be_a_shortcut() {
+        let (mut w, p, alice) = scene();
+        let reply = said(&mut w, &p, alice, "@global here");
+        assert!(reply.contains("Only a thing or a character"), "{reply}");
+    }
+
+    #[test]
+    fn something_already_on_the_bar_is_not_put_there_twice() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Beacon", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        run(&mut w, &p, alice, "@global Beacon");
+        assert!(said(&mut w, &p, alice, "@global Beacon").contains("already a shortcut"));
+    }
+
+    #[test]
+    fn taking_down_something_that_is_not_a_shortcut_says_so() {
+        let (mut w, p, alice) = scene();
+        assert!(
+            said(&mut w, &p, alice, "@unglobal Nothing").contains("no shortcut called")
+        );
     }
 
     #[test]

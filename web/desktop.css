@@ -228,7 +228,41 @@ html, body {
   text-shadow: 0 1px 3px #000;
   overflow-wrap: anywhere;
 }
-#shortcuts { grid-area: shortcuts; min-height: 2.2rem; }
+#shortcuts {
+  grid-area: shortcuts;
+  min-height: 2.2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.4rem;
+  overflow-x: auto;
+}
+
+.shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+  padding: 0.2rem 0.55rem;
+  background: rgba(232, 230, 225, 0.06);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shortcut:hover { border-color: var(--accent); color: var(--accent); }
+
+.shortcut-art {
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 3px;
+  background-size: cover;
+  background-position: center;
+}
 #map {
   grid-area: map;
   display: grid;

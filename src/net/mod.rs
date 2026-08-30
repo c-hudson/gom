@@ -508,6 +508,10 @@ impl Hub {
             if let Some(map) = map::map_event(&self.world, who, radius) {
                 self.push_if_changed(who, "map", map);
             }
+            // The same for everyone, and it changes rarely — but it is still
+            // compared per session, so a browser that has just connected gets
+            // it and everyone else does not.
+            self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world));
         }
     }
 
@@ -2557,5 +2561,63 @@ mod tests {
             let name = member["name"].as_str().unwrap();
             assert!(!shown.contains(&name), "{name} is in both");
         }
+    }
+
+    #[tokio::test]
+    async fn the_shortcut_bar_follows_you_from_room_to_room() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+
+        // Nothing on the bar to begin with.
+        let bars = ws.drain_of_type("shortcuts").await;
+        assert_eq!(
+            bars.last().unwrap()["shortcuts"].as_array().unwrap().len(),
+            0
+        );
+
+        ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
+        ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
+        let bars = ws.drain_of_type("shortcuts").await;
+        let shortcuts = bars.last().expect("the bar should have been redrawn");
+        let names: Vec<&str> = shortcuts["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["Help"], "{shortcuts:?}");
+
+        // It is furniture for the whole world, so walking away does not lose it.
+        ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        assert_eq!(rooms.last().unwrap()["name"], "Hall");
+        // The bar was not resent, because it did not change — which is the
+        // point of comparing before sending.
+        assert!(ws.drain_of_type("shortcuts").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_can_be_opened_like_anything_else() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
+        ws.send(r#"{"type":"cmd","line":"@describe Help=Everything you need to know."}"#)
+            .await;
+        ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
+        let bars = ws.drain_of_type("shortcuts").await;
+        let dbref = bars.last().unwrap()["shortcuts"][0]["dbref"]
+            .as_i64()
+            .unwrap();
+
+        ws.send(&format!(r#"{{"type":"open","dbref":{dbref}}}"#)).await;
+        let windows = ws.drain_of_type("window").await;
+        let view = windows.last().expect("a window on the shortcut");
+        assert_eq!(view["name"], "Help");
+        assert_eq!(view["desc"], "Everything you need to know.");
     }
 }

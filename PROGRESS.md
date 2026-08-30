@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 7.6 — Shortcuts bar sourced from master room `#0`
+**NEXT:** step 7.7 — Prefs persistence to `_UI`
 
-> **Phases 1–6 complete.** 820 tests green.
+> **Phases 1–6 complete.** 834 tests green. The desktop's four panels are all
+> live: icons, shortcuts, map and the text window.
 
 ## How to resume
 
@@ -84,7 +85,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.3 Double-click object detail windows
 - [x] 7.4 Picture objects; owner-settable icon size
 - [x] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
-- [ ] 7.6 Shortcuts bar sourced from master room `#0`
+- [x] 7.6 Shortcuts bar sourced from master room `#0`
 - [ ] 7.7 Prefs persistence to `_ui_*`
 - [ ] 7.8 Settings window generated from the attribute registry
 
@@ -717,3 +718,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   a room full of furniture is not a crowd.
 - 7.5: The crowd is carried on the element itself, so opening it needs nothing
   from the server.
+- 7.6: Shortcuts are simply **what is in the master room** — which is not a
+  place, so nothing there belongs to a room. `@global` moves an object in and
+  `@unglobal` sends it home, because the master room is nowhere and leaving
+  something adrift there would lose it.
+- 7.6: `@global` checks **what kind of thing it is before who owns it**: "you do
+  not control Limbo" would be a confusing way to learn a room could never have
+  been a shortcut anyway.
+- 7.6: It also looks *among the shortcuts*, not only nearby — something already
+  on the bar is no longer in the room, and "you see no Help here" would be a
+  poor way to learn it is already where you were putting it.
+- 7.6: A shortcut is a **button**, opened with one click rather than two: a bar
+  is not a desktop, and buttons are pressed once.
+- 7.6: The bar is compared per session like every other view, so walking between
+  rooms does not resend it — a test asserts exactly that.

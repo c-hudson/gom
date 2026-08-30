@@ -196,6 +196,7 @@ pub fn builtin() -> Vec<Profile> {
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
+                "@global", "@unglobal",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
