@@ -113,6 +113,15 @@ pub struct AttributeView {
     pub about: &'static str,
     /// Whether this viewer may change it.
     pub editable: bool,
+    /// Which editor the page should offer: `text`, `line`, `number`, `yesno`
+    /// or `choice`. Taken from the registry, so adding an attribute there gives
+    /// it the right editor everywhere without the page knowing it exists.
+    pub editor: &'static str,
+    /// For a number, the range it must fall in.
+    pub least: Option<i64>,
+    pub most: Option<i64>,
+    /// For a choice, what may be chosen.
+    pub choices: Vec<&'static str>,
 }
 
 /// What is shown when an object is opened.
@@ -315,11 +324,19 @@ pub fn object_view(
         .attrs
         .iter()
         .filter(|(name, attr)| !attr.flags.is_internal() && !attr::is_internal(name))
-        .map(|(name, attr)| AttributeView {
-            name: name.clone(),
-            value: attr.value.clone(),
-            about: attr::spec(name).map_or("", |s| s.doc),
-            editable: mine,
+        .map(|(name, attr)| {
+            let spec = attr::spec(name);
+            let (editor, least, most, choices) = describe_kind(spec.map(|s| s.kind));
+            AttributeView {
+                name: name.clone(),
+                value: attr.value.clone(),
+                about: spec.map_or("", |s| s.doc),
+                editable: mine,
+                editor,
+                least,
+                most,
+                choices,
+            }
         })
         .collect();
     attributes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -452,6 +469,25 @@ pub fn object_event(
     target: Dbref,
 ) -> Option<Value> {
     serde_json::to_value(object_view(world, presence, viewer, target)?).ok()
+}
+
+/// How the page should offer an attribute for editing.
+///
+/// The registry knows what kind of thing each attribute holds, so adding one
+/// there gives it the right editor everywhere without the page having to learn
+/// that it exists. An attribute a builder invented has no kind, and gets a
+/// plain line — the safest thing to offer for something nobody described.
+fn describe_kind(
+    kind: Option<attr::AttrKind>,
+) -> (&'static str, Option<i64>, Option<i64>, Vec<&'static str>) {
+    match kind {
+        Some(attr::AttrKind::Text) => ("text", None, None, Vec::new()),
+        Some(attr::AttrKind::Line) | None => ("line", None, None, Vec::new()),
+        Some(attr::AttrKind::Int { min, max }) => ("number", Some(min), Some(max), Vec::new()),
+        Some(attr::AttrKind::Bool) => ("yesno", None, None, vec!["yes", "no"]),
+        Some(attr::AttrKind::Ref) => ("line", None, None, Vec::new()),
+        Some(attr::AttrKind::Enum(options)) => ("choice", None, None, options.to_vec()),
+    }
 }
 
 /// Is this object a picture, which is shown instead of its stats?
@@ -1091,6 +1127,47 @@ mod tests {
         assert!(!desc.about.is_empty(), "a registered attribute says what it is for");
         let wick = v.attributes.iter().find(|a| a.name == "WICK").unwrap();
         assert!(wick.about.is_empty(), "an invented one has nothing to say");
+    }
+
+    #[test]
+    fn each_attribute_says_which_editor_to_offer() {
+        // The registry knows what kind of thing each holds, so adding one there
+        // gives it the right editor without the page learning it exists.
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.set_attr(lamp, "WICK", "trimmed", alice).unwrap();
+
+        let v = object_view(&w, &p, alice, lamp).unwrap();
+        let editor = |name: &str| {
+            v.attributes.iter().find(|a| a.name == name).unwrap()
+        };
+        assert_eq!(editor("DESC").editor, "text", "a description is many lines");
+        assert_eq!(editor("ICON").editor, "line");
+
+        let size = editor("ICON_SIZE");
+        assert_eq!(size.editor, "number");
+        assert_eq!(size.least, Some(16));
+        assert_eq!(size.most, Some(512));
+
+        // One a builder invented gets a plain line, which is the safest thing
+        // to offer for something nobody described.
+        assert_eq!(editor("WICK").editor, "line");
+        assert!(editor("WICK").about.is_empty());
+    }
+
+    #[test]
+    fn every_settable_attribute_of_a_thing_is_offered() {
+        // Which is what makes "every attribute has a default and a way to
+        // change it" true from the desktop as well as from the prompt.
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+
+        let v = object_view(&w, &p, alice, lamp).unwrap();
+        let offered: Vec<&str> = v.attributes.iter().map(|a| a.name.as_str()).collect();
+        for spec in attr::settable_specs_for(ObjType::Thing) {
+            assert!(offered.contains(&spec.name), "{} was not offered", spec.name);
+        }
+        assert!(v.attributes.iter().all(|a| a.editable));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 7.8 — Settings window generated from the attribute registry
+**NEXT:** step 8.1 — Help system from `AttrSpec` docs and the command table
 
-> **Phases 1–6 complete.** 844 tests green.
+> **Phases 1–7 complete.** 848 tests green. The world runs, persists, rewinds,
+> enforces profiles, runs scripts that reach outside, and serves a desktop.
 
 ## How to resume
 
@@ -86,7 +87,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
 - [x] 7.6 Shortcuts bar sourced from master room `#0`
 - [x] 7.7 Prefs persistence to `_UI`
-- [ ] 7.8 Settings window generated from the attribute registry
+- [x] 7.8 Settings window generated from the attribute registry
 
 ## Phase 8 — Polish
 - [ ] 8.1 Help system from `AttrSpec` docs and the command table
@@ -743,3 +744,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   a megabyte into every change file after it.
 - 7.7: The page waits 400 ms before saving, so a drag sends one message rather
   than one per pixel.
+- 7.8: **The registry finally pays for itself.** Each attribute carries which
+  editor to offer — text, line, number with its range, or a choice — so adding
+  one to `ATTR_SPECS` gives it the right control on the desktop without the page
+  learning it exists.
+- 7.8: Editing a setting **sends the very command a person would type**
+  (`@set #7/ICON_SIZE=128`). One path for validation and permission, whichever
+  way the change was asked for — the window has no privileges the prompt lacks.
+- 7.8: After saving, the window asks for the object again, so it shows what the
+  world actually accepted rather than what was typed at it. A test changes a
+  size to `enormous`, sees the refusal, and confirms the old value survived.
+- 7.8: An attribute a builder invented has no kind, and gets a plain line — the
+  safest thing to offer for something nobody described.

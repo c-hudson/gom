@@ -705,15 +705,81 @@
         const name = document.createElement("dt");
         name.textContent = attribute.name;
         if (attribute.about) name.title = attribute.about;
+
         const value = document.createElement("dd");
-        value.textContent = attribute.value || "—";
-        if (!attribute.editable) value.classList.add("detail-fixed");
+        if (attribute.editable) {
+          value.appendChild(editorFor(view.dbref, attribute));
+        } else {
+          value.textContent = attribute.value || "—";
+          value.classList.add("detail-fixed");
+        }
         table.append(name, value);
       }
       wrap.appendChild(table);
     }
 
     return wrap;
+  }
+
+  /** The right control for one attribute, from what the registry said it is. */
+  function editorFor(dbref, attribute) {
+    let field;
+    switch (attribute.editor) {
+      case "text":
+        field = document.createElement("textarea");
+        field.rows = Math.min(6, Math.max(2, (attribute.value.match(/\n/g) || []).length + 2));
+        break;
+      case "number":
+        field = document.createElement("input");
+        field.type = "number";
+        if (attribute.least !== null) field.min = attribute.least;
+        if (attribute.most !== null) field.max = attribute.most;
+        break;
+      case "yesno":
+      case "choice":
+        field = document.createElement("select");
+        for (const choice of attribute.choices) {
+          const option = document.createElement("option");
+          option.value = choice;
+          option.textContent = choice;
+          field.appendChild(option);
+        }
+        break;
+      default:
+        field = document.createElement("input");
+        field.type = "text";
+    }
+
+    field.className = "detail-edit";
+    field.value = attribute.value;
+    if (attribute.about) field.title = attribute.about;
+
+    // Saved by sending the very command a person would type. One path for
+    // validation and permission, whichever way a change was asked for.
+    let last = attribute.value;
+    const save = function () {
+      if (field.value === last) return;
+      last = field.value;
+      send({
+        type: "cmd",
+        line: "@set #" + dbref + "/" + attribute.name + "=" + field.value,
+      });
+      // Asked for again, so the window shows what the world actually accepted
+      // rather than what was typed at it.
+      setTimeout(function () {
+        send({ type: "open", dbref: dbref });
+      }, 120);
+    };
+
+    field.addEventListener("change", save);
+    field.addEventListener("keydown", function (event) {
+      // Enter saves a single-line field; a textarea keeps it for new lines.
+      if (event.key === "Enter" && field.tagName !== "TEXTAREA") {
+        event.preventDefault();
+        save();
+      }
+    });
+    return field;
   }
 
   function heading2(text) {

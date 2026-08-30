@@ -519,6 +519,22 @@ html, body {
 .detail-attrs dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .detail-attrs dd.detail-fixed { color: var(--ink-dim); }
 
+/* Editing an attribute sends the very command a person would type, so there
+   is one path for validation and permission however a change was asked for. */
+.detail-edit {
+  width: 100%;
+  padding: 0.15rem 0.3rem;
+  background: #0b0b0e;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  resize: vertical;
+}
+
+.detail-edit:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+
 /* A picture object is its picture, and nothing else. */
 .detail-picture .detail-body { padding: 0; }
 .detail-picture img { display: block; width: 100%; height: auto; border-radius: 0 0 var(--radius) var(--radius); }

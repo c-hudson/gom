@@ -2688,4 +2688,83 @@ mod tests {
         let errors = ws.drain_of_type("error").await;
         assert_eq!(errors.len(), 1, "{errors:?}");
     }
+
+    // ---- The settings window ----
+
+    #[tokio::test]
+    async fn a_setting_changed_in_a_window_goes_through_the_same_command() {
+        // One path for validation and permission, whichever way a change was
+        // asked for.
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@create Lamp"}"#).await;
+        ws.drain().await;
+        ws.send(r#"{"type":"open","dbref":1}"#).await;
+        let windows = ws.drain_of_type("window").await;
+        let dbref = windows.last().unwrap()["contents"][0]["dbref"]
+            .as_i64()
+            .unwrap();
+
+        // Exactly what the page sends when a field is changed.
+        ws.send(&format!(
+            r#"{{"type":"cmd","line":"@set #{dbref}/ICON_SIZE=128"}}"#
+        ))
+        .await;
+        ws.drain().await;
+
+        ws.send(&format!(r#"{{"type":"open","dbref":{dbref}}}"#)).await;
+        let windows = ws.drain_of_type("window").await;
+        let size = windows.last().unwrap()["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "ICON_SIZE")
+            .expect("it should be offered")
+            .clone();
+        assert_eq!(size["value"], "128");
+        assert_eq!(size["editor"], "number");
+        assert_eq!(size["least"], 16);
+        assert_eq!(size["most"], 512);
+    }
+
+    #[tokio::test]
+    async fn a_setting_the_world_refuses_is_reported_and_not_kept() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@create Lamp"}"#).await;
+        ws.drain().await;
+        ws.send(r#"{"type":"open","dbref":1}"#).await;
+        let windows = ws.drain_of_type("window").await;
+        let dbref = windows.last().unwrap()["contents"][0]["dbref"]
+            .as_i64()
+            .unwrap();
+
+        ws.send(&format!(
+            r#"{{"type":"cmd","line":"@set #{dbref}/ICON_SIZE=enormous"}}"#
+        ))
+        .await;
+        let said = ws.drain_of_type("text").await;
+        assert!(
+            said.iter()
+                .any(|t| t["text"].as_str().unwrap_or_default().contains("whole number")),
+            "{said:?}"
+        );
+
+        ws.send(&format!(r#"{{"type":"open","dbref":{dbref}}}"#)).await;
+        let windows = ws.drain_of_type("window").await;
+        let size = windows.last().unwrap()["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "ICON_SIZE")
+            .unwrap()
+            .clone();
+        assert_eq!(size["value"], "64", "the refused value was kept anyway");
+    }
 }
