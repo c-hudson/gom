@@ -18,6 +18,7 @@
   const bar = document.getElementById("textwindow-bar");
   const icons = document.getElementById("icons");
   const title = document.getElementById("textwindow-title");
+  const mapPanel = document.getElementById("map");
 
   let socket = null;
   let me = null;
@@ -265,6 +266,9 @@
       case "room":
         drawRoom(message);
         break;
+      case "map":
+        drawMap(message);
+        break;
       case "pong":
         break;
       // room, icons and map arrive in steps 3.6 and 3.7. Unknown types are
@@ -357,6 +361,78 @@
     if (!cell) return;
     event.preventDefault();
     send({ type: "open", dbref: Number(cell.dataset.dbref) });
+  });
+
+  // ---- The map ----
+  //
+  // A square of cells around the player. Only rooms they have actually walked
+  // into appear; the rest stay blank however plainly their doors can be seen.
+  // Around the edge sit four buttons, drawn only for ways that exist.
+
+  const COMPASS = [
+    { dir: "north", side: "n" },
+    { dir: "west", side: "w" },
+    { dir: "east", side: "e" },
+    { dir: "south", side: "s" },
+  ];
+
+  function drawMap(view) {
+    mapPanel.replaceChildren();
+
+    const frame = document.createElement("div");
+    frame.className = "map-frame";
+
+    for (const point of COMPASS) {
+      // A direction with no way out gets no button at all, rather than a
+      // disabled one: there is nothing there to press.
+      if (!view.buttons.includes(point.dir)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "map-go map-go-" + point.side;
+      button.dataset.dir = point.dir;
+      button.title = "Go " + point.dir;
+      button.setAttribute("aria-label", "Go " + point.dir);
+      button.textContent = point.side.toUpperCase();
+      frame.appendChild(button);
+    }
+
+    const size = view.radius * 2 + 1;
+    const grid = document.createElement("div");
+    grid.className = "map-grid";
+    grid.style.setProperty("--map-size", String(size));
+
+    const byOffset = new Map();
+    for (const cell of view.cells) {
+      byOffset.set(cell.dx + "," + cell.dy, cell);
+    }
+
+    // Rows run from the top down, so north — a higher dy — comes first.
+    for (let dy = view.radius; dy >= -view.radius; dy--) {
+      for (let dx = -view.radius; dx <= view.radius; dx++) {
+        const cell = byOffset.get(dx + "," + dy);
+        const square = document.createElement("div");
+        square.className = "map-cell";
+        if (!cell) {
+          square.classList.add("map-unknown");
+        } else {
+          square.title = cell.name;
+          if (cell.here) square.classList.add("map-here");
+          for (const dir of cell.exits) {
+            square.classList.add("map-link-" + dir);
+          }
+        }
+        grid.appendChild(square);
+      }
+    }
+
+    frame.appendChild(grid);
+    mapPanel.appendChild(frame);
+  }
+
+  mapPanel.addEventListener("click", function (event) {
+    const button = event.target.closest(".map-go");
+    if (!button) return;
+    send({ type: "cmd", line: button.dataset.dir });
   });
 
   // ---- Input ----

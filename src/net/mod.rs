@@ -1,6 +1,7 @@
 //! The network layer: connections, and the shared state they all reach into.
 
 pub mod http;
+pub mod map;
 pub mod mux;
 pub mod ws;
 pub mod telnet;
@@ -62,15 +63,17 @@ pub struct Hub {
     /// Browsers holding a login cookie. Separate from `presence`: a cookie
     /// means you may open a socket, presence means you are in the world.
     pub web: http::WebSessions,
+    /// How far the map reaches, from configuration.
+    map_radius: i32,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
-    /// The last room view each session was sent, as a hash.
+    /// The last view of each kind each session was sent, as a hash.
     ///
     /// Views are recomputed after every command and sent only when they differ.
     /// That covers movement, arrivals, departures, renames and objects being
     /// made or destroyed with one rule, instead of every command having to
     /// remember to announce what it changed.
-    last_view: HashMap<u64, u64>,
+    last_view: HashMap<(u64, &'static str), u64>,
 }
 
 /// Why a login did not succeed.
@@ -106,11 +109,19 @@ fn now() -> String {
 }
 
 impl Hub {
+    /// A hub with the default map radius. Used by tests; the server passes the
+    /// configured one through [`Hub::with_map_radius`].
+    #[allow(dead_code)]
     pub fn new(world: World) -> Self {
+        Hub::with_map_radius(world, crate::config::World::default().map_radius)
+    }
+
+    pub fn with_map_radius(world: World, map_radius: i32) -> Self {
         Hub {
             world,
             presence: Presence::new(),
             web: http::WebSessions::new(),
+            map_radius,
             senders: HashMap::new(),
             last_view: HashMap::new(),
         }
@@ -123,7 +134,11 @@ impl Hub {
 
     pub fn detach(&mut self, session_id: u64) {
         self.senders.remove(&session_id);
-        self.last_view.remove(&session_id);
+        self.forget_views(session_id);
+    }
+
+    fn forget_views(&mut self, session_id: u64) {
+        self.last_view.retain(|(id, _), _| *id != session_id);
     }
 
     /// Route everything a command produced to the connections that should see it.
@@ -238,7 +253,7 @@ impl Hub {
     /// Used when a connection is new: it has seen nothing, so the cache's
     /// memory of an older session on the same id would leave it blank.
     pub fn invalidate_view(&mut self, session_id: u64) {
-        self.last_view.remove(&session_id);
+        self.forget_views(session_id);
     }
 
     /// Note a failed attempt against the character, if it named a real one.
@@ -276,7 +291,7 @@ impl Hub {
     pub fn log_out(&mut self, who: Dbref, session_id: u64) {
         self.presence.disconnect(who, session_id);
         self.senders.remove(&session_id);
-        self.last_view.remove(&session_id);
+        self.forget_views(session_id);
         if !self.presence.is_connected(who) {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
         }
@@ -300,26 +315,39 @@ impl Hub {
     /// comparison is what makes this cheap enough to run unconditionally:
     /// a room full of people talking produces no view traffic at all.
     pub fn push_views(&mut self) {
+        let radius = self.map_radius;
+        for who in self.presence.connected() {
+            if let Some(room) = view::room_event(&self.world, &self.presence, who) {
+                self.push_if_changed(who, "room", room);
+            }
+            if let Some(map) = map::map_event(&self.world, who, radius) {
+                self.push_if_changed(who, "map", map);
+            }
+        }
+    }
+
+    /// Send one view to a player's connections, skipping any that already have it.
+    fn push_if_changed(&mut self, who: Dbref, kind: &'static str, view: serde_json::Value) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
-        for who in self.presence.connected() {
-            let Some(view) = view::room_event(&self.world, &self.presence, who) else {
-                continue;
-            };
-            let encoded = view.to_string();
-            let mut hasher = DefaultHasher::new();
-            encoded.hash(&mut hasher);
-            let digest = hasher.finish();
+        let mut hasher = DefaultHasher::new();
+        view.to_string().hash(&mut hasher);
+        let digest = hasher.finish();
 
-            for session in self.presence.sessions_for(who) {
-                if self.last_view.get(&session.id) == Some(&digest) {
-                    continue;
-                }
-                if let Some(tx) = self.senders.get(&session.id) {
-                    let _ = tx.send(Wire::Event(view.clone()));
-                    self.last_view.insert(session.id, digest);
-                }
+        let sessions: Vec<u64> = self
+            .presence
+            .sessions_for(who)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        for id in sessions {
+            if self.last_view.get(&(id, kind)) == Some(&digest) {
+                continue;
+            }
+            if let Some(tx) = self.senders.get(&id) {
+                let _ = tx.send(Wire::Event(view.clone()));
+                self.last_view.insert((id, kind), digest);
             }
         }
     }
@@ -1686,5 +1714,57 @@ mod tests {
                 .collect();
             assert!(!names.contains(&"Brass Lamp".to_string()), "{names:?}");
         }
+    }
+
+    // ---- The map ----
+
+    #[tokio::test]
+    async fn the_map_hides_rooms_you_have_never_walked_into() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+
+        let maps = ws.drain_of_type("map").await;
+        let first = maps.last().expect("a map on connecting");
+        // Only the square underfoot, and no way out of it yet.
+        assert_eq!(first["cells"].as_array().unwrap().len(), 1);
+        assert!(first["buttons"].as_array().unwrap().is_empty());
+
+        ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;
+        let maps = ws.drain_of_type("map").await;
+        let after = maps.last().expect("the map should redraw after digging");
+        // Digging made a way out, so a button appears — but the room itself is
+        // still not on the map, because nobody has been there.
+        assert_eq!(after["buttons"].as_array().unwrap(), &vec!["north"]);
+        assert_eq!(after["cells"].as_array().unwrap().len(), 1);
+
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+        let maps = ws.drain_of_type("map").await;
+        let walked = maps.last().expect("the map should redraw after moving");
+        let names: Vec<String> = walked["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(names.contains(&"Hall".to_string()), "{names:?}");
+        assert!(names.contains(&"Limbo".to_string()), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn a_map_button_walks_you_through_the_door() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;
+        ws.drain().await;
+
+        // The page sends the direction as an ordinary command, which is what
+        // pressing the button does.
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        assert_eq!(rooms.last().unwrap()["name"], "Hall");
     }
 }

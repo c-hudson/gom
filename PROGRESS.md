@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 3.7 — Map panel: BFS, fog of war, edge direction buttons
+**NEXT:** step 3.8 — `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
 
-> 378 tests green. **The browser is live**: log in over HTTPS, and the input box
+> 395 tests green. After 3.8 the vertical slice is complete. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
 > see and hear each other. Web assets live in `web/`, served relative to the
 > working directory.
@@ -359,3 +359,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   step 7.5 can never fold you away from yourself.
 - 3.6: An owner-set `ICON_SIZE` applies to the icon art, not its label, so a
   long name cannot push the column about.
+- 3.7: The map is drawn from **grid coordinates, not a BFS over exits** (the
+  plan said BFS). Coordinates place rooms where they actually are; a walk over
+  exits would place them by path length and could draw two rooms on one square.
+  Exits are still what the *buttons* come from.
+- 3.7: A room you have never entered is **absent**, not greyed out — its door
+  can be in plain sight from where you stand and it still does not appear. The
+  square underfoot is always drawn, since you can hardly be somewhere you have
+  not been.
+- 3.7: Cells are sorted before serializing so two identical maps hash
+  identically; without that the change detection would resend the map forever.
+- 3.7: A direction with no exit gets **no button at all**, rather than a
+  disabled one — there is nothing there to press.
+- 3.7: `last_view` is keyed by (session, kind) so the room and the map are
+  compared independently; moving redraws both, but speaking redraws neither.

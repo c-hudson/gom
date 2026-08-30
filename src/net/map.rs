@@ -1,0 +1,337 @@
+//! The map panel.
+//!
+//! The map is drawn from grid coordinates rather than by walking exits, so
+//! rooms appear in the places they actually occupy. What it may draw is
+//! limited by where the player has *been*: a room they have never entered is
+//! not on their map, however close it is and however plainly its door is
+//! visible from where they stand.
+//!
+//! That fog is the player's `_VISITED` set, which only the server writes.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::cmd::movement;
+use crate::db::grid::{self, Coords, Direction};
+use crate::db::object::{Dbref, ObjType};
+use crate::db::world::World;
+
+/// One square of the map.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Cell {
+    /// Offset from the player, in grid squares. East and north are positive.
+    pub dx: i64,
+    pub dy: i64,
+    pub dbref: i64,
+    pub name: String,
+    /// True for the square the player is standing on.
+    pub here: bool,
+    /// Directions this room has ways out in, so the page can draw the links.
+    pub exits: Vec<&'static str>,
+}
+
+/// The map around a player.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MapView {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub radius: i32,
+    /// Squares the player has been to, within the radius.
+    pub cells: Vec<Cell>,
+    /// Directions that can actually be walked from here. The page draws a
+    /// button for each, and for no others.
+    pub buttons: Vec<&'static str>,
+}
+
+/// Which ways out a room has, in a fixed order.
+fn exits_of(world: &World, room: Dbref) -> Vec<&'static str> {
+    Direction::ALL
+        .into_iter()
+        .filter(|dir| {
+            grid::exit_in_direction(world, room, *dir)
+                .and_then(|e| world.get(e))
+                .is_some_and(|e| !e.has_flag("DARK"))
+        })
+        .map(Direction::name)
+        .collect()
+}
+
+/// Build the map a player should see.
+pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
+    let here = world.get(viewer)?.location;
+    let centre = grid::coords(world, here)?;
+
+    // An off-grid room is not anywhere, so there is no map to draw around it.
+    if !centre.is_on_grid() {
+        return Some(MapView {
+            kind: "map",
+            radius,
+            cells: Vec::new(),
+            buttons: exits_of(world, here),
+        });
+    }
+
+    let visited = movement::visited(world, viewer);
+
+    let mut cells: Vec<Cell> = world
+        .iter()
+        .filter(|o| o.otype == ObjType::Room)
+        .filter_map(|room| {
+            let at = grid::coords(world, room.id)?;
+            if at.plane != centre.plane {
+                return None;
+            }
+            let dx = at.x - centre.x;
+            let dy = at.y - centre.y;
+            if dx.abs() > radius as i64 || dy.abs() > radius as i64 {
+                return None;
+            }
+            // The square underfoot is always drawn — you can hardly be
+            // somewhere you have not been — and everywhere else must have
+            // been walked into first.
+            let known = room.id == here || visited.contains(&room.id);
+            if !known {
+                return None;
+            }
+            Some(Cell {
+                dx,
+                dy,
+                dbref: room.id.as_i64(),
+                name: room.name.clone(),
+                here: room.id == here,
+                exits: exits_of(world, room.id),
+            })
+        })
+        .collect();
+
+    // Ordered so the page can draw them without sorting, and so two identical
+    // maps hash identically and are not resent.
+    cells.sort_by_key(|c| (c.dy, c.dx));
+
+    Some(MapView {
+        kind: "map",
+        radius,
+        cells,
+        buttons: exits_of(world, here),
+    })
+}
+
+pub fn map_event(world: &World, viewer: Dbref, radius: i32) -> Option<Value> {
+    serde_json::to_value(map_view(world, viewer, radius)?).ok()
+}
+
+/// Where the map centre sits in the world, for tests and diagnostics.
+#[allow(dead_code)]
+pub fn centre_of(world: &World, viewer: Dbref) -> Option<Coords> {
+    let here = world.get(viewer)?.location;
+    grid::coords(world, here)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{Ctx, dispatch};
+    use crate::db::bootstrap::bootstrap;
+    use crate::session::Presence;
+
+    /// Limbo with a corridor of rooms north and one east, and Alice in Limbo.
+    fn scene() -> (World, Dbref) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let a = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Hall", Dbref::GOD).unwrap();
+        grid::dig(&mut w, a, Direction::North, "Gallery", Dbref::GOD).unwrap();
+        grid::dig(&mut w, Dbref::LIMBO, Direction::East, "Solar", Dbref::GOD).unwrap();
+
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, Dbref::LIMBO).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        movement::mark_visited(&mut w, alice, Dbref::LIMBO);
+        (w, alice)
+    }
+
+    fn walk(world: &mut World, who: Dbref, line: &str) {
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, who);
+        dispatch(&mut ctx, crate::cmd::commands(), line);
+    }
+
+    fn names(view: &MapView) -> Vec<&str> {
+        view.cells.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_map_starts_showing_only_where_you_are() {
+        let (w, alice) = scene();
+        let v = map_view(&w, alice, 3).unwrap();
+        assert_eq!(names(&v), vec!["Limbo"]);
+        assert!(v.cells[0].here);
+        assert_eq!((v.cells[0].dx, v.cells[0].dy), (0, 0));
+    }
+
+    #[test]
+    fn a_room_you_have_never_entered_is_not_on_the_map() {
+        // Its door is in plain sight from Limbo, and it still does not appear.
+        let (w, alice) = scene();
+        let v = map_view(&w, alice, 3).unwrap();
+        assert!(!names(&v).contains(&"Hall"), "{:?}", names(&v));
+        assert!(!names(&v).contains(&"Solar"), "{:?}", names(&v));
+    }
+
+    #[test]
+    fn walking_into_a_room_puts_it_on_the_map_for_good() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "south");
+
+        let v = map_view(&w, alice, 3).unwrap();
+        let mut found = names(&v);
+        found.sort();
+        assert_eq!(found, vec!["Hall", "Limbo"]);
+        // Back in Limbo, so that is the square underfoot.
+        assert!(v.cells.iter().find(|c| c.name == "Limbo").unwrap().here);
+        // And the Hall sits one square north of it.
+        let hall = v.cells.iter().find(|c| c.name == "Hall").unwrap();
+        assert_eq!((hall.dx, hall.dy), (0, 1));
+    }
+
+    #[test]
+    fn offsets_place_rooms_where_they_actually_are() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "south");
+        walk(&mut w, alice, "south");
+        walk(&mut w, alice, "east");
+        walk(&mut w, alice, "west");
+
+        let v = map_view(&w, alice, 3).unwrap();
+        let at = |name: &str| {
+            let c = v.cells.iter().find(|c| c.name == name).unwrap();
+            (c.dx, c.dy)
+        };
+        assert_eq!(at("Limbo"), (0, 0));
+        assert_eq!(at("Hall"), (0, 1));
+        assert_eq!(at("Gallery"), (0, 2));
+        assert_eq!(at("Solar"), (1, 0));
+    }
+
+    #[test]
+    fn the_map_recentres_as_you_move() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+
+        let v = map_view(&w, alice, 3).unwrap();
+        // Standing in the Hall now, so Limbo is the square to the south.
+        let limbo = v.cells.iter().find(|c| c.name == "Limbo").unwrap();
+        assert_eq!((limbo.dx, limbo.dy), (0, -1));
+        assert!(v.cells.iter().find(|c| c.name == "Hall").unwrap().here);
+    }
+
+    #[test]
+    fn rooms_beyond_the_radius_are_left_off() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "south");
+        walk(&mut w, alice, "south");
+
+        // Everything is known, but a radius of 1 only reaches one square out.
+        assert_eq!(map_view(&w, alice, 3).unwrap().cells.len(), 3);
+        let near = map_view(&w, alice, 1).unwrap();
+        assert!(!names(&near).contains(&"Gallery"), "{:?}", names(&near));
+        assert_eq!(near.cells.len(), 2);
+    }
+
+    #[test]
+    fn buttons_appear_only_for_ways_that_exist() {
+        let (w, alice) = scene();
+        let v = map_view(&w, alice, 3).unwrap();
+        // Limbo was dug north and east, and nothing else.
+        assert_eq!(v.buttons, vec!["north", "east"]);
+    }
+
+    #[test]
+    fn buttons_follow_you_from_room_to_room() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        // The Hall leads back south and onward north.
+        assert_eq!(map_view(&w, alice, 3).unwrap().buttons, vec!["north", "south"]);
+    }
+
+    #[test]
+    fn a_hidden_door_gets_no_button() {
+        let (mut w, alice) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        let mut flags = w.get(exit).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(exit, flags).unwrap();
+
+        let v = map_view(&w, alice, 3).unwrap();
+        assert_eq!(v.buttons, vec!["east"]);
+    }
+
+    #[test]
+    fn each_cell_carries_the_links_the_page_draws() {
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        let v = map_view(&w, alice, 3).unwrap();
+        let hall = v.cells.iter().find(|c| c.name == "Hall").unwrap();
+        assert_eq!(hall.exits, vec!["north", "south"]);
+    }
+
+    #[test]
+    fn another_plane_is_a_different_map() {
+        let (mut w, alice) = scene();
+        let upstairs = w.create(ObjType::Room, "Upstairs", Dbref::GOD).unwrap();
+        grid::set_coords(&mut w, upstairs, Coords { x: 0, y: 0, plane: 1 }).unwrap();
+        movement::mark_visited(&mut w, alice, upstairs);
+
+        // Visited, at the same x and y, and still not on this plane's map.
+        let v = map_view(&w, alice, 3).unwrap();
+        assert!(!names(&v).contains(&"Upstairs"), "{:?}", names(&v));
+    }
+
+    #[test]
+    fn cells_come_back_in_a_stable_order() {
+        // Two identical maps must serialize identically, or the change
+        // detection would resend them forever.
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+        walk(&mut w, alice, "south");
+        walk(&mut w, alice, "east");
+        walk(&mut w, alice, "west");
+        let a = map_view(&w, alice, 3).unwrap();
+        let b = map_view(&w, alice, 3).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_off_grid_room_has_no_map_but_still_has_buttons() {
+        let (mut w, alice) = scene();
+        w.move_to(alice, Dbref::MASTER).unwrap();
+        let v = map_view(&w, alice, 3).unwrap();
+        assert!(v.cells.is_empty());
+        assert!(v.buttons.is_empty());
+    }
+
+    #[test]
+    fn a_viewer_who_is_nowhere_has_no_map() {
+        let (mut w, alice) = scene();
+        w.move_to(alice, Dbref::NOTHING).unwrap();
+        assert!(map_view(&w, alice, 3).is_none());
+    }
+
+    #[test]
+    fn the_map_serializes_with_the_type_the_page_switches_on() {
+        let (w, alice) = scene();
+        let event = map_event(&w, alice, 3).unwrap();
+        assert_eq!(event["type"], "map");
+        assert_eq!(event["radius"], 3);
+        assert!(event["cells"].is_array());
+        assert!(event["buttons"].is_array());
+    }
+}

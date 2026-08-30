@@ -145,7 +145,10 @@ async fn run() -> Result<()> {
     let mut world = World::new();
     boot_world(&mut world)?;
 
-    let hub: net::Shared = Arc::new(Mutex::new(Hub::new(world)));
+    let hub: net::Shared = Arc::new(Mutex::new(Hub::with_map_radius(
+        world,
+        config.world.map_radius,
+    )));
     let config = Arc::new(config);
 
     tokio::select! {
