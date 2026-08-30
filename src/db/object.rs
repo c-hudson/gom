@@ -37,6 +37,7 @@ impl Dbref {
     /// Limbo: the default home, and where new characters first appear.
     pub const LIMBO: Dbref = Dbref(2);
 
+    #[allow(dead_code)]
     pub fn new(n: i64) -> Self {
         Dbref(n)
     }
@@ -107,6 +108,7 @@ impl ObjType {
     }
 
     /// Single-letter tag used in listings, as TinyMUSH does.
+    #[allow(dead_code)]
     pub fn tag(self) -> char {
         match self {
             ObjType::Room => 'R',
@@ -236,6 +238,9 @@ impl fmt::Display for FlagSet {
 #[serde(transparent)]
 pub struct AttrFlags(pub u32);
 
+/// Most of these are read by the permission checks in phase 5 and the settings
+/// window in step 7.8.
+#[allow(dead_code)]
 impl AttrFlags {
     pub const EMPTY: AttrFlags = AttrFlags(0);
     /// Server-maintained. Refused to every writer including God; only server
@@ -280,6 +285,7 @@ fn flags_empty(f: &AttrFlags) -> bool {
     f.0 == 0
 }
 
+#[allow(dead_code)]
 impl Attr {
     pub fn new(value: impl Into<String>, owner: Dbref) -> Self {
         Attr {
@@ -430,6 +436,8 @@ impl Object {
     }
 
     /// How this object is written in logs and wizard listings: `Name(#7R)`.
+    /// Consumed by `@examine` in step 8.2.
+    #[allow(dead_code)]
     pub fn dbref_name(&self) -> String {
         format!("{}(#{}{})", self.name, self.id.as_i64(), self.otype.tag())
     }

@@ -8,10 +8,6 @@
 //! A player may hold several sessions at once: the same character logged in
 //! from a telnet client and a browser is one player with two connections, and
 //! output addressed to them reaches both.
-//!
-//! The allow below keeps the tree warning-free until step 2.5 wires the telnet
-//! listener to this registry; remove it then.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 
@@ -40,6 +36,16 @@ pub struct Presence {
 impl Presence {
     pub fn new() -> Self {
         Presence::default()
+    }
+
+    /// Take an id without creating a session.
+    ///
+    /// A connection that has not logged in yet still needs somewhere to send
+    /// the banner and its error messages, so it is addressed by an id that
+    /// belongs to no player.
+    pub fn reserve_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
     }
 
     /// Record a new connection, returning its id.
@@ -71,7 +77,8 @@ impl Presence {
         }
     }
 
-    /// Drop every connection a player has.
+    /// Drop every connection a player has. Consumed by `@boot` in step 8.2.
+    #[allow(dead_code)]
     pub fn disconnect_all(&mut self, who: Dbref) {
         self.sessions.remove(&who);
     }
@@ -94,6 +101,7 @@ impl Presence {
     }
 
     /// How many connections a player is holding.
+    #[allow(dead_code)]
     pub fn connection_count(&self, who: Dbref) -> usize {
         self.sessions.get(&who).map_or(0, Vec::len)
     }
@@ -105,6 +113,7 @@ impl Presence {
         who
     }
 
+    #[allow(dead_code)]
     pub fn count(&self) -> usize {
         self.sessions.len()
     }
@@ -144,11 +153,13 @@ impl Presence {
     /// Everyone in `candidates` who is connected, least idle first.
     ///
     /// This is the ordering the crowded-room icon uses to decide who keeps
-    /// their own icon and who is folded into the crowd.
+    /// their own icon and who is folded into the crowd. Consumed by step 7.5.
+    #[allow(dead_code)]
     pub fn by_idleness(&self, candidates: &[Dbref]) -> Vec<Dbref> {
         self.by_idleness_at(candidates, OffsetDateTime::now_utc())
     }
 
+    #[allow(dead_code)]
     pub fn by_idleness_at(&self, candidates: &[Dbref], now: OffsetDateTime) -> Vec<Dbref> {
         let mut live: Vec<(Duration, Dbref)> = candidates
             .iter()
@@ -190,6 +201,17 @@ mod tests {
         assert_eq!(p.count(), 0);
         assert!(p.connected().is_empty());
         assert_eq!(p.idle(ALICE), None);
+    }
+
+    #[test]
+    fn a_reserved_id_belongs_to_nobody_and_is_never_reused() {
+        let mut p = Presence::new();
+        let pre_login = p.reserve_id();
+        let real = p.connect(ALICE, "host");
+        assert_ne!(pre_login, real);
+        assert_eq!(p.count(), 0 + 1);
+        // The reserved id names no session.
+        assert!(p.sessions_for(ALICE).iter().all(|s| s.id != pre_login));
     }
 
     #[test]

@@ -341,7 +341,8 @@ fn cmd_inventory(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
 }
 
 /// Attributes a builder may usefully be shown for an object, in the order the
-/// settings window will offer them.
+/// settings window will offer them. Consumed by step 7.8.
+#[allow(dead_code)]
 pub fn settable(world: &crate::db::world::World, id: Dbref) -> Vec<&'static attr::AttrSpec> {
     world
         .get(id)

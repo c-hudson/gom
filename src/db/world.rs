@@ -113,7 +113,8 @@ impl World {
     }
 
     /// Highest dbref ever allocated, live or not. Snapshots use this to size
-    /// the store on reload.
+    /// the store on reload. Consumed by step 4.3.
+    #[allow(dead_code)]
     pub fn high_water(&self) -> usize {
         self.objects.len()
     }

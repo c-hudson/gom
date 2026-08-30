@@ -97,6 +97,8 @@ pub fn visited(world: &World, player: Dbref) -> Vec<Dbref> {
         .collect()
 }
 
+/// Consumed by the map's fog of war in step 3.7.
+#[allow(dead_code)]
 pub fn has_visited(world: &World, player: Dbref, room: Dbref) -> bool {
     visited(world, player).contains(&room)
 }

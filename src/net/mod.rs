@@ -1,0 +1,640 @@
+//! The network layer: connections, and the shared state they all reach into.
+
+pub mod telnet;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+use crate::cmd::{self, Ctx, Output};
+use crate::config::Config;
+use crate::db::object::{Dbref, ObjType};
+use crate::db::password::{self, PasswordError};
+use crate::db::world::World;
+use crate::session::Presence;
+
+/// How many login attempts a connection gets before it is dropped.
+const MAX_LOGIN_ATTEMPTS: u32 = 5;
+
+/// Lines kept in a character's `_LOGIN_HISTORY`.
+const LOGIN_HISTORY_LINES: usize = 20;
+
+/// Everything every connection shares.
+///
+/// One lock covers the world, who is connected, and where output goes. The
+/// plan calls for interactive commands to run synchronously against the world
+/// lock, and holding all three together is what makes a command's effects and
+/// its output atomic: nobody can connect, move or speak in between a command
+/// changing the world and its results being sent out.
+pub struct Hub {
+    pub world: World,
+    pub presence: Presence,
+    /// Where each live connection's output goes, by session id.
+    senders: HashMap<u64, mpsc::UnboundedSender<String>>,
+}
+
+/// Why a login did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginError {
+    /// Deliberately does not say which half was wrong.
+    BadCredentials,
+    NameTaken(String),
+    /// A name that cannot be a character name at all.
+    BadName(&'static str),
+    Password(PasswordError),
+}
+
+impl std::fmt::Display for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // One message for both halves, so this cannot be used to find out
+            // which characters exist.
+            LoginError::BadCredentials => {
+                f.write_str("That is not a valid character name and password.")
+            }
+            LoginError::NameTaken(n) => write!(f, "The name \"{n}\" is already taken."),
+            LoginError::BadName(why) => f.write_str(why),
+            LoginError::Password(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+impl Hub {
+    pub fn new(world: World) -> Self {
+        Hub {
+            world,
+            presence: Presence::new(),
+            senders: HashMap::new(),
+        }
+    }
+
+    /// Route everything a command produced to the connections that should see it.
+    ///
+    /// A player holding two connections gets each line on both.
+    pub fn deliver(&self, out: &Output) {
+        for delivery in out.deliveries() {
+            for session in self.presence.sessions_for(delivery.to) {
+                if let Some(tx) = self.senders.get(&session.id) {
+                    let _ = tx.send(delivery.text.clone());
+                }
+            }
+        }
+    }
+
+    /// Send one line to one connection, whether or not anyone is logged in on it.
+    /// Consumed by the WebSocket layer in step 3.4.
+    #[allow(dead_code)]
+    pub fn send_to_session(&self, session_id: u64, text: impl Into<String>) {
+        if let Some(tx) = self.senders.get(&session_id) {
+            let _ = tx.send(text.into());
+        }
+    }
+
+    /// Check a name and password without changing anything.
+    pub fn authenticate(&self, name: &str, pass: &str) -> Result<Dbref, LoginError> {
+        let who = self
+            .world
+            .player_by_name(name)
+            .ok_or(LoginError::BadCredentials)?;
+        match password::verify(&self.world, who, pass) {
+            Ok(()) => Ok(who),
+            Err(_) => Err(LoginError::BadCredentials),
+        }
+    }
+
+    /// Names that cannot belong to a character.
+    fn check_name(&self, name: &str) -> Result<(), LoginError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(LoginError::BadName("A character needs a name."));
+        }
+        if name.len() > 32 {
+            return Err(LoginError::BadName("That name is too long."));
+        }
+        // A name that parses as a dbref, or reads as a keyword, would make
+        // every command that takes a target ambiguous.
+        if name.starts_with('#') {
+            return Err(LoginError::BadName("A name cannot begin with #."));
+        }
+        if ["me", "here", "self"].contains(&name.to_lowercase().as_str()) {
+            return Err(LoginError::BadName("That name is reserved."));
+        }
+        if name.chars().any(|c| c.is_whitespace() || c == '=' || c == ';') {
+            return Err(LoginError::BadName(
+                "A name cannot contain spaces, = or ;.",
+            ));
+        }
+        if self.world.player_by_name(name).is_some() {
+            return Err(LoginError::NameTaken(name.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Make a new character.
+    pub fn create_character(&mut self, name: &str, pass: &str) -> Result<Dbref, LoginError> {
+        self.check_name(name)?;
+        password::hash(pass).map_err(LoginError::Password)?;
+
+        let who = self
+            .world
+            .create(ObjType::Player, name.trim(), Dbref::NOTHING)
+            .map_err(|_| LoginError::NameTaken(name.to_string()))?;
+        // A character owns itself, as God does; nobody else made them.
+        let _ = self.world.set_owner(who, who);
+        password::set_password(&mut self.world, who, pass).map_err(LoginError::Password)?;
+        let _ = self.world.set_home(who, Dbref::LIMBO);
+        Ok(who)
+    }
+
+    /// Bring a character into the world on a new connection.
+    ///
+    /// Returns the session id, which is how this connection is addressed from
+    /// then on.
+    pub fn log_in(&mut self, who: Dbref, host: &str) -> u64 {
+        let session_id = self.presence.connect(who, host);
+
+        let stamp = now();
+        let _ = self.world.set_attr_internal(who, "_LAST_HOST", host);
+        let _ = self.world.set_attr_internal(who, "_LAST_ON", &stamp);
+        let _ = self.world.set_attr_internal(who, "_FAILED_LOGINS", "0");
+        self.append_login_history(who, &format!("{stamp} {host} connected"));
+
+        // Somewhere to stand. A character whose room was destroyed while they
+        // were away comes back home rather than nowhere.
+        let location = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        if !self.world.is_type(location, ObjType::Room) {
+            let home = self.world.home_or_limbo(who);
+            let _ = self.world.move_to(who, home);
+        }
+        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        cmd::movement::mark_visited(&mut self.world, who, here);
+        session_id
+    }
+
+    /// Note a failed attempt against the character, if it named a real one.
+    pub fn record_failed_login(&mut self, name: &str, host: &str) {
+        let Some(who) = self.world.player_by_name(name) else {
+            return;
+        };
+        let failures = self
+            .world
+            .attr_value(who, "_FAILED_LOGINS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            + 1;
+        let _ = self
+            .world
+            .set_attr_internal(who, "_FAILED_LOGINS", failures.to_string());
+        self.append_login_history(who, &format!("{} {host} failed", now()));
+    }
+
+    fn append_login_history(&mut self, who: Dbref, line: &str) {
+        let existing = self
+            .world
+            .attr_value(who, "_LOGIN_HISTORY")
+            .unwrap_or_default()
+            .to_string();
+        let mut lines: Vec<&str> = existing.lines().filter(|l| !l.is_empty()).collect();
+        lines.push(line);
+        // Bounded, or a much-visited character's history would grow forever.
+        let start = lines.len().saturating_sub(LOGIN_HISTORY_LINES);
+        let kept = lines[start..].join("\n");
+        let _ = self.world.set_attr_internal(who, "_LOGIN_HISTORY", kept);
+    }
+
+    /// Take a connection out of the world.
+    pub fn log_out(&mut self, who: Dbref, session_id: u64) {
+        self.presence.disconnect(who, session_id);
+        self.senders.remove(&session_id);
+        if !self.presence.is_connected(who) {
+            let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
+        }
+    }
+
+    /// Run one line of input and send out everything it produced.
+    pub fn run_command(&mut self, who: Dbref, line: &str) {
+        self.presence.touch(who);
+        let out = {
+            let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
+            cmd::dispatch(&mut ctx, cmd::commands(), line);
+            ctx.out
+        };
+        self.deliver(&out);
+    }
+
+    /// Tell a character's room that they came or went.
+    fn announce_presence(&mut self, who: Dbref, text: &str) {
+        let Some(room) = self.world.get(who).map(|o| o.location) else {
+            return;
+        };
+        let name = self.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
+        let mut out = Output::new();
+        out.to_room(&self.world, room, &[who], format!("{name} {text}"));
+        self.deliver(&out);
+    }
+
+    /// Show a freshly connected character where they are.
+    fn show_surroundings(&mut self, who: Dbref) {
+        let out = {
+            let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
+            let here = ctx.location();
+            cmd::look::show_room(&mut ctx, here);
+            ctx.out
+        };
+        self.deliver(&out);
+    }
+}
+
+/// Shared handle to the hub.
+pub type Shared = Arc<Mutex<Hub>>;
+
+/// Accept connections until the process is asked to stop.
+pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
+    let addr = SocketAddr::new(config.server.bind, config.server.port);
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("binding {addr}"))?;
+    tracing::info!(%addr, "listening");
+
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                // One bad accept must not take the server down.
+                tracing::warn!(error = %e, "accept failed");
+                continue;
+            }
+        };
+        let hub = Arc::clone(&hub);
+        let config = Arc::clone(&config);
+        tokio::spawn(async move {
+            if let Err(e) = serve(hub, stream, peer, config).await {
+                tracing::debug!(%peer, error = %e, "connection ended");
+            }
+        });
+    }
+}
+
+/// What a connection is doing.
+enum Stage {
+    /// Nobody has connected on it yet.
+    Login { attempts: u32 },
+    /// A character is on it.
+    Playing { who: Dbref, session_id: u64 },
+}
+
+/// Serve one connection from banner to hangup.
+async fn serve(hub: Shared, stream: TcpStream, peer: SocketAddr, config: Arc<Config>) -> Result<()> {
+    let host = peer.ip().to_string();
+    let _ = stream.set_nodelay(true);
+    let (reader, mut writer) = stream.into_split();
+
+    // Output goes through a channel so that a slow client can never stall a
+    // command: the hub sends and moves on, and this task does the waiting.
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let pump = tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            let mut bytes = line.into_bytes();
+            bytes.extend_from_slice(b"\r\n");
+            if writer.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    // A pre-login connection still needs somewhere to send the banner, so it
+    // gets a session id before anyone has authenticated.
+    let pre_login_id = {
+        let mut h = hub.lock().expect("hub lock");
+        let id = h.presence.reserve_id();
+        h.senders.insert(id, tx.clone());
+        id
+    };
+    let _ = tx.send(telnet::login_banner(&config.server.name));
+
+    let mut lines = telnet::LineReader::new(reader);
+    let mut stage = Stage::Login { attempts: 0 };
+
+    while let Some(line) = lines.next_line().await? {
+        let trimmed = line.trim().to_string();
+
+        match &mut stage {
+            Stage::Login { attempts } => {
+                if trimmed.eq_ignore_ascii_case("quit") {
+                    break;
+                }
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match handle_login(&hub, &trimmed, &host) {
+                    Ok(Some(who)) => {
+                        let session_id = {
+                            let mut h = hub.lock().expect("hub lock");
+                            let id = h.log_in(who, &host);
+                            // Move the output channel onto the real session.
+                            h.senders.remove(&pre_login_id);
+                            h.senders.insert(id, tx.clone());
+                            h.announce_presence(who, "has connected.");
+                            h.show_surroundings(who);
+                            id
+                        };
+                        tracing::info!(%host, player = %who, "connected");
+                        stage = Stage::Playing { who, session_id };
+                    }
+                    Ok(None) => {
+                        // Handled without logging anyone in: `who`, `help`.
+                    }
+                    Err(message) => {
+                        *attempts += 1;
+                        let _ = tx.send(message);
+                        if *attempts >= MAX_LOGIN_ATTEMPTS {
+                            let _ = tx.send("Too many attempts.".to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            Stage::Playing { who, .. } => {
+                if trimmed.eq_ignore_ascii_case("quit") {
+                    let _ = tx.send("Goodbye.".to_string());
+                    break;
+                }
+                let mut h = hub.lock().expect("hub lock");
+                h.run_command(*who, &line);
+            }
+        }
+    }
+
+    {
+        let mut h = hub.lock().expect("hub lock");
+        match stage {
+            Stage::Playing { who, session_id } => {
+                h.log_out(who, session_id);
+                if !h.presence.is_connected(who) {
+                    h.announce_presence(who, "has disconnected.");
+                }
+                tracing::info!(%host, player = %who, "disconnected");
+            }
+            Stage::Login { .. } => {
+                h.senders.remove(&pre_login_id);
+            }
+        }
+    }
+
+    drop(tx);
+    let _ = pump.await;
+    Ok(())
+}
+
+/// Handle a line typed before anyone has connected.
+///
+/// `Ok(Some(who))` logged someone in, `Ok(None)` did something else, and `Err`
+/// carries the message to show.
+fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, String> {
+    let mut words = line.split_whitespace();
+    let verb = words.next().unwrap_or_default().to_lowercase();
+    let name = words.next().unwrap_or_default().to_string();
+    let pass = words.next().unwrap_or_default().to_string();
+
+    match verb.as_str() {
+        "connect" | "co" => {
+            if name.is_empty() || pass.is_empty() {
+                return Err("Usage: connect <name> <password>".to_string());
+            }
+            let mut h = hub.lock().expect("hub lock");
+            match h.authenticate(&name, &pass) {
+                Ok(who) => Ok(Some(who)),
+                Err(e) => {
+                    h.record_failed_login(&name, host);
+                    tracing::info!(%host, name = %name, "failed login");
+                    Err(e.to_string())
+                }
+            }
+        }
+        "create" | "cr" => {
+            if name.is_empty() || pass.is_empty() {
+                return Err("Usage: create <name> <password>".to_string());
+            }
+            let mut h = hub.lock().expect("hub lock");
+            match h.create_character(&name, &pass) {
+                Ok(who) => {
+                    tracing::info!(%host, name = %name, "character created");
+                    Ok(Some(who))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        "who" => {
+            let h = hub.lock().expect("hub lock");
+            let names: Vec<String> = h
+                .presence
+                .connected()
+                .into_iter()
+                .filter_map(|d| h.world.get(d).map(|o| o.name.clone()))
+                .collect();
+            Err(if names.is_empty() {
+                "Nobody is connected.".to_string()
+            } else {
+                format!("Connected: {}", names.join(", "))
+            })
+        }
+        "help" | "h" => Err(
+            "connect <name> <password> | create <name> <password> | who | quit".to_string(),
+        ),
+        other => Err(format!(
+            "\"{other}\" is not something you can do before connecting. Try help."
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+
+    fn hub() -> Hub {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        Hub::new(w)
+    }
+
+    #[test]
+    fn god_can_authenticate() {
+        let h = hub();
+        assert_eq!(h.authenticate("God", "opensesame"), Ok(Dbref::GOD));
+        assert_eq!(h.authenticate("god", "opensesame"), Ok(Dbref::GOD));
+    }
+
+    #[test]
+    fn a_wrong_password_and_an_unknown_name_are_indistinguishable() {
+        let h = hub();
+        // Otherwise the login prompt would report which characters exist.
+        assert_eq!(
+            h.authenticate("God", "wrong"),
+            Err(LoginError::BadCredentials)
+        );
+        assert_eq!(
+            h.authenticate("Nobody", "opensesame"),
+            Err(LoginError::BadCredentials)
+        );
+        assert_eq!(
+            h.authenticate("God", "wrong").unwrap_err().to_string(),
+            h.authenticate("Nobody", "x").unwrap_err().to_string()
+        );
+    }
+
+    #[test]
+    fn creating_a_character_gives_them_a_home_and_a_password() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        assert_eq!(h.world.get(alice).unwrap().home, Dbref::LIMBO);
+        // A character owns itself; nobody else made them.
+        assert_eq!(h.world.get(alice).unwrap().owner, alice);
+        assert_eq!(h.authenticate("Alice", "hunter2000"), Ok(alice));
+    }
+
+    #[test]
+    fn a_taken_name_is_refused() {
+        let mut h = hub();
+        h.create_character("Alice", "hunter2000").unwrap();
+        assert!(matches!(
+            h.create_character("alice", "another1"),
+            Err(LoginError::NameTaken(_))
+        ));
+    }
+
+    #[test]
+    fn unusable_names_are_refused() {
+        let mut h = hub();
+        for bad in ["", "  ", "#7", "me", "HERE", "self", "two words", "a=b", "a;b"] {
+            assert!(
+                matches!(
+                    h.create_character(bad, "hunter2000"),
+                    Err(LoginError::BadName(_))
+                ),
+                "{bad:?} was accepted"
+            );
+        }
+        assert!(matches!(
+            h.create_character(&"x".repeat(64), "hunter2000"),
+            Err(LoginError::BadName(_))
+        ));
+    }
+
+    #[test]
+    fn a_short_password_is_refused_and_creates_nobody() {
+        let mut h = hub();
+        let before = h.world.len();
+        assert!(matches!(
+            h.create_character("Alice", "abc"),
+            Err(LoginError::Password(PasswordError::TooShort { .. }))
+        ));
+        assert_eq!(h.world.len(), before, "a half-made character was left behind");
+        assert!(h.world.player_by_name("Alice").is_none());
+    }
+
+    #[test]
+    fn logging_in_records_the_host_and_the_time() {
+        let mut h = hub();
+        h.log_in(Dbref::GOD, "10.0.0.1");
+        assert_eq!(h.world.attr_value(Dbref::GOD, "_LAST_HOST"), Some("10.0.0.1"));
+        assert!(!h.world.attr_value(Dbref::GOD, "_LAST_ON").unwrap().is_empty());
+        let history = h.world.attr_value(Dbref::GOD, "_LOGIN_HISTORY").unwrap();
+        assert!(history.contains("10.0.0.1 connected"), "{history}");
+    }
+
+    #[test]
+    fn login_history_is_bounded() {
+        let mut h = hub();
+        for _ in 0..(LOGIN_HISTORY_LINES + 15) {
+            h.log_in(Dbref::GOD, "10.0.0.1");
+        }
+        let history = h.world.attr_value(Dbref::GOD, "_LOGIN_HISTORY").unwrap();
+        assert_eq!(history.lines().count(), LOGIN_HISTORY_LINES);
+    }
+
+    #[test]
+    fn a_failed_attempt_is_counted_against_the_character() {
+        let mut h = hub();
+        h.record_failed_login("God", "10.0.0.1");
+        h.record_failed_login("God", "10.0.0.1");
+        assert_eq!(h.world.attr_value(Dbref::GOD, "_FAILED_LOGINS"), Some("2"));
+        assert!(
+            h.world
+                .attr_value(Dbref::GOD, "_LOGIN_HISTORY")
+                .unwrap()
+                .contains("failed")
+        );
+    }
+
+    #[test]
+    fn a_failed_attempt_against_a_stranger_records_nothing() {
+        let mut h = hub();
+        h.record_failed_login("Nobody", "10.0.0.1");
+        assert_eq!(h.world.len(), 3);
+    }
+
+    #[test]
+    fn connecting_clears_the_failure_count() {
+        let mut h = hub();
+        h.record_failed_login("God", "10.0.0.1");
+        h.log_in(Dbref::GOD, "10.0.0.1");
+        assert_eq!(h.world.attr_value(Dbref::GOD, "_FAILED_LOGINS"), Some("0"));
+    }
+
+    #[test]
+    fn a_character_whose_room_vanished_comes_back_home() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        // Adrift: no location at all.
+        assert_eq!(h.world.get(alice).unwrap().location, Dbref::NOTHING);
+        h.log_in(alice, "10.0.0.1");
+        assert_eq!(h.world.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn connecting_records_the_room_for_the_map() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        h.log_in(alice, "10.0.0.1");
+        assert!(cmd::movement::has_visited(&h.world, alice, Dbref::LIMBO));
+    }
+
+    #[test]
+    fn logging_out_of_one_window_leaves_the_other_connected() {
+        let mut h = hub();
+        let first = h.log_in(Dbref::GOD, "telnet");
+        let second = h.log_in(Dbref::GOD, "browser");
+        h.log_out(Dbref::GOD, first);
+        assert!(h.presence.is_connected(Dbref::GOD));
+        h.log_out(Dbref::GOD, second);
+        assert!(!h.presence.is_connected(Dbref::GOD));
+        // The last one out stamps when they were last active.
+        assert!(!h.world.attr_value(Dbref::GOD, "_IDLE_SINCE").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_command_runs_and_changes_the_world() {
+        let mut h = hub();
+        h.log_in(Dbref::GOD, "console");
+        h.run_command(Dbref::GOD, "@dig Hall=north");
+        let hall = h.world.iter().find(|o| o.name == "Hall").map(|o| o.id);
+        assert!(hall.is_some(), "the room was not dug");
+        h.run_command(Dbref::GOD, "north");
+        assert_eq!(h.world.get(Dbref::GOD).unwrap().location, hall.unwrap());
+    }
+}

@@ -41,6 +41,9 @@ pub fn type_bit(otype: ObjType) -> u8 {
 ///
 /// Values are stored as strings throughout — this drives validation and tells
 /// the settings window which editor to render.
+/// Bool, Ref and Enum have no attribute using them yet; they are here because
+/// the settings window in step 7.8 renders one editor per kind.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrKind {
     /// Free text, may contain newlines. Rendered as a textarea.
@@ -69,7 +72,8 @@ pub struct AttrSpec {
     pub default: &'static str,
     /// Server-maintained. Refused to every writer including God.
     pub internal: bool,
-    /// Shown by `help` and in the settings window.
+    /// Shown by `help` and in the settings window. Consumed by steps 7.8 and 8.1.
+    #[allow(dead_code)]
     pub doc: &'static str,
 }
 
@@ -89,6 +93,7 @@ impl AttrSpec {
 
     /// True if a player may change this through normal commands, permissions
     /// permitting. Server-maintained attributes never are.
+    #[allow(dead_code)]
     pub fn user_settable(&self) -> bool {
         !self.internal
     }
@@ -334,6 +339,8 @@ pub fn specs_for(otype: ObjType) -> impl Iterator<Item = &'static AttrSpec> {
 }
 
 /// Specs a player could reasonably be offered in a settings window.
+/// Consumed by step 7.8.
+#[allow(dead_code)]
 pub fn settable_specs_for(otype: ObjType) -> impl Iterator<Item = &'static AttrSpec> {
     specs_for(otype).filter(|s| s.user_settable())
 }

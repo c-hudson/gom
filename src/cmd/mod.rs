@@ -13,11 +13,6 @@
 //! 3. **Exits in the current room**, matched against the whole line, so `north`,
 //!    `n` and `Oak Door` all walk you through.
 //! 4. Otherwise the line is not understood.
-//!
-//! The allow below keeps the tree warning-free until step 2.5 wires the telnet
-//! listener to this dispatcher, at which point most of this becomes live —
-//! remove it then and let real dead code start showing again.
-#![allow(dead_code)]
 
 
 pub mod build;
@@ -93,11 +88,14 @@ impl Output {
         &self.deliveries
     }
 
+    /// Used by tests and by the WebSocket layer in step 3.4.
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.deliveries.is_empty()
     }
 
     /// Everything addressed to one object, in order. Mostly for tests.
+    #[allow(dead_code)]
     pub fn lines_for(&self, who: Dbref) -> Vec<&str> {
         self.deliveries
             .iter()
@@ -106,6 +104,8 @@ impl Output {
             .collect()
     }
 
+    /// Consumed by the WebSocket layer in step 3.4.
+    #[allow(dead_code)]
     pub fn take(&mut self) -> Vec<Delivery> {
         std::mem::take(&mut self.deliveries)
     }
@@ -234,7 +234,8 @@ pub struct Command {
     pub name: &'static str,
     /// Other words that reach the same handler.
     pub aliases: &'static [&'static str],
-    /// One line, shown by `help`.
+    /// One line, shown by `help`. Consumed by the help system in step 8.1.
+    #[allow(dead_code)]
     pub help: &'static str,
     pub handler: fn(&mut Ctx<'_>, &str) -> CmdResult,
 }

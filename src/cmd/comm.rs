@@ -198,6 +198,9 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 ///
 /// Objects are not addressed: things in a room are scenery until a script on
 /// them says otherwise, which is what phase 6's `say_heard` event is for.
+///
+/// Consumed by the `say_heard` event dispatch in step 6.6.
+#[allow(dead_code)]
 pub fn listeners(world: &World, room: Dbref) -> Vec<Dbref> {
     world.get(room).map_or_else(Vec::new, |r| {
         r.contents

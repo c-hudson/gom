@@ -254,7 +254,8 @@ pub fn exit_in_direction(world: &World, room: Dbref, dir: Direction) -> Option<D
         .find(|e| direction_of(world, *e) == Some(dir))
 }
 
-/// The room each direction leads to from here.
+/// The room each direction leads to from here. Consumed by the map in step 3.7.
+#[allow(dead_code)]
 pub fn neighbours(world: &World, room: Dbref) -> Vec<(Direction, Dbref)> {
     Direction::ALL
         .into_iter()

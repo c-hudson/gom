@@ -7,6 +7,7 @@
 mod cmd;
 mod config;
 mod db;
+mod net;
 mod session;
 
 use std::path::PathBuf;
@@ -14,9 +15,12 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 
+use std::sync::{Arc, Mutex};
+
 use crate::config::Config;
 use crate::db::bootstrap;
 use crate::db::world::World;
+use crate::net::Hub;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
 
@@ -130,8 +134,13 @@ async fn run() -> Result<()> {
     let mut world = World::new();
     boot_world(&mut world)?;
 
-    // Phase 2 onwards replaces this with the listener and the command loop.
-    tracing::warn!("no listener wired yet; exiting (see PROGRESS.md)");
+    let hub: net::Shared = Arc::new(Mutex::new(Hub::new(world)));
+    let config = Arc::new(config);
+
+    tokio::select! {
+        result = net::listen(Arc::clone(&hub), Arc::clone(&config)) => result?,
+        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+    }
     Ok(())
 }
 

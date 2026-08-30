@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 2.5 — Telnet listener: login banner, `connect`, `create` (`src/net/telnet.rs`)
+**NEXT:** step 3.1 — `PeekStream` + mux, HTTP vs telnet on one port (`src/net/mux.rs`)
 
-> Remember: delete `#![allow(dead_code)]` from `src/db/mod.rs`, `src/cmd/mod.rs` and `src/session.rs` as part of 2.5.
+> Phase 2 complete. 283 tests green. The server runs: `cargo run` then
+> `telnet localhost 4201`. Verified by hand with two simultaneous players.
 
 > Phase 1 complete. 154 tests green.
 
@@ -45,7 +46,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 2.2 Movement and `look`
 - [x] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
 - [x] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set` (+ `@open`, `&attr`, `inventory`)
-- [ ] 2.5 Telnet listener — login banner, `connect`, `create`
+- [x] 2.5 Telnet listener — login banner, `connect`, `create`
 
 ## Phase 3 — Web GUI and port multiplexing
 - [ ] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
@@ -234,3 +235,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `alias` into the name slot. Caught by its own test.
 - 2.4: Setting a home requires the room to be yours or flagged ABODE — otherwise
   anyone could take up residence in a private study.
+- 2.5: `Hub` holds the world, presence and output channels under **one** lock.
+  That is what makes a command's effects and its output atomic — nobody can
+  connect, move or speak between a command changing the world and its results
+  going out. Nothing awaits while the lock is held.
+- 2.5: Output goes through an unbounded channel per connection, so a slow client
+  can never stall a command: the hub sends and moves on.
+- 2.5: A wrong password and an unknown character give the *identical* message,
+  so the login prompt cannot be used to enumerate who exists.
+- 2.5: Telnet negotiation (IAC) is stripped before the bytes are read as UTF-8 —
+  those sequences are not valid UTF-8, so `read_line` would fail on them.
+  Options are dropped rather than answered: GOM needs nothing agreed.
+- 2.5: An overlong line with no newline is discarded rather than buffered, so a
+  client that never sends a newline cannot exhaust memory.
+- 2.5: A pre-login connection gets a reserved session id belonging to no player,
+  so the banner and error messages have somewhere to go.
+- 2.5: **All three `#![allow(dead_code)]` removed.** What remained was real, so
+  each deferred item now carries its own `#[allow(dead_code)]` naming the step
+  that consumes it — the annotation deletes itself when that step lands.
