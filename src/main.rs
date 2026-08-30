@@ -131,6 +131,17 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
+    // Relative paths resolve against the working directory, so starting the
+    // server from the wrong place would otherwise show up only as mysterious
+    // 404s once someone opened a browser.
+    if !config.web.root.is_dir() {
+        tracing::warn!(
+            root = %config.web.root.display(),
+            cwd = %std::env::current_dir().unwrap_or_default().display(),
+            "web root does not exist; the browser interface will serve nothing"
+        );
+    }
+
     let mut world = World::new();
     boot_world(&mut world)?;
 

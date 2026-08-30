@@ -1,0 +1,184 @@
+/* The GOM desktop.
+ *
+ * Two layouts share this sheet: the splash screen shown before anyone has
+ * connected, and the desktop itself. The desktop's grid follows the shape
+ * asked for in the design — icons down the left, shortcuts along the top,
+ * the map at the top right, the text window in the middle, input beneath. */
+
+:root {
+  color-scheme: dark;
+  --ink: #e8e6e1;
+  --ink-dim: #9a958c;
+  --panel: rgba(18, 18, 22, 0.82);
+  --panel-solid: #14141a;
+  --edge: rgba(232, 230, 225, 0.16);
+  --accent: #c9a227;
+  --error: #e2725b;
+  --radius: 6px;
+  --gap: 10px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  background: #0b0b0e;
+  color: var(--ink);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* ---- Splash ---- */
+
+.splash {
+  max-width: 22rem;
+  margin: 12vh auto;
+  padding: 2rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  text-align: center;
+}
+
+.splash h1 {
+  margin: 0;
+  font-size: 2.6rem;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+}
+
+.splash .tagline { margin: 0.2rem 0 1.8rem; color: var(--ink-dim); }
+.splash .aside { margin: 1.6rem 0 0; font-size: 0.82rem; color: var(--ink-dim); }
+.splash .error { color: var(--error); margin: 0 0 1rem; }
+
+.splash label {
+  display: block;
+  text-align: left;
+  margin-bottom: 0.9rem;
+  font-size: 0.82rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.splash input {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+  padding: 0.55rem 0.6rem;
+  background: #0b0b0e;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ink);
+  font: inherit;
+}
+
+.splash input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.splash button {
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.6rem;
+  background: var(--accent);
+  border: 0;
+  border-radius: 4px;
+  color: #1a1608;
+  font: inherit;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.splash button:hover { filter: brightness(1.1); }
+
+/* ---- Desktop ---- */
+
+#desktop {
+  display: grid;
+  height: 100%;
+  padding: var(--gap);
+  gap: var(--gap);
+  /* icons | middle | map */
+  grid-template-columns: minmax(90px, 130px) 1fr minmax(140px, 200px);
+  grid-template-rows: auto 1fr auto;
+  grid-template-areas:
+    "icons shortcuts map"
+    "icons text      text"
+    "icons input     input";
+  /* The room background sits behind everything, cropped from the centre:
+     the text window covers the middle, and the detail that matters is at
+     the edges. */
+  background-position: center;
+  background-size: cover;
+}
+
+#icons     { grid-area: icons; overflow-y: auto; }
+#shortcuts { grid-area: shortcuts; min-height: 2.2rem; }
+#map       { grid-area: map; }
+#textwindow { grid-area: text; display: flex; flex-direction: column; min-height: 0; }
+#inputbar  { grid-area: input; }
+
+#shortcuts, #map, #textwindow {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  backdrop-filter: blur(3px);
+}
+
+#textwindow-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.25rem 0.55rem;
+  border-bottom: 1px solid var(--edge);
+  font-size: 0.78rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  cursor: default;
+}
+
+/* There is deliberately no close button: the text window is how the world
+   speaks to you, so it may be made small but never dismissed. */
+#textwindow-minimize {
+  background: none;
+  border: 0;
+  color: var(--ink-dim);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 0.3rem;
+  cursor: pointer;
+}
+
+#textwindow-minimize:hover { color: var(--ink); }
+
+#output {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.5rem 0.7rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#textwindow.minimized #output { display: none; }
+#textwindow.minimized { flex: 0 0 auto; }
+
+#input {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  background: var(--panel-solid);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+}
+
+#input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.line-system { color: var(--accent); }
+.line-error  { color: var(--error); }

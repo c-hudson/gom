@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod http;
 pub mod mux;
 pub mod telnet;
 pub mod tls;
@@ -14,6 +15,8 @@ use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
+
+use crate::net::http::AppState;
 use tokio::sync::mpsc;
 
 use crate::cmd::{self, Ctx, Output};
@@ -40,6 +43,9 @@ const LOGIN_HISTORY_LINES: usize = 20;
 pub struct Hub {
     pub world: World,
     pub presence: Presence,
+    /// Browsers holding a login cookie. Separate from `presence`: a cookie
+    /// means you may open a socket, presence means you are in the world.
+    pub web: http::WebSessions,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<String>>,
 }
@@ -81,6 +87,7 @@ impl Hub {
         Hub {
             world,
             presence: Presence::new(),
+            web: http::WebSessions::new(),
             senders: HashMap::new(),
         }
     }
@@ -350,7 +357,15 @@ async fn serve(
 
     match protocol {
         Protocol::Telnet => serve_telnet(hub, reader, writer, host, config).await,
-        Protocol::Http => serve_http(reader, writer, config).await,
+        Protocol::Http => {
+            // hyper wants one stream, so the halves are rejoined and the
+            // peeked request line replayed on top.
+            let (read_half, peeked) = reader.into_parts();
+            let rejoined = read_half
+                .reunite(writer)
+                .map_err(|e| anyhow::anyhow!("rejoining the socket: {e}"))?;
+            serve_http(mux::PeekStream::new(rejoined, peeked), hub, config, false).await
+        }
         Protocol::Tls => {
             let Some(acceptor) = acceptor else {
                 tracing::info!(%host, "a TLS connection arrived but TLS is not configured");
@@ -374,44 +389,40 @@ async fn serve(
             let (inner, reader) = mux::detect(reader, patience).await?;
             tracing::debug!(%host, ?inner, "tls connection classified");
             match inner {
-                Protocol::Http => serve_http(reader, writer, config).await,
+                Protocol::Http => {
+                    let (read_half, peeked) = reader.into_parts();
+                    let rejoined = read_half.unsplit(writer);
+                    // `secure` is true here, so the login cookie may be marked
+                    // Secure — which is only correct over TLS.
+                    serve_http(mux::PeekStream::new(rejoined, peeked), hub, config, true).await
+                }
                 _ => serve_telnet(hub, reader, writer, host, config).await,
             }
         }
     }
 }
 
-/// A placeholder page, replaced by the real router in step 3.3.
+/// Serve HTTP on a connection, using the same world every telnet session uses.
 ///
-/// It exists now so the multiplexer's HTTP branch is reachable and testable
-/// rather than a hole waiting two steps to be filled.
-async fn serve_http<R, W>(reader: R, mut writer: W, config: Arc<Config>) -> Result<()>
+/// Driven through hyper directly rather than `axum::serve`, because this
+/// connection has already been read from: the bytes that identified it as HTTP
+/// were consumed by classification and are being replayed.
+async fn serve_http<S>(stream: S, hub: Shared, config: Arc<Config>, secure: bool) -> Result<()>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // Read the request line only; nothing here varies by path yet.
-    let mut lines = telnet::LineReader::new(reader);
-    let request = lines.next_line().await?.unwrap_or_default();
-    tracing::debug!(request = %request, "http request");
+    use hyper_util::rt::TokioIo;
+    use hyper_util::service::TowerToHyperService;
 
-    let name = &config.server.name;
-    let body = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{name}</title>\
-         <h1>{name}</h1><p>The desktop arrives in step 3.3. \
-         Telnet to this same port to play now.</p>\n"
-    );
-    let response = format!(
-        "HTTP/1.1 200 OK\r\n\
-         Content-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\
-         \r\n{body}",
-        body.len()
-    );
-    writer.write_all(response.as_bytes()).await?;
-    let _ = writer.shutdown().await;
-    Ok(())
+    let app = http::router(AppState { hub, config, secure });
+    let service = TowerToHyperService::new(app);
+
+    hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        // WebSocket upgrades ride on this connection in step 3.4.
+        .with_upgrades()
+        .await
+        .map_err(|e| anyhow::anyhow!("serving http: {e}"))
 }
 
 /// Serve one telnet connection from banner to hangup.
@@ -911,14 +922,16 @@ mod tests {
     async fn the_peeked_request_line_reaches_the_http_handler_intact() {
         let addr = running_server().await.addr;
         let mut s = TcpStream::connect(addr).await.unwrap();
-        // Sent in two pieces, straddling the classification boundary.
+        // Sent in two pieces, straddling the classification boundary. If the
+        // peeked bytes were lost the path would arrive mangled and 404.
         s.write_all(b"GET /desk").await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        s.write_all(b"top HTTP/1.1\r\nHost: x\r\n\r\n")
+        s.write_all(b"top.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
         let response = read_available(&mut s).await;
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("text/css"), "{response}");
     }
 
     // ---- TLS on the same port ----
@@ -995,5 +1008,205 @@ mod tests {
         // The server is still serving.
         let mut after = TcpStream::connect(server.addr).await.unwrap();
         assert!(read_available(&mut after).await.contains("Graphical OS MUD"));
+    }
+
+    // ---- The web front door ----
+
+    /// A minimal HTTP request/response exchange over a fresh connection.
+    async fn http_request(addr: SocketAddr, request: &str) -> String {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        read_available(&mut s).await
+    }
+
+    fn header_value<'a>(response: &'a str, name: &str) -> Option<&'a str> {
+        response
+            .lines()
+            .find(|l| l.to_lowercase().starts_with(&format!("{}:", name.to_lowercase())))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim())
+    }
+
+    #[tokio::test]
+    async fn the_splash_screen_is_served_to_a_stranger() {
+        let addr = running_server().await.addr;
+        let response =
+            http_request(addr, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        // The splash, not the desktop.
+        assert!(response.contains("action=\"/login\""), "{response}");
+        assert!(!response.contains("id=\"desktop\""), "{response}");
+    }
+
+    #[tokio::test]
+    async fn good_credentials_set_a_cookie_and_redirect() {
+        let addr = running_server().await.addr;
+        let body = "name=God&password=opensesame";
+        let response = http_request(
+            addr,
+            &format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+
+        assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+        assert_eq!(header_value(&response, "location"), Some("/"));
+
+        let cookie = header_value(&response, "set-cookie").expect("no cookie set");
+        assert!(cookie.starts_with("gom_session="), "{cookie}");
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+        // Not Secure: this arrived over plain HTTP, and a browser would throw
+        // a Secure cookie away.
+        assert!(!cookie.contains("Secure"), "{cookie}");
+    }
+
+    #[tokio::test]
+    async fn bad_credentials_are_rejected_without_a_cookie() {
+        let addr = running_server().await.addr;
+        for body in ["name=God&password=wrong", "name=Nobody&password=opensesame"] {
+            let response = http_request(
+                addr,
+                &format!(
+                    "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                     Content-Type: application/x-www-form-urlencoded\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+            .await;
+            assert!(response.starts_with("HTTP/1.1 401"), "{body}: {response}");
+            assert!(header_value(&response, "set-cookie").is_none(), "{body}");
+            // The refusal does not say which half was wrong.
+            assert!(
+                response.contains("not a valid character name and password"),
+                "{response}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cookie_opens_the_desktop() {
+        let addr = running_server().await.addr;
+        let body = "name=God&password=opensesame";
+        let login = http_request(
+            addr,
+            &format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        let cookie = header_value(&login, "set-cookie").unwrap();
+        let token = cookie.split(';').next().unwrap();
+
+        let response = http_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: {token}\r\n\
+                 Connection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(response.contains("id=\"desktop\""), "{response}");
+        // And the text window, which is the panel that may never be closed.
+        assert!(response.contains("id=\"textwindow\""), "{response}");
+    }
+
+    #[tokio::test]
+    async fn a_forged_cookie_gets_the_splash_screen() {
+        let addr = running_server().await.addr;
+        let response = http_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: localhost\r\n\
+             Cookie: gom_session=deadbeef\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(response.contains("action=\"/login\""), "{response}");
+        assert!(!response.contains("id=\"desktop\""), "{response}");
+    }
+
+    #[tokio::test]
+    async fn static_files_are_served_and_traversal_is_refused() {
+        let addr = running_server().await.addr;
+        let css = http_request(
+            addr,
+            "GET /desktop.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(css.starts_with("HTTP/1.1 200"), "{css}");
+        assert!(css.contains("text/css"), "{css}");
+
+        let escape = http_request(
+            addr,
+            "GET /../../etc/passwd HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(!escape.contains("root:"), "{escape}");
+        assert!(
+            escape.starts_with("HTTP/1.1 400") || escape.starts_with("HTTP/1.1 404"),
+            "{escape}"
+        );
+    }
+
+    #[tokio::test]
+    async fn logging_in_over_tls_marks_the_cookie_secure() {
+        let server = running_tls_server().await;
+        let mut tls = tls_connect(&server).await;
+        let body = "name=God&password=opensesame";
+        tls.write_all(
+            format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let response = read_available(&mut tls).await;
+        let cookie = header_value(&response, "set-cookie").expect("no cookie");
+        assert!(cookie.contains("Secure"), "{cookie}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_web_login_is_recorded_against_the_character() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let shared: Shared = Arc::new(Mutex::new(Hub::new(w)));
+
+        let mut config = Config::default();
+        config.server.protocol_detect_ms = 80;
+        let config = Arc::new(config);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let _ = serve_listener(serving, config, listener, None).await;
+        });
+
+        let body = "name=God&password=wrong";
+        http_request(
+            addr,
+            &format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+
+        // The same bookkeeping a failed telnet login does.
+        let hub = shared.lock().unwrap();
+        assert_eq!(hub.world.attr_value(Dbref::GOD, "_FAILED_LOGINS"), Some("1"));
     }
 }

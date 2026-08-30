@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GOM</title>
+<link rel="stylesheet" href="/desktop.css">
+
+<!-- The desktop shell. Its panels are filled in by later steps: the icon
+     column and room background in 3.6, the map in 3.7. What is here now is
+     the frame and the text window, which is the part that must never close. -->
+<div id="desktop">
+  <aside id="icons" aria-label="Objects here"></aside>
+
+  <header id="shortcuts" aria-label="Shortcuts"></header>
+
+  <section id="map" aria-label="Map"></section>
+
+  <section id="textwindow" aria-label="World">
+    <div id="textwindow-bar">
+      <span id="textwindow-title">World</span>
+      <button id="textwindow-minimize" type="button" title="Minimize">–</button>
+    </div>
+    <div id="output" role="log" aria-live="polite"></div>
+  </section>
+
+  <form id="inputbar" autocomplete="off">
+    <input id="input" name="line" placeholder="Type a command, or &quot;say something" autofocus>
+  </form>
+</div>
+
+<script src="/app.js"></script>

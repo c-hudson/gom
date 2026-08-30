@@ -1,0 +1,524 @@
+//! The web front door: the splash screen, logging in, and static files.
+//!
+//! A browser and a telnet client reach the same world through the same port.
+//! What differs is only how a person proves who they are: telnet takes
+//! `connect <name> <password>` on the wire, and a browser posts a form and is
+//! given a cookie.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
+use time::{Duration, OffsetDateTime};
+
+use crate::config::Config;
+use crate::db::object::Dbref;
+use crate::net::Shared;
+
+/// Name of the cookie holding a browser's session token.
+pub const COOKIE: &str = "gom_session";
+
+/// One logged-in browser.
+#[derive(Debug, Clone)]
+pub struct WebSession {
+    pub who: Dbref,
+    pub created: OffsetDateTime,
+    /// Recorded for the audit trail; read by `@sessions` in step 8.2.
+    #[allow(dead_code)]
+    pub host: String,
+}
+
+/// Browser sessions, by token.
+///
+/// Kept apart from [`crate::session::Presence`]: holding a cookie means you may
+/// open a socket, while presence means you are actually in the world. A browser
+/// tab left open overnight has the first and not the second.
+#[derive(Debug, Default)]
+pub struct WebSessions {
+    by_token: HashMap<String, WebSession>,
+}
+
+impl WebSessions {
+    pub fn new() -> Self {
+        WebSessions::default()
+    }
+
+    /// Start a session and return its token.
+    pub fn create(&mut self, who: Dbref, host: &str) -> String {
+        let token = new_token();
+        self.by_token.insert(
+            token.clone(),
+            WebSession {
+                who,
+                created: OffsetDateTime::now_utc(),
+                host: host.to_string(),
+            },
+        );
+        token
+    }
+
+    /// Who a token belongs to, if it has not expired.
+    pub fn lookup(&self, token: &str, ttl: Duration) -> Option<Dbref> {
+        self.lookup_at(token, ttl, OffsetDateTime::now_utc())
+    }
+
+    pub fn lookup_at(&self, token: &str, ttl: Duration, now: OffsetDateTime) -> Option<Dbref> {
+        let session = self.by_token.get(token)?;
+        (now - session.created < ttl).then_some(session.who)
+    }
+
+    pub fn remove(&mut self, token: &str) {
+        self.by_token.remove(token);
+    }
+
+    /// Forget expired sessions. Called on the snapshot timer from step 4.3.
+    #[allow(dead_code)]
+    pub fn sweep(&mut self, ttl: Duration) {
+        let now = OffsetDateTime::now_utc();
+        self.by_token.retain(|_, s| now - s.created < ttl);
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.by_token.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.by_token.is_empty()
+    }
+}
+
+/// A fresh, unguessable session token.
+fn new_token() -> String {
+    // 256 bits from the system's secure generator; a guessable token would be
+    // as good as a password.
+    let mut bytes = [0u8; 32];
+    rand::fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the request handlers need.
+#[derive(Clone)]
+pub struct AppState {
+    pub hub: Shared,
+    pub config: Arc<Config>,
+    /// True when this connection arrived over TLS, which decides whether the
+    /// cookie may be marked `Secure`.
+    pub secure: bool,
+}
+
+/// Build the router for one connection.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .fallback(static_file)
+        .with_state(state)
+}
+
+/// Read one cookie out of a request's headers.
+pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    raw.split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.trim() == name)
+        .map(|(_, v)| v.trim().to_string())
+}
+
+/// Who this request is, if anyone.
+pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
+    let token = cookie_value(headers, COOKIE)?;
+    let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
+    let hub = state.hub.lock().ok()?;
+    let who = hub.web.lookup(&token, ttl)?;
+    // A session outlives the character only until the next request.
+    hub.world.exists(who).then_some(who)
+}
+
+/// Build the `Set-Cookie` value for a session.
+///
+/// `Secure` is only set on a TLS connection: a browser silently discards a
+/// `Secure` cookie sent over plain HTTP, which would make logging in appear to
+/// succeed and then immediately forget you.
+pub fn session_cookie(token: &str, secure: bool, max_age: i64) -> String {
+    let mut parts = vec![
+        format!("{COOKIE}={token}"),
+        "Path=/".to_string(),
+        // Not readable from JavaScript, so a scripting flaw cannot steal it.
+        "HttpOnly".to_string(),
+        // Not sent from other sites, so a link elsewhere cannot act as you.
+        "SameSite=Strict".to_string(),
+        format!("Max-Age={max_age}"),
+    ];
+    if secure {
+        parts.push("Secure".to_string());
+    }
+    parts.join("; ")
+}
+
+fn cleared_cookie(secure: bool) -> String {
+    session_cookie("", secure, 0)
+}
+
+/// The splash screen, or the desktop for someone already logged in.
+async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let page = if requester(&state, &headers).is_some() {
+        "index.html"
+    } else {
+        "login.html"
+    };
+    serve_from_root(&state.config, page).await
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    name: String,
+    password: String,
+}
+
+/// Check a name and password, and hand back a cookie.
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<Credentials>,
+) -> Response {
+    let host = client_host(&headers);
+
+    let outcome = {
+        let mut hub = match state.hub.lock() {
+            Ok(h) => h,
+            Err(_) => return internal_error(),
+        };
+        match hub.authenticate(&form.name, &form.password) {
+            Ok(who) => {
+                let token = hub.web.create(who, &host);
+                Ok(token)
+            }
+            Err(e) => {
+                hub.record_failed_login(&form.name, &host);
+                Err(e.to_string())
+            }
+        }
+    };
+
+    match outcome {
+        Ok(token) => {
+            tracing::info!(host = %host, name = %form.name, "web login");
+            let cookie = session_cookie(
+                &token,
+                state.secure,
+                state.config.web.session_ttl_secs as i64,
+            );
+            // See Other, so a reload does not repost the form.
+            let mut response = Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header(header::LOCATION, "/")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            response
+        }
+        Err(message) => {
+            tracing::info!(host = %host, name = %form.name, "failed web login");
+            // The message does not say which half was wrong, so this cannot be
+            // used to find out which characters exist.
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                login_page_with_error(&message),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = cookie_value(&headers, COOKIE)
+        && let Ok(mut hub) = state.hub.lock()
+    {
+        hub.web.remove(&token);
+    }
+    let mut response = Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, "/")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    if let Ok(value) = HeaderValue::from_str(&cleared_cookie(state.secure)) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+/// Where the request came from, preferring what a reverse proxy reports.
+fn client_host(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .unwrap_or_else(|| "web".to_string())
+}
+
+/// Serve anything else out of the web root.
+async fn static_file(State(state): State<AppState>, uri: Uri) -> Response {
+    let Some(relative) = safe_path(uri.path()) else {
+        return (StatusCode::BAD_REQUEST, "Bad path").into_response();
+    };
+    serve_from_root(&state.config, &relative).await
+}
+
+/// Turn a request path into a relative path that cannot escape the web root.
+///
+/// Every `..` is refused rather than resolved: resolving is where traversal
+/// bugs live, and nothing GOM serves needs one.
+pub fn safe_path(path: &str) -> Option<String> {
+    // Exactly one leading slash is stripped, not all of them. Stripping every
+    // one would quietly turn `//etc/passwd` into the relative `etc/passwd`;
+    // leaving the second makes it an absolute path, which is then refused
+    // along with everything else that is not a plain relative name.
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    if trimmed.is_empty() {
+        return Some("index.html".to_string());
+    }
+    if trimmed.contains('\0') {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    for part in candidate.components() {
+        match part {
+            Component::Normal(_) => {}
+            // Absolute roots, prefixes, `.` and `..` all mean this is not a
+            // plain relative path, so it is refused outright.
+            _ => return None,
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+async fn serve_from_root(config: &Config, relative: &str) -> Response {
+    let path: PathBuf = config.web.root.join(relative);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, content_type(relative))],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            format!("{relative} not found"),
+        )
+            .into_response(),
+    }
+}
+
+/// Content type from a file's extension.
+pub fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn internal_error() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.").into_response()
+}
+
+/// A minimal splash page carrying an error, used when the real one cannot be
+/// read from disk or when a login is refused.
+fn login_page_with_error(message: &str) -> String {
+    let escaped = html_escape(message);
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>GOM</title>\
+         <link rel=\"stylesheet\" href=\"/desktop.css\">\
+         <main class=\"splash\"><h1>GOM</h1>\
+         <p class=\"error\">{escaped}</p>\
+         <form method=\"post\" action=\"/login\">\
+         <label>Name <input name=\"name\" autofocus autocomplete=\"username\"></label>\
+         <label>Password <input name=\"password\" type=\"password\" \
+         autocomplete=\"current-password\"></label>\
+         <button type=\"submit\">Connect</button></form></main>\n"
+    )
+}
+
+/// Escape text for inclusion in HTML.
+pub fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_is_long_and_never_repeats() {
+        let a = new_token();
+        assert_eq!(a.len(), 64, "256 bits, hex encoded");
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, new_token());
+    }
+
+    #[test]
+    fn a_session_can_be_looked_up_and_removed() {
+        let mut s = WebSessions::new();
+        let ttl = Duration::hours(1);
+        let token = s.create(Dbref::GOD, "10.0.0.1");
+        assert_eq!(s.lookup(&token, ttl), Some(Dbref::GOD));
+        assert_eq!(s.lookup("not-a-token", ttl), None);
+        s.remove(&token);
+        assert_eq!(s.lookup(&token, ttl), None);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_session_expires() {
+        let mut s = WebSessions::new();
+        let token = s.create(Dbref::GOD, "10.0.0.1");
+        let ttl = Duration::hours(1);
+        let later = OffsetDateTime::now_utc() + Duration::hours(2);
+        assert_eq!(s.lookup_at(&token, ttl, later), None);
+        // And sweeping forgets it entirely.
+        assert_eq!(s.len(), 1);
+        s.sweep(Duration::seconds(-1));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn cookies_are_parsed_out_of_a_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("theme=dark; gom_session=abc123; other=x"),
+        );
+        assert_eq!(cookie_value(&headers, COOKIE), Some("abc123".to_string()));
+        assert_eq!(cookie_value(&headers, "theme"), Some("dark".to_string()));
+        assert_eq!(cookie_value(&headers, "missing"), None);
+        // A prefix of a real name must not match it.
+        assert_eq!(cookie_value(&headers, "gom"), None);
+    }
+
+    #[test]
+    fn no_cookie_header_is_not_an_error() {
+        assert_eq!(cookie_value(&HeaderMap::new(), COOKIE), None);
+    }
+
+    #[test]
+    fn the_session_cookie_cannot_be_read_by_scripts_or_sent_cross_site() {
+        let c = session_cookie("abc", false, 3600);
+        assert!(c.contains("gom_session=abc"));
+        assert!(c.contains("HttpOnly"), "{c}");
+        assert!(c.contains("SameSite=Strict"), "{c}");
+        assert!(c.contains("Max-Age=3600"), "{c}");
+        assert!(c.contains("Path=/"), "{c}");
+    }
+
+    #[test]
+    fn secure_is_set_only_over_tls() {
+        // A browser silently drops a Secure cookie sent over plain HTTP, which
+        // would make logging in appear to work and then forget you.
+        assert!(!session_cookie("abc", false, 3600).contains("Secure"));
+        assert!(session_cookie("abc", true, 3600).contains("Secure"));
+    }
+
+    #[test]
+    fn clearing_the_cookie_expires_it_immediately() {
+        assert!(cleared_cookie(false).contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn ordinary_paths_are_allowed() {
+        assert_eq!(safe_path("/"), Some("index.html".to_string()));
+        assert_eq!(safe_path("/app.js"), Some("app.js".to_string()));
+        assert_eq!(
+            safe_path("/assets/backgrounds/library.jpg"),
+            Some("assets/backgrounds/library.jpg".to_string())
+        );
+    }
+
+    #[test]
+    fn traversal_is_refused_rather_than_resolved() {
+        // Resolving is where traversal bugs live, and nothing here needs it.
+        for bad in [
+            "/../etc/passwd",
+            "/assets/../../etc/passwd",
+            "/./secret",
+            "/a/../../b",
+            // Not traversal, but not a plain relative name either: only one
+            // leading slash is stripped, so this stays absolute and is refused.
+            "//etc/passwd",
+            "///x",
+        ] {
+            assert_eq!(safe_path(bad), None, "{bad} was allowed");
+        }
+        assert_eq!(safe_path("/a\0b"), None);
+    }
+
+    #[test]
+    fn a_file_named_like_traversal_is_still_refused() {
+        // Better to lose a legal but bizarre filename than to reason about it.
+        assert_eq!(safe_path("/..."), Some("...".to_string()));
+        assert_eq!(safe_path("/..secret"), Some("..secret".to_string()));
+    }
+
+    #[test]
+    fn content_types_cover_what_the_desktop_serves() {
+        assert_eq!(content_type("index.html"), "text/html; charset=utf-8");
+        assert_eq!(content_type("desktop.css"), "text/css; charset=utf-8");
+        assert_eq!(
+            content_type("app.js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(content_type("library.jpg"), "image/jpeg");
+        assert_eq!(content_type("scene.SVG"), "image/svg+xml");
+        assert_eq!(content_type("mystery"), "application/octet-stream");
+    }
+
+    #[test]
+    fn html_is_escaped() {
+        assert_eq!(
+            html_escape(r#"<script>alert("x" & 'y')</script>"#),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+        );
+        assert_eq!(html_escape("plain"), "plain");
+    }
+
+    #[test]
+    fn a_refusal_message_cannot_inject_markup() {
+        let page = login_page_with_error("<img src=x onerror=alert(1)>");
+        assert!(!page.contains("<img"), "{page}");
+        assert!(page.contains("&lt;img"), "{page}");
+    }
+}

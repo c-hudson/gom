@@ -1,10 +1,10 @@
 # GOM build progress
 
-**NEXT:** step 3.3 — axum router, `POST /login`, session cookie, splash screen (`src/net/http.rs`)
+**NEXT:** step 3.4 — WebSocket protocol + `app.js` skeleton (`src/net/ws.rs`)
 
-> 317 tests green. **All four protocols share one port**: telnet, telnet-over-TLS,
-> HTTP and HTTPS. Verified against a real server with a real TLS client
-> (TLS 1.3), with a plain and an encrypted player in the same room.
+> 339 tests green. A browser can log in over HTTPS and reach the desktop shell;
+> telnet, telnet-over-TLS, HTTP and HTTPS all share one port. Web assets live in
+> `web/`, served relative to the working directory.
 
 > Phase 1 complete. 154 tests green.
 
@@ -52,7 +52,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 3 — Web GUI and port multiplexing
 - [x] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
 - [x] 3.2 TLS + self-signed dev cert; peek-again inside TLS
-- [ ] 3.3 axum router, `POST /login`, session cookie, splash screen
+- [x] 3.3 axum router, `POST /login`, session cookie, splash screen
 - [ ] 3.4 WebSocket protocol + `app.js` skeleton
 - [ ] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
 - [ ] 3.6 Icon column + `room` payload
@@ -286,3 +286,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 3.2: A generated certificate is written to disk and reused on the next start —
   a fresh one each restart would undo whatever trust an operator had granted.
   The key is created 0600 rather than fixed up afterwards.
+- 3.3: HTTP is driven through hyper's `serve_connection` rather than
+  `axum::serve`, because this connection has *already been read from* — the
+  bytes that identified it as HTTP are being replayed from the `PeekStream`.
+- 3.3: `Secure` is set on the login cookie only over TLS. A browser silently
+  discards a `Secure` cookie sent over plain HTTP, which would make logging in
+  appear to work and then immediately forget you. The connection carries a
+  `secure` flag into the router state for exactly this.
+- 3.3: Browser sessions (`Hub.web`) are kept apart from `Presence`. Holding a
+  cookie means you may open a socket; presence means you are actually in the
+  world. A tab left open overnight has the first and not the second.
+- 3.3: `safe_path` **refuses** rather than resolves. Every `..`, `.` and root
+  component is rejected outright, since resolving is where traversal bugs live.
+  It strips exactly *one* leading slash: stripping all of them would quietly
+  turn `//etc/passwd` into the relative `etc/passwd`.
+- 3.3: A refused web login gives the same message as a refused telnet one and
+  records the same `_FAILED_LOGINS` bookkeeping.
+- 3.3: `web.root` is relative to the working directory, so the server now warns
+  at startup when it does not exist — otherwise starting from the wrong
+  directory shows up only as mysterious 404s in a browser.
