@@ -4,6 +4,7 @@
 //! GUI to web browsers, with telnet, TLS-telnet, HTTP and HTTPS all multiplexed
 //! onto a single port.
 
+mod cmd;
 mod config;
 mod db;
 

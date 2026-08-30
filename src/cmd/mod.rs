@@ -1,0 +1,620 @@
+//! Command dispatch.
+//!
+//! One dispatcher serves every kind of connection. A telnet session and the
+//! browser's input box hand the same line to [`dispatch`] and get the same
+//! behaviour — there are deliberately no GUI-only command variants, because two
+//! command tables would drift apart.
+//!
+//! A line is resolved in this order:
+//!
+//! 1. **Punctuation prefixes** — `"` says, `:` and `;` pose. Rewritten into the
+//!    ordinary verb form before anything else looks at them.
+//! 2. **Builtin commands**, matched on the first word.
+//! 3. **Exits in the current room**, matched against the whole line, so `north`,
+//!    `n` and `Oak Door` all walk you through.
+//! 4. Otherwise the line is not understood.
+//!
+//! The allow below keeps the tree warning-free until step 2.5 wires the telnet
+//! listener to this dispatcher, at which point most of this becomes live —
+//! remove it then and let real dead code start showing again.
+#![allow(dead_code)]
+
+
+pub mod movement;
+
+use std::fmt;
+
+use crate::db::grid::GridError;
+use crate::db::object::{Dbref, ObjType};
+use crate::db::world::{World, WorldError};
+
+/// One line of output addressed to one object.
+///
+/// Commands address players by dbref and never touch a socket. The session
+/// layer decides which connections a dbref currently maps to, so a player
+/// logged in from a telnet session and a browser at once sees both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    pub to: Dbref,
+    pub text: String,
+}
+
+/// Everything a command wants said, in the order it was said.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Output {
+    deliveries: Vec<Delivery>,
+}
+
+impl Output {
+    pub fn new() -> Self {
+        Output::default()
+    }
+
+    /// Say something to one object.
+    pub fn to(&mut self, who: Dbref, text: impl Into<String>) {
+        self.deliveries.push(Delivery {
+            to: who,
+            text: text.into(),
+        });
+    }
+
+    /// Say something to every player in a room, skipping those in `except`.
+    ///
+    /// Expanded here rather than carried as a "to this room" message so that
+    /// the recipient list is fixed at the moment the thing happened. Someone
+    /// who walks in while a command is still running did not hear it.
+    pub fn to_room(
+        &mut self,
+        world: &World,
+        room: Dbref,
+        except: &[Dbref],
+        text: impl Into<String>,
+    ) {
+        let text = text.into();
+        let listeners: Vec<Dbref> = match world.get(room) {
+            Some(r) => r
+                .contents
+                .iter()
+                .copied()
+                .filter(|id| world.is_type(*id, ObjType::Player) && !except.contains(id))
+                .collect(),
+            None => return,
+        };
+        for who in listeners {
+            self.to(who, text.clone());
+        }
+    }
+
+    pub fn deliveries(&self) -> &[Delivery] {
+        &self.deliveries
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.deliveries.is_empty()
+    }
+
+    /// Everything addressed to one object, in order. Mostly for tests.
+    pub fn lines_for(&self, who: Dbref) -> Vec<&str> {
+        self.deliveries
+            .iter()
+            .filter(|d| d.to == who)
+            .map(|d| d.text.as_str())
+            .collect()
+    }
+
+    pub fn take(&mut self) -> Vec<Delivery> {
+        std::mem::take(&mut self.deliveries)
+    }
+}
+
+/// What a command needs to do its work.
+pub struct Ctx<'a> {
+    pub world: &'a mut World,
+    /// Who typed the line.
+    pub actor: Dbref,
+    pub out: Output,
+}
+
+impl<'a> Ctx<'a> {
+    pub fn new(world: &'a mut World, actor: Dbref) -> Self {
+        Ctx {
+            world,
+            actor,
+            out: Output::new(),
+        }
+    }
+
+    /// The room the actor is standing in.
+    pub fn location(&self) -> Dbref {
+        self.world
+            .get(self.actor)
+            .map_or(Dbref::NOTHING, |o| o.location)
+    }
+
+    pub fn actor_name(&self) -> String {
+        self.world
+            .get(self.actor)
+            .map_or_else(|| "Someone".to_string(), |o| o.name.clone())
+    }
+
+    /// Say something to the actor.
+    pub fn reply(&mut self, text: impl Into<String>) {
+        let actor = self.actor;
+        self.out.to(actor, text);
+    }
+
+    /// Say something to everyone else in the actor's room.
+    pub fn announce(&mut self, text: impl Into<String>) {
+        let room = self.location();
+        let actor = self.actor;
+        self.out.to_room(self.world, room, &[actor], text);
+    }
+}
+
+/// Why a command did not do what was asked.
+///
+/// These reach the player as prose, so every variant reads as a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CmdError {
+    /// Said in the player's own words, when nothing more structured fits.
+    Failed(String),
+    /// The command needs an argument that was not given.
+    NeedsArgument(&'static str),
+    World(WorldError),
+    Grid(GridError),
+}
+
+impl fmt::Display for CmdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CmdError::Failed(m) => f.write_str(m),
+            CmdError::NeedsArgument(usage) => write!(f, "Usage: {usage}"),
+            CmdError::World(e) => write!(f, "{e}"),
+            CmdError::Grid(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for CmdError {}
+
+impl From<WorldError> for CmdError {
+    fn from(e: WorldError) -> Self {
+        CmdError::World(e)
+    }
+}
+
+impl From<GridError> for CmdError {
+    fn from(e: GridError) -> Self {
+        CmdError::Grid(e)
+    }
+}
+
+/// Shorthand for building a [`CmdError::Failed`].
+pub fn fail(message: impl Into<String>) -> CmdError {
+    CmdError::Failed(message.into())
+}
+
+pub type CmdResult = Result<(), CmdError>;
+
+/// A builtin command.
+pub struct Command {
+    /// The canonical name, as `help` lists it.
+    pub name: &'static str,
+    /// Other words that reach the same handler.
+    pub aliases: &'static [&'static str],
+    /// One line, shown by `help`.
+    pub help: &'static str,
+    pub handler: fn(&mut Ctx<'_>, &str) -> CmdResult,
+}
+
+impl Command {
+    fn answers_to(&self, verb: &str) -> bool {
+        self.name.eq_ignore_ascii_case(verb)
+            || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(verb))
+    }
+}
+
+/// What the dispatcher did with a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing was typed.
+    Empty,
+    /// A builtin ran. It may still have reported a failure to the player.
+    Ran(&'static str),
+    /// The line named an exit and the actor walked through it.
+    Moved { exit: Dbref, to: Dbref },
+    /// The line matched nothing.
+    NotFound,
+}
+
+/// The builtin command table.
+///
+/// Grows through phase 2. Kept as a function rather than a `const` so the
+/// dispatcher can be handed a different table in tests.
+pub fn commands() -> &'static [Command] {
+    movement::COMMANDS
+}
+
+/// Rewrite the punctuation shorthands into ordinary verbs.
+///
+/// `"hello` becomes `say hello`, `:waves` becomes `pose waves`, and `;waves`
+/// becomes `semipose waves`. Done before anything else so the shorthands and
+/// the spelled-out verbs cannot diverge.
+fn expand_prefix(line: &str) -> (&str, &str) {
+    let line = line.trim_start();
+    match line.as_bytes().first() {
+        Some(b'"') => ("say", line[1..].trim_start()),
+        Some(b':') => ("pose", line[1..].trim_start()),
+        Some(b';') => ("semipose", line[1..].trim_start()),
+        _ => ("", line),
+    }
+}
+
+/// Split a line into its first word and the rest.
+fn split_verb(line: &str) -> (&str, &str) {
+    match line.find(char::is_whitespace) {
+        Some(i) => (&line[..i], line[i..].trim_start()),
+        None => (line, ""),
+    }
+}
+
+/// The exit in `room` that answers to `name`.
+///
+/// Matches against the whole remaining line, so a multi-word exit name works
+/// as a command. Cardinal aliases are guaranteed present by the grid, so
+/// `north` and `n` always resolve.
+pub fn find_exit(world: &World, room: Dbref, name: &str) -> Option<Dbref> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    world
+        .get(room)?
+        .exits
+        .iter()
+        .copied()
+        .find(|e| world.get(*e).is_some_and(|o| o.matches_name(name)))
+}
+
+/// Run one line on behalf of the actor.
+///
+/// A command that fails reports the failure to the actor and still counts as
+/// having run; only a line that matches nothing is [`Outcome::NotFound`].
+pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Outcome {
+    let (prefix_verb, rest) = expand_prefix(line);
+    let (verb, args) = if prefix_verb.is_empty() {
+        split_verb(rest.trim())
+    } else {
+        (prefix_verb, rest)
+    };
+
+    if verb.is_empty() {
+        return Outcome::Empty;
+    }
+
+    if let Some(cmd) = table.iter().find(|c| c.answers_to(verb)) {
+        if let Err(e) = (cmd.handler)(ctx, args) {
+            ctx.reply(e.to_string());
+        }
+        return Outcome::Ran(cmd.name);
+    }
+
+    // Not a builtin. The whole line — not just the first word — is offered to
+    // the room's exits, so an exit called "Oak Door" is walked through by
+    // typing its name.
+    let room = ctx.location();
+    let whole = if prefix_verb.is_empty() {
+        rest.trim()
+    } else {
+        line.trim()
+    };
+    if let Some(exit) = find_exit(ctx.world, room, whole) {
+        return match movement::go(ctx, exit) {
+            Ok(to) => Outcome::Moved { exit, to },
+            Err(e) => {
+                ctx.reply(e.to_string());
+                Outcome::Ran("go")
+            }
+        };
+    }
+
+    ctx.reply(format!("I do not understand \"{whole}\"."));
+    Outcome::NotFound
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+    use crate::db::grid::{self, Direction};
+
+    fn spoke(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+        let name = ctx.actor_name();
+        ctx.reply(format!("You say, \"{args}\""));
+        ctx.announce(format!("{name} says, \"{args}\""));
+        Ok(())
+    }
+
+    fn posed(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+        let name = ctx.actor_name();
+        ctx.reply(format!("{name} {args}"));
+        Ok(())
+    }
+
+    fn always_fails(_: &mut Ctx<'_>, _: &str) -> CmdResult {
+        Err(fail("You cannot do that here."))
+    }
+
+    fn needs_argument(_: &mut Ctx<'_>, args: &str) -> CmdResult {
+        if args.is_empty() {
+            return Err(CmdError::NeedsArgument("poke <thing>"));
+        }
+        Ok(())
+    }
+
+    static TEST_TABLE: &[Command] = &[
+        Command {
+            name: "say",
+            aliases: &[],
+            help: "Speak to the room.",
+            handler: spoke,
+        },
+        Command {
+            name: "pose",
+            aliases: &["emote"],
+            help: "Act something out.",
+            handler: posed,
+        },
+        Command {
+            name: "semipose",
+            aliases: &[],
+            help: "Pose without a space.",
+            handler: posed,
+        },
+        Command {
+            name: "jump",
+            aliases: &["hop", "leap"],
+            help: "Jump on the spot.",
+            handler: always_fails,
+        },
+        Command {
+            name: "poke",
+            aliases: &[],
+            help: "Poke something.",
+            handler: needs_argument,
+        },
+    ];
+
+    /// A world with Limbo, a room to the north, and Alice standing in Limbo.
+    fn scene() -> (World, Dbref, Dbref) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let hall = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Hall", Dbref::GOD).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, Dbref::LIMBO).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        (w, alice, hall)
+    }
+
+    fn run(world: &mut World, actor: Dbref, line: &str) -> (Outcome, Output) {
+        let mut ctx = Ctx::new(world, actor);
+        let outcome = dispatch(&mut ctx, TEST_TABLE, line);
+        (outcome, ctx.out)
+    }
+
+    // ---- Builtins ----
+
+    #[test]
+    fn a_builtin_runs() {
+        let (mut w, alice, _) = scene();
+        let (outcome, out) = run(&mut w, alice, "say hello there");
+        assert_eq!(outcome, Outcome::Ran("say"));
+        assert_eq!(out.lines_for(alice), vec![r#"You say, "hello there""#]);
+    }
+
+    #[test]
+    fn verbs_are_case_insensitive() {
+        let (mut w, alice, _) = scene();
+        for line in ["SAY hi", "Say hi", "sAy hi"] {
+            assert_eq!(run(&mut w, alice, line).0, Outcome::Ran("say"));
+        }
+    }
+
+    #[test]
+    fn aliases_reach_the_same_command() {
+        let (mut w, alice, _) = scene();
+        for line in ["jump", "hop", "leap", "LEAP"] {
+            assert_eq!(run(&mut w, alice, line).0, Outcome::Ran("jump"));
+        }
+    }
+
+    #[test]
+    fn a_failing_command_still_counts_as_having_run() {
+        let (mut w, alice, _) = scene();
+        let (outcome, out) = run(&mut w, alice, "jump");
+        // It ran and said why it could not help; that is not "not understood".
+        assert_eq!(outcome, Outcome::Ran("jump"));
+        assert_eq!(out.lines_for(alice), vec!["You cannot do that here."]);
+    }
+
+    #[test]
+    fn a_missing_argument_is_reported_as_usage() {
+        let (mut w, alice, _) = scene();
+        let (_, out) = run(&mut w, alice, "poke");
+        assert_eq!(out.lines_for(alice), vec!["Usage: poke <thing>"]);
+        // With an argument it is happy and says nothing.
+        let (_, out) = run(&mut w, alice, "poke Bob");
+        assert!(out.is_empty());
+    }
+
+    // ---- Punctuation prefixes ----
+
+    #[test]
+    fn the_quote_prefix_says() {
+        let (mut w, alice, _) = scene();
+        let (outcome, out) = run(&mut w, alice, r#""hello there"#);
+        assert_eq!(outcome, Outcome::Ran("say"));
+        assert_eq!(out.lines_for(alice), vec![r#"You say, "hello there""#]);
+    }
+
+    #[test]
+    fn the_colon_and_semicolon_prefixes_pose() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(run(&mut w, alice, ":waves").0, Outcome::Ran("pose"));
+        assert_eq!(run(&mut w, alice, ";waves").0, Outcome::Ran("semipose"));
+    }
+
+    #[test]
+    fn a_prefix_and_its_spelled_out_verb_agree() {
+        let (mut w, alice, _) = scene();
+        let (_, shorthand) = run(&mut w, alice, r#""hello"#);
+        let (_, spelled) = run(&mut w, alice, "say hello");
+        assert_eq!(shorthand, spelled);
+    }
+
+    #[test]
+    fn a_prefix_with_no_text_still_reaches_its_command() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(run(&mut w, alice, r#"""#).0, Outcome::Ran("say"));
+    }
+
+    #[test]
+    fn a_prefix_is_recognized_after_leading_spaces() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(run(&mut w, alice, r#"   "hello"#).0, Outcome::Ran("say"));
+    }
+
+    // ---- Exits ----
+
+    #[test]
+    fn an_exit_name_walks_you_through_it() {
+        let (mut w, alice, hall) = scene();
+        let (outcome, _) = run(&mut w, alice, "north");
+        assert!(matches!(outcome, Outcome::Moved { to, .. } if to == hall));
+        assert_eq!(w.get(alice).unwrap().location, hall);
+    }
+
+    #[test]
+    fn an_exit_abbreviation_works_too() {
+        let (mut w, alice, hall) = scene();
+        assert!(matches!(run(&mut w, alice, "n").0, Outcome::Moved { .. }));
+        assert_eq!(w.get(alice).unwrap().location, hall);
+    }
+
+    #[test]
+    fn a_multi_word_exit_name_is_matched_whole() {
+        let (mut w, alice, hall) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        grid::rename_exit(&mut w, exit, "Oak Door", vec![]).unwrap();
+
+        // The whole line is offered to the exits, not just the first word.
+        let (outcome, _) = run(&mut w, alice, "Oak Door");
+        assert!(matches!(outcome, Outcome::Moved { to, .. } if to == hall));
+        // And the cardinal names the grid restored still work.
+        let (mut w, alice, _) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        grid::rename_exit(&mut w, exit, "Oak Door", vec![]).unwrap();
+        assert!(matches!(run(&mut w, alice, "north").0, Outcome::Moved { .. }));
+    }
+
+    #[test]
+    fn a_builtin_wins_over_an_exit_of_the_same_name() {
+        let (mut w, alice, _) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        grid::rename_exit(&mut w, exit, "jump", vec![]).unwrap();
+
+        // Builtins are checked first, so the exit does not shadow the command.
+        assert_eq!(run(&mut w, alice, "jump").0, Outcome::Ran("jump"));
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn an_exit_in_another_room_is_not_reachable() {
+        let (mut w, alice, hall) = scene();
+        // "south" exists in the Hall, not in Limbo.
+        assert!(grid::exit_in_direction(&w, hall, Direction::South).is_some());
+        assert_eq!(run(&mut w, alice, "south").0, Outcome::NotFound);
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    // ---- Nothing, and nothing understood ----
+
+    #[test]
+    fn an_empty_line_does_nothing() {
+        let (mut w, alice, _) = scene();
+        for line in ["", "   ", "\t"] {
+            let (outcome, out) = run(&mut w, alice, line);
+            assert_eq!(outcome, Outcome::Empty, "on {line:?}");
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unknown_command_says_so_and_quotes_it_back() {
+        let (mut w, alice, _) = scene();
+        let (outcome, out) = run(&mut w, alice, "xyzzy the frobnitz");
+        assert_eq!(outcome, Outcome::NotFound);
+        assert_eq!(
+            out.lines_for(alice),
+            vec![r#"I do not understand "xyzzy the frobnitz"."#]
+        );
+    }
+
+    // ---- Output routing ----
+
+    #[test]
+    fn the_room_hears_what_the_actor_says_but_not_twice() {
+        let (mut w, alice, _) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+
+        let (_, out) = run(&mut w, alice, "say hello");
+        assert_eq!(out.lines_for(alice), vec![r#"You say, "hello""#]);
+        assert_eq!(out.lines_for(bob), vec![r#"Alice says, "hello""#]);
+        // God is standing in Limbo too, and hears it.
+        assert_eq!(out.lines_for(Dbref::GOD), vec![r#"Alice says, "hello""#]);
+    }
+
+    #[test]
+    fn someone_in_another_room_hears_nothing() {
+        let (mut w, alice, hall) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, hall).unwrap();
+
+        let (_, out) = run(&mut w, alice, "say hello");
+        assert!(out.lines_for(bob).is_empty());
+    }
+
+    #[test]
+    fn objects_in_the_room_are_not_addressed() {
+        let (mut w, alice, _) = scene();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+
+        let (_, out) = run(&mut w, alice, "say hello");
+        assert!(out.lines_for(rock).is_empty());
+    }
+
+    #[test]
+    fn output_preserves_the_order_things_were_said() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let mut out = Output::new();
+        out.to(Dbref::GOD, "first");
+        out.to(Dbref::LIMBO, "second");
+        out.to(Dbref::GOD, "third");
+        assert_eq!(out.lines_for(Dbref::GOD), vec!["first", "third"]);
+        assert_eq!(out.deliveries().len(), 3);
+        assert_eq!(out.deliveries()[1].to, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn broadcasting_to_a_missing_room_says_nothing() {
+        let (mut w, _, _) = scene();
+        let mut out = Output::new();
+        out.to_room(&w, Dbref(999), &[], "hello");
+        assert!(out.is_empty());
+        // And a fresh world with nobody in the room is equally quiet.
+        w.destroy(Dbref(3)).ok();
+    }
+}

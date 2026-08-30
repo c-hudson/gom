@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 2.1 — Command dispatcher (`src/cmd/mod.rs`)
+**NEXT:** step 2.2 — Movement verbs and `look` (`src/cmd/look.rs`)
 
-> Phase 1 complete. 118 tests green.
+> Phase 1 complete. 154 tests green.
 
 ## How to resume
 
@@ -39,7 +39,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 1.5 Grid — coordinates, `@dig` mechanics, `normalize_exit_aliases`
 
 ## Phase 2 — Commands and telnet
-- [ ] 2.1 Command dispatcher — builtin table, exit match, error
+- [x] 2.1 Command dispatcher — builtin table, exit match, error
 - [ ] 2.2 Movement and `look`
 - [ ] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
 - [ ] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set`
@@ -159,3 +159,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 1.5: `dig` unwinds the new room if linking fails, so a refusal leaves nothing
   behind; `link` checks both ends before creating either exit, so there is never
   a half link.
+- 2.1: Commands never touch a socket. They address players by dbref through an
+  `Output` buffer, and the session layer maps a dbref to whatever connections it
+  currently has — so a player logged in by telnet *and* browser sees both.
+- 2.1: `to_room` expands its recipient list at the moment of the call, not at
+  delivery. Someone who walks in while a command is still running did not hear
+  what was said before they arrived.
+- 2.1: `dispatch` takes the command table as a parameter so tests can inject
+  their own. `commands()` returns the real one, which grows through phase 2.
+- 2.1: Builtins are matched before exits, so an exit named `jump` cannot shadow
+  the `jump` command. Exits are matched against the *whole line*, so a
+  multi-word exit name like `Oak Door` works as a command.
+- 2.1: A command that fails still counts as having run — only a line matching
+  nothing is `NotFound`. Movement announces the departure before the arrival, so
+  a player watching both rooms never sees someone arrive before they left.
+- 2.1: `_VISITED` (the map's fog of war) is written at move time through the
+  internal attribute path, so a player cannot grant themselves a map of rooms
+  they have never entered.
+- 2.1: **Both `src/db/mod.rs` and `src/cmd/mod.rs` carry `#![allow(dead_code)]`.**
+  Remove both in step 2.5, when the listener finally calls `dispatch` and the
+  cascade of unused warnings resolves itself.
