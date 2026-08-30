@@ -7,6 +7,7 @@
 mod cmd;
 mod config;
 mod db;
+mod session;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

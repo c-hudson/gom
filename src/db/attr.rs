@@ -240,7 +240,8 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         kind: AttrKind::Line,
         default: "",
         internal: true,
-        doc: "When this character last did anything. Orders the room's icons.",
+        doc: "When this character was last active, written at disconnect. Live \
+              idle time comes from the session registry, not from here.",
     },
     AttrSpec {
         name: "_ARRIVED",

@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 2.3 — `say` / `pose` / `emote` / `whisper` / `who` (`src/cmd/comm.rs`)
+**NEXT:** step 2.4 — Building commands (`src/cmd/build.rs`)
 
 > Phase 1 complete. 154 tests green.
 
@@ -41,7 +41,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 2 — Commands and telnet
 - [x] 2.1 Command dispatcher — builtin table, exit match, error
 - [x] 2.2 Movement and `look`
-- [ ] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
+- [x] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
 - [ ] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set`
 - [ ] 2.5 Telnet listener — login banner, `connect`, `create`
 
@@ -197,3 +197,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 2.2: `commands()` is assembled from per-module tables so verbs live beside
   their implementations. A debug assertion and a test both refuse duplicate
   verbs, since which one ran would otherwise depend on table order.
+- 2.3: Connection state lives in `src/session.rs`, **not** in the database.
+  Idle time changes on every keystroke and phase 4 journals every database
+  change — persisting it would bury the change log in noise for something
+  meaningless across a restart. `_IDLE_SINCE` remains as the stamp written at
+  disconnect only.
+- 2.3: A player may hold several connections at once (telnet *and* browser).
+  `who` counts them once; idle time comes from their *least* idle connection,
+  since someone typing in one window is not idle because another is quiet.
+- 2.3: `Presence::by_idleness` breaks ties by dbref so the crowded-room icon
+  ordering in step 7.5 never flickers between renders.
+- 2.3: `Ctx.presence` is read-only. Connecting, disconnecting and marking
+  activity belong to the session layer, which does them around the dispatch
+  call rather than through it.
+- 2.3: Whisper requires the target to be in the room — that is what
+  distinguishes it from `page`, which crosses the world and honours HAVEN.
+- 2.3: **`src/session.rs` also carries `#![allow(dead_code)]`** — remove all
+  three (db, cmd, session) in step 2.5.

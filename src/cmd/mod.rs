@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 
+pub mod comm;
 pub mod look;
 pub mod movement;
 
@@ -28,6 +29,7 @@ use std::fmt;
 use crate::db::grid::GridError;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::{World, WorldError};
+use crate::session::Presence;
 
 /// One line of output addressed to one object.
 ///
@@ -111,6 +113,12 @@ impl Output {
 /// What a command needs to do its work.
 pub struct Ctx<'a> {
     pub world: &'a mut World,
+    /// Who is connected and how long they have been quiet.
+    ///
+    /// Read-only from a command's point of view. Connecting, disconnecting and
+    /// marking activity all belong to the session layer, which does them around
+    /// the call rather than through it.
+    pub presence: &'a Presence,
     /// Who typed the line.
     pub actor: Dbref,
     pub out: Output,
@@ -123,9 +131,10 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(world: &'a mut World, actor: Dbref) -> Self {
+    pub fn new(world: &'a mut World, presence: &'a Presence, actor: Dbref) -> Self {
         Ctx {
             world,
+            presence,
             actor,
             out: Output::new(),
             moved: None,
@@ -245,6 +254,7 @@ pub fn commands() -> &'static [Command] {
     static TABLE: std::sync::OnceLock<Vec<Command>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut table: Vec<Command> = Vec::new();
+        table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);
 
@@ -361,6 +371,7 @@ pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Out
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Presence;
     use crate::db::bootstrap::bootstrap;
     use crate::db::grid::{self, Direction};
 
@@ -433,7 +444,8 @@ mod tests {
     }
 
     fn run(world: &mut World, actor: Dbref, line: &str) -> (Outcome, Output) {
-        let mut ctx = Ctx::new(world, actor);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, actor);
         let outcome = dispatch(&mut ctx, TEST_TABLE, line);
         (outcome, ctx.out)
     }

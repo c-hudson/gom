@@ -201,6 +201,7 @@ pub fn send_home(ctx: &mut Ctx<'_>, who: Dbref) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Presence;
     use crate::cmd::Output;
     use crate::db::bootstrap::bootstrap;
     use crate::db::grid::{self, Direction};
@@ -218,7 +219,8 @@ mod tests {
     fn walk(world: &mut World, actor: Dbref, dir: Direction) -> (Dbref, Output) {
         let from = world.get(actor).unwrap().location;
         let exit = grid::exit_in_direction(world, from, dir).expect("an exit that way");
-        let mut ctx = Ctx::new(world, actor);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, actor);
         let to = go(&mut ctx, exit).expect("should be able to walk");
         (to, ctx.out)
     }
@@ -304,7 +306,8 @@ mod tests {
         let broken = w.create(ObjType::Exit, "nowhere", Dbref::GOD).unwrap();
         w.move_to(broken, Dbref::LIMBO).unwrap();
 
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         let err = go(&mut ctx, broken).unwrap_err();
         assert!(err.to_string().contains("does not lead anywhere"), "{err}");
         assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
@@ -314,9 +317,11 @@ mod tests {
     fn walking_into_something_that_is_not_an_exit_is_refused() {
         let (mut w, alice, _) = scene();
         let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         assert!(go(&mut ctx, rock).is_err());
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         assert!(go(&mut ctx, Dbref(999)).is_err());
     }
 
@@ -327,7 +332,8 @@ mod tests {
         w.move_to(loop_exit, Dbref::LIMBO).unwrap();
         w.set_destination(loop_exit, Dbref::LIMBO).unwrap();
 
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         let err = go(&mut ctx, loop_exit).unwrap_err();
         assert!(err.to_string().contains("already there"), "{err}");
     }
@@ -339,7 +345,8 @@ mod tests {
         let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
         w.move_to(bob, hall).unwrap();
 
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         send_home(&mut ctx, alice).unwrap();
         let out = ctx.out;
 
@@ -351,7 +358,8 @@ mod tests {
     #[test]
     fn going_home_from_home_is_a_quiet_no_op() {
         let (mut w, alice, _) = scene();
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         send_home(&mut ctx, alice).unwrap();
         assert!(ctx.out.is_empty());
     }
@@ -363,7 +371,8 @@ mod tests {
         w.move_to(rock, hall).unwrap();
         assert_eq!(w.get(rock).unwrap().home, Dbref::NOTHING);
 
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         send_home(&mut ctx, rock).unwrap();
         assert_eq!(w.get(rock).unwrap().location, Dbref::LIMBO);
     }
@@ -371,7 +380,8 @@ mod tests {
     // ---- The movement verbs ----
 
     fn dispatch_line(world: &mut World, actor: Dbref, line: &str) -> (crate::cmd::Outcome, Output) {
-        let mut ctx = Ctx::new(world, actor);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, actor);
         let outcome = crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), line);
         (outcome, ctx.out)
     }

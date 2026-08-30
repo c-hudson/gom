@@ -171,6 +171,7 @@ pub fn show_room(ctx: &mut Ctx<'_>, room: Dbref) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Presence;
     use crate::cmd::{Outcome, dispatch};
     use crate::db::bootstrap::bootstrap;
     use crate::db::grid::{self, Direction};
@@ -189,7 +190,8 @@ mod tests {
     }
 
     fn run(world: &mut World, actor: Dbref, line: &str) -> Vec<String> {
-        let mut ctx = Ctx::new(world, actor);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, actor);
         dispatch(&mut ctx, crate::cmd::commands(), line);
         ctx.out
             .lines_for(actor)
@@ -437,7 +439,8 @@ mod tests {
         let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
         w.move_to(bob, hall).unwrap();
 
-        let mut ctx = Ctx::new(&mut w, alice);
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
         let outcome = dispatch(&mut ctx, crate::cmd::commands(), "north");
         assert!(matches!(outcome, Outcome::Moved { .. }));
 
