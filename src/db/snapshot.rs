@@ -139,6 +139,20 @@ pub fn latest(dir: &Path) -> Option<(PathBuf, Manifest)> {
 }
 
 #[allow(dead_code)]
+/// The most recent dump taken at or before a moment.
+///
+/// Winding the world back to last Tuesday must not start from a dump taken on
+/// Wednesday: everything in it would already be in the future.
+#[allow(dead_code)]
+pub fn latest_before(dir: &Path, moment: OffsetDateTime) -> Option<(PathBuf, Manifest)> {
+    dumps_in(dir)
+        .into_iter()
+        .filter_map(|path| read_manifest(&path).ok().map(|m| (path, m)))
+        .filter(|(_, manifest)| manifest.taken_at <= moment)
+        .max_by_key(|(_, manifest)| manifest.lsn)
+}
+
+#[allow(dead_code)]
 pub fn read_manifest(dump: &Path) -> Result<Manifest> {
     let path = manifest_path(dump);
     let text = std::fs::read_to_string(&path)

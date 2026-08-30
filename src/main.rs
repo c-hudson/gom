@@ -21,7 +21,7 @@ use crate::config::Config;
 use crate::db::bootstrap;
 use crate::db::world::World;
 use crate::db::journal::Journal;
-use crate::db::snapshot;
+use crate::db::{restore, snapshot};
 use crate::net::Hub;
 
 const DEFAULT_CONFIG: &str = "gom.toml";
@@ -145,7 +145,7 @@ async fn run() -> Result<()> {
     }
 
     let mut world = World::new();
-    boot_world(&mut world)?;
+    boot_world(&mut world, &config)?;
 
     let hub: net::Shared = Arc::new(Mutex::new(Hub::with_map_radius(
         world,
@@ -275,18 +275,27 @@ fn seconds_until_hour(hour: u8) -> u64 {
     if delta == 0 { day as u64 } else { delta as u64 }
 }
 
-/// Bring a world into existence.
+/// Bring a world into existence: load what was saved, or create a new one.
 ///
-/// Loading an existing database is the snapshot loader's job in phase 4; until
-/// then every start is a first boot.
-fn boot_world(world: &mut World) -> Result<()> {
+/// A failure to load is fatal rather than falling back to a fresh world.
+/// Starting empty on top of an unreadable database would look like it worked
+/// and then overwrite the very files someone needs to recover from.
+fn boot_world(world: &mut World, config: &Config) -> Result<()> {
+    if restore::has_saved_world(&config.db.dir) {
+        let (loaded, report) = restore::load(&config.db.dir)
+            .with_context(|| format!("loading the world from {}", config.db.dir.display()))?;
+        *world = loaded;
+        tracing::info!(objects = world.len(), "{report}");
+        return Ok(());
+    }
+
     // An operator-supplied password stays out of the command line, where it
     // would be visible in the process list.
     let supplied = std::env::var("GOM_GOD_PASSWORD").ok();
     let report = bootstrap::bootstrap(world, supplied.as_deref())
         .map_err(|e| anyhow::anyhow!("creating the world: {e}"))?;
 
-    tracing::info!(objects = world.len(), "world created");
+    tracing::info!(objects = world.len(), "new world created");
 
     if let Some(password) = report.generated_password {
         // Shown once and never recoverable: the world stores only the hash.

@@ -117,6 +117,228 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Why a change file, or a chain of them, cannot be trusted.
+///
+/// One variant per way the format is designed to catch loss. Each says exactly
+/// what is missing, because "the journal is corrupt" is no help to whoever has
+/// to work out which backup to reach for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JournalError {
+    /// A whole file is missing: the sequence skips.
+    MissingFile { expected: u64, found: u64 },
+    /// A file was replaced: its predecessor's digest does not match.
+    BrokenLink {
+        seq: u64,
+        expected: String,
+        found: String,
+    },
+    /// Records are missing inside or between files: the LSNs skip.
+    LsnGap { after: Lsn, found: Lsn },
+    /// The file holds fewer records than its footer claims.
+    CountMismatch {
+        seq: u64,
+        expected: usize,
+        found: usize,
+    },
+    /// One record does not match its own checksum.
+    BadChecksum { seq: u64, lsn: Lsn },
+    /// The file has no footer, so it was cut off while being written.
+    NoFooter { seq: Option<u64>, path: String },
+    Malformed { path: String, why: String },
+}
+
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JournalError::MissingFile { expected, found } => write!(
+                f,
+                "change file {expected} is missing: the sequence jumps from {} to {found}",
+                expected.saturating_sub(1)
+            ),
+            JournalError::BrokenLink { seq, expected, found } => write!(
+                f,
+                "change file {seq} follows a different file than it was written after \
+                 (expected the one with digest {}…, found {}…)",
+                &expected.chars().take(12).collect::<String>(),
+                &found.chars().take(12).collect::<String>()
+            ),
+            JournalError::LsnGap { after, found } => write!(
+                f,
+                "changes are missing: the log jumps from {after} to {found}, \
+                 losing {} change(s)",
+                found.saturating_sub(*after).saturating_sub(1)
+            ),
+            JournalError::CountMismatch { seq, expected, found } => write!(
+                f,
+                "change file {seq} ends early: its footer claims {expected} changes, \
+                 the file holds {found}"
+            ),
+            JournalError::BadChecksum { seq, lsn } => {
+                write!(f, "change {lsn} in file {seq} is damaged: its checksum does not match")
+            }
+            JournalError::NoFooter { seq, path } => match seq {
+                Some(seq) => write!(f, "change file {seq} has no footer: it was cut off while being written ({path})"),
+                None => write!(f, "{path} has no footer: it was cut off while being written"),
+            },
+            JournalError::Malformed { path, why } => write!(f, "{path}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+/// One change file, read and checked.
+#[derive(Debug, Clone)]
+pub struct JournalFile {
+    /// Named in the restore tool's report in step 4.5.
+    #[allow(dead_code)]
+    pub path: PathBuf,
+    pub header: Header,
+    pub records: Vec<ChangeRecord>,
+    pub footer: Footer,
+    /// Digest of the whole file, which the next file links to.
+    pub digest: String,
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Read one change file, applying every check that concerns it alone.
+///
+/// Catches four of the six failures: a missing footer, a short file, a damaged
+/// record, and records missing from the middle. The remaining two — a missing
+/// file and a broken link — are properties of the chain, and are checked by
+/// [`read_chain`].
+pub fn read_file(path: &Path) -> std::result::Result<JournalFile, JournalError> {
+    let text = std::fs::read_to_string(path).map_err(|e| JournalError::Malformed {
+        path: name_of(path),
+        why: format!("cannot be read: {e}"),
+    })?;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+
+    if lines.len() < 2 {
+        return Err(JournalError::NoFooter {
+            seq: None,
+            path: name_of(path),
+        });
+    }
+
+    let header: Header = serde_json::from_str(lines[0]).map_err(|e| JournalError::Malformed {
+        path: name_of(path),
+        why: format!("unreadable header: {e}"),
+    })?;
+
+    // A footer is the last line and nothing else is, so a file cut off part way
+    // through fails here rather than being read as short but valid.
+    let footer: Footer =
+        serde_json::from_str(lines[lines.len() - 1]).map_err(|_| JournalError::NoFooter {
+            seq: Some(header.file_seq),
+            path: name_of(path),
+        })?;
+
+    let mut records = Vec::with_capacity(footer.count);
+    let mut previous: Option<Lsn> = None;
+    for line in &lines[1..lines.len() - 1] {
+        let parsed: Line = serde_json::from_str(line).map_err(|e| JournalError::Malformed {
+            path: name_of(path),
+            why: format!("unreadable change: {e}"),
+        })?;
+        if !parsed.verify() {
+            return Err(JournalError::BadChecksum {
+                seq: header.file_seq,
+                lsn: parsed.record.lsn,
+            });
+        }
+        if let Some(last) = previous
+            && parsed.record.lsn != last + 1
+        {
+            return Err(JournalError::LsnGap {
+                after: last,
+                found: parsed.record.lsn,
+            });
+        }
+        previous = Some(parsed.record.lsn);
+        records.push(parsed.record);
+    }
+
+    if records.len() != footer.count {
+        return Err(JournalError::CountMismatch {
+            seq: header.file_seq,
+            expected: footer.count,
+            found: records.len(),
+        });
+    }
+
+    Ok(JournalFile {
+        path: path.to_path_buf(),
+        header,
+        records,
+        footer,
+        digest: digest_of(&text),
+    })
+}
+
+/// Read a whole directory of change files, checking the chain as well.
+///
+/// `after` skips files whose changes a snapshot already contains.
+pub fn read_chain(
+    dir: &Path,
+    after: Lsn,
+) -> std::result::Result<Vec<JournalFile>, JournalError> {
+    let mut files = Vec::new();
+    let mut expected_seq: Option<u64> = None;
+    let mut previous_digest: Option<String> = None;
+    let mut last_lsn: Option<Lsn> = None;
+
+    for path in files_in(dir) {
+        let file = read_file(&path)?;
+
+        // A whole file missing.
+        if let Some(expected) = expected_seq
+            && file.header.file_seq != expected
+        {
+            return Err(JournalError::MissingFile {
+                expected,
+                found: file.header.file_seq,
+            });
+        }
+
+        // A file swapped for a different one.
+        if let Some(previous) = &previous_digest
+            && &file.header.prev_sha256 != previous
+        {
+            return Err(JournalError::BrokenLink {
+                seq: file.header.file_seq,
+                expected: previous.clone(),
+                found: file.header.prev_sha256.clone(),
+            });
+        }
+
+        // Records missing across a file boundary.
+        if let Some(last) = last_lsn
+            && let Some(first) = file.records.first()
+            && first.lsn != last + 1
+        {
+            return Err(JournalError::LsnGap {
+                after: last,
+                found: first.lsn,
+            });
+        }
+
+        expected_seq = Some(file.header.file_seq + 1);
+        previous_digest = Some(file.digest.clone());
+        last_lsn = file.records.last().map(|r| r.lsn).or(last_lsn);
+
+        // Kept only if it carries anything the snapshot does not already have.
+        if file.footer.end_lsn >= after {
+            files.push(file);
+        }
+    }
+
+    Ok(files)
+}
+
 /// Writes the chain of change files.
 pub struct Journal {
     dir: PathBuf,

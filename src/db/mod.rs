@@ -8,5 +8,6 @@ pub mod grid;
 pub mod journal;
 pub mod object;
 pub mod password;
+pub mod restore;
 pub mod snapshot;
 pub mod world;

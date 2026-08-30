@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 4.4 — Loader: snapshot + journal replay, all six integrity checks
+**NEXT:** step 4.5 — `gom restore --to <rfc3339>`: forward replay and backward rewind
 
-> **Vertical slice complete.** 452 tests green. `cargo run`, then either
+> **The world now survives a restart.** 465 tests green. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
@@ -68,7 +68,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
 - [x] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
 - [x] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
-- [ ] 4.4 Loader — snapshot + journal replay, all six integrity checks
+- [x] 4.4 Loader — snapshot + journal replay, all six integrity checks
 - [ ] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
 
 ## Phase 5 — Permissions
@@ -442,3 +442,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   handled now, and the log names which one arrived.
 - 4.3: On shutdown the journal is flushed *before* the dump, so that even if the
   dump fails there is still a complete change log.
+- 4.4: All six failures are detected and each names **exactly** what is missing:
+  "change file 2 is missing: the sequence jumps from 1 to 3", "changes are
+  missing: the log jumps from 12 to 15, losing 2 change(s)". "The journal is
+  corrupt" is no help to whoever has to choose a backup.
+- 4.4: Four checks are properties of one file (no footer, short count, bad CRC,
+  LSN hole) and two are properties of the chain (missing file, broken link), so
+  they live in `read_file` and `read_chain` respectively.
+- 4.4: **A failed load is fatal.** Falling back to a fresh world would look like
+  it worked and then overwrite the very files someone needs to recover from.
+- 4.4: A world can be rebuilt from the change log **alone**, with no snapshot at
+  all, because the bootstrap is itself recorded. A test covers that path.
+- 4.4: Changes the snapshot already contains are skipped rather than applied a
+  second time.
