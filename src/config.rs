@@ -32,6 +32,14 @@ pub struct Server {
     pub port: u16,
     /// Shown on the login banner and splash screen.
     pub name: String,
+    /// How long to wait for a new connection to reveal which protocol it
+    /// speaks before assuming telnet.
+    ///
+    /// A browser and a TLS client both announce themselves immediately, but a
+    /// person at a raw telnet prompt sends nothing until they type — and cannot
+    /// know what to type until the banner arrives. Too short risks
+    /// misclassifying a slow browser; too long makes every telnet user wait.
+    pub protocol_detect_ms: u64,
 }
 
 impl Default for Server {
@@ -40,6 +48,7 @@ impl Default for Server {
             bind: IpAddr::from([0, 0, 0, 0]),
             port: 4201,
             name: "GOM".to_string(),
+            protocol_detect_ms: 250,
         }
     }
 }
@@ -180,6 +189,12 @@ impl Default for World {
     }
 }
 
+impl Server {
+    pub fn protocol_detect_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.protocol_detect_ms)
+    }
+}
+
 impl Config {
     /// Load from `path`. A missing file is not an error: it yields the defaults,
     /// which are sufficient to run a server.
@@ -211,6 +226,11 @@ impl Config {
     /// in a harder-to-diagnose place.
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(self.server.port != 0, "server.port must not be 0");
+        anyhow::ensure!(
+            self.server.protocol_detect_ms > 0,
+            "server.protocol_detect_ms must be > 0, or telnet connections would be \
+             classified before they could speak"
+        );
         anyhow::ensure!(
             self.db.snapshot_hour < 24,
             "db.snapshot_hour must be 0-23, got {}",
@@ -260,6 +280,10 @@ mod tests {
     fn validate_catches_bad_values() {
         let mut c = Config::default();
         c.db.snapshot_hour = 24;
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.server.protocol_detect_ms = 0;
         assert!(c.validate().is_err());
 
         let mut c = Config::default();

@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod mux;
 pub mod telnet;
 
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use anyhow::{Context, Result};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::io::AsyncWriteExt;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
@@ -18,6 +20,7 @@ use crate::config::Config;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
+use crate::net::mux::{PeekStream, Protocol};
 use crate::session::Presence;
 
 /// How many login attempts a connection gets before it is dropped.
@@ -261,14 +264,20 @@ impl Hub {
 /// Shared handle to the hub.
 pub type Shared = Arc<Mutex<Hub>>;
 
-/// Accept connections until the process is asked to stop.
+/// Bind the configured address and accept connections until asked to stop.
 pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
     let addr = SocketAddr::new(config.server.bind, config.server.port);
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    tracing::info!(%addr, "listening");
+    tracing::info!(%addr, "listening — telnet and http on one port");
+    serve_listener(hub, config, listener).await
+}
 
+/// Accept connections on an already-bound listener.
+///
+/// Separate from [`listen`] so tests can bind port 0 and get a real socket.
+pub async fn serve_listener(hub: Shared, config: Arc<Config>, listener: TcpListener) -> Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -296,11 +305,69 @@ enum Stage {
     Playing { who: Dbref, session_id: u64 },
 }
 
-/// Serve one connection from banner to hangup.
+/// Work out what a connection is speaking, and hand it to the right handler.
 async fn serve(hub: Shared, stream: TcpStream, peer: SocketAddr, config: Arc<Config>) -> Result<()> {
     let host = peer.ip().to_string();
     let _ = stream.set_nodelay(true);
-    let (reader, mut writer) = stream.into_split();
+    // Split first, so classification only ever borrows the reading half and
+    // the writing half stays a plain socket.
+    let (reader, writer) = stream.into_split();
+
+    let (protocol, reader) = mux::detect(reader, config.server.protocol_detect_timeout()).await?;
+    tracing::debug!(%host, ?protocol, "connection classified");
+
+    match protocol {
+        Protocol::Telnet => serve_telnet(hub, reader, writer, host, config).await,
+        Protocol::Http => serve_http(reader, writer, config).await,
+        // Step 3.2 hands this to the TLS layer and classifies again inside.
+        Protocol::Tls => {
+            tracing::info!(%host, "refused a TLS connection; TLS arrives in step 3.2");
+            Ok(())
+        }
+    }
+}
+
+/// A placeholder page, replaced by the real router in step 3.3.
+///
+/// It exists now so the multiplexer's HTTP branch is reachable and testable
+/// rather than a hole waiting two steps to be filled.
+async fn serve_http(
+    reader: PeekStream<OwnedReadHalf>,
+    mut writer: OwnedWriteHalf,
+    config: Arc<Config>,
+) -> Result<()> {
+    // Read the request line only; nothing here varies by path yet.
+    let mut lines = telnet::LineReader::new(reader);
+    let request = lines.next_line().await?.unwrap_or_default();
+    tracing::debug!(request = %request, "http request");
+
+    let name = &config.server.name;
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{name}</title>\
+         <h1>{name}</h1><p>The desktop arrives in step 3.3. \
+         Telnet to this same port to play now.</p>\n"
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n{body}",
+        body.len()
+    );
+    writer.write_all(response.as_bytes()).await?;
+    let _ = writer.shutdown().await;
+    Ok(())
+}
+
+/// Serve one telnet connection from banner to hangup.
+async fn serve_telnet(
+    hub: Shared,
+    reader: PeekStream<OwnedReadHalf>,
+    mut writer: OwnedWriteHalf,
+    host: String,
+    config: Arc<Config>,
+) -> Result<()> {
 
     // Output goes through a channel so that a slow client can never stall a
     // command: the hub sends and moves on, and this task does the waiting.
@@ -465,6 +532,7 @@ fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, S
 mod tests {
     use super::*;
     use crate::db::bootstrap::bootstrap;
+    use tokio::io::AsyncReadExt;
 
     fn hub() -> Hub {
         let mut w = World::new();
@@ -636,5 +704,108 @@ mod tests {
         assert!(hall.is_some(), "the room was not dug");
         h.run_command(Dbref::GOD, "north");
         assert_eq!(h.world.get(Dbref::GOD).unwrap().location, hall.unwrap());
+    }
+
+    // ---- One port, both protocols ----
+
+    /// Start a server on an ephemeral port and return the address it got.
+    async fn running_server() -> SocketAddr {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let shared: Shared = Arc::new(Mutex::new(Hub::new(w)));
+
+        let mut config = Config::default();
+        config.server.port = 0;
+        // Short, so the telnet half of these tests is not slow.
+        config.server.protocol_detect_ms = 80;
+        let config = Arc::new(config);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = serve_listener(shared, config, listener).await;
+        });
+        addr
+    }
+
+    /// Read whatever arrives within a short window.
+    async fn read_available(stream: &mut TcpStream) -> String {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                stream.read(&mut chunk),
+            )
+            .await
+            {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(Ok(n)) => out.extend_from_slice(&chunk[..n]),
+                Ok(Err(_)) => break,
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn one_port_serves_http_and_telnet_alike() {
+        let addr = running_server().await;
+
+        // A browser gets a page.
+        let mut http = TcpStream::connect(addr).await.unwrap();
+        http.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let response = read_available(&mut http).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("<title>GOM</title>"), "{response}");
+
+        // A telnet client, on the very same port, gets the banner.
+        let mut telnet = TcpStream::connect(addr).await.unwrap();
+        let banner = read_available(&mut telnet).await;
+        assert!(banner.contains("connect <name> <password>"), "{banner}");
+    }
+
+    #[tokio::test]
+    async fn a_telnet_session_still_works_through_the_multiplexer() {
+        let addr = running_server().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        assert!(read_available(&mut s).await.contains("Graphical OS MUD"));
+
+        s.write_all(b"connect God opensesame\r\n").await.unwrap();
+        let seen = read_available(&mut s).await;
+        assert!(seen.contains("Limbo"), "{seen}");
+
+        s.write_all(b"@dig Great Hall=north\r\n").await.unwrap();
+        assert!(read_available(&mut s).await.contains("Great Hall created"));
+
+        s.write_all(b"north\r\n").await.unwrap();
+        let seen = read_available(&mut s).await;
+        assert!(seen.contains("Great Hall"), "{seen}");
+        assert!(seen.contains("Obvious exits: south"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_telnet_client_that_announces_itself_is_not_mistaken_for_a_browser() {
+        let addr = running_server().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // IAC WILL NAWS, as a real client sends before anything is typed.
+        s.write_all(&[0xFF, 0xFB, 0x1F]).await.unwrap();
+        let banner = read_available(&mut s).await;
+        assert!(banner.contains("connect <name> <password>"), "{banner}");
+    }
+
+    #[tokio::test]
+    async fn the_peeked_request_line_reaches_the_http_handler_intact() {
+        let addr = running_server().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // Sent in two pieces, straddling the classification boundary.
+        s.write_all(b"GET /desk").await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        s.write_all(b"top HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let response = read_available(&mut s).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
     }
 }

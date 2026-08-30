@@ -1,9 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 3.1 — `PeekStream` + mux, HTTP vs telnet on one port (`src/net/mux.rs`)
+**NEXT:** step 3.2 — TLS + self-signed dev cert; peek again inside TLS (`src/net/tls.rs`)
 
-> Phase 2 complete. 283 tests green. The server runs: `cargo run` then
-> `telnet localhost 4201`. Verified by hand with two simultaneous players.
+> 304 tests green. One port now serves telnet *and* HTTP: `cargo run`, then
+> `telnet localhost 4201` and `curl http://localhost:4201/` both work.
 
 > Phase 1 complete. 154 tests green.
 
@@ -49,7 +49,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 2.5 Telnet listener — login banner, `connect`, `create`
 
 ## Phase 3 — Web GUI and port multiplexing
-- [ ] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
+- [x] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
 - [ ] 3.2 TLS + self-signed dev cert; peek-again inside TLS
 - [ ] 3.3 axum router, `POST /login`, session cookie, splash screen
 - [ ] 3.4 WebSocket protocol + `app.js` skeleton
@@ -253,3 +253,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 2.5: **All three `#![allow(dead_code)]` removed.** What remained was real, so
   each deferred item now carries its own `#[allow(dead_code)]` naming the step
   that consumes it — the annotation deletes itself when that step lands.
+- 3.1: **Silence means telnet.** A browser sends its request line and a TLS
+  client its ClientHello the moment they connect, but a person at a raw telnet
+  prompt sends nothing until they type — and cannot know what to type until the
+  banner arrives. Classification therefore waits only `protocol_detect_ms`
+  (250 by default) and treats a quiet connection as a person.
+- 3.1: HTTP methods are matched *with* their trailing space, so someone typing
+  `GETting up` at the login prompt is not mistaken for a browser. A bare `GET`
+  with nothing after it is undecided, not HTTP.
+- 3.1: The socket is split *before* classification, so only the reading half is
+  ever wrapped and the writing half stays a plain socket. `PeekStream` frees its
+  replay buffer once drained rather than holding a connection's opening bytes
+  for its whole life.
+- 3.1: `serve_listener` takes an already-bound listener so tests can use port 0
+  and drive a real socket. Four end-to-end tests cover both protocols on one
+  port, including a request split across the classification boundary.
+- 3.1: The HTTP branch answers with a placeholder page rather than being a hole
+  waiting two steps to be filled; step 3.3 replaces it with the real router.

@@ -8,6 +8,10 @@ bind = "0.0.0.0"
 # One port serves telnet, TLS-telnet, HTTP and HTTPS alike.
 port = 4201
 name = "GOM"
+# How long to wait for a connection to reveal its protocol before assuming
+# telnet. Browsers and TLS clients announce themselves at once; a person at a
+# telnet prompt says nothing until they have seen the banner.
+protocol_detect_ms = 250
 
 [tls]
 enabled = true
