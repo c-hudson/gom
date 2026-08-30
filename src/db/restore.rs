@@ -17,6 +17,34 @@ use super::journal::{self, JournalFile};
 use super::snapshot;
 use super::world::World;
 
+/// How the world was put back together.
+///
+/// Named for the act rather than for a direction, because `grid::Direction`
+/// already means north and south in this codebase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reconstruction {
+    /// From a snapshot taken before the moment wanted, replaying forward.
+    ///
+    /// Preferred whenever it is possible, because it depends only on what was
+    /// written down and not on the state of anything already loaded.
+    Replayed,
+    /// From a snapshot taken after the moment wanted, undoing changes in
+    /// reverse order until the moment is reached.
+    ///
+    /// The way back when the oldest dump is already too new — which happens
+    /// once old dumps have been pruned.
+    WoundBack,
+}
+
+impl std::fmt::Display for Reconstruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Reconstruction::Replayed => "replayed forward",
+            Reconstruction::WoundBack => "wound back",
+        })
+    }
+}
+
 /// What a load found and did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
@@ -30,18 +58,28 @@ pub struct Loaded {
     pub changes: usize,
     /// Where the world now stands.
     pub to_lsn: Lsn,
+    /// How it was put back together.
+    pub how: Reconstruction,
+    /// Changes undone, when winding back.
+    pub undone: usize,
 }
 
 impl std::fmt::Display for Loaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.snapshot {
-            Some(name) => write!(
+        match (&self.snapshot, self.how) {
+            (Some(name), Reconstruction::WoundBack) => write!(
+                f,
+                "loaded {name} at change {} and wound back {} change(s) from {} file(s), \
+                 reaching change {}",
+                self.from_lsn, self.undone, self.files, self.to_lsn
+            ),
+            (Some(name), Reconstruction::Replayed) => write!(
                 f,
                 "loaded {name} at change {} and applied {} change(s) from {} file(s), \
                  reaching change {}",
                 self.from_lsn, self.changes, self.files, self.to_lsn
             ),
-            None => write!(
+            (None, _) => write!(
                 f,
                 "no snapshot; applied {} change(s) from {} file(s), reaching change {}",
                 self.changes, self.files, self.to_lsn
@@ -75,6 +113,16 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
         Some(moment) => snapshot::latest_before(&snapshot_dir, moment),
         None => snapshot::latest(&snapshot_dir),
     };
+
+    // No dump from before the moment wanted, but one from after it: load that
+    // and undo its way back. This is the case that arises once old dumps have
+    // been pruned, and it is why every change carries its before-image.
+    if let Some(moment) = until
+        && chosen.is_none()
+        && let Some((path, manifest)) = snapshot::earliest_after(&snapshot_dir, moment)
+    {
+        return wind_back(&journal_dir, &path, &manifest, moment);
+    }
 
     let (mut world, snapshot_name, from_lsn) = match chosen {
         Some((path, manifest)) => {
@@ -123,8 +171,73 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
             files: files.len(),
             changes: applied,
             to_lsn,
+            how: Reconstruction::Replayed,
+            undone: 0,
         },
     ))
+}
+
+/// Load a dump taken after the moment wanted and undo its way back to it.
+///
+/// Changes are undone newest first, each through its own inverse, so the world
+/// passes through every state it was actually in rather than being patched to
+/// something that resembles the past.
+fn wind_back(
+    journal_dir: &Path,
+    dump: &Path,
+    manifest: &snapshot::Manifest,
+    moment: OffsetDateTime,
+) -> Result<(World, Loaded)> {
+    let (mut world, header) =
+        snapshot::read(dump).with_context(|| format!("loading {}", dump.display()))?;
+
+    let files = journal::read_chain(journal_dir, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Everything the dump already contains that happened after the moment.
+    let mut doomed: Vec<_> = files
+        .iter()
+        .flat_map(|f| f.records.iter())
+        .filter(|r| r.ts > moment && r.lsn < header.lsn)
+        .collect();
+    doomed.sort_by_key(|r| r.lsn);
+
+    let mut undone = 0usize;
+    let mut reached = header.lsn;
+    world.replaying(|w| {
+        for record in doomed.iter().rev() {
+            w.revert(&record.op);
+            undone += 1;
+            reached = record.lsn;
+        }
+    });
+
+    world.resume_lsn(header.lsn);
+    let to_lsn = world.next_lsn();
+
+    Ok((
+        world,
+        Loaded {
+            snapshot: Some(manifest.file.clone()),
+            from_lsn: header.lsn,
+            files: files.len(),
+            changes: 0,
+            to_lsn: to_lsn.min(reached.max(1)),
+            how: Reconstruction::WoundBack,
+            undone,
+        },
+    ))
+}
+
+/// The span of time the change files cover.
+///
+/// Shown by the restore tool so an operator can see what moments are reachable
+/// rather than guessing at a timestamp.
+pub fn coverage(data_dir: &Path) -> Result<Option<(OffsetDateTime, OffsetDateTime)>> {
+    let files =
+        journal::read_chain(&data_dir.join("journal"), 0).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let first = files.iter().flat_map(|f| f.records.iter()).map(|r| r.ts).min();
+    let last = files.iter().flat_map(|f| f.records.iter()).map(|r| r.ts).max();
+    Ok(first.zip(last))
 }
 
 #[cfg(test)]
@@ -384,5 +497,126 @@ mod tests {
         let (loaded, report) = load(&dir.0).unwrap();
         same_world(&loaded, &original);
         assert_eq!(report.files, 3);
+    }
+
+    // ---- Winding back to a moment ----
+
+    /// A world built in three stages, each with a distinct timestamp, so a
+    /// test can ask for a moment between them.
+    fn staged(dir: &TempDir) -> (World, Vec<OffsetDateTime>) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        w.set_actor(Dbref::GOD);
+        let mut journal = Journal::open(dir.0.join("journal"), false).unwrap();
+        journal.write(&w.take_pending()).unwrap();
+
+        let mut marks = Vec::new();
+        for name in ["Hall", "Solar", "Vault"] {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let room = w.create(ObjType::Room, name, Dbref::GOD).unwrap();
+            w.move_to(room, Dbref::NOTHING).ok();
+            let records = w.take_pending();
+            marks.push(records.last().unwrap().ts);
+            journal.write(&records).unwrap();
+        }
+        (w, marks)
+    }
+
+    #[test]
+    fn a_world_can_be_loaded_as_it_stood_at_a_moment() {
+        let dir = TempDir::new("until");
+        let (original, marks) = staged(&dir);
+        assert!(original.iter().any(|o| o.name == "Vault"));
+
+        // A moment just after the Solar was made, before the Vault.
+        let moment = marks[1] + time::Duration::milliseconds(5);
+        let (world, report) = load_until(&dir.0, Some(moment)).unwrap();
+
+        assert!(world.iter().any(|o| o.name == "Hall"));
+        assert!(world.iter().any(|o| o.name == "Solar"));
+        assert!(
+            !world.iter().any(|o| o.name == "Vault"),
+            "a change from after the moment was applied"
+        );
+        assert_eq!(report.how, Reconstruction::Replayed);
+    }
+
+    #[test]
+    fn a_moment_before_anything_happened_gives_an_empty_world() {
+        let dir = TempDir::new("before");
+        let (_, marks) = staged(&dir);
+        let moment = marks[0] - time::Duration::days(1);
+        let (world, _) = load_until(&dir.0, Some(moment)).unwrap();
+        assert!(world.is_empty(), "{} objects survived", world.len());
+    }
+
+    #[test]
+    fn winding_back_from_a_later_dump_reaches_the_same_world() {
+        // The case that arises once old dumps have been pruned: there is no
+        // dump from before the moment wanted, only one from after it.
+        let dir = TempDir::new("backward");
+        let (original, marks) = staged(&dir);
+        let moment = marks[1] + time::Duration::milliseconds(5);
+
+        // What forward replay produces, for comparison.
+        let (expected, forward) = load_until(&dir.0, Some(moment)).unwrap();
+        assert_eq!(forward.how, Reconstruction::Replayed);
+
+        // Now the only dump is from *after* the moment.
+        snapshot::write(&original, &dir.0.join("snapshot")).unwrap();
+
+        let (wound, report) = load_until(&dir.0, Some(moment)).unwrap();
+        assert_eq!(report.how, Reconstruction::WoundBack);
+        assert!(report.undone > 0, "nothing was undone");
+        assert!(!wound.iter().any(|o| o.name == "Vault"));
+        same_world(&wound, &expected);
+    }
+
+    #[test]
+    fn winding_back_and_replaying_forward_agree() {
+        let dir = TempDir::new("agree");
+        let (original, marks) = staged(&dir);
+
+        for moment in &marks {
+            let after = *moment + time::Duration::milliseconds(5);
+            let (forward, _) = load_until(&dir.0, Some(after)).unwrap();
+
+            // A dump from after every moment, forcing the backward path.
+            let scratch = TempDir::new("agree-scratch");
+            for entry in std::fs::read_dir(dir.0.join("journal")).unwrap() {
+                let path = entry.unwrap().path();
+                std::fs::copy(&path, scratch.0.join("journal").join(path.file_name().unwrap()))
+                    .unwrap();
+            }
+            snapshot::write(&original, &scratch.0.join("snapshot")).unwrap();
+
+            let (backward, report) = load_until(&scratch.0, Some(after)).unwrap();
+            assert_eq!(report.how, Reconstruction::WoundBack);
+            same_world(&backward, &forward);
+        }
+    }
+
+    #[test]
+    fn loading_with_no_limit_reaches_the_present() {
+        let dir = TempDir::new("present");
+        let (original, _) = staged(&dir);
+        let (world, report) = load_until(&dir.0, None).unwrap();
+        same_world(&world, &original);
+        assert_eq!(report.how, Reconstruction::Replayed);
+    }
+
+    #[test]
+    fn the_reachable_span_is_reported() {
+        let dir = TempDir::new("coverage");
+        let (_, marks) = staged(&dir);
+        let (first, last) = coverage(&dir.0).unwrap().expect("no coverage");
+        assert!(first <= marks[0]);
+        assert!(last >= marks[2]);
+    }
+
+    #[test]
+    fn an_empty_directory_covers_nothing() {
+        let dir = TempDir::new("nocoverage");
+        assert!(coverage(&dir.0).unwrap().is_none());
     }
 }

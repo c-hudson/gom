@@ -31,22 +31,42 @@ gom — Graphical OS MUD server
 
 USAGE:
     gom [OPTIONS]
+    gom restore --to <TIMESTAMP> [--out <DIR>]
 
 OPTIONS:
     -c, --config <PATH>    Configuration file [default: gom.toml]
         --check            Load and validate configuration, then exit
     -h, --help             Print this help
     -V, --version          Print version
+
+RESTORE:
+    Reconstructs the world as it stood at a moment and reports what it found.
+    Nothing is written unless --out is given, and --out never touches the
+    live database — it writes a snapshot into a directory of its own, which
+    you then point a server at.
+
+        --to <TIMESTAMP>   RFC 3339, e.g. 2026-08-30T03:55:00Z
+        --out <DIR>        Write the reconstructed world here
 ";
 
-/// Parsed command line. Subcommands (notably `restore`) arrive in later phases.
+/// Parsed command line.
 struct Args {
     config: PathBuf,
     check_only: bool,
 }
 
+/// `gom restore`, which reconstructs the world at a past moment.
+struct RestoreArgs {
+    config: PathBuf,
+    /// The moment to reconstruct.
+    to: String,
+    /// Where to write the result. Without it, nothing is written.
+    out: Option<PathBuf>,
+}
+
 enum Parsed {
     Run(Args),
+    Restore(RestoreArgs),
     /// Print this text and exit successfully.
     Exit(String),
 }
@@ -54,10 +74,17 @@ enum Parsed {
 fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
     let mut config = PathBuf::from(DEFAULT_CONFIG);
     let mut check_only = false;
+    let mut restoring = false;
+    let mut to: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
     let mut it = argv.into_iter();
 
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            // Accepted wherever it appears, so `gom -c world.toml restore` and
+            // `gom restore -c world.toml` both work. It cannot be mistaken for
+            // an option's value, because values are consumed as they are seen.
+            "restore" => restoring = true,
             "-h" | "--help" => return Ok(Parsed::Exit(USAGE.to_string())),
             "-V" | "--version" => {
                 return Ok(Parsed::Exit(format!("gom {}", env!("CARGO_PKG_VERSION"))));
@@ -69,10 +96,33 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
                     .ok_or_else(|| anyhow::anyhow!("{arg} requires a path"))?
                     .into();
             }
+            "--to" => {
+                to = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--to requires a timestamp"))?,
+                );
+            }
+            "--out" => {
+                out = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--out requires a directory"))?
+                        .into(),
+                );
+            }
             other => anyhow::bail!("unrecognized argument: {other}\n\n{USAGE}"),
         }
     }
 
+    if restoring {
+        let to = to.ok_or_else(|| anyhow::anyhow!("restore needs --to <TIMESTAMP>"))?;
+        return Ok(Parsed::Restore(RestoreArgs { config, to, out }));
+    }
+    // Restore's options mean nothing to the server, so passing one without the
+    // subcommand is a mistake rather than a flag to ignore.
+    anyhow::ensure!(
+        to.is_none() && out.is_none(),
+        "--to and --out belong to `gom restore`\n\n{USAGE}"
+    );
     Ok(Parsed::Run(Args { config, check_only }))
 }
 
@@ -100,6 +150,10 @@ async fn run() -> Result<()> {
         Parsed::Exit(text) => {
             print!("{text}");
             return Ok(());
+        }
+        Parsed::Restore(args) => {
+            init_tracing();
+            return run_restore(args);
         }
         Parsed::Run(args) => args,
     };
@@ -195,6 +249,67 @@ async fn run() -> Result<()> {
         ),
         Err(e) => tracing::error!(error = %e, "could not write the final snapshot"),
     }
+    Ok(())
+}
+
+/// Reconstruct the world at a past moment and report what was found.
+///
+/// A dry run unless `--out` is given, and `--out` never writes into the live
+/// database. Rewinding in place would destroy the very changes an operator
+/// might discover they wanted after all.
+fn run_restore(args: RestoreArgs) -> Result<()> {
+    use time::format_description::well_known::Rfc3339;
+
+    let config = Config::load(&args.config)?;
+    config.validate()?;
+
+    let moment = time::OffsetDateTime::parse(&args.to, &Rfc3339).with_context(|| {
+        format!("\"{}\" is not an RFC 3339 timestamp like 2026-08-30T03:55:00Z", args.to)
+    })?;
+
+    if let Some((first, last)) = restore::coverage(&config.db.dir)? {
+        println!(
+            "Changes on record run from {} to {}.",
+            first.format(&Rfc3339).unwrap_or_default(),
+            last.format(&Rfc3339).unwrap_or_default()
+        );
+        if moment < first {
+            println!("The moment asked for is before any of them: the world will be empty.");
+        }
+    } else {
+        println!("There are no change files in {}.", config.db.dir.display());
+    }
+
+    let (world, report) = restore::load_until(&config.db.dir, Some(moment))
+        .with_context(|| format!("reconstructing the world at {}", args.to))?;
+
+    println!(
+        "At {}: {} objects, {}.",
+        args.to,
+        world.len(),
+        report
+    );
+
+    let Some(out) = args.out else {
+        println!("\nNothing was written. Pass --out <DIR> to save this world.");
+        return Ok(());
+    };
+
+    anyhow::ensure!(
+        out != config.db.dir,
+        "--out must not be the live database directory ({}); \
+         rewinding in place would destroy the changes being wound past",
+        config.db.dir.display()
+    );
+
+    let dir = out.join("snapshot");
+    let path = snapshot::write(&world, &dir)
+        .with_context(|| format!("writing the reconstructed world to {}", dir.display()))?;
+    println!(
+        "\nWritten to {}.\nStart a server with db.dir = \"{}\" to use it.",
+        path.display(),
+        out.display()
+    );
     Ok(())
 }
 
@@ -313,6 +428,45 @@ mod tests {
 
     fn args(v: &[&str]) -> Result<Parsed> {
         parse_args(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn restore_is_recognized_with_its_arguments() {
+        let Parsed::Restore(a) = args(&["restore", "--to", "2026-08-30T03:55:00Z"]).unwrap()
+        else {
+            panic!("expected Restore")
+        };
+        assert_eq!(a.to, "2026-08-30T03:55:00Z");
+        assert!(a.out.is_none(), "a bare restore should write nothing");
+
+        let Parsed::Restore(a) = args(&[
+            "restore",
+            "--to",
+            "2026-08-30T03:55:00Z",
+            "--out",
+            "/tmp/rewound",
+            "-c",
+            "/etc/gom.toml",
+        ])
+        .unwrap() else {
+            panic!("expected Restore")
+        };
+        assert_eq!(a.out, Some(PathBuf::from("/tmp/rewound")));
+        assert_eq!(a.config, PathBuf::from("/etc/gom.toml"));
+    }
+
+    #[test]
+    fn restore_without_a_moment_is_refused() {
+        assert!(args(&["restore"]).is_err());
+        assert!(args(&["restore", "--to"]).is_err());
+        assert!(args(&["restore", "--out", "/tmp/x"]).is_err());
+    }
+
+    #[test]
+    fn restore_only_options_are_not_accepted_by_the_server() {
+        // `gom --to ...` is a mistake, not a silently ignored flag.
+        assert!(args(&["--to", "2026-08-30T03:55:00Z"]).is_err());
+        assert!(args(&["--out", "/tmp/x"]).is_err());
     }
 
     #[test]

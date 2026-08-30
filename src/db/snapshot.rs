@@ -152,6 +152,19 @@ pub fn latest_before(dir: &Path, moment: OffsetDateTime) -> Option<(PathBuf, Man
         .max_by_key(|(_, manifest)| manifest.lsn)
 }
 
+/// The earliest dump taken after a moment.
+///
+/// The way back when there is no dump from before the moment wanted: start
+/// from the nearest one after it and unwind.
+#[allow(dead_code)]
+pub fn earliest_after(dir: &Path, moment: OffsetDateTime) -> Option<(PathBuf, Manifest)> {
+    dumps_in(dir)
+        .into_iter()
+        .filter_map(|path| read_manifest(&path).ok().map(|m| (path, m)))
+        .filter(|(_, manifest)| manifest.taken_at > moment)
+        .min_by_key(|(_, manifest)| manifest.lsn)
+}
+
 #[allow(dead_code)]
 pub fn read_manifest(dump: &Path) -> Result<Manifest> {
     let path = manifest_path(dump);

@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 4.5 — `gom restore --to <rfc3339>`: forward replay and backward rewind
+**NEXT:** step 5.1 — `Profile`, the six seeded profiles, assignment storage
 
-> **The world now survives a restart.** 465 tests green. `cargo run`, then either
+> **Phase 4 complete: persistence works.** 475 tests green. The world survives a
+> restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
@@ -69,7 +70,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
 - [x] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
 - [x] 4.4 Loader — snapshot + journal replay, all six integrity checks
-- [ ] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
+- [x] 4.5 `gom restore --to <rfc3339>` — forward replay and backward rewind
 
 ## Phase 5 — Permissions
 - [ ] 5.1 `Profile`, the six seeded profiles, assignment storage
@@ -455,3 +456,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   all, because the bootstrap is itself recorded. A test covers that path.
 - 4.4: Changes the snapshot already contains are skipped rather than applied a
   second time.
+- 4.5: Two ways back, chosen automatically. **Forward** from the newest dump at
+  or before the moment — preferred, since it depends only on what was written
+  down. **Backward** from the earliest dump after it, undoing changes newest
+  first through `Op::inverse` — the way back once old dumps have been pruned and
+  nothing early enough survives. A test asserts the two agree object for object.
+- 4.5: `restore` is a **dry run by default**. `--out` never writes into the live
+  database and refuses if asked to: rewinding in place would destroy the very
+  changes an operator might discover they wanted after all.
+- 4.5: It prints the span of time the change files cover, so an operator can see
+  which moments are reachable rather than guessing at a timestamp.
+- 4.5: The subcommand is recognized wherever it appears, so `gom -c world.toml
+  restore` and `gom restore -c world.toml` both work. `--to` without `restore`
+  is an error rather than a silently ignored flag.
