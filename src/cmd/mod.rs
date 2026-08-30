@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 
+pub mod build;
 pub mod comm;
 pub mod look;
 pub mod movement;
@@ -206,6 +207,19 @@ impl From<GridError> for CmdError {
     }
 }
 
+/// May the actor change this object?
+///
+/// The whole of the permission model until phase 5: God may change anything,
+/// and everyone may change what they own. Phase 5 replaces the body with the
+/// profile system, and no command needs to change, because every one of them
+/// already asks the question here rather than deciding for itself.
+pub fn controls(world: &World, actor: Dbref, target: Dbref) -> bool {
+    if actor == Dbref::GOD {
+        return true;
+    }
+    world.get(target).is_some_and(|o| o.owner == actor)
+}
+
 /// Shorthand for building a [`CmdError::Failed`].
 pub fn fail(message: impl Into<String>) -> CmdError {
     CmdError::Failed(message.into())
@@ -254,6 +268,7 @@ pub fn commands() -> &'static [Command] {
     static TABLE: std::sync::OnceLock<Vec<Command>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut table: Vec<Command> = Vec::new();
+        table.extend_from_slice(build::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);
@@ -287,6 +302,9 @@ fn expand_prefix(line: &str) -> (&str, &str) {
         Some(b'"') => ("say", line[1..].trim_start()),
         Some(b':') => ("pose", line[1..].trim_start()),
         Some(b';') => ("semipose", line[1..].trim_start()),
+        // TinyMUSH's attribute shorthand: `&DESC thing=text`. The attribute
+        // name is left attached, because it is this command's first argument.
+        Some(b'&') => ("@setattr", line[1..].trim_start()),
         _ => ("", line),
     }
 }

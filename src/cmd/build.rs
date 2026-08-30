@@ -1,0 +1,774 @@
+//! Building: making rooms, things and ways between them.
+//!
+//! Every command here first asks whether the actor controls what they are
+//! about to change. That check is [`super::controls`], which phase 5 replaces
+//! with the full profile system — the commands themselves will not change,
+//! because they already ask the question in exactly one place.
+
+use super::{Command, Ctx, CmdError, CmdResult, controls, fail, look};
+use crate::db::attr;
+use crate::db::grid::{self, Direction};
+use crate::db::object::{Dbref, ObjType, canon_attr_name};
+
+pub static COMMANDS: &[Command] = &[
+    Command {
+        name: "@dig",
+        aliases: &[],
+        help: "@dig <name>=<direction> — make a new room that way, linked both ways.",
+        handler: cmd_dig,
+    },
+    Command {
+        name: "@open",
+        aliases: &[],
+        help: "@open <direction>=<room> — open a way to a room that already exists.",
+        handler: cmd_open,
+    },
+    Command {
+        name: "@create",
+        aliases: &[],
+        help: "@create <name> — make a thing and put it in your hands.",
+        handler: cmd_create,
+    },
+    Command {
+        name: "@name",
+        aliases: &[],
+        help: "@name <object>=<name>[;alias;alias] — rename something.",
+        handler: cmd_name,
+    },
+    Command {
+        name: "@describe",
+        aliases: &["@desc"],
+        help: "@describe <object>=<text> — set what is seen when it is looked at.",
+        handler: cmd_describe,
+    },
+    Command {
+        name: "@destroy",
+        aliases: &[],
+        help: "@destroy <object> — destroy something you own.",
+        handler: cmd_destroy,
+    },
+    Command {
+        name: "@link",
+        aliases: &[],
+        help: "@link <object>=<room> — point an exit somewhere, or set a home.",
+        handler: cmd_link,
+    },
+    Command {
+        name: "@set",
+        aliases: &[],
+        help: "@set <object>=<flag> or <object>/<attribute>=<value>. \
+               Prefix a flag with ! to clear it.",
+        handler: cmd_set,
+    },
+    Command {
+        name: "@setattr",
+        aliases: &[],
+        help: "&<attribute> <object>=<value> — set an attribute.",
+        handler: cmd_setattr,
+    },
+    Command {
+        name: "inventory",
+        aliases: &["i", "inv"],
+        help: "inventory — list what you are carrying.",
+        handler: cmd_inventory,
+    },
+];
+
+/// Split `left=right`.
+fn split_eq(args: &str) -> Option<(&str, &str)> {
+    let (left, right) = args.split_once('=')?;
+    Some((left.trim(), right.trim()))
+}
+
+/// Find something the actor can see, and check they control it.
+fn target(ctx: &Ctx<'_>, name: &str) -> Result<Dbref, CmdError> {
+    let found = look::resolve(ctx.world, ctx.actor, name)
+        .ok_or_else(|| fail(format!("You see no \"{name}\" here.")))?;
+    if !controls(ctx.world, ctx.actor, found) {
+        let what = ctx.world.expect(found)?.name.clone();
+        return Err(fail(format!("You do not control {what}.")));
+    }
+    Ok(found)
+}
+
+/// A room named anywhere in the world, for linking. Accepts `#7` or a name.
+fn find_room(ctx: &Ctx<'_>, name: &str) -> Result<Dbref, CmdError> {
+    if let Some(found) = look::resolve(ctx.world, ctx.actor, name)
+        && ctx.world.is_type(found, ObjType::Room)
+    {
+        return Ok(found);
+    }
+    let by_name = ctx
+        .world
+        .iter()
+        .find(|o| o.otype == ObjType::Room && o.matches_name(name))
+        .map(|o| o.id);
+    by_name.ok_or_else(|| fail(format!("There is no room called \"{name}\".")))
+}
+
+/// Split `Name;alias;alias` into its parts.
+///
+/// The first segment is the name even when it is empty, so `=;alias` is a
+/// missing name rather than a silent promotion of the first alias into it.
+fn split_names(spec: &str) -> (String, Vec<String>) {
+    let mut parts = spec.split(';');
+    let name = parts.next().unwrap_or_default().trim().to_string();
+    let aliases = parts
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    (name, aliases)
+}
+
+fn cmd_dig(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (name, dir_text) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@dig <name>=<direction>"))?;
+    if name.is_empty() {
+        return Err(CmdError::NeedsArgument("@dig <name>=<direction>"));
+    }
+    let dir = Direction::parse(dir_text)
+        .ok_or_else(|| fail(format!("\"{dir_text}\" is not a direction.")))?;
+
+    let here = ctx.location();
+    if !controls(ctx.world, ctx.actor, here) {
+        return Err(fail("You cannot dig from here."));
+    }
+
+    let room = grid::dig(ctx.world, here, dir, name, ctx.actor)?;
+    ctx.reply(format!(
+        "{name} created as {room}, {dir} of here. The way back is {}.",
+        dir.opposite()
+    ));
+    Ok(())
+}
+
+fn cmd_open(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (dir_text, room_name) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@open <direction>=<room>"))?;
+    let dir = Direction::parse(dir_text)
+        .ok_or_else(|| fail(format!("\"{dir_text}\" is not a direction.")))?;
+    let destination = find_room(ctx, room_name)?;
+
+    let here = ctx.location();
+    if !controls(ctx.world, ctx.actor, here) {
+        return Err(fail("You cannot open a way out of here."));
+    }
+
+    let exit = grid::open_exit(ctx.world, here, destination, dir, ctx.actor)?;
+    let to = ctx.world.expect(destination)?.name.clone();
+    ctx.reply(format!("Opened {exit} leading {dir} to {to}."));
+    Ok(())
+}
+
+fn cmd_create(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (name, aliases) = split_names(args);
+    if name.is_empty() {
+        return Err(CmdError::NeedsArgument("@create <name>"));
+    }
+    let thing = ctx.world.create(ObjType::Thing, &name, ctx.actor)?;
+    if !aliases.is_empty() {
+        ctx.world.set_aliases(thing, aliases)?;
+    }
+    let home = ctx.location();
+    ctx.world.set_home(thing, home)?;
+    ctx.world.move_to(thing, ctx.actor)?;
+    ctx.reply(format!("{name} created as {thing}."));
+    Ok(())
+}
+
+fn cmd_name(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, spec) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@name <object>=<name>[;alias]"))?;
+    let id = target(ctx, what)?;
+    let (name, aliases) = split_names(spec);
+    if name.is_empty() {
+        return Err(fail("Everything needs a name."));
+    }
+
+    // An exit is renamed through the grid, which silently restores the cardinal
+    // aliases it must answer to. Renaming it here directly could strand it.
+    if ctx.world.is_type(id, ObjType::Exit) && grid::direction_of(ctx.world, id).is_some() {
+        grid::rename_exit(ctx.world, id, &name, aliases)?;
+        let restored = ctx.world.expect(id)?.aliases.join(";");
+        ctx.reply(format!("Renamed to {name} ({restored})."));
+        return Ok(());
+    }
+
+    ctx.world.set_name(id, &name)?;
+    ctx.world.set_aliases(id, aliases)?;
+    ctx.reply(format!("Renamed to {name}."));
+    Ok(())
+}
+
+fn cmd_describe(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, text) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@describe <object>=<text>"))?;
+    let id = target(ctx, what)?;
+    ctx.world.set_attr(id, "DESC", text, ctx.actor)?;
+    ctx.reply("Described.");
+    Ok(())
+}
+
+fn cmd_destroy(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let what = args.trim();
+    if what.is_empty() {
+        return Err(CmdError::NeedsArgument("@destroy <object>"));
+    }
+    let id = target(ctx, what)?;
+    let name = ctx.world.expect(id)?.name.clone();
+
+    // Destroying a room turns everyone in it out; they should be told why.
+    if ctx.world.is_type(id, ObjType::Room) {
+        let actor = ctx.actor;
+        ctx.out.to_room(
+            ctx.world,
+            id,
+            &[actor],
+            format!("{name} crumbles away, and you are sent home."),
+        );
+    }
+
+    ctx.world.destroy(id)?;
+    ctx.reply(format!("{name} destroyed."));
+    Ok(())
+}
+
+fn cmd_link(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, where_) = split_eq(args).ok_or(CmdError::NeedsArgument("@link <object>=<room>"))?;
+    let id = target(ctx, what)?;
+    let room = find_room(ctx, where_)?;
+    let room_name = ctx.world.expect(room)?.name.clone();
+
+    if ctx.world.is_type(id, ObjType::Exit) {
+        ctx.world.set_destination(id, room)?;
+        ctx.reply(format!("Linked to {room_name}."));
+        return Ok(());
+    }
+
+    // Setting a home needs the room to be willing: your own, or one marked
+    // ABODE. Anything else and you could squat in someone's private study.
+    let welcome = ctx.world.expect(room)?.has_flag("ABODE")
+        || controls(ctx.world, ctx.actor, room);
+    if !welcome {
+        return Err(fail(format!("{room_name} is not somewhere you can live.")));
+    }
+    ctx.world.set_home(id, room)?;
+    ctx.reply(format!("Home set to {room_name}."));
+    Ok(())
+}
+
+fn cmd_set(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (left, value) = split_eq(args).ok_or(CmdError::NeedsArgument(
+        "@set <object>=<flag>, or @set <object>/<attribute>=<value>",
+    ))?;
+
+    // `@set thing/attr=value` sets an attribute; `@set thing=FLAG` sets a flag.
+    if let Some((what, attribute)) = left.split_once('/') {
+        let id = target(ctx, what.trim())?;
+        return set_attribute(ctx, id, attribute.trim(), value);
+    }
+
+    let id = target(ctx, left)?;
+    let (clearing, flag) = match value.strip_prefix('!') {
+        Some(rest) => (true, rest.trim()),
+        None => (false, value),
+    };
+
+    let mut flags = ctx.world.expect(id)?.flags;
+    let result = if clearing {
+        flags.clear(flag)
+    } else {
+        flags.set(flag)
+    };
+    result.map_err(|_| fail(format!("There is no flag called \"{flag}\".")))?;
+    ctx.world.set_flags(id, flags)?;
+    ctx.reply(if clearing { "Cleared." } else { "Set." });
+    Ok(())
+}
+
+fn cmd_setattr(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    // Reached as `&<attribute> <object>=<value>`; the dispatcher hands the rest
+    // of the line over intact.
+    let (attribute, rest) = args
+        .trim()
+        .split_once(char::is_whitespace)
+        .ok_or(CmdError::NeedsArgument("&<attribute> <object>=<value>"))?;
+    let (what, value) =
+        split_eq(rest).ok_or(CmdError::NeedsArgument("&<attribute> <object>=<value>"))?;
+    let id = target(ctx, what)?;
+    set_attribute(ctx, id, attribute, value)
+}
+
+fn set_attribute(ctx: &mut Ctx<'_>, id: Dbref, attribute: &str, value: &str) -> CmdResult {
+    let canon = canon_attr_name(attribute);
+    if canon.is_empty() {
+        return Err(fail("Which attribute?"));
+    }
+
+    // An empty value clears, which for a registered attribute means putting it
+    // back to its default rather than making it vanish.
+    if value.is_empty() {
+        ctx.world.clear_attr(id, &canon)?;
+        ctx.reply(format!("{canon} cleared."));
+        return Ok(());
+    }
+
+    ctx.world.set_attr(id, &canon, value, ctx.actor)?;
+    ctx.reply(format!("{canon} set."));
+    Ok(())
+}
+
+fn cmd_inventory(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
+    let carried: Vec<String> = ctx
+        .world
+        .expect(ctx.actor)?
+        .contents
+        .iter()
+        .filter_map(|c| ctx.world.get(*c))
+        .map(|c| c.name.clone())
+        .collect();
+
+    if carried.is_empty() {
+        ctx.reply("You are carrying nothing.");
+        return Ok(());
+    }
+    ctx.reply("You are carrying:");
+    for line in carried {
+        ctx.reply(line);
+    }
+    Ok(())
+}
+
+/// Attributes a builder may usefully be shown for an object, in the order the
+/// settings window will offer them.
+pub fn settable(world: &crate::db::world::World, id: Dbref) -> Vec<&'static attr::AttrSpec> {
+    world
+        .get(id)
+        .map(|o| attr::settable_specs_for(o.otype).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{Output, dispatch};
+    use crate::db::bootstrap::bootstrap;
+    use crate::db::world::World;
+    use crate::session::Presence;
+
+    fn scene() -> (World, Presence, Dbref) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, Dbref::LIMBO).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        // Alice owns the room she is standing in, so she may build in it.
+        w.set_owner(Dbref::LIMBO, alice).unwrap();
+        let mut p = Presence::new();
+        p.connect(alice, "10.0.0.1");
+        (w, p, alice)
+    }
+
+    fn run(world: &mut World, p: &Presence, actor: Dbref, line: &str) -> Output {
+        let mut ctx = Ctx::new(world, p, actor);
+        dispatch(&mut ctx, crate::cmd::commands(), line);
+        ctx.out
+    }
+
+    fn said(world: &mut World, p: &Presence, actor: Dbref, line: &str) -> String {
+        run(world, p, actor, line).lines_for(actor).join("\n")
+    }
+
+    // ---- @dig ----
+
+    #[test]
+    fn digging_makes_a_room_linked_both_ways() {
+        let (mut w, p, alice) = scene();
+        let reply = said(&mut w, &p, alice, "@dig Great Hall=north");
+        assert!(reply.contains("Great Hall created"), "{reply}");
+
+        let hall = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North)
+            .and_then(|e| w.get(e).map(|o| o.destination))
+            .expect("an exit north");
+        assert_eq!(w.get(hall).unwrap().name, "Great Hall");
+        assert!(grid::exit_in_direction(&w, hall, Direction::South).is_some());
+        assert_eq!(w.get(hall).unwrap().owner, alice);
+    }
+
+    #[test]
+    fn digging_needs_a_real_direction() {
+        let (mut w, p, alice) = scene();
+        assert!(
+            said(&mut w, &p, alice, "@dig Hall=up").contains("not a direction"),
+            "up was accepted"
+        );
+    }
+
+    #[test]
+    fn digging_shows_the_form_when_given_nothing_useful() {
+        let (mut w, p, alice) = scene();
+        for line in ["@dig", "@dig Hall", "@dig =north"] {
+            assert!(
+                said(&mut w, &p, alice, line).starts_with("Usage: @dig"),
+                "on {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn digging_onto_an_occupied_square_is_reported() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig A=north");
+        run(&mut w, &p, alice, "north");
+        run(&mut w, &p, alice, "@dig B=east");
+        run(&mut w, &p, alice, "east");
+        run(&mut w, &p, alice, "@dig C=south");
+        run(&mut w, &p, alice, "south");
+        // West from here is Limbo, which already exists.
+        let reply = said(&mut w, &p, alice, "@dig D=west");
+        assert!(reply.contains("already a room"), "{reply}");
+    }
+
+    #[test]
+    fn you_cannot_dig_out_of_a_room_you_do_not_control() {
+        let (mut w, p, alice) = scene();
+        w.set_owner(Dbref::LIMBO, Dbref::GOD).unwrap();
+        assert_eq!(said(&mut w, &p, alice, "@dig Hall=north"), "You cannot dig from here.");
+    }
+
+    // ---- @open ----
+
+    #[test]
+    fn opening_links_to_a_room_that_already_exists() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig Hall=north");
+        run(&mut w, &p, alice, "@dig Solar=east");
+        // Hall is north of Limbo; Solar is east. Join Hall to Solar directly.
+        run(&mut w, &p, alice, "north");
+        let reply = said(&mut w, &p, alice, "@open east=Solar");
+        assert!(reply.contains("leading east to Solar"), "{reply}");
+
+        let here = w.get(alice).unwrap().location;
+        assert!(grid::exit_in_direction(&w, here, Direction::East).is_some());
+    }
+
+    #[test]
+    fn opening_to_a_room_that_is_not_there_says_so() {
+        let (mut w, p, alice) = scene();
+        assert!(
+            said(&mut w, &p, alice, "@open north=Atlantis").contains("no room called"),
+        );
+    }
+
+    // ---- @create ----
+
+    #[test]
+    fn creating_puts_the_thing_in_your_hands() {
+        let (mut w, p, alice) = scene();
+        let reply = said(&mut w, &p, alice, "@create Brass Lamp");
+        assert!(reply.contains("Brass Lamp created"), "{reply}");
+
+        let lamp = w.get(alice).unwrap().contents[0];
+        assert_eq!(w.get(lamp).unwrap().name, "Brass Lamp");
+        assert_eq!(w.get(lamp).unwrap().owner, alice);
+        // Its home is where it was made, so it has somewhere to go back to.
+        assert_eq!(w.get(lamp).unwrap().home, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn creating_accepts_aliases() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Brass Lamp;lamp;light");
+        let lamp = w.get(alice).unwrap().contents[0];
+        assert!(w.get(lamp).unwrap().matches_name("light"));
+    }
+
+    #[test]
+    fn an_empty_name_slot_does_not_promote_the_first_alias() {
+        assert_eq!(split_names(";alias"), (String::new(), vec!["alias".to_string()]));
+        assert_eq!(
+            split_names("Brass Lamp;lamp;light"),
+            ("Brass Lamp".to_string(), vec!["lamp".to_string(), "light".to_string()])
+        );
+        assert_eq!(split_names(""), (String::new(), vec![]));
+        // Empty segments in the middle are dropped, not kept as blank aliases.
+        assert_eq!(
+            split_names("Lamp;;light"),
+            ("Lamp".to_string(), vec!["light".to_string()])
+        );
+    }
+
+    #[test]
+    fn creating_nothing_shows_the_form() {
+        let (mut w, p, alice) = scene();
+        assert!(said(&mut w, &p, alice, "@create").starts_with("Usage: @create"));
+    }
+
+    #[test]
+    fn inventory_lists_what_you_hold() {
+        let (mut w, p, alice) = scene();
+        assert_eq!(said(&mut w, &p, alice, "i"), "You are carrying nothing.");
+        run(&mut w, &p, alice, "@create Lamp");
+        assert_eq!(said(&mut w, &p, alice, "inventory"), "You are carrying:\nLamp");
+    }
+
+    // ---- @name ----
+
+    #[test]
+    fn renaming_a_thing_works() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        run(&mut w, &p, alice, "@name Lamp=Lantern;lant");
+        assert_eq!(w.get(lamp).unwrap().name, "Lantern");
+        assert!(w.get(lamp).unwrap().matches_name("lant"));
+    }
+
+    #[test]
+    fn renaming_an_exit_keeps_its_cardinal_aliases() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig Hall=north");
+        let reply = said(&mut w, &p, alice, "@name north=Oak Door;door");
+        assert!(reply.contains("Oak Door"), "{reply}");
+
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North)
+            .expect("still findable by direction");
+        let e = w.get(exit).unwrap();
+        assert_eq!(e.name, "Oak Door");
+        assert!(e.matches_name("door"));
+        // The grid put these back, silently.
+        assert!(e.matches_name("north"));
+        assert!(e.matches_name("n"));
+    }
+
+    #[test]
+    fn renaming_to_nothing_is_refused() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        assert_eq!(
+            said(&mut w, &p, alice, "@name Lamp=;alias"),
+            "Everything needs a name."
+        );
+    }
+
+    // ---- @describe ----
+
+    #[test]
+    fn describing_changes_what_looking_shows() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        run(&mut w, &p, alice, "@describe Lamp=It is dented.");
+        assert_eq!(said(&mut w, &p, alice, "look Lamp"), "Lamp\nIt is dented.");
+    }
+
+    #[test]
+    fn the_short_form_describes_too() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@desc here=A grey nowhere.");
+        assert!(said(&mut w, &p, alice, "look").contains("A grey nowhere."));
+    }
+
+    // ---- @destroy: the step's own requirement ----
+
+    #[test]
+    fn destroying_a_room_sends_its_occupants_home() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig Hall=north");
+        run(&mut w, &p, alice, "north");
+        let hall = w.get(alice).unwrap().location;
+
+        // Bob is standing in the Hall with a home of his own.
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.set_home(bob, cottage).unwrap();
+        w.move_to(bob, hall).unwrap();
+
+        let out = run(&mut w, &p, alice, "@destroy here");
+        assert!(out.lines_for(alice).join("\n").contains("Hall destroyed"));
+        // Bob was told why the floor vanished.
+        assert!(out.lines_for(bob).join("\n").contains("crumbles away"));
+
+        assert!(!w.exists(hall));
+        assert_eq!(w.get(bob).unwrap().location, cottage);
+        // Alice had no home but Limbo, and that is where she landed.
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn destroying_a_room_falls_back_to_limbo_for_the_homeless() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig Hall=north");
+        run(&mut w, &p, alice, "north");
+        let hall = w.get(alice).unwrap().location;
+
+        let rock = w.create(ObjType::Thing, "Rock", alice).unwrap();
+        w.move_to(rock, hall).unwrap();
+        assert_eq!(w.get(rock).unwrap().home, Dbref::NOTHING);
+
+        run(&mut w, &p, alice, "@destroy here");
+        assert_eq!(w.get(rock).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn you_cannot_destroy_what_you_do_not_control() {
+        let (mut w, p, alice) = scene();
+        let theirs = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(theirs, Dbref::LIMBO).unwrap();
+        assert_eq!(
+            said(&mut w, &p, alice, "@destroy Idol"),
+            "You do not control Idol."
+        );
+        assert!(w.exists(theirs));
+    }
+
+    #[test]
+    fn god_may_destroy_anything_that_is_destructible() {
+        let (mut w, p, alice) = scene();
+        let hers = w.create(ObjType::Thing, "Trinket", alice).unwrap();
+        w.move_to(hers, Dbref::LIMBO).unwrap();
+        w.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        run(&mut w, &p, Dbref::GOD, "@destroy Trinket");
+        assert!(!w.exists(hers));
+    }
+
+    #[test]
+    fn the_founding_objects_survive_being_destroyed() {
+        let (mut w, p, _) = scene();
+        let reply = said(&mut w, &p, Dbref::GOD, "@destroy here");
+        assert!(reply.contains("cannot be destroyed"), "{reply}");
+        assert!(w.exists(Dbref::LIMBO));
+    }
+
+    // ---- @link ----
+
+    #[test]
+    fn linking_an_exit_points_it_somewhere() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@dig Hall=north");
+        run(&mut w, &p, alice, "@dig Solar=east");
+        run(&mut w, &p, alice, "@name north=Door");
+        let door = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+
+        run(&mut w, &p, alice, "@link Door=Solar");
+        let solar = w.iter().find(|o| o.name == "Solar").unwrap().id;
+        assert_eq!(w.get(door).unwrap().destination, solar);
+    }
+
+    #[test]
+    fn setting_a_home_needs_the_room_to_be_willing() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let study = w.create(ObjType::Room, "Study", Dbref::GOD).unwrap();
+
+        // Someone else's room, not marked ABODE.
+        let reply = said(&mut w, &p, alice, "@link Lamp=Study");
+        assert!(reply.contains("not somewhere you can live"), "{reply}");
+
+        // Marked ABODE, and it is allowed.
+        let mut flags = w.get(study).unwrap().flags;
+        flags.set("ABODE").unwrap();
+        w.set_flags(study, flags).unwrap();
+        run(&mut w, &p, alice, "@link Lamp=Study");
+        let lamp = w.get(alice).unwrap().contents[0];
+        assert_eq!(w.get(lamp).unwrap().home, study);
+    }
+
+    #[test]
+    fn your_own_room_is_always_somewhere_you_can_live() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        // Alice owns Limbo in this scene, and it is not flagged ABODE by her.
+        run(&mut w, &p, alice, "@link Lamp=Limbo");
+        let lamp = w.get(alice).unwrap().contents[0];
+        assert_eq!(w.get(lamp).unwrap().home, Dbref::LIMBO);
+    }
+
+    // ---- @set ----
+
+    #[test]
+    fn setting_and_clearing_a_flag() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+
+        assert_eq!(said(&mut w, &p, alice, "@set Lamp=DARK"), "Set.");
+        assert!(w.get(lamp).unwrap().has_flag("DARK"));
+
+        assert_eq!(said(&mut w, &p, alice, "@set Lamp=!DARK"), "Cleared.");
+        assert!(!w.get(lamp).unwrap().has_flag("DARK"));
+    }
+
+    #[test]
+    fn an_invented_flag_is_refused() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        assert!(
+            said(&mut w, &p, alice, "@set Lamp=SPARKLY").contains("no flag called"),
+        );
+    }
+
+    #[test]
+    fn setting_an_attribute_by_path() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        assert_eq!(said(&mut w, &p, alice, "@set Lamp/ICON_SIZE=128"), "ICON_SIZE set.");
+        assert_eq!(w.attr_value(lamp, "ICON_SIZE"), Some("128"));
+    }
+
+    #[test]
+    fn the_ampersand_shorthand_sets_an_attribute() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        run(&mut w, &p, alice, "&SMELL Lamp=Faintly of oil.");
+        assert_eq!(w.attr_value(lamp, "SMELL"), Some("Faintly of oil."));
+    }
+
+    #[test]
+    fn an_attribute_value_is_validated() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let reply = said(&mut w, &p, alice, "@set Lamp/ICON_SIZE=enormous");
+        assert!(reply.contains("whole number"), "{reply}");
+    }
+
+    #[test]
+    fn a_server_maintained_attribute_is_refused_to_everyone() {
+        let (mut w, p, _) = scene();
+        // God included.
+        let reply = said(&mut w, &p, Dbref::GOD, "&_PASSWORD me=hunter2");
+        assert!(reply.contains("maintained by the server"), "{reply}");
+    }
+
+    #[test]
+    fn clearing_an_attribute_restores_its_default() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        run(&mut w, &p, alice, "@describe Lamp=Dented.");
+        run(&mut w, &p, alice, "@set Lamp/DESC=");
+        assert_eq!(w.attr_value(lamp, "DESC"), Some("You see nothing special."));
+    }
+
+    #[test]
+    fn clearing_an_invented_attribute_removes_it() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        run(&mut w, &p, alice, "&SMELL Lamp=Oil.");
+        run(&mut w, &p, alice, "&SMELL Lamp=");
+        assert_eq!(w.attr_value(lamp, "SMELL"), None);
+    }
+
+    #[test]
+    fn the_settings_list_never_offers_server_attributes() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Lamp");
+        let lamp = w.get(alice).unwrap().contents[0];
+        let specs = settable(&w, lamp);
+        assert!(!specs.is_empty());
+        assert!(specs.iter().all(|s| !s.internal));
+    }
+}

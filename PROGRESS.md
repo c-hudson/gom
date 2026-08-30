@@ -1,6 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 2.4 — Building commands (`src/cmd/build.rs`)
+**NEXT:** step 2.5 — Telnet listener: login banner, `connect`, `create` (`src/net/telnet.rs`)
+
+> Remember: delete `#![allow(dead_code)]` from `src/db/mod.rs`, `src/cmd/mod.rs` and `src/session.rs` as part of 2.5.
 
 > Phase 1 complete. 154 tests green.
 
@@ -42,7 +44,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 2.1 Command dispatcher — builtin table, exit match, error
 - [x] 2.2 Movement and `look`
 - [x] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
-- [ ] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set`
+- [x] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set` (+ `@open`, `&attr`, `inventory`)
 - [ ] 2.5 Telnet listener — login banner, `connect`, `create`
 
 ## Phase 3 — Web GUI and port multiplexing
@@ -214,3 +216,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   distinguishes it from `page`, which crosses the world and honours HAVEN.
 - 2.3: **`src/session.rs` also carries `#![allow(dead_code)]`** — remove all
   three (db, cmd, session) in step 2.5.
+- 2.4: `cmd::controls` is the whole permission model until phase 5 — God may
+  change anything, everyone may change what they own. Every building command
+  already routes through it, so phase 5 replaces one function body and no
+  command changes.
+- 2.4: Added `@open` beyond the planned list. Without it two rooms that already
+  exist can never be joined: `@dig` always makes a *new* room, and `@link` needs
+  an exit to already be there.
+- 2.4: `&<attr> <object>=<value>` is TinyMUSH's attribute shorthand, handled as
+  a dispatcher prefix alongside `"`, `:` and `;`. `@set obj/attr=value` is the
+  spelled-out equivalent.
+- 2.4: `@name` on a grid exit goes through `grid::rename_exit`, never through
+  `world::set_name` directly, so renaming can never strand an exit that no
+  longer answers to its direction.
+- 2.4: `split_names` treats the first segment as the name **even when empty**.
+  It previously filtered empties first, so `@name Lamp=;alias` silently promoted
+  `alias` into the name slot. Caught by its own test.
+- 2.4: Setting a home requires the room to be yours or flagged ABODE — otherwise
+  anyone could take up residence in a private study.
