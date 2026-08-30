@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.1 — GOMTalk lexer (`src/lang/lexer.rs`)
+**NEXT:** step 6.2 — GOMTalk parser and AST (`src/lang/parser.rs`)
 
-> **Phases 1–5 complete.** 538 tests green. The world runs, persists, rewinds to
+> **Phases 1–5 complete.** 566 tests green. The world runs, persists, rewinds to
 > any past moment, and enforces per-profile permissions. Phase 6 is the
 > scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
@@ -80,7 +80,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
 
 ## Phase 6 — GOMTalk language
-- [ ] 6.1 Lexer
+- [x] 6.1 Lexer
 - [ ] 6.2 Parser + AST
 - [ ] 6.3 Compiler → bytecode
 - [ ] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
@@ -521,3 +521,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   way back.
 - 5.3: Character *creation* is governed by the `player` profile's login lists,
   since a stranger at the prompt holds no profile of their own to ask.
+- 6.1: **There are no reserved words.** `count`, `name`, even `end` are ordinary
+  words to the lexer; the parser decides when a word is doing a keyword's job.
+  A script can then call a variable whatever makes sense in its own world.
+- 6.1: Line endings are significant — a statement ends at the end of a line —
+  but several in a row end only one, so blank lines are free for the reader. A
+  line is continued with a trailing backslash.
+- 6.1: A quotation that is never closed ends at the **end of its line**, so one
+  missing quote spoils one line rather than everything after it.
+- 6.1: A full stop is punctuation, never part of a word or a number. GOMTalk
+  says `the name of the actor`, never `actor.name`, so nothing is lost and
+  `wait 2.` reads as a sentence rather than a broken number.
+- 6.1: An unknown escape keeps both characters, so `"C:\Users"` does not
+  silently lose its slashes.
+- 6.1: `src/lang/mod.rs` carries `#![allow(dead_code)]` until step 6.6 makes the
+  whole stack reachable from a command.
