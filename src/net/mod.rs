@@ -2513,4 +2513,49 @@ mod tests {
             "{errors:?}"
         );
     }
+
+    #[tokio::test]
+    async fn a_crowded_room_folds_people_into_one_icon() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        // Enough people in Limbo to crowd it.
+        let mut holding = Vec::new();
+        for n in 0..8 {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            read_available(&mut s).await;
+            s.write_all(format!("create Person{n} hunter2000\r\n").as_bytes())
+                .await
+                .unwrap();
+            read_available(&mut s).await;
+            // Held open, so they stay connected and count as people present.
+            holding.push(s);
+        }
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"look"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        let room = rooms.last().expect("a room view");
+
+        let crowd = room["crowd"].as_object().expect("it should be crowded");
+        let members = crowd["members"].as_array().unwrap();
+        let faces = crowd["faces"].as_array().unwrap();
+        assert!(!members.is_empty(), "{crowd:?}");
+        assert!(faces.len() <= 4, "{faces:?}");
+
+        // God keeps his own icon, and nobody is in both places.
+        let shown: Vec<&str> = room["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert!(shown.contains(&"God"), "{shown:?}");
+        for member in members {
+            let name = member["name"].as_str().unwrap();
+            assert!(!shown.contains(&name), "{name} is in both");
+        }
+    }
 }

@@ -301,6 +301,87 @@
       : "";
 
     drawIcons(view.contents);
+    if (view.crowd) icons.appendChild(makeCrowd(view.crowd));
+  }
+
+  /** The one icon that stands for everyone the room did not show separately. */
+  function makeCrowd(crowd) {
+    const cell = document.createElement("div");
+    cell.className = "icon icon-crowd";
+    cell.tabIndex = 0;
+    cell.title = crowd.count + " more here";
+    cell.dataset.crowd = "1";
+
+    const art = document.createElement("div");
+    art.className = "icon-art crowd-art";
+    // Four faces on the icon, the most recent arrivals among those folded in,
+    // which is what makes it worth glancing at rather than merely counting.
+    for (const face of crowd.faces) {
+      const mini = document.createElement("span");
+      mini.className = "crowd-face";
+      if (face.icon) {
+        mini.style.backgroundImage = "url(" + CSS.escape(face.icon) + ")";
+      } else {
+        mini.textContent = initial(face.name);
+      }
+      mini.title = face.name;
+      art.appendChild(mini);
+    }
+
+    const count = document.createElement("span");
+    count.className = "crowd-count";
+    count.textContent = "+" + crowd.count;
+    art.appendChild(count);
+
+    const label = document.createElement("span");
+    label.className = "icon-label";
+    label.textContent = crowd.count + (crowd.count === 1 ? " other" : " others");
+
+    cell.append(art, label);
+    // Kept on the element, so opening it needs nothing from the server.
+    cell.crowd = crowd;
+    return cell;
+  }
+
+  /** The window that opens on the crowd icon: everyone folded into it. */
+  function openCrowd(crowd) {
+    const panel = document.createElement("section");
+    panel.className = "detail";
+    panel.style.zIndex = String(++topmost);
+    panel.style.top = "80px";
+    panel.style.left = "140px";
+
+    const bar = document.createElement("div");
+    bar.className = "detail-bar";
+    const title = document.createElement("span");
+    title.textContent = crowd.count + " more here";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "detail-close";
+    close.title = "Close";
+    close.textContent = "×";
+    close.addEventListener("click", function () {
+      panel.remove();
+    });
+    bar.append(title, close);
+
+    const body = document.createElement("div");
+    body.className = "detail-body";
+    const list = document.createElement("ul");
+    list.className = "detail-list";
+    for (const person of crowd.members) {
+      const item = document.createElement("li");
+      item.textContent = person.name + (person.connected ? "" : " (asleep)");
+      item.addEventListener("dblclick", function () {
+        send({ type: "open", dbref: person.dbref });
+      });
+      list.appendChild(item);
+    }
+    body.appendChild(list);
+
+    panel.append(bar, body);
+    document.body.appendChild(panel);
+    dragBy(bar, panel);
   }
 
   /** The first letter of a name, for an object with no icon of its own. */
@@ -354,6 +435,10 @@
   icons.addEventListener("dblclick", function (event) {
     const cell = event.target.closest(".icon");
     if (!cell) return;
+    if (cell.dataset.crowd) {
+      openCrowd(cell.crowd);
+      return;
+    }
     send({ type: "open", dbref: Number(cell.dataset.dbref) });
   });
 
@@ -363,6 +448,10 @@
     const cell = event.target.closest(".icon");
     if (!cell) return;
     event.preventDefault();
+    if (cell.dataset.crowd) {
+      openCrowd(cell.crowd);
+      return;
+    }
     send({ type: "open", dbref: Number(cell.dataset.dbref) });
   });
 

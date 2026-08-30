@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 7.5 — Crowd icon: 4 least-idle stay individual, remainder collapse
+**NEXT:** step 7.6 — Shortcuts bar sourced from master room `#0`
 
-> **Phases 1–6 complete.** 812 tests green.
+> **Phases 1–6 complete.** 820 tests green.
 
 ## How to resume
 
@@ -83,7 +83,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.2 Outbound telnet from scripts
 - [x] 7.3 Double-click object detail windows
 - [x] 7.4 Picture objects; owner-settable icon size
-- [ ] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
+- [x] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
 - [ ] 7.6 Shortcuts bar sourced from master room `#0`
 - [ ] 7.7 Prefs persistence to `_ui_*`
 - [ ] 7.8 Settings window generated from the attribute registry
@@ -703,3 +703,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   server already serves (`/assets/…`). An upload endpoint would need its own
   storage, size limits and content checks, and belongs with the asset work
   rather than here.
+- 7.5: Only the **grouping** travels to the browser, never the idle times
+  themselves. The ordering is worked out afresh each draw, but it changes only
+  when someone crosses a boundary — so the room is not redrawn every second for
+  nobody's benefit.
+- 7.5: **The viewer always keeps their own icon**, even if they are the quietest
+  person there. A crowded room must never fold someone away from themselves.
+- 7.5: The faces on the crowd icon are the most recent arrivals *among those
+  folded in* — which is what makes it worth glancing at rather than merely
+  counting. The window that opens on it lists everyone, alphabetically, so it
+  does not reshuffle itself.
+- 7.5: A crowd is people. Things are never folded in, however many there are:
+  a room full of furniture is not a crowd.
+- 7.5: The crowd is carried on the element itself, so opening it needs nothing
+  from the server.

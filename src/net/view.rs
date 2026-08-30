@@ -55,6 +55,39 @@ pub struct ExitView {
     pub dir: Option<&'static str>,
 }
 
+/// How many people a room shows individually before it starts consolidating.
+#[derive(Debug, Clone, Copy)]
+pub struct CrowdRules {
+    /// Above this many people, the room begins to consolidate.
+    pub before_crowd: usize,
+    /// How many of the least idle keep an icon of their own.
+    pub individual: usize,
+    /// Faces drawn on the crowd icon itself.
+    pub thumbnails: usize,
+}
+
+impl Default for CrowdRules {
+    fn default() -> Self {
+        let world = crate::config::World::default();
+        CrowdRules {
+            before_crowd: world.icons_before_crowd,
+            individual: world.crowd_individual,
+            thumbnails: world.crowd_thumbnails,
+        }
+    }
+}
+
+/// The people a room has folded together.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CrowdView {
+    /// How many are in it.
+    pub count: usize,
+    /// The faces drawn on the icon: the most recent arrivals among them.
+    pub faces: Vec<IconView>,
+    /// Everyone in it, for the window that opens on a double-click.
+    pub members: Vec<IconView>,
+}
+
 /// Everything the desktop draws for one room.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RoomView {
@@ -66,6 +99,8 @@ pub struct RoomView {
     /// Background image, or empty until step 3.8 assigns one.
     pub background: String,
     pub contents: Vec<IconView>,
+    /// Present when the room holds more people than it will show separately.
+    pub crowd: Option<CrowdView>,
     pub exits: Vec<ExitView>,
 }
 
@@ -120,6 +155,23 @@ fn icon_size(world: &World, id: Dbref) -> u32 {
 /// Returns `None` when the viewer is nowhere — which happens between being
 /// turned out of a destroyed room and being sent home.
 pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<RoomView> {
+    room_view_with(world, presence, viewer, CrowdRules::default())
+}
+
+/// When someone arrived where they are now, for choosing which faces to show.
+fn arrived_at(world: &World, who: Dbref) -> String {
+    world
+        .attr_value(who, "_ARRIVED")
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub fn room_view_with(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    rules: CrowdRules,
+) -> Option<RoomView> {
     let here = world.get(viewer)?.location;
     let room = world.get(here)?;
     if room.otype != ObjType::Room {
@@ -128,7 +180,7 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
 
     let dark = room.has_flag("DARK");
 
-    let contents = room
+    let mut contents: Vec<IconView> = room
         .contents
         .iter()
         .filter_map(|id| world.get(*id))
@@ -152,6 +204,64 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
         })
         .collect();
 
+    // A room with more people in it than it will show separately keeps the
+    // least idle as they are and folds the rest into one icon. Which of them
+    // that is changes as people speak and fall quiet, so the grouping is
+    // worked out afresh each time the room is drawn — but only the *grouping*
+    // travels, never the idle times themselves, or the room would be redrawn
+    // every second for nobody's benefit.
+    let people: Vec<Dbref> = contents
+        .iter()
+        .filter(|c| c.kind == "player")
+        .map(|c| Dbref::new(c.dbref))
+        .collect();
+
+    let mut crowd = None;
+    if people.len() > rules.before_crowd && rules.individual < people.len() {
+        let mut keep: Vec<Dbref> = presence.by_idleness(&people);
+        // Anyone not connected has no idleness to sort by, and is folded in
+        // behind those who have.
+        for person in &people {
+            if !keep.contains(person) {
+                keep.push(*person);
+            }
+        }
+        // The viewer always keeps their own icon: a crowded room must never
+        // fold someone away from themselves.
+        let mut individual: Vec<Dbref> =
+            keep.iter().copied().take(rules.individual).collect();
+        if !individual.contains(&viewer) && people.contains(&viewer) {
+            individual.push(viewer);
+        }
+
+        let mut members: Vec<IconView> = contents
+            .iter()
+            .filter(|c| c.kind == "player" && !individual.contains(&Dbref::new(c.dbref)))
+            .cloned()
+            .collect();
+
+        if !members.is_empty() {
+            // The faces on the icon are the most recent arrivals among those
+            // folded in, which is what makes it worth glancing at.
+            let mut newest = members.clone();
+            newest.sort_by(|a, b| {
+                arrived_at(world, Dbref::new(b.dbref))
+                    .cmp(&arrived_at(world, Dbref::new(a.dbref)))
+                    .then(a.dbref.cmp(&b.dbref))
+            });
+            newest.truncate(rules.thumbnails);
+            members.sort_by(|a, b| a.name.cmp(&b.name));
+
+            crowd = Some(CrowdView {
+                count: members.len(),
+                faces: newest,
+                members: members.clone(),
+            });
+            let folded: Vec<i64> = members.iter().map(|m| m.dbref).collect();
+            contents.retain(|c| !folded.contains(&c.dbref));
+        }
+    }
+
     let exits = room
         .exits
         .iter()
@@ -171,6 +281,7 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
         desc: room.attr_value("DESC").unwrap_or_default().to_string(),
         background: room.attr_value("BACKGROUND").unwrap_or_default().to_string(),
         contents,
+        crowd,
         exits,
     })
 }
@@ -547,6 +658,181 @@ mod tests {
         w.move_to(lamp, Dbref::LIMBO).unwrap();
         let v = room_view(&w, &p, alice).unwrap();
         assert!(v.contents.iter().find(|c| c.name == "Lamp").unwrap().connected);
+    }
+
+    // ---- Crowded rooms ----
+
+    /// A room with `count` people in it, connected in order, plus Alice.
+    fn crowded(count: usize) -> (World, Presence, Dbref, Vec<Dbref>) {
+        let (mut w, mut p, alice) = scene();
+        let mut people = Vec::new();
+        for n in 0..count {
+            let who = w
+                .create(ObjType::Player, format!("Person{n}"), Dbref::GOD)
+                .unwrap();
+            w.move_to(who, Dbref::LIMBO).unwrap();
+            w.set_attr_internal(who, "_ARRIVED", format!("2026-08-30T00:00:{n:02}Z"))
+                .unwrap();
+            p.connect(who, "10.0.0.1");
+            people.push(who);
+        }
+        (w, p, alice, people)
+    }
+
+    fn rules() -> CrowdRules {
+        CrowdRules {
+            before_crowd: 6,
+            individual: 4,
+            thumbnails: 4,
+        }
+    }
+
+    #[test]
+    fn a_room_that_is_not_crowded_shows_everyone() {
+        let (w, p, alice, _) = crowded(3);
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        // Alice, God and three others: five, which is not a crowd.
+        assert!(v.crowd.is_none(), "{:?}", v.crowd);
+        assert_eq!(v.contents.iter().filter(|c| c.kind == "player").count(), 5);
+    }
+
+    #[test]
+    fn a_crowded_room_keeps_the_least_idle_and_folds_the_rest() {
+        let (w, _, alice, people) = crowded(8);
+
+        // Built from scratch rather than added to, so nobody has a second
+        // session quietly making them look busier than they are.
+        let now = time::OffsetDateTime::now_utc();
+        let mut p = Presence::new();
+        p.connect_at(alice, "10.0.0.1", now - time::Duration::seconds(300));
+        p.connect_at(Dbref::GOD, "console", now - time::Duration::seconds(300));
+        for (n, person) in people.iter().enumerate() {
+            p.connect_at(*person, "10.0.0.1", now - time::Duration::seconds(300));
+            // Person7 spoke most recently, then Person6, and so on back.
+            p.touch_at(*person, now - time::Duration::seconds((8 - n) as i64));
+        }
+
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        let crowd = v.crowd.as_ref().expect("it should be crowded");
+
+        let shown: Vec<&str> = v
+            .contents
+            .iter()
+            .filter(|c| c.kind == "player")
+            .map(|c| c.name.as_str())
+            .collect();
+        // The four who spoke most recently are the ones kept.
+        assert!(shown.contains(&"Person7"), "{shown:?}");
+        assert!(shown.contains(&"Person6"), "{shown:?}");
+        assert!(shown.contains(&"Person5"), "{shown:?}");
+        assert!(shown.contains(&"Person4"), "{shown:?}");
+        // And the quietest were folded in.
+        assert!(crowd.count > 0);
+        assert!(crowd.members.iter().any(|m| m.name == "Person0"), "{crowd:?}");
+        assert!(!shown.contains(&"Person0"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_crowded_room_never_folds_you_away_from_yourself() {
+        let (w, mut p, alice, people) = crowded(10);
+        // Alice has been quiet for a long time; everyone else just spoke.
+        let now = time::OffsetDateTime::now_utc();
+        p.connect_at(alice, "10.0.0.1", now - time::Duration::seconds(9999));
+        for person in &people {
+            p.touch_at(*person, now);
+        }
+
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        assert!(
+            v.contents.iter().any(|c| c.is_self),
+            "the viewer was folded into the crowd"
+        );
+        let crowd = v.crowd.as_ref().unwrap();
+        assert!(!crowd.members.iter().any(|m| m.is_self));
+    }
+
+    #[test]
+    fn the_faces_on_the_icon_are_the_most_recent_arrivals_among_those_folded_in() {
+        let (w, p, alice, _) = crowded(10);
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        let crowd = v.crowd.as_ref().unwrap();
+
+        assert!(crowd.faces.len() <= rules().thumbnails);
+        assert!(!crowd.faces.is_empty());
+        // Every face is someone actually in the crowd.
+        for face in &crowd.faces {
+            assert!(
+                crowd.members.iter().any(|m| m.dbref == face.dbref),
+                "{face:?} is not in the crowd"
+            );
+        }
+        // And they are the newest arrivals, not the oldest.
+        let newest = crowd
+            .members
+            .iter()
+            .map(|m| arrived_at(&w, Dbref::new(m.dbref)))
+            .max()
+            .unwrap();
+        assert_eq!(arrived_at(&w, Dbref::new(crowd.faces[0].dbref)), newest);
+    }
+
+    #[test]
+    fn everyone_is_either_shown_or_folded_and_never_both() {
+        let (w, p, alice, _) = crowded(12);
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        let crowd = v.crowd.as_ref().unwrap();
+
+        let shown: Vec<i64> = v
+            .contents
+            .iter()
+            .filter(|c| c.kind == "player")
+            .map(|c| c.dbref)
+            .collect();
+        for member in &crowd.members {
+            assert!(!shown.contains(&member.dbref), "{} is in both", member.name);
+        }
+        // Alice, God and twelve others.
+        assert_eq!(shown.len() + crowd.members.len(), 14);
+    }
+
+    #[test]
+    fn the_crowd_is_listed_in_a_settled_order() {
+        // The window that opens on it should not reshuffle itself.
+        let (w, p, alice, _) = crowded(10);
+        let a = room_view_with(&w, &p, alice, rules()).unwrap();
+        let b = room_view_with(&w, &p, alice, rules()).unwrap();
+        assert_eq!(a.crowd, b.crowd);
+
+        let names: Vec<&str> = a
+            .crowd
+            .as_ref()
+            .unwrap()
+            .members
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn things_are_never_folded_into_a_crowd() {
+        // A crowd is people. A room full of furniture is not a crowd.
+        let (mut w, p, alice, _) = crowded(10);
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let v = room_view_with(&w, &p, alice, rules()).unwrap();
+        assert!(v.contents.iter().any(|c| c.name == "Lamp"));
+        assert!(
+            !v.crowd
+                .as_ref()
+                .unwrap()
+                .members
+                .iter()
+                .any(|m| m.name == "Lamp")
+        );
     }
 
     #[test]
