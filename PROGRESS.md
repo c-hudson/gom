@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.4 — The VM: frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
+**NEXT:** step 6.5 — Scheduler: tick, `11 - priority` budgets, global cap, fairness
 
-> **Phases 1–5 complete.** 634 tests green. The world runs, persists, rewinds to
+> **Phases 1–5 complete.** 685 tests green. The world runs, persists, rewinds to
 > any past moment, and enforces per-profile permissions. Phase 6 is the
 > scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
@@ -83,7 +83,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 6.1 Lexer
 - [x] 6.2 Parser + AST
 - [x] 6.3 Compiler → bytecode
-- [ ] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
+- [x] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 - [ ] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
 - [ ] 6.6 Event dispatch + attaching code to an object
 - [ ] 6.7 Builtins — say/tell/move/attr access, `wait` on a timer wheel
@@ -570,3 +570,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   said so, so the VM can never run off the end.
 - 6.3: A test walks every jump in every loop and branch shape, asserting none
   points past the end and none was left unpatched.
+- 6.4: The VM is built to be **interrupted**. It runs for a budget of statements
+  and stops wherever it is, keeping everything needed to carry on in one struct.
+  A test runs an endless loop and asserts it yields rather than holding the
+  world — which is the whole point of the design.
+- 6.4: The VM knows nothing about the world. Verbs, properties and words like
+  `me` all go through a `Host` trait, so the machine is tested with no world at
+  all and step 6.7 supplies the real one.
+- 6.4: **Bug found: every statement reported the handler's first line.** The AST
+  did not carry lines, so `self.line` never advanced. Statements now travel with
+  their line — which matters most in a language aimed at people who will need to
+  be told *where* something went wrong.
+- 6.4: **Bug found: `not` bound too tightly.** `not a is b` compiled as
+  `(not a) is b`. It now binds looser than comparison, so it means what it reads.
+- 6.4: A script's own functions win over the world's, or a world adding a
+  function could silently change what an existing script does.
+- 6.4: Extra arguments to a handler are discarded rather than refused, so a
+  world can add information to an event without breaking older scripts.
+- 6.4: A failed script's frames are cleared, so a later slice cannot carry on
+  from a state that no longer makes sense.

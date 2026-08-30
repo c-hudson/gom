@@ -145,7 +145,7 @@ impl Parser {
 
     fn script(mut self) -> PResult<Script> {
         let mut handlers = Vec::new();
-        let mut loose: Vec<Stmt> = Vec::new();
+        let mut loose: Vec<Statement> = Vec::new();
         let mut loose_line = 1;
 
         self.skip_newlines();
@@ -228,7 +228,12 @@ impl Parser {
     }
 
     /// Statements up to one of `stoppers`, which is left unconsumed.
-    fn block(&mut self, stoppers: &[&str], within: &str, kind: HandlerKind) -> PResult<Vec<Stmt>> {
+    fn block(
+        &mut self,
+        stoppers: &[&str],
+        within: &str,
+        kind: HandlerKind,
+    ) -> PResult<Vec<Statement>> {
         let mut body = Vec::new();
         self.skip_newlines();
         loop {
@@ -248,10 +253,11 @@ impl Parser {
 
     // ---- Statements --------------------------------------------------------
 
-    fn statement(&mut self) -> PResult<Stmt> {
-        let statement = self.statement_body()?;
+    fn statement(&mut self) -> PResult<Statement> {
+        let line = self.peek().line;
+        let kind = self.statement_body()?;
         self.end_statement()?;
-        Ok(statement)
+        Ok(Statement { line, kind })
     }
 
     /// A statement without its terminator, so `if … then …` can hold one.
@@ -381,7 +387,9 @@ impl Parser {
 
         // `if … then <statement>` on one line, which needs no `end if`.
         if !matches!(self.peek().kind, TokenKind::Newline | TokenKind::End) {
-            let then_body = vec![self.statement_body()?];
+            let line = self.peek().line;
+            let kind = self.statement_body()?;
+            let then_body = vec![Statement { line, kind }];
             return Ok(Stmt::If {
                 condition,
                 then_body,
@@ -396,7 +404,9 @@ impl Parser {
             // `else if …` reads as an if nested inside the else, which is what
             // it means, and needs only one `end if` at the bottom.
             if self.peek().is_word("if") {
-                else_body = vec![self.if_statement()?];
+                let line = self.peek().line;
+                let kind = self.if_statement()?;
+                else_body = vec![Statement { line, kind }];
                 return Ok(Stmt::If {
                     condition,
                     then_body,
@@ -497,13 +507,27 @@ impl Parser {
     }
 
     fn and_expression(&mut self) -> PResult<Expr> {
-        let mut left = self.comparison()?;
+        let mut left = self.not_expression()?;
         while self.peek().is_word("and") {
             self.bump();
-            let right = self.comparison()?;
+            let right = self.not_expression()?;
             left = binary(BinOp::And, left, right);
         }
         Ok(left)
+    }
+
+    /// `not` binds looser than comparison, because `not a is b` plainly means
+    /// "it is not the case that a is b" and not "(not a) is b".
+    fn not_expression(&mut self) -> PResult<Expr> {
+        if self.peek().is_word("not") {
+            self.bump();
+            let operand = self.not_expression()?;
+            return Ok(Expr::Unary {
+                op: UnOp::Not,
+                operand: Box::new(operand),
+            });
+        }
+        self.comparison()
     }
 
     fn comparison(&mut self) -> PResult<Expr> {
@@ -590,14 +614,6 @@ impl Parser {
             let operand = self.unary()?;
             return Ok(Expr::Unary {
                 op: UnOp::Negate,
-                operand: Box::new(operand),
-            });
-        }
-        if self.peek().is_word("not") {
-            self.bump();
-            let operand = self.unary()?;
-            return Ok(Expr::Unary {
-                op: UnOp::Not,
                 operand: Box::new(operand),
             });
         }
@@ -732,8 +748,11 @@ fn render_handler(h: &Handler) -> String {
     )
 }
 
-fn render_body(body: &[Stmt]) -> String {
-    body.iter().map(render_stmt).collect::<Vec<_>>().join("; ")
+fn render_body(body: &[Statement]) -> String {
+    body.iter()
+        .map(|s| render_stmt(&s.kind))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn render_stmt(s: &Stmt) -> String {

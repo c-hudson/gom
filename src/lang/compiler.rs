@@ -9,7 +9,7 @@
 //! what the scheduler counts, because a statement is the unit a person writing
 //! one can see, and a budget measured in anything else would be unpredictable.
 
-use super::ast::{self, Expr, Fetch, HandlerKind, RepeatKind, Script, Stmt};
+use super::ast::{self, Expr, Fetch, RepeatKind, Script, Statement, Stmt};
 use super::bytecode::{Address, Chunk, Handler, Instruction, Program};
 
 /// Why a script could not be compiled.
@@ -89,17 +89,20 @@ impl Compiler {
         })
     }
 
-    fn body(&mut self, body: &[Stmt]) -> CResult<()> {
+    fn body(&mut self, body: &[Statement]) -> CResult<()> {
         for statement in body {
             self.statement(statement)?;
         }
         Ok(())
     }
 
-    fn statement(&mut self, statement: &Stmt) -> CResult<()> {
-        self.chunk.emit(Instruction::Statement { line: self.line });
+    fn statement(&mut self, statement: &Statement) -> CResult<()> {
+        // The line travels with the statement, so an error can say where it
+        // happened rather than naming the top of the handler every time.
+        self.line = statement.line;
+        self.chunk.emit(Instruction::Statement { line: statement.line });
 
-        match statement {
+        match &statement.kind {
             Stmt::Put { value, into } => {
                 self.expression(value)?;
                 let name = self.chunk.intern(into);
@@ -181,8 +184,8 @@ impl Compiler {
     fn if_statement(
         &mut self,
         condition: &Expr,
-        then_body: &[Stmt],
-        else_body: &[Stmt],
+        then_body: &[Statement],
+        else_body: &[Statement],
     ) -> CResult<()> {
         self.expression(condition)?;
         let skip_then = self.chunk.emit(Instruction::JumpIfFalse(0));
@@ -203,7 +206,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn repeat(&mut self, kind: &RepeatKind, body: &[Stmt]) -> CResult<()> {
+    fn repeat(&mut self, kind: &RepeatKind, body: &[Statement]) -> CResult<()> {
         self.loops.push(Loop { breaks: Vec::new() });
 
         let result = match kind {
@@ -222,14 +225,14 @@ impl Compiler {
         result
     }
 
-    fn repeat_forever(&mut self, body: &[Stmt]) -> CResult<()> {
+    fn repeat_forever(&mut self, body: &[Statement]) -> CResult<()> {
         let top = self.chunk.here();
         self.body(body)?;
         self.chunk.emit(Instruction::Jump(top));
         Ok(())
     }
 
-    fn repeat_conditional(&mut self, condition: &Expr, body: &[Stmt], until: bool) -> CResult<()> {
+    fn repeat_conditional(&mut self, condition: &Expr, body: &[Statement], until: bool) -> CResult<()> {
         let top = self.chunk.here();
         self.expression(condition)?;
         if until {
@@ -245,7 +248,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn repeat_times(&mut self, times: &Expr, body: &[Stmt]) -> CResult<()> {
+    fn repeat_times(&mut self, times: &Expr, body: &[Statement]) -> CResult<()> {
         // A hidden counter, named so that no variable of a script's own can
         // collide with it: `repeat` is spelled without a space.
         let counter = self.chunk.intern("repeat counter");
@@ -273,7 +276,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn repeat_with(&mut self, name: &str, from: &Expr, to: &Expr, body: &[Stmt]) -> CResult<()> {
+    fn repeat_with(&mut self, name: &str, from: &Expr, to: &Expr, body: &[Statement]) -> CResult<()> {
         let variable = self.chunk.intern(name);
         // The limit is worked out once, so changing what it was computed from
         // partway through does not move the finishing line.
@@ -474,7 +477,8 @@ mod tests {
                 "load                a",
                 // Past the whole then-branch, landing on what follows it.
                 "jump-if-false       6",
-                "statement           line 1",
+                // The inner statement reports its own line, not the if's.
+                "statement           line 2",
                 "push                \"yes\"",
                 "do                  say (1)",
                 "return-nothing",
@@ -567,7 +571,7 @@ mod tests {
         assert_eq!(program.handlers.len(), 2);
         assert_eq!(program.events(), vec!["arrive"]);
 
-        let toll = program.handler(super::HandlerKind::Function, "toll").unwrap();
+        let toll = program.handler(ast::HandlerKind::Function, "toll").unwrap();
         assert_eq!(toll.params, vec!["amount"]);
     }
 

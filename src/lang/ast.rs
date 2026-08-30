@@ -67,7 +67,18 @@ pub enum UnOp {
     Not,
 }
 
-/// One step of a script.
+/// One step of a script, and the line it was written on.
+///
+/// The line travels with the statement because a language meant for people who
+/// do not program must be able to say *where* something went wrong. Without
+/// this, every error in a handler would report the handler's first line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement {
+    pub line: u32,
+    pub kind: Stmt,
+}
+
+/// What a step of a script does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     /// `put 5 into count`
@@ -81,10 +92,10 @@ pub enum Stmt {
     Do { verb: String, args: Vec<Expr> },
     If {
         condition: Expr,
-        then_body: Vec<Stmt>,
-        else_body: Vec<Stmt>,
+        then_body: Vec<Statement>,
+        else_body: Vec<Statement>,
     },
-    Repeat { kind: RepeatKind, body: Vec<Stmt> },
+    Repeat { kind: RepeatKind, body: Vec<Statement> },
     /// `exit repeat`
     ExitRepeat,
     /// `exit arrive` — leave the handler being run.
@@ -145,7 +156,7 @@ pub struct Handler {
     /// Lowercased, since events and calls are matched without regard to case.
     pub name: String,
     pub params: Vec<String>,
-    pub body: Vec<Stmt>,
+    pub body: Vec<Statement>,
     /// Where it starts, for error messages.
     pub line: u32,
 }
