@@ -1,8 +1,10 @@
 # GOM build progress
 
-**NEXT:** step 5.3 — `@profile`, `@netallow`, login whitelist/blacklist
+**NEXT:** step 6.1 — GOMTalk lexer (`src/lang/lexer.rs`)
 
-> **Phase 4 complete: persistence works.** 515 tests green. The world survives a
+> **Phases 1–5 complete.** 538 tests green. The world runs, persists, rewinds to
+> any past moment, and enforces per-profile permissions. Phase 6 is the
+> scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
@@ -75,7 +77,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 5 — Permissions
 - [x] 5.1 `Profile`, the six seeded profiles, assignment storage
 - [x] 5.2 `perm::can` choke point, wired into every command
-- [ ] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
+- [x] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
 
 ## Phase 6 — GOMTalk language
 - [ ] 6.1 Lexer
@@ -503,3 +505,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   something without allowing its removal.
 - 5.2: A script is governed by **its owner's** profiles, which is what step 7.1
   will lean on when scripts start reaching outside.
+- 5.3: **Only God reaches these, and that is checked against identity, not
+  permissions.** A profile that granted `@profile` would be a profile granting
+  the power to grant itself anything — so an admin, who may run every *command*,
+  is still refused.
+- 5.3: `@profile <name>/<field>=<value>` mirrors `@set <obj>/<attr>=<value>`, so
+  there is one shape to learn. No `/switches` anywhere, per the design.
+- 5.3: A new profile grants **nothing** rather than copying `player`. A starting
+  point that quietly granted things is a poor one.
+- 5.3: The host check happens **after** the password, so a wrong guess from an
+  allowed host and a right one from a refused host cannot be told apart by the
+  prompt — that distinction belongs in the log, not to the person guessing.
+- 5.3: **God can always get in**, whatever the login lists say. Otherwise a
+  mistake in a profile could lock a world's owner out of their own world with no
+  way back.
+- 5.3: Character *creation* is governed by the `player` profile's login lists,
+  since a stranger at the prompt holds no profile of their own to ask.

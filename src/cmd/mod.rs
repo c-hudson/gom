@@ -15,6 +15,7 @@
 //! 4. Otherwise the line is not understood.
 
 
+pub mod admin;
 pub mod build;
 pub mod comm;
 pub mod look;
@@ -270,6 +271,7 @@ pub fn commands() -> &'static [Command] {
     static TABLE: std::sync::OnceLock<Vec<Command>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut table: Vec<Command> = Vec::new();
+        table.extend_from_slice(admin::COMMANDS);
         table.extend_from_slice(build::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(look::COMMANDS);

@@ -28,6 +28,8 @@ use crate::db::object::{Dbref, ObjType};
 use crate::db::journal::Journal;
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
+use crate::perm;
+use crate::perm::profile;
 use crate::net::mux::Protocol;
 use crate::session::Presence;
 
@@ -36,6 +38,10 @@ const MAX_LOGIN_ATTEMPTS: u32 = 5;
 
 /// Lines kept in a character's `_LOGIN_HISTORY`.
 const LOGIN_HISTORY_LINES: usize = 20;
+
+/// The profile a newly made character holds, and whose login lists decide
+/// whether characters may be made from a given host at all.
+const DEFAULT_PROFILE: &str = "player";
 
 /// One thing sent to one connection.
 ///
@@ -84,6 +90,8 @@ pub struct Hub {
 pub enum LoginError {
     /// Deliberately does not say which half was wrong.
     BadCredentials,
+    /// The character's profiles do not admit connections from this host.
+    HostRefused,
     NameTaken(String),
     /// A name that cannot be a character name at all.
     BadName(&'static str),
@@ -97,6 +105,9 @@ impl std::fmt::Display for LoginError {
             // which characters exist.
             LoginError::BadCredentials => {
                 f.write_str("That is not a valid character name and password.")
+            }
+            LoginError::HostRefused => {
+                f.write_str("That character may not be connected to from here.")
             }
             LoginError::NameTaken(n) => write!(f, "The name \"{n}\" is already taken."),
             LoginError::BadName(why) => f.write_str(why),
@@ -172,15 +183,20 @@ impl Hub {
     }
 
     /// Check a name and password without changing anything.
-    pub fn authenticate(&self, name: &str, pass: &str) -> Result<Dbref, LoginError> {
+    ///
+    /// The host is checked *after* the password, so a wrong guess from an
+    /// allowed host and a right one from a refused host are told apart in the
+    /// log without the prompt revealing which characters exist.
+    pub fn authenticate(&self, name: &str, pass: &str, host: &str) -> Result<Dbref, LoginError> {
         let who = self
             .world
             .player_by_name(name)
             .ok_or(LoginError::BadCredentials)?;
-        match password::verify(&self.world, who, pass) {
-            Ok(()) => Ok(who),
-            Err(_) => Err(LoginError::BadCredentials),
+        password::verify(&self.world, who, pass).map_err(|_| LoginError::BadCredentials)?;
+        if !perm::admits_host(&self.world, who, host) {
+            return Err(LoginError::HostRefused);
         }
+        Ok(who)
     }
 
     /// Names that cannot belong to a character.
@@ -212,7 +228,20 @@ impl Hub {
     }
 
     /// Make a new character.
-    pub fn create_character(&mut self, name: &str, pass: &str) -> Result<Dbref, LoginError> {
+    ///
+    /// Governed by the profile a new character will hold, since that is the
+    /// only profile there is to ask: a stranger at the login prompt holds none.
+    pub fn create_character(
+        &mut self,
+        name: &str,
+        pass: &str,
+        host: &str,
+    ) -> Result<Dbref, LoginError> {
+        if let Some(default) = profile::get(&self.world, DEFAULT_PROFILE)
+            && !default.admits(host)
+        {
+            return Err(LoginError::HostRefused);
+        }
         self.check_name(name)?;
         password::hash(pass).map_err(LoginError::Password)?;
 
@@ -710,7 +739,7 @@ fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, S
                 return Err("Usage: connect <name> <password>".to_string());
             }
             let mut h = hub.lock().expect("hub lock");
-            match h.authenticate(&name, &pass) {
+            match h.authenticate(&name, &pass, host) {
                 Ok(who) => Ok(Some(who)),
                 Err(e) => {
                     h.record_failed_login(&name, host);
@@ -724,7 +753,7 @@ fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, S
                 return Err("Usage: create <name> <password>".to_string());
             }
             let mut h = hub.lock().expect("hub lock");
-            match h.create_character(&name, &pass) {
+            match h.create_character(&name, &pass, host) {
                 Ok(who) => {
                     tracing::info!(%host, name = %name, "character created");
                     Ok(Some(who))
@@ -771,8 +800,8 @@ mod tests {
     #[test]
     fn god_can_authenticate() {
         let h = hub();
-        assert_eq!(h.authenticate("God", "opensesame"), Ok(Dbref::GOD));
-        assert_eq!(h.authenticate("god", "opensesame"), Ok(Dbref::GOD));
+        assert_eq!(h.authenticate("God", "opensesame", "10.0.0.1"), Ok(Dbref::GOD));
+        assert_eq!(h.authenticate("god", "opensesame", "10.0.0.1"), Ok(Dbref::GOD));
     }
 
     #[test]
@@ -780,35 +809,35 @@ mod tests {
         let h = hub();
         // Otherwise the login prompt would report which characters exist.
         assert_eq!(
-            h.authenticate("God", "wrong"),
+            h.authenticate("God", "wrong", "10.0.0.1"),
             Err(LoginError::BadCredentials)
         );
         assert_eq!(
-            h.authenticate("Nobody", "opensesame"),
+            h.authenticate("Nobody", "opensesame", "10.0.0.1"),
             Err(LoginError::BadCredentials)
         );
         assert_eq!(
-            h.authenticate("God", "wrong").unwrap_err().to_string(),
-            h.authenticate("Nobody", "x").unwrap_err().to_string()
+            h.authenticate("God", "wrong", "10.0.0.1").unwrap_err().to_string(),
+            h.authenticate("Nobody", "x", "10.0.0.1").unwrap_err().to_string()
         );
     }
 
     #[test]
     fn creating_a_character_gives_them_a_home_and_a_password() {
         let mut h = hub();
-        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         assert_eq!(h.world.get(alice).unwrap().home, Dbref::LIMBO);
         // A character owns itself; nobody else made them.
         assert_eq!(h.world.get(alice).unwrap().owner, alice);
-        assert_eq!(h.authenticate("Alice", "hunter2000"), Ok(alice));
+        assert_eq!(h.authenticate("Alice", "hunter2000", "10.0.0.1"), Ok(alice));
     }
 
     #[test]
     fn a_taken_name_is_refused() {
         let mut h = hub();
-        h.create_character("Alice", "hunter2000").unwrap();
+        h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         assert!(matches!(
-            h.create_character("alice", "another1"),
+            h.create_character("alice", "another1", "10.0.0.1"),
             Err(LoginError::NameTaken(_))
         ));
     }
@@ -819,14 +848,14 @@ mod tests {
         for bad in ["", "  ", "#7", "me", "HERE", "self", "two words", "a=b", "a;b"] {
             assert!(
                 matches!(
-                    h.create_character(bad, "hunter2000"),
+                    h.create_character(bad, "hunter2000", "10.0.0.1"),
                     Err(LoginError::BadName(_))
                 ),
                 "{bad:?} was accepted"
             );
         }
         assert!(matches!(
-            h.create_character(&"x".repeat(64), "hunter2000"),
+            h.create_character(&"x".repeat(64), "hunter2000", "10.0.0.1"),
             Err(LoginError::BadName(_))
         ));
     }
@@ -836,7 +865,7 @@ mod tests {
         let mut h = hub();
         let before = h.world.len();
         assert!(matches!(
-            h.create_character("Alice", "abc"),
+            h.create_character("Alice", "abc", "10.0.0.1"),
             Err(LoginError::Password(PasswordError::TooShort { .. }))
         ));
         assert_eq!(h.world.len(), before, "a half-made character was left behind");
@@ -895,7 +924,7 @@ mod tests {
     #[test]
     fn a_character_whose_room_vanished_comes_back_home() {
         let mut h = hub();
-        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         // Adrift: no location at all.
         assert_eq!(h.world.get(alice).unwrap().location, Dbref::NOTHING);
         h.log_in(alice, "10.0.0.1");
@@ -905,7 +934,7 @@ mod tests {
     #[test]
     fn connecting_records_the_room_for_the_map() {
         let mut h = hub();
-        let alice = h.create_character("Alice", "hunter2000").unwrap();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         h.log_in(alice, "10.0.0.1");
         assert!(cmd::movement::has_visited(&h.world, alice, Dbref::LIMBO));
     }
@@ -1863,6 +1892,95 @@ mod tests {
         assert!(
             room["background"].as_str().unwrap_or_default().ends_with(".jpg"),
             "{room:?}"
+        );
+    }
+
+    // ---- Login lists ----
+
+    #[test]
+    fn a_refused_host_cannot_connect_even_with_the_right_password() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        assert_eq!(
+            h.authenticate("Alice", "hunter2000", "10.0.0.1"),
+            Ok(alice)
+        );
+
+        let mut player = profile::get(&h.world, "player").unwrap();
+        player.login_deny = vec!["10.0.0.1".into()];
+        profile::put(&mut h.world, &player).unwrap();
+
+        assert_eq!(
+            h.authenticate("Alice", "hunter2000", "10.0.0.1"),
+            Err(LoginError::HostRefused)
+        );
+        // And from anywhere else she is still welcome.
+        assert_eq!(
+            h.authenticate("Alice", "hunter2000", "10.0.0.9"),
+            Ok(alice)
+        );
+    }
+
+    #[test]
+    fn a_whitelist_admits_only_what_is_on_it() {
+        let mut h = hub();
+        h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+
+        let mut player = profile::get(&h.world, "player").unwrap();
+        player.login_allow = vec!["*.trusted.net".into()];
+        profile::put(&mut h.world, &player).unwrap();
+
+        assert!(h.authenticate("Alice", "hunter2000", "host.trusted.net").is_ok());
+        assert_eq!(
+            h.authenticate("Alice", "hunter2000", "10.0.0.1"),
+            Err(LoginError::HostRefused)
+        );
+    }
+
+    #[test]
+    fn god_can_always_get_in() {
+        // Otherwise a mistake in a profile could lock the world's owner out of
+        // their own world with no way back in.
+        let mut h = hub();
+        let mut god_profile = profile::get(&h.world, "god").unwrap();
+        god_profile.login_deny = vec!["*".into()];
+        profile::put(&mut h.world, &god_profile).unwrap();
+
+        assert_eq!(
+            h.authenticate("God", "opensesame", "10.0.0.1"),
+            Ok(Dbref::GOD)
+        );
+    }
+
+    #[test]
+    fn characters_can_be_barred_from_being_made_from_a_host() {
+        let mut h = hub();
+        let mut player = profile::get(&h.world, "player").unwrap();
+        player.login_deny = vec!["10.0.0.5".into()];
+        profile::put(&mut h.world, &player).unwrap();
+
+        assert_eq!(
+            h.create_character("Mallory", "hunter2000", "10.0.0.5"),
+            Err(LoginError::HostRefused)
+        );
+        assert!(h.world.player_by_name("Mallory").is_none());
+        // And from a host that is not barred, it still works.
+        assert!(h.create_character("Alice", "hunter2000", "10.0.0.9").is_ok());
+    }
+
+    #[test]
+    fn a_wrong_password_is_reported_before_the_host_is_considered() {
+        // So the prompt cannot be used to find out which characters exist by
+        // watching for a different refusal.
+        let mut h = hub();
+        h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let mut player = profile::get(&h.world, "player").unwrap();
+        player.login_deny = vec!["10.0.0.1".into()];
+        profile::put(&mut h.world, &player).unwrap();
+
+        assert_eq!(
+            h.authenticate("Alice", "wrong", "10.0.0.1"),
+            Err(LoginError::BadCredentials)
         );
     }
 }

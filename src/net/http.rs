@@ -199,7 +199,7 @@ async fn login(
             Ok(h) => h,
             Err(_) => return internal_error(),
         };
-        match hub.authenticate(&form.name, &form.password) {
+        match hub.authenticate(&form.name, &form.password, &host) {
             Ok(who) => {
                 let token = hub.web.create(who, &host);
                 Ok(token)
