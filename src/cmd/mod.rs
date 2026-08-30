@@ -18,6 +18,7 @@
 pub mod admin;
 pub mod build;
 pub mod comm;
+pub mod help;
 pub mod look;
 pub mod movement;
 pub mod program;
@@ -265,8 +266,7 @@ pub struct Command {
     pub name: &'static str,
     /// Other words that reach the same handler.
     pub aliases: &'static [&'static str],
-    /// One line, shown by `help`. Consumed by the help system in step 8.1.
-    #[allow(dead_code)]
+    /// One line, shown by `help`.
     pub help: &'static str,
     pub handler: fn(&mut Ctx<'_>, &str) -> CmdResult,
 }
@@ -303,6 +303,7 @@ pub fn commands() -> &'static [Command] {
         table.extend_from_slice(admin::COMMANDS);
         table.extend_from_slice(build::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
+        table.extend_from_slice(help::COMMANDS);
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);
         table.extend_from_slice(program::COMMANDS);

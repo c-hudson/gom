@@ -191,7 +191,7 @@ pub fn builtin() -> Vec<Profile> {
             name: "wizard".into(),
             description: "May change anything that is not God's.".into(),
             commands: Commands::only([
-                "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
+                "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
@@ -209,7 +209,7 @@ pub fn builtin() -> Vec<Profile> {
             name: "builder".into(),
             description: "May build, and change what they own.".into(),
             commands: Commands::only([
-                "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
+                "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
@@ -225,7 +225,7 @@ pub fn builtin() -> Vec<Profile> {
             name: "player".into(),
             description: "An ordinary character.".into(),
             commands: Commands::only([
-                "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
+                "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@create", "@name", "@describe",
                 "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize",
@@ -243,7 +243,7 @@ pub fn builtin() -> Vec<Profile> {
             name: "guest".into(),
             description: "May talk and move about, and nothing else.".into(),
             commands: Commands::only([
-                "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
+                "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "who", "wh",
                 "inventory", "i", "inv",
             ]),

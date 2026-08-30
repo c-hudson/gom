@@ -1,9 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 8.1 — Help system from `AttrSpec` docs and the command table
+**NEXT:** step 8.2 — Remaining TinyMUSH-alike commands
 
-> **Phases 1–7 complete.** 848 tests green. The world runs, persists, rewinds,
-> enforces profiles, runs scripts that reach outside, and serves a desktop.
+> **Phases 1–7 complete.** 862 tests green.
 
 ## How to resume
 
@@ -90,7 +89,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.8 Settings window generated from the attribute registry
 
 ## Phase 8 — Polish
-- [ ] 8.1 Help system from `AttrSpec` docs and the command table
+- [x] 8.1 Help system from `AttrSpec` docs and the command table
 - [ ] 8.2 Remaining TinyMUSH-alike commands
 - [ ] 8.3 Standby replication feed
 - [ ] 8.4 Test broadening and README
@@ -756,3 +755,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   size to `enormous`, sees the refusal, and confirms the old value survived.
 - 7.8: An attribute a builder invented has no kind, and gets a plain line — the
   safest thing to offer for something nobody described.
+- 8.1: **Nothing in the help is a separate document.** A command's help comes
+  from the command table, an attribute's from the registry, and the language's
+  from the very lists the interpreter consults. Adding a command or attribute
+  documents it; there is no second place to forget. A test walks every command
+  and asserts its help is reachable.
+- 8.1: `help commands` shows only what **your** profiles allow — a list of
+  things you cannot use is not help. Asking about a command you may not run
+  tells you so plainly, since finding out by being refused is worse.
+- 8.1: `help <attribute>` says what it is for, what it applies to, what it
+  starts as, and — for the server's own — that nobody may change it.
+- 8.1: `help` is granted to every profile including `guest`, who has the most
+  need of it.
