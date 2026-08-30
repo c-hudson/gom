@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 7.2 — Outbound telnet from scripts, same allowlist
+**NEXT:** step 7.3 — Double-click object detail windows
 
-> **Phases 1–6 complete, and scripts reach outside.** 786 tests green.
+> **Phases 1–6 complete, and scripts reach outside.** 792 tests green.
 
 ## How to resume
 
@@ -80,7 +80,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 7 — Scripted networking and GUI depth
 - [x] 7.1 Outbound http/https, `Blocked` state, per-profile host allowlist
-- [ ] 7.2 Outbound telnet from scripts
+- [x] 7.2 Outbound telnet from scripts
 - [ ] 7.3 Double-click object detail windows
 - [ ] 7.4 Picture objects; owner-settable icon size
 - [ ] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
@@ -658,3 +658,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - **Housekeeping:** several `PROGRESS.md` updates were written as exact-string
   replacements and one failed silently, leaving the NEXT pointer stale for two
   steps. Update it by pattern, and check `grep NEXT PROGRESS.md` after editing.
+- 7.2: A telnet exchange is **one question and its answer**, not a lasting
+  conversation. A script holding a connection open would need somewhere to keep
+  it and some way to be told when it broke, and neither is worth the
+  complication for what this is actually for: asking another server something.
+- 7.2: Reading stops at the first of three things — the far end closing, the
+  size cap, or a **lull**. The lull matters most: a server that answers and then
+  waits for more would otherwise hold the script for the whole timeout.
+- 7.2: A telnet address is **not a URL**. `address_of` refuses `https://`,
+  paths and credentials outright, rather than pretending a scheme in front of a
+  socket means anything.
+- 7.2: The same allowlist governs both, because it is the same question — which
+  machines may this world's scripts talk to. A profile naming `example.com`
+  allows a page and a socket alike.
+- 7.2: Telnet negotiation is stripped from what comes back, reusing the same
+  filter the server's own listener uses. A script should not have to know that
+  IAC exists.

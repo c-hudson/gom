@@ -135,6 +135,41 @@ impl<'a> WorldHost<'a> {
         perm::can(self.world, self.owner, target, access)
     }
 
+    /// Open a socket, if the owner's profiles allow it.
+    ///
+    /// The same allowlist as a web request, because it is the same question:
+    /// which machines may this world's scripts talk to. A profile that names
+    /// `example.com` allows both.
+    fn reach_socket(&mut self, target: &str, line: Option<String>) -> Result<Value, String> {
+        let Some((host, port)) = net::address_of(target) else {
+            return Err(format!(
+                "\"{target}\" is not an address I can reach. It should be a name \
+                 or a number, and may say which port: example.com:4201"
+            ));
+        };
+
+        if !perm::may_reach(self.world, self.owner, &host) {
+            return Err(format!(
+                "this script is not allowed to reach {host}. \
+                 Ask God for: @netallow <profile>={host}"
+            ));
+        }
+
+        let Some(fetcher) = self.fetcher.as_mut() else {
+            return Err("this world has no way out".into());
+        };
+        let id = fetcher.next_id();
+        fetcher.send(Request {
+            id,
+            method: Method::Telnet,
+            // Kept as host and port rather than a URL, since it is not one.
+            url: format!("{host}:{port}"),
+            body: line,
+        });
+        self.request = Some(id);
+        Ok(Value::Nothing)
+    }
+
     /// Send a request outside, if the owner's profiles allow it.
     ///
     /// The check happens **before** anything is sent, and on the host named in
@@ -268,6 +303,11 @@ impl Host for WorldHost<'_> {
                 let url = Self::text_of(args, 0);
                 let body = (method == Method::Post).then(|| Self::text_of(args, 1));
                 self.reach(method, &url, body)
+            }
+            "telnet" | "connect" => {
+                let target = Self::text_of(args, 0);
+                let line = args.get(1).map(Value::as_text);
+                self.reach_socket(&target, line)
             }
 
             other => Err(format!("I do not know how to \"{other}\"")),
@@ -436,7 +476,7 @@ pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
 /// The verbs a script may use, for `help`.
 pub const VERBS: &[&str] = &[
     "say", "pose", "emote", "tell", "page", "emit", "announce", "wait", "move", "http",
-    "https", "fetch", "post",
+    "https", "fetch", "post", "telnet", "connect",
 ];
 
 /// The functions a script may call, for `help`.
@@ -864,6 +904,79 @@ say it"#).unwrap(),
         }
         // And nothing was said, because the script has not got that far.
         assert!(host.out.is_empty());
+    }
+
+    #[test]
+    fn a_socket_is_governed_by_the_same_allowlist_as_a_page() {
+        // It is the same question: which machines may this world's scripts
+        // talk to. A profile that names a host allows both.
+        let mut s = scene();
+        let err = run(&mut s, r#"get telnet "example.com:4201" "who""#).unwrap_err();
+        assert!(err.contains("not allowed to reach example.com"), "{err}");
+
+        let mut builder = crate::perm::profile::get(&s.world, "builder").unwrap();
+        builder.net_hosts = vec!["example.com".into()];
+        crate::perm::profile::put(&mut s.world, &builder).unwrap();
+
+        let err = run(&mut s, r#"get telnet "example.com:4201" "who""#).unwrap_err();
+        assert!(err.contains("no way out"), "{err}");
+    }
+
+    #[test]
+    fn something_that_is_not_an_address_is_refused() {
+        let mut s = scene();
+        for bad in ["https://example.com", "example.com/path", "", "example.com:0"] {
+            let err = run(&mut s, &format!(r#"get telnet "{bad}" "hello""#)).unwrap_err();
+            assert!(err.contains("not an address"), "{bad} gave: {err}");
+        }
+    }
+
+    #[test]
+    fn a_socket_request_carries_the_host_and_port_and_what_to_say() {
+        let mut s = scene();
+        let mut builder = crate::perm::profile::get(&s.world, "builder").unwrap();
+        builder.net_hosts = vec!["*".into()];
+        crate::perm::profile::put(&mut s.world, &builder).unwrap();
+
+        let (mut fetcher, mut requests, _answers) = Fetcher::new();
+        let program = std::sync::Arc::new(
+            build(r#"get telnet "example.com:4201" "who"
+say it"#).unwrap(),
+        );
+        let mut vm =
+            Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1)).unwrap();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host =
+            WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
+        host.enter(lamp, alice);
+
+        assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
+        let sent = requests.try_recv().expect("nothing was sent");
+        assert_eq!(sent.method, Method::Telnet);
+        assert_eq!(sent.url, "example.com:4201");
+        assert_eq!(sent.body.as_deref(), Some("who"));
+    }
+
+    #[test]
+    fn a_socket_with_nothing_to_say_still_listens() {
+        // Plenty of servers announce themselves the moment you connect.
+        let mut s = scene();
+        let mut builder = crate::perm::profile::get(&s.world, "builder").unwrap();
+        builder.net_hosts = vec!["*".into()];
+        crate::perm::profile::put(&mut s.world, &builder).unwrap();
+
+        let (mut fetcher, mut requests, _answers) = Fetcher::new();
+        let program =
+            std::sync::Arc::new(build(r#"get telnet "example.com:4201""#).unwrap());
+        let mut vm =
+            Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1)).unwrap();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host =
+            WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
+        host.enter(lamp, alice);
+
+        assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
+        assert_eq!(requests.try_recv().unwrap().body, None);
     }
 
     #[test]
