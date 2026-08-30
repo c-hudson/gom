@@ -136,6 +136,12 @@ pub struct Ctx<'a> {
     pub scripts: &'a crate::lang::sched::Scheduler,
     /// A script the actor has asked to stop.
     pub kill_script: Option<u64>,
+    /// A character the actor has asked to disconnect.
+    ///
+    /// Recorded rather than done, for the same reason as `kill_script`:
+    /// connections belong to the session layer, and a command that closed one
+    /// would be reaching around the world lock.
+    pub boot: Option<Dbref>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -169,6 +175,7 @@ impl<'a> Ctx<'a> {
             presence,
             scripts,
             kill_script: None,
+            boot: None,
             actor,
             out: Output::new(),
             moved: None,

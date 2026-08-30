@@ -90,6 +90,13 @@ pub struct Hub {
     spoken: HashMap<Dbref, usize>,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
+    /// How to ask a connection to close itself.
+    ///
+    /// Dropping its output channel ends the writing half but leaves the
+    /// reading half waiting on a socket that may never say anything again — so
+    /// a booted player would stay in `who` until they happened to type. This is
+    /// the signal that actually ends the connection.
+    closers: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
     /// The last view of each kind each session was sent, as a hash.
     ///
     /// Views are recomputed after every command and sent only when they differ.
@@ -156,6 +163,7 @@ impl Hub {
             fetcher: None,
             spoken: HashMap::new(),
             senders: HashMap::new(),
+            closers: HashMap::new(),
             last_view: HashMap::new(),
         }
     }
@@ -165,8 +173,14 @@ impl Hub {
         self.senders.insert(session_id, tx);
     }
 
+    /// Remember how to ask a connection to close.
+    pub fn attach_closer(&mut self, session_id: u64, closer: tokio::sync::oneshot::Sender<()>) {
+        self.closers.insert(session_id, closer);
+    }
+
     pub fn detach(&mut self, session_id: u64) {
         self.senders.remove(&session_id);
+        self.closers.remove(&session_id);
         self.forget_views(session_id);
     }
 
@@ -338,14 +352,61 @@ impl Hub {
         let _ = self.world.set_attr_internal(who, "_LOGIN_HISTORY", kept);
     }
 
+    /// Close every connection a character has.
+    ///
+    /// Each connection is *asked* to close and then does the ordinary leaving,
+    /// so a booted player departs exactly as one who typed `quit` — the room
+    /// is told, the journal records it, and `who` is right at once.
+    pub fn disconnect_everyone(&mut self, who: Dbref) -> usize {
+        let sessions: Vec<u64> = self
+            .presence
+            .sessions_for(who)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        let count = sessions.len();
+        for id in &sessions {
+            if let Some(closer) = self.closers.remove(id) {
+                // The far end may already be gone, which is not an error.
+                let _ = closer.send(());
+            }
+            // The output channel is deliberately left in place. Whatever the
+            // command just said is still queued on it, and closing it here
+            // would throw away the very message telling them why they are
+            // being turned out. The connection's own cleanup removes it once
+            // the last of it has been written.
+            self.presence.disconnect(who, *id);
+            self.forget_views(*id);
+        }
+        if !self.presence.is_connected(who) {
+            let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
+        }
+        if count > 0 {
+            self.announce_presence(who, "has disconnected.");
+            self.push_views();
+        }
+        count
+    }
+
     /// Take a connection out of the world.
-    pub fn log_out(&mut self, who: Dbref, session_id: u64) {
+    ///
+    /// Returns whether this call is the one that ended it. A connection that
+    /// was already closed — by `@boot`, say — reports `false`, so its own
+    /// cleanup does not announce a departure that has already been announced.
+    pub fn log_out(&mut self, who: Dbref, session_id: u64) -> bool {
+        let was_there = self
+            .presence
+            .sessions_for(who)
+            .iter()
+            .any(|s| s.id == session_id);
         self.presence.disconnect(who, session_id);
         self.senders.remove(&session_id);
+        self.closers.remove(&session_id);
         self.forget_views(session_id);
         if !self.presence.is_connected(who) {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
         }
+        was_there
     }
 
     /// Start writing changes to disk.
@@ -408,10 +469,16 @@ impl Hub {
                 _ => None,
             };
             let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
-            (ctx.out, moved, spoke, ctx.kill_script)
+            (ctx.out, moved, spoke, (ctx.kill_script, ctx.boot))
         };
-        if let Some(pid) = kill {
+        if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
+        }
+        if let Some(booted) = kill.1 {
+            // Everything the command said has already gone out just above,
+            // which matters here: the person being turned out must hear why
+            // before their connection closes.
+            self.disconnect_everyone(booted);
         }
         self.deliver(&out);
 
@@ -777,10 +844,23 @@ where
     };
     let _ = tx.send(Wire::Text(telnet::login_banner(&config.server.name)));
 
+    // How the world asks this connection to close itself.
+    let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
+    let mut closer = Some(closer);
+
     let mut lines = telnet::LineReader::new(reader);
     let mut stage = Stage::Login { attempts: 0 };
 
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        let line = tokio::select! {
+            read = lines.next_line() => match read? {
+                Some(line) => line,
+                None => break,
+            },
+            // Asked to leave, rather than waiting for a keystroke that may
+            // never come.
+            _ = &mut closed => break,
+        };
         let trimmed = line.trim().to_string();
 
         match &mut stage {
@@ -799,6 +879,9 @@ where
                             // Move the output channel onto the real session.
                             h.detach(pre_login_id);
                             h.attach(id, tx.clone());
+                            if let Some(closer) = closer.take() {
+                                h.attach_closer(id, closer);
+                            }
                             h.announce_presence(who, "has connected.");
                             h.show_surroundings(who);
                             h.push_views();
@@ -835,11 +918,13 @@ where
         let mut h = hub.lock().expect("hub lock");
         match stage {
             Stage::Playing { who, session_id } => {
-                h.log_out(who, session_id);
-                if !h.presence.is_connected(who) {
+                // Only if this call is what ended it: a booted connection has
+                // already been announced, and saying it twice is worse than
+                // not saying it at all.
+                if h.log_out(who, session_id) && !h.presence.is_connected(who) {
                     h.announce_presence(who, "has disconnected.");
+                    h.push_views();
                 }
-                h.push_views();
                 tracing::info!(%host, player = %who, "disconnected");
             }
             Stage::Login { .. } => {

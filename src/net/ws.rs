@@ -74,6 +74,9 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
         let _ = sink.close().await;
     });
 
+    // How the world asks this browser to close itself, for `@boot`.
+    let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
+
     let session_id = {
         let mut h = match hub.lock() {
             Ok(h) => h,
@@ -81,6 +84,7 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
         };
         let id = h.log_in(who, &host);
         h.attach(id, tx.clone());
+        h.attach_closer(id, closer);
         id
     };
 
@@ -107,7 +111,14 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
 
     tracing::info!(%host, player = %who, "browser connected");
 
-    while let Some(incoming) = stream.next().await {
+    loop {
+        let incoming = tokio::select! {
+            frame = stream.next() => match frame {
+                Some(frame) => frame,
+                None => break,
+            },
+            _ = &mut closed => break,
+        };
         let Ok(message) = incoming else { break };
         match message {
             Message::Text(text) => {
@@ -127,8 +138,9 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
             Ok(h) => h,
             Err(_) => return,
         };
-        h.log_out(who, session_id);
-        if !h.presence.is_connected(who) {
+        // Only if this call is what ended it: a booted connection has already
+        // been announced.
+        if h.log_out(who, session_id) && !h.presence.is_connected(who) {
             h.announce_presence(who, "has disconnected.");
         }
         // Everyone left behind should see the icon go.

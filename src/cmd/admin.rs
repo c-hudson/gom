@@ -38,6 +38,36 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_assign,
     },
     Command {
+        name: "@password",
+        aliases: &["@newpassword"],
+        help: "@password <old>=<new> — change your own password.",
+        handler: cmd_password,
+    },
+    Command {
+        name: "@teleport",
+        aliases: &["@tel"],
+        help: "@teleport <object>=<room> — send something somewhere.",
+        handler: cmd_teleport,
+    },
+    Command {
+        name: "@chown",
+        aliases: &[],
+        help: "@chown <object>=<player> — give something to someone.",
+        handler: cmd_chown,
+    },
+    Command {
+        name: "@boot",
+        aliases: &[],
+        help: "@boot <player> — close their connections.",
+        handler: cmd_boot,
+    },
+    Command {
+        name: "@find",
+        aliases: &[],
+        help: "@find [word] — everything you own, or those whose name has that in it.",
+        handler: cmd_find,
+    },
+    Command {
         name: "@global",
         aliases: &[],
         help: "@global <object> — put it on everyone's shortcut bar.",
@@ -288,6 +318,169 @@ fn cmd_assign(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     Ok(())
 }
 
+/// Something the actor owns, wherever it is.
+///
+/// Managing your own things should not require standing next to them: you can
+/// already list them with `@find`, and being told "you see no Lamp here" about
+/// something you own and put elsewhere is unhelpful.
+fn owned_named(ctx: &Ctx<'_>, name: &str) -> Option<Dbref> {
+    let actor = ctx.actor;
+    let mine: Vec<&crate::db::object::Object> =
+        ctx.world.iter().filter(|o| o.owner == actor).collect();
+    mine.iter()
+        .find(|o| o.matches_name(name))
+        .or_else(|| mine.iter().find(|o| o.matches_name_partially(name)))
+        .map(|o| o.id)
+}
+
+/// Change your own password.
+///
+/// The old one is required even though the server could simply take the new
+/// one: a connection left open at an unattended terminal should not be enough
+/// to lock its owner out of their own character.
+fn cmd_password(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (old, new) = split_eq(args)
+        .ok_or(CmdError::NeedsArgument("@password <old password>=<new password>"))?;
+
+    let actor = ctx.actor;
+    crate::db::password::verify(ctx.world, actor, old)
+        .map_err(|_| fail("That is not your current password."))?;
+    crate::db::password::set_password(ctx.world, actor, new)
+        .map_err(|e| fail(e.to_string()))?;
+
+    ctx.reply("Your password is changed.");
+    Ok(())
+}
+
+fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, where_) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@teleport <object>=<room>"))?;
+
+    let id = look::resolve(ctx.world, ctx.actor, what)
+        .or_else(|| ctx.world.player_by_name(what))
+        .or_else(|| owned_named(ctx, what))
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+    if !crate::cmd::controls(ctx.world, ctx.actor, id) {
+        let name = ctx.world.expect(id)?.name.clone();
+        return Err(fail(format!("You do not control {name}.")));
+    }
+
+    let destination = ctx
+        .world
+        .iter()
+        .find(|o| o.otype == ObjType::Room && o.matches_name(where_))
+        .map(|o| o.id)
+        .or_else(|| look::resolve(ctx.world, ctx.actor, where_))
+        .ok_or_else(|| fail(format!("There is no room called \"{where_}\".")))?;
+
+    let name = ctx.world.expect(id)?.name.clone();
+    let to = ctx.world.expect(destination)?.name.clone();
+    let from = ctx.world.get(id).map(|o| o.location).unwrap_or(Dbref::NOTHING);
+
+    // Both rooms are told, as they are for walking: something appearing out of
+    // nowhere is more startling than someone arriving through a door.
+    ctx.out
+        .to_room(ctx.world, from, &[id], format!("{name} vanishes."));
+    ctx.world.move_to(id, destination)?;
+    ctx.out
+        .to_room(ctx.world, destination, &[id], format!("{name} appears."));
+    ctx.out.to(id, format!("You are somewhere else: {to}."));
+
+    ctx.reply(format!("{name} sent to {to}."));
+    Ok(())
+}
+
+fn cmd_chown(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, whom) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@chown <object>=<player>"))?;
+
+    let id = look::resolve(ctx.world, ctx.actor, what)
+        .or_else(|| owned_named(ctx, what))
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+    if !crate::cmd::controls(ctx.world, ctx.actor, id) {
+        let name = ctx.world.expect(id)?.name.clone();
+        return Err(fail(format!("You do not control {name}.")));
+    }
+    if ctx.world.is_type(id, ObjType::Player) {
+        // A character belongs to itself, and giving one away would be giving
+        // away a person.
+        return Err(fail("A character belongs to itself."));
+    }
+
+    let owner = ctx
+        .world
+        .player_by_name(whom)
+        .ok_or_else(|| fail(format!("There is no player called \"{whom}\".")))?;
+
+    let name = ctx.world.expect(id)?.name.clone();
+    let their_name = ctx.world.expect(owner)?.name.clone();
+    ctx.world.set_owner(id, owner)?;
+    ctx.reply(format!("{name} now belongs to {their_name}."));
+    ctx.out
+        .to(owner, format!("{name} is yours now."));
+    Ok(())
+}
+
+fn cmd_boot(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    let whom = args.trim();
+    if whom.is_empty() {
+        return Err(CmdError::NeedsArgument("@boot <player>"));
+    }
+    let who = ctx
+        .world
+        .player_by_name(whom)
+        .ok_or_else(|| fail(format!("There is no player called \"{whom}\".")))?;
+    if who == Dbref::GOD {
+        return Err(fail("God cannot be turned out of their own world."));
+    }
+    if !ctx.presence.is_connected(who) {
+        let name = ctx.world.expect(who)?.name.clone();
+        return Err(fail(format!("{name} is not connected.")));
+    }
+
+    let name = ctx.world.expect(who)?.name.clone();
+    ctx.out.to(who, "You have been disconnected.");
+    // Recorded for the hub to act on, like `@kill`: connections are the
+    // session layer's to close, not a command's.
+    ctx.boot = Some(who);
+    ctx.reply(format!("{name} disconnected."));
+    Ok(())
+}
+
+fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let word = args.trim().to_lowercase();
+    let actor = ctx.actor;
+
+    let found: Vec<String> = ctx
+        .world
+        .iter()
+        .filter(|o| o.owner == actor)
+        .filter(|o| word.is_empty() || o.name.to_lowercase().contains(&word))
+        .map(|o| {
+            let where_ = ctx
+                .world
+                .get(o.location)
+                .map_or_else(|| "nowhere".to_string(), |l| l.name.clone());
+            format!("{}  in {where_}", o.dbref_name())
+        })
+        .collect();
+
+    if found.is_empty() {
+        ctx.reply(if word.is_empty() {
+            "You own nothing.".to_string()
+        } else {
+            format!("You own nothing called \"{word}\".")
+        });
+        return Ok(());
+    }
+    for line in &found {
+        ctx.reply(line.clone());
+    }
+    ctx.reply(format!("{} thing(s).", found.len()));
+    Ok(())
+}
+
 /// Put something on every desktop.
 ///
 /// Not restricted to God: the design asks for a profile to be able to grant
@@ -400,6 +593,148 @@ mod tests {
 
     fn said(w: &mut World, p: &Presence, actor: Dbref, line: &str) -> String {
         run(w, p, actor, line).lines_for(actor).join("\n")
+    }
+
+    // ---- Looking after yourself ----
+
+    #[test]
+    fn your_password_can_be_changed_but_only_with_the_old_one() {
+        // A connection left open at an unattended terminal should not be
+        // enough to lock its owner out of their own character.
+        let (mut w, p, alice) = scene();
+        crate::db::password::set_password(&mut w, alice, "hunter2000").unwrap();
+
+        assert!(
+            said(&mut w, &p, alice, "@password wrong=newsecret").contains("not your current")
+        );
+        assert!(crate::db::password::verify(&w, alice, "hunter2000").is_ok());
+
+        assert!(
+            said(&mut w, &p, alice, "@password hunter2000=newsecret").contains("is changed")
+        );
+        assert!(crate::db::password::verify(&w, alice, "newsecret").is_ok());
+    }
+
+    #[test]
+    fn a_new_password_must_be_long_enough() {
+        let (mut w, p, alice) = scene();
+        crate::db::password::set_password(&mut w, alice, "hunter2000").unwrap();
+        assert!(said(&mut w, &p, alice, "@password hunter2000=abc").contains("at least"));
+        assert!(crate::db::password::verify(&w, alice, "hunter2000").is_ok());
+    }
+
+    #[test]
+    fn you_can_find_what_you_own() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+
+        let text = said(&mut w, &p, alice, "@find");
+        assert!(text.contains("Brass Lamp"), "{text}");
+        assert!(!text.contains("Rock"), "{text}");
+
+        assert!(said(&mut w, &p, alice, "@find lamp").contains("Brass Lamp"));
+        assert!(said(&mut w, &p, alice, "@find dragon").contains("nothing called"));
+    }
+
+    // ---- Moving things about ----
+
+    #[test]
+    fn something_can_be_sent_somewhere() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        let study = w.create(ObjType::Room, "Study", alice).unwrap();
+
+        assert!(said(&mut w, &p, alice, "@teleport Lamp=Study").contains("sent to Study"));
+        assert_eq!(w.get(lamp).unwrap().location, study);
+    }
+
+    #[test]
+    fn both_rooms_are_told_when_something_is_sent() {
+        // Something appearing out of nowhere is more startling than someone
+        // arriving through a door.
+        let (mut w, p, alice) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        let study = w.create(ObjType::Room, "Study", alice).unwrap();
+        let watcher = w.create(ObjType::Player, "Watcher", Dbref::GOD).unwrap();
+        w.move_to(watcher, study).unwrap();
+
+        let out = run(&mut w, &p, alice, "@teleport Lamp=Study");
+        assert_eq!(out.lines_for(bob), vec!["Lamp vanishes."]);
+        assert_eq!(out.lines_for(watcher), vec!["Lamp appears."]);
+    }
+
+    #[test]
+    fn you_cannot_send_what_you_do_not_control() {
+        let (mut w, p, alice) = scene();
+        let idol = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(idol, Dbref::LIMBO).unwrap();
+        w.create(ObjType::Room, "Study", alice).unwrap();
+        assert_eq!(
+            said(&mut w, &p, alice, "@teleport Idol=Study"),
+            "You do not control Idol."
+        );
+    }
+
+    #[test]
+    fn something_can_be_given_away_for_good() {
+        let (mut w, p, alice) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let out = run(&mut w, &p, alice, "@chown Lamp=Bob");
+        assert!(out.lines_for(alice).join("").contains("belongs to Bob"));
+        assert_eq!(out.lines_for(bob), vec!["Lamp is yours now."]);
+        assert_eq!(w.get(lamp).unwrap().owner, bob);
+    }
+
+    #[test]
+    fn a_character_belongs_to_itself() {
+        // Giving one away would be giving away a person.
+        let (mut w, p, _) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        w.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        assert!(
+            said(&mut w, &p, Dbref::GOD, "@chown Bob=God").contains("belongs to itself")
+        );
+    }
+
+    // ---- Turning someone out ----
+
+    #[test]
+    fn only_god_may_turn_someone_out() {
+        let (mut w, p, alice) = scene();
+        assert_eq!(said(&mut w, &p, alice, "@boot God"), "Only God may do that.");
+    }
+
+    #[test]
+    fn god_cannot_be_turned_out_of_their_own_world() {
+        let (mut w, mut p, _) = scene();
+        p.connect(Dbref::GOD, "console");
+        assert!(said(&mut w, &p, Dbref::GOD, "@boot God").contains("their own world"));
+    }
+
+    #[test]
+    fn someone_who_is_not_connected_cannot_be_turned_out() {
+        let (mut w, p, _) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        assert!(said(&mut w, &p, Dbref::GOD, "@boot Bob").contains("not connected"));
+    }
+
+    #[test]
+    fn turning_someone_out_tells_them_why() {
+        let (mut w, p, alice) = scene();
+        let out = run(&mut w, &p, Dbref::GOD, "@boot Alice");
+        assert_eq!(out.lines_for(alice), vec!["You have been disconnected."]);
+        assert!(out.lines_for(Dbref::GOD).join("").contains("Alice disconnected"));
     }
 
     // ---- Shortcuts ----

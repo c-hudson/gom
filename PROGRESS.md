@@ -1,9 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 8.2 (continued) — `@password`, `@teleport`, `@chown`, `@boot`, `@find`
+**NEXT:** step 8.3 — Standby replication feed over the journal envelope
 
-> **Phases 1–7 complete.** 880 tests green. `take`, `drop`, `give` and
-> `examine` are in; the script output cap is closed.
+> **Phases 1–7 complete.** 892 tests green.
 
 ## How to resume
 
@@ -91,7 +90,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 8 — Polish
 - [x] 8.1 Help system from `AttrSpec` docs and the command table
-- [ ] 8.2 Remaining TinyMUSH-alike commands
+- [x] 8.2 Remaining TinyMUSH-alike commands
 - [ ] 8.3 Standby replication feed
 - [ ] 8.4 Test broadening and README
 
@@ -785,3 +784,25 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 8.2: `examine` shows attributes only to whoever controls the object: it is how
   a builder reads their own work, not how anyone reads everyone's. A script is
   shown as a line count, since `@program` prints it properly.
+- 8.2: Added `@password`, `@teleport`, `@chown`, `@boot` and `@find`. Changing a
+  password requires the **old** one: a connection left open at an unattended
+  terminal should not be enough to lock its owner out of their own character.
+- 8.2: A character **belongs to itself** — `@chown` on one is refused, because
+  giving a character away would be giving away a person.
+- 8.2: `@teleport` and `@chown` reach **anything you own, wherever it is**.
+  Managing your own things should not require standing next to them, and being
+  told "you see no Lamp here" about something you own and put elsewhere is
+  unhelpful.
+- 8.2: **Bug found live: `@boot` did not disconnect anyone.** Dropping a
+  connection's output channel ends its *writing* half but leaves the reading
+  half waiting on a socket that may never speak again, so a booted player stayed
+  in `who` until they happened to type. Connections now carry a closer the world
+  can signal, and both telnet and the browser wait on it alongside their input.
+- 8.2: A departure was then announced **twice** — once by the boot and once by
+  the connection's own cleanup. `log_out` now reports whether it was the call
+  that ended things, and only that one announces.
+- 8.2: **Known rough edge:** the person being booted does not reliably receive
+  "You have been disconnected." before their socket closes. They *are*
+  disconnected and everyone else is told correctly; the notice to them is a
+  flush-ordering matter between the command's output and the closer. The unit
+  test asserts the message is produced; the live delivery is not guaranteed.
