@@ -2,6 +2,7 @@
 
 pub mod http;
 pub mod mux;
+pub mod ws;
 pub mod telnet;
 pub mod tls;
 
@@ -33,6 +34,20 @@ const MAX_LOGIN_ATTEMPTS: u32 = 5;
 /// Lines kept in a character's `_LOGIN_HISTORY`.
 const LOGIN_HISTORY_LINES: usize = 20;
 
+/// One thing sent to one connection.
+///
+/// Telnet and the browser share a world but not a vocabulary. Text is what
+/// both understand; events carry the structured state only a desktop can draw,
+/// and a telnet connection simply drops them. Keeping both in one channel means
+/// the hub never needs to know which kind of client it is talking to.
+#[derive(Debug, Clone)]
+pub enum Wire {
+    /// A line of world output, exactly as telnet would print it.
+    Text(String),
+    /// Structured state for graphical clients: the room, the map, a window.
+    Event(serde_json::Value),
+}
+
 /// Everything every connection shares.
 ///
 /// One lock covers the world, who is connected, and where output goes. The
@@ -47,7 +62,7 @@ pub struct Hub {
     /// means you may open a socket, presence means you are in the world.
     pub web: http::WebSessions,
     /// Where each live connection's output goes, by session id.
-    senders: HashMap<u64, mpsc::UnboundedSender<String>>,
+    senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
 }
 
 /// Why a login did not succeed.
@@ -92,25 +107,38 @@ impl Hub {
         }
     }
 
+    /// Attach a connection's output channel.
+    pub fn attach(&mut self, session_id: u64, tx: mpsc::UnboundedSender<Wire>) {
+        self.senders.insert(session_id, tx);
+    }
+
+    pub fn detach(&mut self, session_id: u64) {
+        self.senders.remove(&session_id);
+    }
+
     /// Route everything a command produced to the connections that should see it.
     ///
     /// A player holding two connections gets each line on both.
     pub fn deliver(&self, out: &Output) {
         for delivery in out.deliveries() {
-            for session in self.presence.sessions_for(delivery.to) {
-                if let Some(tx) = self.senders.get(&session.id) {
-                    let _ = tx.send(delivery.text.clone());
-                }
+            self.send_text(delivery.to, &delivery.text);
+        }
+    }
+
+    /// Send one line to every connection a player holds.
+    pub fn send_text(&self, who: Dbref, text: &str) {
+        for session in self.presence.sessions_for(who) {
+            if let Some(tx) = self.senders.get(&session.id) {
+                let _ = tx.send(Wire::Text(text.to_string()));
             }
         }
     }
 
-    /// Send one line to one connection, whether or not anyone is logged in on it.
-    /// Consumed by the WebSocket layer in step 3.4.
+    /// Send structured state to one connection. Telnet connections drop it.
     #[allow(dead_code)]
-    pub fn send_to_session(&self, session_id: u64, text: impl Into<String>) {
+    pub fn send_event(&self, session_id: u64, event: serde_json::Value) {
         if let Some(tx) = self.senders.get(&session_id) {
-            let _ = tx.send(text.into());
+            let _ = tx.send(Wire::Event(event));
         }
     }
 
@@ -247,7 +275,7 @@ impl Hub {
     }
 
     /// Tell a character's room that they came or went.
-    fn announce_presence(&mut self, who: Dbref, text: &str) {
+    pub fn announce_presence(&mut self, who: Dbref, text: &str) {
         let Some(room) = self.world.get(who).map(|o| o.location) else {
             return;
         };
@@ -258,7 +286,7 @@ impl Hub {
     }
 
     /// Show a freshly connected character where they are.
-    fn show_surroundings(&mut self, who: Dbref) {
+    pub fn show_surroundings(&mut self, who: Dbref) {
         let out = {
             let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
             let here = ctx.location();
@@ -440,9 +468,12 @@ where
 
     // Output goes through a channel so that a slow client can never stall a
     // command: the hub sends and moves on, and this task does the waiting.
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
     let pump = tokio::spawn(async move {
-        while let Some(line) = rx.recv().await {
+        while let Some(message) = rx.recv().await {
+            // A terminal has nowhere to put structured state, so it is dropped
+            // here rather than being kept out of the channel upstream.
+            let Wire::Text(line) = message else { continue };
             let mut bytes = line.into_bytes();
             bytes.extend_from_slice(b"\r\n");
             if writer.write_all(&bytes).await.is_err() {
@@ -457,10 +488,10 @@ where
     let pre_login_id = {
         let mut h = hub.lock().expect("hub lock");
         let id = h.presence.reserve_id();
-        h.senders.insert(id, tx.clone());
+        h.attach(id, tx.clone());
         id
     };
-    let _ = tx.send(telnet::login_banner(&config.server.name));
+    let _ = tx.send(Wire::Text(telnet::login_banner(&config.server.name)));
 
     let mut lines = telnet::LineReader::new(reader);
     let mut stage = Stage::Login { attempts: 0 };
@@ -482,8 +513,8 @@ where
                             let mut h = hub.lock().expect("hub lock");
                             let id = h.log_in(who, &host);
                             // Move the output channel onto the real session.
-                            h.senders.remove(&pre_login_id);
-                            h.senders.insert(id, tx.clone());
+                            h.detach(pre_login_id);
+                            h.attach(id, tx.clone());
                             h.announce_presence(who, "has connected.");
                             h.show_surroundings(who);
                             id
@@ -496,9 +527,9 @@ where
                     }
                     Err(message) => {
                         *attempts += 1;
-                        let _ = tx.send(message);
+                        let _ = tx.send(Wire::Text(message));
                         if *attempts >= MAX_LOGIN_ATTEMPTS {
-                            let _ = tx.send("Too many attempts.".to_string());
+                            let _ = tx.send(Wire::Text("Too many attempts.".to_string()));
                             break;
                         }
                     }
@@ -506,7 +537,7 @@ where
             }
             Stage::Playing { who, .. } => {
                 if trimmed.eq_ignore_ascii_case("quit") {
-                    let _ = tx.send("Goodbye.".to_string());
+                    let _ = tx.send(Wire::Text("Goodbye.".to_string()));
                     break;
                 }
                 let mut h = hub.lock().expect("hub lock");
@@ -526,7 +557,7 @@ where
                 tracing::info!(%host, player = %who, "disconnected");
             }
             Stage::Login { .. } => {
-                h.senders.remove(&pre_login_id);
+                h.detach(pre_login_id);
             }
         }
     }
@@ -1208,5 +1239,273 @@ mod tests {
         // The same bookkeeping a failed telnet login does.
         let hub = shared.lock().unwrap();
         assert_eq!(hub.world.attr_value(Dbref::GOD, "_FAILED_LOGINS"), Some("1"));
+    }
+
+    // ---- The browser's live connection ----
+
+    /// Log in over HTTP and return the session cookie.
+    async fn web_login(addr: SocketAddr, name: &str, password: &str) -> Option<String> {
+        let body = format!("name={name}&password={password}");
+        let response = http_request(
+            addr,
+            &format!(
+                "POST /login HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        header_value(&response, "set-cookie")
+            .and_then(|c| c.split(';').next())
+            .map(str::to_string)
+    }
+
+    /// A very small WebSocket client: enough to prove the socket carries the
+    /// world, without pulling in a client library.
+    #[derive(Debug)]
+    struct WsClient {
+        stream: TcpStream,
+        buf: Vec<u8>,
+    }
+
+    impl WsClient {
+        async fn connect(addr: SocketAddr, cookie: Option<&str>) -> Result<Self, String> {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let cookie_header = match cookie {
+                Some(c) => format!("Cookie: {c}\r\n"),
+                None => String::new(),
+            };
+            // A fixed key is fine: the handshake's accept value is not a
+            // security property, only a proof the peer speaks WebSocket.
+            let request = format!(
+                "GET /ws HTTP/1.1\r\nHost: localhost\r\n\
+                 Upgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\n{cookie_header}\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+
+            // Read up to the end of the handshake response.
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(700),
+                    stream.read(&mut byte),
+                )
+                .await
+                {
+                    Ok(Ok(1)) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            if !head.starts_with("HTTP/1.1 101") {
+                return Err(head);
+            }
+            Ok(WsClient {
+                stream,
+                buf: Vec::new(),
+            })
+        }
+
+        /// Send a masked text frame, as a client must.
+        async fn send(&mut self, text: &str) {
+            let payload = text.as_bytes();
+            let mut frame = vec![0x81];
+            let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+            if payload.len() < 126 {
+                frame.push(0x80 | payload.len() as u8);
+            } else {
+                frame.push(0x80 | 126);
+                frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            }
+            frame.extend_from_slice(&mask);
+            for (i, b) in payload.iter().enumerate() {
+                frame.push(b ^ mask[i % 4]);
+            }
+            self.stream.write_all(&frame).await.unwrap();
+        }
+
+        /// Collect the text frames that arrive within a short window.
+        async fn drain(&mut self) -> Vec<String> {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    self.stream.read(&mut chunk),
+                )
+                .await
+                {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => self.buf.extend_from_slice(&chunk[..n]),
+                    Ok(Err(_)) => break,
+                }
+            }
+
+            // Server frames are unmasked, which keeps this parser short.
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i + 2 <= self.buf.len() {
+                let opcode = self.buf[i] & 0x0f;
+                let len_byte = self.buf[i + 1] & 0x7f;
+                let (len, header) = match len_byte {
+                    126 if i + 4 <= self.buf.len() => (
+                        u16::from_be_bytes([self.buf[i + 2], self.buf[i + 3]]) as usize,
+                        4,
+                    ),
+                    126 => break,
+                    127 => break,
+                    n => (n as usize, 2),
+                };
+                if i + header + len > self.buf.len() {
+                    break;
+                }
+                if opcode == 0x1 {
+                    out.push(
+                        String::from_utf8_lossy(&self.buf[i + header..i + header + len])
+                            .into_owned(),
+                    );
+                }
+                i += header + len;
+            }
+            self.buf.drain(..i);
+            out
+        }
+
+        /// Every message of a given type, as parsed JSON.
+        async fn drain_of_type(&mut self, want: &str) -> Vec<serde_json::Value> {
+            self.drain()
+                .await
+                .into_iter()
+                .filter_map(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .filter(|v| v["type"] == want)
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_without_a_cookie_is_refused_before_it_opens() {
+        let addr = running_server().await.addr;
+        // Not opened and then policed: never opened at all.
+        let err = WsClient::connect(addr, None).await.unwrap_err();
+        assert!(err.starts_with("HTTP/1.1 401"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_socket_with_a_forged_cookie_is_refused() {
+        let addr = running_server().await.addr;
+        let err = WsClient::connect(addr, Some("gom_session=deadbeef"))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("HTTP/1.1 401"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_browser_reaches_the_same_world_as_telnet() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+
+        // On connecting, the page is told who it is and shown the room.
+        let greeting = ws.drain().await.join("\n");
+        assert!(greeting.contains(r#""type":"hello""#), "{greeting}");
+        assert!(greeting.contains("Limbo"), "{greeting}");
+
+        // A command typed in the browser runs through the same dispatcher.
+        ws.send(r#"{"type":"cmd","line":"@dig Great Hall=north"}"#).await;
+        let seen = ws.drain().await.join("\n");
+        assert!(seen.contains("Great Hall created"), "{seen}");
+
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+        let seen = ws.drain().await.join("\n");
+        assert!(seen.contains("Great Hall"), "{seen}");
+        assert!(seen.contains("Obvious exits"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_browser_and_a_telnet_player_share_one_room() {
+        let addr = running_server().await.addr;
+
+        // God arrives by telnet.
+        let mut telnet = TcpStream::connect(addr).await.unwrap();
+        read_available(&mut telnet).await;
+        telnet.write_all(b"connect God opensesame\r\n").await.unwrap();
+        read_available(&mut telnet).await;
+
+        // Alice arrives in a browser.
+        let mut setup = TcpStream::connect(addr).await.unwrap();
+        read_available(&mut setup).await;
+        setup.write_all(b"create Alice hunter2000\r\n").await.unwrap();
+        read_available(&mut setup).await;
+        drop(setup);
+        read_available(&mut telnet).await;
+
+        let cookie = web_login(addr, "Alice", "hunter2000").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        // The telnet player sees the browser player arrive.
+        let seen = read_available(&mut telnet).await;
+        assert!(seen.contains("Alice has connected."), "{seen}");
+
+        // And hears her speak.
+        ws.send(r#"{"type":"cmd","line":"say hello from the desktop"}"#).await;
+        ws.drain().await;
+        let heard = read_available(&mut telnet).await;
+        assert!(
+            heard.contains(r#"Alice says, "hello from the desktop""#),
+            "{heard}"
+        );
+
+        // The reply travels the other way too.
+        telnet.write_all(b"say and hello from the terminal\r\n").await.unwrap();
+        read_available(&mut telnet).await;
+        let texts = ws.drain_of_type("text").await;
+        let joined: Vec<String> = texts
+            .iter()
+            .map(|v| v["text"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            joined.iter().any(|t| t.contains("hello from the terminal")),
+            "{joined:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_frame_is_answered_rather_than_dropped() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send("this is not json").await;
+        let errors = ws.drain_of_type("error").await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+
+        // And the socket is still usable afterwards.
+        ws.send(r#"{"type":"ping"}"#).await;
+        assert_eq!(ws.drain_of_type("pong").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_character_may_hold_a_terminal_and_a_browser_at_once() {
+        let addr = running_server().await.addr;
+
+        let mut telnet = TcpStream::connect(addr).await.unwrap();
+        read_available(&mut telnet).await;
+        telnet.write_all(b"connect God opensesame\r\n").await.unwrap();
+        read_available(&mut telnet).await;
+
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        // Typing in one window is heard in the other: one player, two views.
+        ws.send(r#"{"type":"cmd","line":"@dig Solar=east"}"#).await;
+        ws.drain().await;
+        let seen = read_available(&mut telnet).await;
+        assert!(seen.contains("Solar created"), "{seen}");
     }
 }

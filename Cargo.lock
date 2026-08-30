@@ -565,6 +565,7 @@ dependencies = [
  "argon2",
  "axum",
  "crc32fast",
+ "futures-util",
  "hyper",
  "hyper-util",
  "image",

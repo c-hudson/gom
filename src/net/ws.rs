@@ -1,0 +1,200 @@
+//! The browser's live connection to the world.
+//!
+//! Everything a browser types goes through the same dispatcher a telnet client
+//! uses. There are no GUI-only commands: two command tables would drift apart,
+//! and a player who moved between a terminal and a browser would find the world
+//! behaving differently in each.
+//!
+//! What the browser gets *extra* is structured state — the room, the map, the
+//! contents of a window — carried alongside the text as [`Wire::Event`].
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::db::object::Dbref;
+use crate::net::http::{AppState, requester};
+use crate::net::{Shared, Wire};
+
+/// What a browser can say.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// A line typed into the input box, handled exactly as telnet would.
+    Cmd { line: String },
+    /// A double-click on an object's icon. Answered in step 7.3.
+    Open { dbref: i64 },
+    /// Keep-alive from the page.
+    Ping,
+}
+
+/// Accept the upgrade, if this browser is logged in.
+pub async fn handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // The cookie is checked before the upgrade, so an unauthenticated socket is
+    // never opened at all rather than being opened and then policed.
+    let Some(who) = requester(&state, &headers) else {
+        return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
+    };
+    let host = crate::net::http::client_host(&headers);
+    upgrade.on_upgrade(move |socket| run(socket, state.hub, who, host))
+}
+
+/// Serve one browser for as long as it stays connected.
+async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
+
+    // Output goes through a channel for the same reason telnet's does: a slow
+    // browser must never stall a command that other people are waiting on.
+    let pump = tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let payload = match message {
+                Wire::Text(text) => json!({ "type": "text", "text": text }),
+                Wire::Event(event) => event,
+            };
+            let encoded = match serde_json::to_string(&payload) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if sink.send(Message::Text(encoded.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let session_id = {
+        let mut h = match hub.lock() {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        let id = h.log_in(who, &host);
+        h.attach(id, tx.clone());
+        id
+    };
+
+    {
+        let mut h = match hub.lock() {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        let name = h.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
+        // The page needs to know who it is before it can label anything.
+        let _ = tx.send(Wire::Event(json!({
+            "type": "hello",
+            "dbref": who.as_i64(),
+            "name": name,
+        })));
+        h.announce_presence(who, "has connected.");
+        h.show_surroundings(who);
+    }
+
+    tracing::info!(%host, player = %who, "browser connected");
+
+    while let Some(incoming) = stream.next().await {
+        let Ok(message) = incoming else { break };
+        match message {
+            Message::Text(text) => {
+                if let Some(reply) = handle(&hub, who, &text) {
+                    let _ = tx.send(Wire::Event(reply));
+                }
+            }
+            Message::Close(_) => break,
+            // Pings and pongs are answered by the library; binary frames are
+            // not part of this protocol.
+            _ => {}
+        }
+    }
+
+    {
+        let mut h = match hub.lock() {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        h.log_out(who, session_id);
+        if !h.presence.is_connected(who) {
+            h.announce_presence(who, "has disconnected.");
+        }
+    }
+    tracing::info!(%host, player = %who, "browser disconnected");
+
+    drop(tx);
+    let _ = pump.await;
+}
+
+/// Act on one message from the page. Returns anything to send straight back.
+fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
+    let message: ClientMessage = match serde_json::from_str(raw) {
+        Ok(m) => m,
+        Err(e) => {
+            // A malformed frame is the page's bug, not the player's; say so
+            // rather than dropping it silently.
+            return Some(json!({ "type": "error", "text": format!("bad message: {e}") }));
+        }
+    };
+
+    match message {
+        ClientMessage::Cmd { line } => {
+            let mut h = hub.lock().ok()?;
+            // The same dispatcher, the same command table, the same world.
+            h.run_command(who, &line);
+            None
+        }
+        ClientMessage::Open { dbref } => Some(json!({
+            "type": "text",
+            "text": format!("Opening #{dbref} arrives in step 7.3."),
+        })),
+        ClientMessage::Ping => Some(json!({ "type": "pong" })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> Result<ClientMessage, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+
+    #[test]
+    fn a_command_frame_is_understood() {
+        let m = parse(r#"{"type":"cmd","line":"say hello"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Cmd { line } if line == "say hello"));
+    }
+
+    #[test]
+    fn a_double_click_frame_is_understood() {
+        let m = parse(r#"{"type":"open","dbref":7}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Open { dbref: 7 }));
+    }
+
+    #[test]
+    fn a_ping_frame_is_understood() {
+        assert!(matches!(parse(r#"{"type":"ping"}"#).unwrap(), ClientMessage::Ping));
+    }
+
+    #[test]
+    fn nonsense_is_refused_rather_than_guessed_at() {
+        assert!(parse("not json").is_err());
+        assert!(parse(r#"{"type":"launch_missiles"}"#).is_err());
+        // A command frame without its line is incomplete, not an empty command.
+        assert!(parse(r#"{"type":"cmd"}"#).is_err());
+    }
+
+    #[test]
+    fn an_empty_command_line_is_allowed_through() {
+        // Pressing return is a real event; the dispatcher decides it means
+        // nothing, which is not the socket layer's call to make.
+        let m = parse(r#"{"type":"cmd","line":""}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Cmd { line } if line.is_empty()));
+    }
+}

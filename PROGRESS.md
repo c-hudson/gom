@@ -1,10 +1,11 @@
 # GOM build progress
 
-**NEXT:** step 3.4 — WebSocket protocol + `app.js` skeleton (`src/net/ws.rs`)
+**NEXT:** step 3.5 — Desktop CSS grid; resizable, minimizable, non-closable text window
 
-> 339 tests green. A browser can log in over HTTPS and reach the desktop shell;
-> telnet, telnet-over-TLS, HTTP and HTTPS all share one port. Web assets live in
-> `web/`, served relative to the working directory.
+> 350 tests green. **The browser is live**: log in over HTTPS, and the input box
+> drives the same dispatcher telnet uses. A browser player and a telnet player
+> see and hear each other. Web assets live in `web/`, served relative to the
+> working directory.
 
 > Phase 1 complete. 154 tests green.
 
@@ -53,7 +54,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
 - [x] 3.2 TLS + self-signed dev cert; peek-again inside TLS
 - [x] 3.3 axum router, `POST /login`, session cookie, splash screen
-- [ ] 3.4 WebSocket protocol + `app.js` skeleton
+- [x] 3.4 WebSocket protocol + `app.js` skeleton
 - [ ] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
 - [ ] 3.6 Icon column + `room` payload
 - [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
@@ -305,3 +306,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 3.3: `web.root` is relative to the working directory, so the server now warns
   at startup when it does not exist — otherwise starting from the wrong
   directory shows up only as mysterious 404s in a browser.
+- 3.4: The output channel now carries a `Wire` enum — `Text` for what telnet
+  would print, `Event` for structured state only a desktop can draw. A telnet
+  connection drops events at the pump. Introduced now rather than in 3.6 so the
+  room and map payloads have somewhere to go without reworking delivery.
+- 3.4: The cookie is checked **before** the upgrade, so an unauthenticated
+  socket is never opened at all rather than opened and then policed.
+- 3.4: A browser command goes through `Hub::run_command` — the same dispatcher,
+  the same command table, the same world lock as telnet. There are no GUI-only
+  commands, so a player moving between a terminal and a browser finds the world
+  behaving identically.
+- 3.4: A malformed frame is answered with an `error` message rather than
+  dropped: it is the page's bug, not the player's, and silence makes it
+  invisible. The socket stays usable afterwards.
+- 3.4: `app.js` reconnects with exponential backoff (500 ms doubling to 15 s),
+  so a server that is down is not hammered by every tab left open. It only
+  auto-scrolls when already at the bottom, so reading back through the log is
+  not interrupted by someone else speaking.
+- 3.4: Unknown message types are ignored by the page, so an older tab never
+  breaks against a newer server.

@@ -121,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/ws", get(crate::net::ws::handler))
         .fallback(static_file)
         .with_state(state)
 }
@@ -261,7 +262,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 /// Where the request came from, preferring what a reverse proxy reports.
-fn client_host(headers: &HeaderMap) -> String {
+pub fn client_host(headers: &HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
