@@ -1,0 +1,652 @@
+//! Sharing the machine out between scripts.
+//!
+//! Every script gets a slice of each tick, and the size of the slice comes
+//! from its owner's profile: a priority of 1 buys ten statements, a priority
+//! of 10 buys one. Slices go round in turn, so a script that never finishes
+//! delays the others by one slice each and starves nobody.
+//!
+//! Two things are deliberately *not* here. Interactive commands — connecting,
+//! speaking, moving — never enter this queue at all; they run straight against
+//! the world lock, which is what keeps ordinary play answering promptly however
+//! much scripting is going on. And the tick itself is bounded, so even a
+//! thousand ready scripts cannot make one tick take unbounded time.
+
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use super::vm::{Host, Limits, Outcome, Vm};
+use crate::db::object::Dbref;
+
+/// A running script's identifier.
+pub type Pid = u64;
+
+/// Slowest priority, and the number a budget is subtracted from.
+///
+/// A priority of 1 buys `11 - 1 = 10` statements a tick; a priority of 10 buys
+/// one. The arithmetic is here rather than spelled out at the call site so
+/// there is one place to look when someone asks what a priority means.
+pub const SLOWEST: u8 = 10;
+
+/// How many statements a priority is worth per tick.
+pub fn budget_for(priority: u8) -> u32 {
+    let priority = priority.clamp(1, SLOWEST);
+    (SLOWEST + 1 - priority) as u32
+}
+
+/// What a process is doing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    /// Waiting only for its turn.
+    Ready,
+    /// Asked to wait, and not due yet.
+    Sleeping { until: Instant },
+    Finished,
+    Failed(String),
+}
+
+/// One running script.
+pub struct Process {
+    pub pid: Pid,
+    /// The object whose script this is — what `me` means inside it.
+    pub object: Dbref,
+    /// Whose profile governs it, which is where its priority comes from.
+    pub owner: Dbref,
+    /// What set it going, for reporting.
+    pub event: String,
+    pub priority: u8,
+    pub state: State,
+    vm: Vm,
+}
+
+impl Process {
+    pub fn statements_used(&self) -> u64 {
+        self.vm.statements_used()
+    }
+
+    pub fn line(&self) -> u32 {
+        self.vm.line()
+    }
+}
+
+/// Bounds on a whole tick.
+#[derive(Debug, Clone, Copy)]
+pub struct TickLimits {
+    /// Statements run across every script in one tick.
+    ///
+    /// Without this a thousand ready scripts would make one tick take a
+    /// thousand slices, and the world would stutter however small each slice is.
+    pub statements_per_tick: u32,
+    /// Scripts one object may have queued at once.
+    pub per_object: usize,
+}
+
+impl Default for TickLimits {
+    fn default() -> Self {
+        TickLimits {
+            statements_per_tick: 20_000,
+            per_object: 64,
+        }
+    }
+}
+
+/// What one tick did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Report {
+    /// Scripts given a slice.
+    pub ran: usize,
+    pub finished: usize,
+    pub failed: usize,
+    /// Scripts still ready when the tick's budget ran out.
+    pub deferred: usize,
+    pub statements: u32,
+    /// What went wrong, for the log.
+    pub failures: Vec<(Pid, String)>,
+}
+
+/// Why a script could not be started.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpawnError {
+    /// The script has no handler for that event, which is not an error so much
+    /// as nothing to do.
+    NoSuchHandler,
+    /// That object already has as many scripts queued as it is allowed.
+    TooManyQueued { object: Dbref, limit: usize },
+}
+
+/// The queue of running scripts.
+pub struct Scheduler {
+    /// In the order they will next be given a slice.
+    processes: VecDeque<Process>,
+    next_pid: Pid,
+    limits: TickLimits,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Scheduler::new(TickLimits::default())
+    }
+}
+
+impl Scheduler {
+    pub fn new(limits: TickLimits) -> Self {
+        Scheduler {
+            processes: VecDeque::new(),
+            next_pid: 1,
+            limits,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.processes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.processes.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Process> {
+        self.processes.iter()
+    }
+
+    pub fn get(&self, pid: Pid) -> Option<&Process> {
+        self.processes.iter().find(|p| p.pid == pid)
+    }
+
+    /// How many scripts an object currently has queued.
+    pub fn queued_for(&self, object: Dbref) -> usize {
+        self.processes.iter().filter(|p| p.object == object).count()
+    }
+
+    /// Put a prepared script into the queue.
+    pub fn spawn(
+        &mut self,
+        object: Dbref,
+        owner: Dbref,
+        event: impl Into<String>,
+        priority: u8,
+        vm: Vm,
+    ) -> Result<Pid, SpawnError> {
+        if self.queued_for(object) >= self.limits.per_object {
+            return Err(SpawnError::TooManyQueued {
+                object,
+                limit: self.limits.per_object,
+            });
+        }
+        let pid = self.next_pid;
+        self.next_pid += 1;
+        self.processes.push_back(Process {
+            pid,
+            object,
+            owner,
+            event: event.into(),
+            priority,
+            state: State::Ready,
+            vm,
+        });
+        Ok(pid)
+    }
+
+    /// The limits a script of this priority runs under.
+    pub fn limits_for(priority: u8) -> Limits {
+        Limits {
+            statements_per_slice: budget_for(priority),
+            ..Limits::default()
+        }
+    }
+
+    /// Stop a script.
+    pub fn kill(&mut self, pid: Pid) -> bool {
+        let before = self.processes.len();
+        self.processes.retain(|p| p.pid != pid);
+        self.processes.len() != before
+    }
+
+    /// Stop every script belonging to an object.
+    pub fn kill_for(&mut self, object: Dbref) -> usize {
+        let before = self.processes.len();
+        self.processes.retain(|p| p.object != object);
+        before - self.processes.len()
+    }
+
+    /// Give every ready script one slice.
+    ///
+    /// Each is given at most one slice per tick, so a script cannot buy extra
+    /// turns by finishing its slice early, and the queue is rotated as it goes
+    /// so that whoever did not get a turn is at the front of the next tick.
+    pub fn tick(&mut self, host: &mut dyn Host) -> Report {
+        self.tick_at(host, Instant::now())
+    }
+
+    pub fn tick_at(&mut self, host: &mut dyn Host, now: Instant) -> Report {
+        let mut report = Report::default();
+        let mut statements = 0u32;
+
+        // At most one pass over the queue: each script gets one slice.
+        for _ in 0..self.processes.len() {
+            let Some(mut process) = self.processes.pop_front() else {
+                break;
+            };
+
+            // A sleeping script that is not due goes to the back untouched.
+            if let State::Sleeping { until } = process.state
+                && now < until
+            {
+                self.processes.push_back(process);
+                continue;
+            }
+
+            if statements >= self.limits.statements_per_tick {
+                // Out of time for this tick. It keeps its place at the front,
+                // so the next tick begins with whoever was passed over.
+                process.state = State::Ready;
+                self.processes.push_front(process);
+                report.deferred = self.processes.len();
+                break;
+            }
+
+            process.state = State::Ready;
+            let before = process.vm.statements_used();
+            host.enter(process.object, process.owner);
+            let outcome = process.vm.run(host);
+            let used = (process.vm.statements_used() - before) as u32;
+            statements += used;
+            report.ran += 1;
+
+            match outcome {
+                Outcome::Finished(_) => {
+                    process.state = State::Finished;
+                    report.finished += 1;
+                }
+                Outcome::Paused => {
+                    self.processes.push_back(process);
+                }
+                Outcome::Waiting(how_long) => {
+                    process.state = State::Sleeping {
+                        until: now + how_long,
+                    };
+                    self.processes.push_back(process);
+                }
+                Outcome::Failed(e) => {
+                    report.failed += 1;
+                    report.failures.push((process.pid, e.to_string()));
+                    process.state = State::Failed(e.to_string());
+                }
+            }
+        }
+
+        report.statements = statements;
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::ast::HandlerKind;
+    use std::time::Duration;
+    use crate::lang::compiler::build;
+    use crate::lang::value::Value;
+    use std::rc::Rc;
+
+    /// A world that records who said what, and can be asked to pause.
+    struct Recorder {
+        said: Vec<(Dbref, String)>,
+        current: Dbref,
+        pause: Option<Duration>,
+    }
+
+    impl Default for Recorder {
+        fn default() -> Self {
+            Recorder {
+                said: Vec::new(),
+                // Not derived: `Dbref` has no Default, because #0 is a real
+                // object and defaulting to it would blame the master room.
+                current: Dbref::NOTHING,
+                pause: None,
+            }
+        }
+    }
+
+    impl Host for Recorder {
+        fn enter(&mut self, object: Dbref, _owner: Dbref) {
+            self.current = object;
+        }
+
+        fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String> {
+            match verb {
+                "say" => {
+                    let text = args.first().map(Value::as_text).unwrap_or_default();
+                    self.said.push((self.current, text));
+                    Ok(Value::Nothing)
+                }
+                "wait" => {
+                    let seconds = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                    self.pause = Some(Duration::from_secs_f64(seconds.max(0.0)));
+                    Ok(Value::Nothing)
+                }
+                "fail" => Err("that cannot be done".into()),
+                _ => Ok(Value::Nothing),
+            }
+        }
+
+        fn property(&mut self, name: &str, _of: &Value) -> Result<Value, String> {
+            Err(format!("there is no {name}"))
+        }
+
+        fn set_property(&mut self, _: &str, _: &Value, _: Value) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn word(&mut self, _: &str) -> Option<Value> {
+            None
+        }
+
+        fn call(&mut self, _: &str, _: &[Value]) -> Option<Result<Value, String>> {
+            None
+        }
+
+        fn take_pause(&mut self) -> Option<Duration> {
+            self.pause.take()
+        }
+    }
+
+    impl Recorder {
+        /// What one object said, in order.
+        fn from(&self, who: Dbref) -> Vec<&str> {
+            self.said
+                .iter()
+                .filter(|(o, _)| *o == who)
+                .map(|(_, t)| t.as_str())
+                .collect()
+        }
+    }
+
+    fn vm_for(source: &str, priority: u8) -> Vm {
+        let program = Rc::new(build(source).expect("should compile"));
+        Vm::start(
+            program,
+            HandlerKind::On,
+            "",
+            &[],
+            Scheduler::limits_for(priority),
+        )
+        .expect("the nameless handler should exist")
+    }
+
+    fn spawn(sched: &mut Scheduler, object: i64, priority: u8, source: &str) -> Pid {
+        let vm = vm_for(source, priority);
+        sched
+            .spawn(Dbref(object), Dbref::GOD, "test", priority, vm)
+            .expect("should spawn")
+    }
+
+    // ---- Budgets ----
+
+    #[test]
+    fn a_priority_buys_a_number_of_statements() {
+        // The plan's arithmetic: 1 is fastest at ten a tick, 10 is slowest at one.
+        assert_eq!(budget_for(1), 10);
+        assert_eq!(budget_for(2), 9);
+        assert_eq!(budget_for(5), 6);
+        assert_eq!(budget_for(10), 1);
+    }
+
+    #[test]
+    fn a_priority_outside_the_range_is_brought_back_into_it() {
+        assert_eq!(budget_for(0), 10);
+        assert_eq!(budget_for(200), 1);
+    }
+
+    #[test]
+    fn a_fast_script_gets_more_done_per_tick_than_a_slow_one() {
+        let mut sched = Scheduler::default();
+        let loop_source = "repeat\n say \"x\"\nend repeat";
+        spawn(&mut sched, 7, 1, loop_source);
+        spawn(&mut sched, 8, 10, loop_source);
+
+        let mut host = Recorder::default();
+        // The second tick, because the first spends a statement entering the
+        // loop; from then on the whole budget goes on the body.
+        sched.tick(&mut host);
+        host.said.clear();
+        sched.tick(&mut host);
+
+        assert_eq!(host.from(Dbref(7)).len(), 10);
+        assert_eq!(host.from(Dbref(8)).len(), 1);
+    }
+
+    #[test]
+    fn entering_a_loop_costs_a_statement_like_anything_else() {
+        // Worth knowing: `repeat` is a statement, so the first tick of a loop
+        // does one turn fewer than the ones after it.
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, "repeat\n say \"x\"\nend repeat");
+
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        assert_eq!(host.from(Dbref(7)).len(), budget_for(1) as usize - 1);
+    }
+
+    // ---- Fairness: the point of the whole design ----
+
+    #[test]
+    fn a_runaway_script_does_not_starve_anyone() {
+        let mut sched = Scheduler::default();
+        // The worst case the plan names: a slowest-priority hot loop that
+        // never finishes, beside a fastest-priority script that wants to run.
+        spawn(&mut sched, 7, 10, "repeat\n say \"greedy\"\nend repeat");
+        spawn(&mut sched, 8, 1, "repeat\n say \"patient\"\nend repeat");
+
+        let mut host = Recorder::default();
+        for _ in 0..5 {
+            sched.tick(&mut host);
+        }
+
+        assert!(!host.from(Dbref(8)).is_empty(), "the second script never ran");
+        // Each spends one statement of its first tick entering the loop, and
+        // its whole budget on every tick after that.
+        assert_eq!(host.from(Dbref(8)).len(), 10 * 5 - 1);
+        assert_eq!(host.from(Dbref(7)).len(), 1 * 5 - 1);
+    }
+
+    #[test]
+    fn every_script_gets_a_turn_before_any_gets_a_second() {
+        let mut sched = Scheduler::default();
+        for object in 1..=4 {
+            // One statement each, at the slowest priority, so a scheduler that
+            // let anyone run twice would show it immediately.
+            spawn(&mut sched, object, 10, r#"say "x""#);
+        }
+
+        let mut host = Recorder::default();
+        let report = sched.tick(&mut host);
+        assert_eq!(report.ran, 4);
+
+        let order: Vec<i64> = host.said.iter().map(|(o, _)| o.as_i64()).collect();
+        assert_eq!(order, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_tick_is_bounded_however_many_scripts_are_waiting() {
+        // Or a thousand ready scripts would make one tick take a thousand
+        // slices, and the world would stutter however small each slice is.
+        let mut sched = Scheduler::new(TickLimits {
+            statements_per_tick: 5,
+            ..TickLimits::default()
+        });
+        for object in 1..=10 {
+            spawn(&mut sched, object, 10, "repeat\n say \"x\"\nend repeat");
+        }
+
+        let mut host = Recorder::default();
+        let report = sched.tick(&mut host);
+        assert!(report.statements <= 5, "the tick ran past its cap");
+        assert!(report.ran < 10, "every script ran despite the cap");
+        assert!(report.deferred > 0);
+    }
+
+    #[test]
+    fn whoever_was_passed_over_goes_first_next_tick() {
+        let mut sched = Scheduler::new(TickLimits {
+            statements_per_tick: 2,
+            ..TickLimits::default()
+        });
+        for object in 1..=4 {
+            spawn(&mut sched, object, 10, r#"say "x""#);
+        }
+
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        sched.tick(&mut host);
+
+        // Two a tick, in order, with nobody skipped: 1, 2, then 3, 4.
+        let order: Vec<i64> = host.said.iter().map(|(o, _)| o.as_i64()).collect();
+        assert_eq!(order, vec![1, 2, 3, 4]);
+    }
+
+    // ---- Finishing, failing, waiting ----
+
+    #[test]
+    fn a_script_that_finishes_leaves_the_queue() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, r#"say "once""#);
+
+        let mut host = Recorder::default();
+        let report = sched.tick(&mut host);
+        assert_eq!(report.finished, 1);
+        assert!(sched.is_empty());
+        assert_eq!(host.from(Dbref(7)), vec!["once"]);
+    }
+
+    #[test]
+    fn a_script_that_fails_leaves_the_queue_and_says_why() {
+        let mut sched = Scheduler::default();
+        let pid = spawn(&mut sched, 7, 1, "fail\nsay \"never\"");
+
+        let mut host = Recorder::default();
+        let report = sched.tick(&mut host);
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].0, pid);
+        assert!(report.failures[0].1.contains("cannot be done"));
+        assert!(sched.is_empty());
+        assert!(host.from(Dbref(7)).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_script_costs_nothing_until_it_is_due() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, "wait 60\nsay \"after\"");
+
+        let mut host = Recorder::default();
+        let start = Instant::now();
+        sched.tick_at(&mut host, start);
+        assert!(host.from(Dbref(7)).is_empty());
+
+        // Ticking again long before it is due does no work at all.
+        let report = sched.tick_at(&mut host, start + Duration::from_secs(1));
+        assert_eq!(report.ran, 0, "a sleeping script was given a slice");
+        assert_eq!(report.statements, 0);
+        assert_eq!(sched.len(), 1, "and it is still there, waiting");
+
+        // And once the time has passed, it carries on where it left off.
+        sched.tick_at(&mut host, start + Duration::from_secs(61));
+        assert_eq!(host.from(Dbref(7)), vec!["after"]);
+    }
+
+    #[test]
+    fn a_sleeping_script_does_not_hold_up_anyone_else() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, "wait 60\nsay \"later\"");
+        spawn(&mut sched, 8, 1, r#"say "now""#);
+
+        let mut host = Recorder::default();
+        let start = Instant::now();
+        sched.tick_at(&mut host, start);
+        sched.tick_at(&mut host, start + Duration::from_secs(1));
+        assert_eq!(host.from(Dbref(8)), vec!["now"]);
+    }
+
+    // ---- Keeping the queue in hand ----
+
+    #[test]
+    fn an_object_may_not_queue_more_scripts_than_it_is_allowed() {
+        let mut sched = Scheduler::new(TickLimits {
+            per_object: 2,
+            ..TickLimits::default()
+        });
+        spawn(&mut sched, 7, 1, r#"say "a""#);
+        spawn(&mut sched, 7, 1, r#"say "b""#);
+
+        let vm = vm_for(r#"say "c""#, 1);
+        let refused = sched.spawn(Dbref(7), Dbref::GOD, "test", 1, vm);
+        assert_eq!(
+            refused,
+            Err(SpawnError::TooManyQueued {
+                object: Dbref(7),
+                limit: 2
+            })
+        );
+        // Another object is unaffected: the limit is per object, not global.
+        let vm = vm_for(r#"say "d""#, 1);
+        assert!(sched.spawn(Dbref(8), Dbref::GOD, "test", 1, vm).is_ok());
+    }
+
+    #[test]
+    fn a_script_can_be_stopped() {
+        let mut sched = Scheduler::default();
+        let pid = spawn(&mut sched, 7, 1, "repeat\n say \"x\"\nend repeat");
+        assert!(sched.kill(pid));
+        assert!(sched.is_empty());
+        assert!(!sched.kill(pid), "killing it twice should say nothing happened");
+    }
+
+    #[test]
+    fn every_script_of_a_destroyed_object_can_be_stopped_at_once() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, "repeat\n say \"x\"\nend repeat");
+        spawn(&mut sched, 7, 1, "repeat\n say \"y\"\nend repeat");
+        spawn(&mut sched, 8, 1, "repeat\n say \"z\"\nend repeat");
+
+        assert_eq!(sched.kill_for(Dbref(7)), 2);
+        assert_eq!(sched.len(), 1);
+        assert_eq!(sched.queued_for(Dbref(7)), 0);
+    }
+
+    #[test]
+    fn an_empty_queue_ticks_to_nothing() {
+        let mut sched = Scheduler::default();
+        let mut host = Recorder::default();
+        assert_eq!(sched.tick(&mut host), Report::default());
+    }
+
+    #[test]
+    fn a_process_can_be_looked_up_and_reported_on() {
+        let mut sched = Scheduler::default();
+        let pid = spawn(&mut sched, 7, 3, "repeat\n say \"x\"\nend repeat");
+
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+
+        let process = sched.get(pid).expect("still running");
+        assert_eq!(process.object, Dbref(7));
+        assert_eq!(process.priority, 3);
+        assert_eq!(process.event, "test");
+        assert_eq!(process.statements_used(), budget_for(3) as u64);
+        assert!(process.line() > 0);
+        assert_eq!(process.state, State::Ready);
+    }
+
+    #[test]
+    fn each_script_is_told_which_object_it_belongs_to() {
+        // So `me` means the right thing in each of them.
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, r#"say "from seven""#);
+        spawn(&mut sched, 8, 1, r#"say "from eight""#);
+
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        assert_eq!(host.from(Dbref(7)), vec!["from seven"]);
+        assert_eq!(host.from(Dbref(8)), vec!["from eight"]);
+    }
+}

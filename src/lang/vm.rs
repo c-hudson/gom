@@ -20,6 +20,12 @@ use super::value::Value;
 
 /// What the world has to provide for a script to be able to do anything.
 pub trait Host {
+    /// Tell the host which script is about to run.
+    ///
+    /// Called before every slice, because one host serves every script and
+    /// each needs `me` to mean its own object.
+    fn enter(&mut self, _object: crate::db::object::Dbref, _owner: crate::db::object::Dbref) {}
+
     /// Run a verb for its effect: `say "hello"`, `move me to #7`.
     fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String>;
 
@@ -35,6 +41,16 @@ pub trait Host {
 
     /// A function the world provides rather than the script.
     fn call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>>;
+
+    /// Has the world just asked this script to wait?
+    ///
+    /// `wait 2 seconds` is a verb like any other, but its effect is to stop the
+    /// script rather than to change the world. Rather than give the VM a
+    /// special case for one verb, the host says afterwards that a pause was
+    /// asked for, and the VM parks wherever it happens to be.
+    fn take_pause(&mut self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 /// Why a script stopped early.
@@ -60,6 +76,8 @@ pub enum Outcome {
     Finished(Value),
     /// Its budget ran out. Call again to carry on.
     Paused,
+    /// It asked to wait. Call again once the time has passed.
+    Waiting(std::time::Duration),
     Failed(RuntimeError),
 }
 
@@ -107,6 +125,8 @@ pub struct Vm {
     instructions: u64,
     /// Instructions run since the current statement began.
     in_statement: u64,
+    /// Statements run since the script began.
+    statements: u64,
     finished: Option<Value>,
 }
 
@@ -141,6 +161,7 @@ impl Vm {
             limits,
             instructions: 0,
             in_statement: 0,
+            statements: 0,
             finished: None,
         })
     }
@@ -159,6 +180,11 @@ impl Vm {
         self.instructions
     }
 
+    /// Statements run since the script began. What the scheduler reports on.
+    pub fn statements_used(&self) -> u64 {
+        self.statements
+    }
+
     fn error<T>(&self, message: impl Into<String>) -> Result<T, RuntimeError> {
         Err(RuntimeError {
             message: message.into(),
@@ -172,6 +198,11 @@ impl Vm {
         loop {
             if self.frames.is_empty() {
                 return Outcome::Finished(self.finished.take().unwrap_or(Value::Nothing));
+            }
+            if let Some(pause) = host.take_pause() {
+                // Asked for between one instruction and the next, so the script
+                // resumes exactly where it left off.
+                return Outcome::Waiting(pause);
             }
             match self.step(host, &mut statements) {
                 Ok(true) => {}
@@ -202,6 +233,7 @@ impl Vm {
                 return Ok(false);
             }
             *statements += 1;
+            self.statements += 1;
             self.in_statement = 0;
             let frame = self.frames.last_mut().expect("checked above");
             frame.line = line;

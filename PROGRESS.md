@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.5 — Scheduler: tick, `11 - priority` budgets, global cap, fairness
+**NEXT:** step 6.6 — Event dispatch and attaching code to an object
 
-> **Phases 1–5 complete.** 685 tests green. The world runs, persists, rewinds to
+> **Phases 1–5 complete.** 705 tests green. The world runs, persists, rewinds to
 > any past moment, and enforces per-profile permissions. Phase 6 is the
 > scripting language. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
@@ -84,7 +84,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 6.2 Parser + AST
 - [x] 6.3 Compiler → bytecode
 - [x] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
-- [ ] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
+- [x] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
 - [ ] 6.6 Event dispatch + attaching code to an object
 - [ ] 6.7 Builtins — say/tell/move/attr access, `wait` on a timer wheel
 
@@ -589,3 +589,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   world can add information to an event without breaking older scripts.
 - 6.4: A failed script's frames are cleared, so a later slice cannot carry on
   from a state that no longer makes sense.
+- 6.5: The fairness test the plan asks for passes: a **slowest-priority hot loop
+  beside a fastest-priority script** starves nobody. Each gets one slice per
+  tick, sized `11 - priority`, and the queue rotates as it goes.
+- 6.5: A tick is **bounded in total**, not only per script. Without that, a
+  thousand ready scripts would make one tick take a thousand slices and the
+  world would stutter however small each slice is. Whoever is passed over keeps
+  their place at the *front* of the next tick.
+- 6.5: **`repeat` is itself a statement**, so the first tick of a loop does one
+  turn fewer than the ticks after it. Surprising until stated; a test pins it.
+- 6.5: A sleeping script costs nothing until it is due — a `tick` over a
+  not-yet-due script reports zero slices and zero statements.
+- 6.5: `wait` is a verb like any other. Rather than give the VM a special case
+  for one word, the host says afterwards that a pause was asked for and the VM
+  parks wherever it happens to be.
+- 6.5: `Host::enter` is called before each slice, because one host serves every
+  script and each needs `me` to mean its own object.
