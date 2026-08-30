@@ -16,6 +16,8 @@
   const minimize = document.getElementById("textwindow-minimize");
   const grip = document.getElementById("textwindow-grip");
   const bar = document.getElementById("textwindow-bar");
+  const icons = document.getElementById("icons");
+  const title = document.getElementById("textwindow-title");
 
   let socket = null;
   let me = null;
@@ -260,6 +262,9 @@
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
         break;
+      case "room":
+        drawRoom(message);
+        break;
       case "pong":
         break;
       // room, icons and map arrive in steps 3.6 and 3.7. Unknown types are
@@ -268,6 +273,91 @@
         break;
     }
   }
+
+  // ---- The room ----
+  //
+  // The server sends a room only when it has changed, so this redraws
+  // wholesale rather than trying to work out what moved. A room holds a
+  // handful of things, and replacing a handful of nodes is cheaper than
+  // reasoning about which one left.
+
+  let room = null;
+
+  function drawRoom(view) {
+    room = view;
+    title.textContent = view.name;
+
+    // The background is cropped from the centre: the text window covers the
+    // middle, and the detail that matters is at the edges.
+    desktop.style.backgroundImage = view.background
+      ? "url(" + CSS.escape(view.background) + ")"
+      : "";
+
+    drawIcons(view.contents);
+  }
+
+  /** The first letter of a name, for an object with no icon of its own. */
+  function initial(name) {
+    const trimmed = (name || "?").trim();
+    return trimmed ? Array.from(trimmed)[0].toUpperCase() : "?";
+  }
+
+  function drawIcons(contents) {
+    icons.replaceChildren();
+    for (const entry of contents) {
+      icons.appendChild(makeIcon(entry));
+    }
+  }
+
+  function makeIcon(entry) {
+    const cell = document.createElement("div");
+    cell.className = "icon icon-" + entry.kind;
+    if (entry.is_self) cell.classList.add("icon-self");
+    if (entry.is_picture) cell.classList.add("icon-picture");
+    // A character who has closed their window is still standing here.
+    if (!entry.connected) cell.classList.add("icon-asleep");
+    cell.dataset.dbref = entry.dbref;
+    cell.tabIndex = 0;
+    cell.title = entry.connected ? entry.name : entry.name + " (asleep)";
+
+    const art = document.createElement("div");
+    art.className = "icon-art";
+    // An owner-set size applies to the art, not the label, so long names do
+    // not push the column about.
+    if (entry.size) {
+      art.style.width = entry.size + "px";
+      art.style.height = entry.size + "px";
+    }
+    if (entry.icon) {
+      art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
+      art.classList.add("has-image");
+    } else {
+      art.textContent = initial(entry.name);
+    }
+
+    const label = document.createElement("span");
+    label.className = "icon-label";
+    label.textContent = entry.name;
+
+    cell.append(art, label);
+    return cell;
+  }
+
+  /** Double-clicking an object opens it, as on a desktop. */
+  icons.addEventListener("dblclick", function (event) {
+    const cell = event.target.closest(".icon");
+    if (!cell) return;
+    send({ type: "open", dbref: Number(cell.dataset.dbref) });
+  });
+
+  // The keyboard equivalent of a double-click.
+  icons.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const cell = event.target.closest(".icon");
+    if (!cell) return;
+    event.preventDefault();
+    send({ type: "open", dbref: Number(cell.dataset.dbref) });
+  });
 
   // ---- Input ----
 

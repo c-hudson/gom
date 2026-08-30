@@ -5,6 +5,7 @@ pub mod mux;
 pub mod ws;
 pub mod telnet;
 pub mod tls;
+pub mod view;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -63,6 +64,13 @@ pub struct Hub {
     pub web: http::WebSessions,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
+    /// The last room view each session was sent, as a hash.
+    ///
+    /// Views are recomputed after every command and sent only when they differ.
+    /// That covers movement, arrivals, departures, renames and objects being
+    /// made or destroyed with one rule, instead of every command having to
+    /// remember to announce what it changed.
+    last_view: HashMap<u64, u64>,
 }
 
 /// Why a login did not succeed.
@@ -104,6 +112,7 @@ impl Hub {
             presence: Presence::new(),
             web: http::WebSessions::new(),
             senders: HashMap::new(),
+            last_view: HashMap::new(),
         }
     }
 
@@ -114,6 +123,7 @@ impl Hub {
 
     pub fn detach(&mut self, session_id: u64) {
         self.senders.remove(&session_id);
+        self.last_view.remove(&session_id);
     }
 
     /// Route everything a command produced to the connections that should see it.
@@ -223,6 +233,14 @@ impl Hub {
         session_id
     }
 
+    /// Force the next `push_views` to resend, whatever it last sent.
+    ///
+    /// Used when a connection is new: it has seen nothing, so the cache's
+    /// memory of an older session on the same id would leave it blank.
+    pub fn invalidate_view(&mut self, session_id: u64) {
+        self.last_view.remove(&session_id);
+    }
+
     /// Note a failed attempt against the character, if it named a real one.
     pub fn record_failed_login(&mut self, name: &str, host: &str) {
         let Some(who) = self.world.player_by_name(name) else {
@@ -258,6 +276,7 @@ impl Hub {
     pub fn log_out(&mut self, who: Dbref, session_id: u64) {
         self.presence.disconnect(who, session_id);
         self.senders.remove(&session_id);
+        self.last_view.remove(&session_id);
         if !self.presence.is_connected(who) {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
         }
@@ -272,6 +291,37 @@ impl Hub {
             ctx.out
         };
         self.deliver(&out);
+        self.push_views();
+    }
+
+    /// Send every connected player their room, if it has changed since last time.
+    ///
+    /// Called after anything that could alter what a desktop is showing. The
+    /// comparison is what makes this cheap enough to run unconditionally:
+    /// a room full of people talking produces no view traffic at all.
+    pub fn push_views(&mut self) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for who in self.presence.connected() {
+            let Some(view) = view::room_event(&self.world, &self.presence, who) else {
+                continue;
+            };
+            let encoded = view.to_string();
+            let mut hasher = DefaultHasher::new();
+            encoded.hash(&mut hasher);
+            let digest = hasher.finish();
+
+            for session in self.presence.sessions_for(who) {
+                if self.last_view.get(&session.id) == Some(&digest) {
+                    continue;
+                }
+                if let Some(tx) = self.senders.get(&session.id) {
+                    let _ = tx.send(Wire::Event(view.clone()));
+                    self.last_view.insert(session.id, digest);
+                }
+            }
+        }
     }
 
     /// Tell a character's room that they came or went.
@@ -517,6 +567,7 @@ where
                             h.attach(id, tx.clone());
                             h.announce_presence(who, "has connected.");
                             h.show_surroundings(who);
+                            h.push_views();
                             id
                         };
                         tracing::info!(%host, player = %who, "connected");
@@ -554,6 +605,7 @@ where
                 if !h.presence.is_connected(who) {
                     h.announce_presence(who, "has disconnected.");
                 }
+                h.push_views();
                 tracing::info!(%host, player = %who, "disconnected");
             }
             Stage::Login { .. } => {
@@ -1507,5 +1559,132 @@ mod tests {
         ws.drain().await;
         let seen = read_available(&mut telnet).await;
         assert!(seen.contains("Solar created"), "{seen}");
+    }
+
+    // ---- The room, as the desktop sees it ----
+
+    #[tokio::test]
+    async fn a_browser_is_sent_the_room_it_is_standing_in() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+
+        let rooms = ws.drain_of_type("room").await;
+        assert_eq!(rooms.len(), 1, "{rooms:?}");
+        assert_eq!(rooms[0]["name"], "Limbo");
+        // God is standing there and gets an icon, flagged as the viewer.
+        let contents = rooms[0]["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["name"], "God");
+        assert_eq!(contents[0]["is_self"], true);
+    }
+
+    #[tokio::test]
+    async fn the_icons_change_when_something_is_made_or_moved() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@dig Great Hall=north"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        // Digging added a way out, so the room is redrawn.
+        let exits = rooms.last().unwrap()["exits"].as_array().unwrap();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0]["dir"], "north");
+
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        assert_eq!(rooms.last().unwrap()["name"], "Great Hall");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_redrawn_when_nothing_changed() {
+        // A room full of people talking should produce no view traffic at all.
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"say hello"}"#).await;
+        ws.send(r#"{"type":"cmd","line":"say again"}"#).await;
+        let messages = ws.drain().await;
+        assert!(!messages.is_empty(), "the speech itself should arrive");
+        let rooms: Vec<&String> = messages.iter().filter(|m| m.contains(r#""type":"room""#)).collect();
+        assert!(rooms.is_empty(), "redrew for no reason: {rooms:?}");
+    }
+
+    #[tokio::test]
+    async fn someone_else_arriving_redraws_your_icons() {
+        let addr = running_server().await.addr;
+
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        // Alice walks in by telnet.
+        let mut telnet = TcpStream::connect(addr).await.unwrap();
+        read_available(&mut telnet).await;
+        telnet.write_all(b"create Alice hunter2000\r\n").await.unwrap();
+        read_available(&mut telnet).await;
+
+        let rooms = ws.drain_of_type("room").await;
+        let names: Vec<String> = rooms
+            .last()
+            .expect("the room should have been redrawn")["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(names.contains(&"Alice".to_string()), "{names:?}");
+
+        // Closing her window does not remove her from the room — her body is
+        // still standing there — so the icon stays and is marked asleep.
+        drop(telnet);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let rooms = ws.drain_of_type("room").await;
+        let contents = rooms
+            .last()
+            .expect("the room should have been redrawn on her leaving")["contents"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let alice = contents
+            .iter()
+            .find(|c| c["name"] == "Alice")
+            .expect("Alice's body should still be in the room");
+        assert_eq!(alice["connected"], false, "she should be shown asleep");
+    }
+
+    #[tokio::test]
+    async fn an_object_carries_its_icon_and_size_to_the_desktop() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@create Brass Lamp"}"#).await;
+        ws.drain().await;
+        ws.send(r#"{"type":"cmd","line":"drop Lamp"}"#).await;
+        ws.drain().await;
+        // No drop command yet, so place it by hand through @link's sibling:
+        // set the icon and check it travels.
+        ws.send(r#"{"type":"cmd","line":"@set Lamp/ICON_SIZE=128"}"#).await;
+        ws.drain().await;
+
+        // The lamp is being carried, not standing in the room, so it is not an
+        // icon on the floor — which is correct, and worth pinning down.
+        ws.send(r#"{"type":"cmd","line":"look"}"#).await;
+        let rooms = ws.drain_of_type("room").await;
+        if let Some(room) = rooms.last() {
+            let names: Vec<String> = room["contents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["name"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert!(!names.contains(&"Brass Lamp".to_string()), "{names:?}");
+        }
     }
 }

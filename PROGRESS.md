@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 3.6 — Icon column + `room` payload
+**NEXT:** step 3.7 — Map panel: BFS, fog of war, edge direction buttons
 
-> 357 tests green. **The browser is live**: log in over HTTPS, and the input box
+> 378 tests green. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
 > see and hear each other. Web assets live in `web/`, served relative to the
 > working directory.
@@ -56,7 +56,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 3.3 axum router, `POST /login`, session cookie, splash screen
 - [x] 3.4 WebSocket protocol + `app.js` skeleton
 - [x] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
-- [ ] 3.6 Icon column + `room` payload
+- [x] 3.6 Icon column + `room` payload
 - [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
 - [ ] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
 
@@ -343,3 +343,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   layout is verified structurally instead: seven tests read the files the server
   actually serves and assert the grid rows, the panel set, cover-fit background,
   and the absence of any close affordance. Worth an eyeball in a real browser.
+- 3.6: Room views are **pushed only when they change**, compared by hash per
+  session. One rule then covers movement, arrivals, departures, renames and
+  objects being made or destroyed — no command has to remember to announce what
+  it touched. A room full of people talking produces no view traffic at all,
+  which a test pins down.
+- 3.6: `room_view` applies the same visibility rules as `look`: a DARK room
+  keeps its contents to itself, a DARK object is never listed. A graphical
+  client must not be able to see what a terminal cannot.
+- 3.6: **A disconnected character does not leave the room.** Their body stays
+  where it was, so the icon stays and is dimmed rather than removed. This was
+  caught by a test asserting the opposite; `room_view` now takes `Presence` so
+  it can tell awake from asleep.
+- 3.6: The viewer gets their own icon, flagged `is_self`, so a crowded room in
+  step 7.5 can never fold you away from yourself.
+- 3.6: An owner-set `ICON_SIZE` applies to the icon art, not its label, so a
+  long name cannot push the column about.

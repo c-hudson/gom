@@ -1,0 +1,358 @@
+//! What a graphical client is shown of the room it is standing in.
+//!
+//! The desktop needs more than the prose `look` prints: it needs the room's
+//! identity, its background, and one entry per object so each can become an
+//! icon. This module builds that, and nothing else decides what a browser sees.
+//!
+//! The same visibility rules apply as to `look` — a DARK room keeps its
+//! contents to itself, and a DARK object is not listed — because a graphical
+//! client must not be able to see what a terminal cannot.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::db::grid::{self, Direction};
+use crate::db::object::{Dbref, ObjType};
+use crate::db::world::World;
+use crate::session::Presence;
+
+/// One thing in the room, as an icon.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IconView {
+    pub dbref: i64,
+    pub name: String,
+    /// `player` or `thing`; exits are listed separately.
+    pub kind: &'static str,
+    /// Image for the icon, or empty to let the page draw a default.
+    pub icon: String,
+    /// Edge length in pixels the owner asked for.
+    pub size: u32,
+    /// True for the viewer's own icon, which never folds into a crowd.
+    pub is_self: bool,
+    /// A picture object shows its picture rather than stats when opened.
+    pub is_picture: bool,
+    /// Whether anyone is at the keyboard.
+    ///
+    /// A disconnected character does not leave the room — their body stays
+    /// where it was — so the desktop shows them dimmed rather than removing
+    /// them. Always true for things, which are never awake or asleep.
+    pub connected: bool,
+}
+
+/// One way out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExitView {
+    pub dbref: i64,
+    pub name: String,
+    /// The cardinal direction, which the grid guarantees every exit answers to.
+    pub dir: Option<&'static str>,
+}
+
+/// Everything the desktop draws for one room.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoomView {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub dbref: i64,
+    pub name: String,
+    pub desc: String,
+    /// Background image, or empty until step 3.8 assigns one.
+    pub background: String,
+    pub contents: Vec<IconView>,
+    pub exits: Vec<ExitView>,
+}
+
+/// Default icon size when an object has not been given one.
+const DEFAULT_ICON_SIZE: u32 = 64;
+
+fn icon_size(world: &World, id: Dbref) -> u32 {
+    world
+        .attr_value(id, "ICON_SIZE")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_ICON_SIZE)
+}
+
+/// Build the room a player is standing in, as their client should see it.
+///
+/// Returns `None` when the viewer is nowhere — which happens between being
+/// turned out of a destroyed room and being sent home.
+pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<RoomView> {
+    let here = world.get(viewer)?.location;
+    let room = world.get(here)?;
+    if room.otype != ObjType::Room {
+        return None;
+    }
+
+    let dark = room.has_flag("DARK");
+
+    let contents = room
+        .contents
+        .iter()
+        .filter_map(|id| world.get(*id))
+        // A DARK room hides everyone but the viewer, who can always see
+        // themselves; a DARK object hides always.
+        .filter(|o| (!dark || o.id == viewer) && !o.has_flag("DARK"))
+        .filter(|o| matches!(o.otype, ObjType::Player | ObjType::Thing))
+        .map(|o| IconView {
+            dbref: o.id.as_i64(),
+            name: o.name.clone(),
+            kind: if o.otype == ObjType::Player {
+                "player"
+            } else {
+                "thing"
+            },
+            icon: o.attr_value("ICON").unwrap_or_default().to_string(),
+            size: icon_size(world, o.id),
+            is_self: o.id == viewer,
+            is_picture: o.has_flag("PICTURE")
+                || !o.attr_value("PICTURE").unwrap_or_default().is_empty(),
+            connected: o.otype != ObjType::Player || presence.is_connected(o.id),
+        })
+        .collect();
+
+    let exits = room
+        .exits
+        .iter()
+        .filter_map(|id| world.get(*id))
+        .filter(|e| !e.has_flag("DARK"))
+        .map(|e| ExitView {
+            dbref: e.id.as_i64(),
+            name: e.name.clone(),
+            dir: grid::direction_of(world, e.id).map(Direction::name),
+        })
+        .collect();
+
+    Some(RoomView {
+        kind: "room",
+        dbref: here.as_i64(),
+        name: room.name.clone(),
+        desc: room.attr_value("DESC").unwrap_or_default().to_string(),
+        background: room.attr_value("BACKGROUND").unwrap_or_default().to_string(),
+        contents,
+        exits,
+    })
+}
+
+/// The room view as a message ready to send.
+pub fn room_event(world: &World, presence: &Presence, viewer: Dbref) -> Option<Value> {
+    serde_json::to_value(room_view(world, presence, viewer)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+
+    fn scene() -> (World, Presence, Dbref) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Great Hall", Dbref::GOD).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        let mut p = Presence::new();
+        p.connect(alice, "10.0.0.1");
+        p.connect(Dbref::GOD, "console");
+        (w, p, alice)
+    }
+
+    #[test]
+    fn the_room_carries_its_own_identity() {
+        let (w, p, alice) = scene();
+        let v = room_view(&w, &p, alice).unwrap();
+        assert_eq!(v.kind, "room");
+        assert_eq!(v.dbref, Dbref::LIMBO.as_i64());
+        assert_eq!(v.name, "Limbo");
+        assert!(v.desc.contains("quiet grey room"));
+    }
+
+    #[test]
+    fn everyone_present_becomes_an_icon_including_the_viewer() {
+        let (w, p, alice) = scene();
+        let v = room_view(&w, &p, alice).unwrap();
+        let names: Vec<&str> = v.contents.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"God"), "{names:?}");
+        // The viewer gets an icon too, flagged, so a crowded room never folds
+        // you away from yourself.
+        assert!(names.contains(&"Alice"), "{names:?}");
+        let me = v.contents.iter().find(|c| c.name == "Alice").unwrap();
+        assert!(me.is_self);
+        let other = v.contents.iter().find(|c| c.name == "God").unwrap();
+        assert!(!other.is_self);
+    }
+
+    #[test]
+    fn objects_and_people_are_told_apart() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let lamp_view = v.contents.iter().find(|c| c.name == "Brass Lamp").unwrap();
+        assert_eq!(lamp_view.kind, "thing");
+        assert_eq!(
+            v.contents.iter().find(|c| c.name == "God").unwrap().kind,
+            "player"
+        );
+    }
+
+    #[test]
+    fn exits_carry_the_direction_the_map_needs() {
+        let (w, p, alice) = scene();
+        let v = room_view(&w, &p, alice).unwrap();
+        assert_eq!(v.exits.len(), 1);
+        assert_eq!(v.exits[0].name, "north");
+        assert_eq!(v.exits[0].dir, Some("north"));
+    }
+
+    #[test]
+    fn a_renamed_exit_keeps_its_direction() {
+        let (mut w, p, alice) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        grid::rename_exit(&mut w, exit, "Oak Door", vec![]).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        assert_eq!(v.exits[0].name, "Oak Door");
+        // The grid restored the cardinal aliases, so the map still knows which
+        // way this goes.
+        assert_eq!(v.exits[0].dir, Some("north"));
+    }
+
+    #[test]
+    fn an_exit_with_no_direction_still_appears() {
+        let (mut w, p, alice) = scene();
+        let hatch = w.create(ObjType::Exit, "Trapdoor", Dbref::GOD).unwrap();
+        w.move_to(hatch, Dbref::LIMBO).unwrap();
+        w.set_destination(hatch, Dbref::LIMBO).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let found = v.exits.iter().find(|e| e.name == "Trapdoor").unwrap();
+        assert_eq!(found.dir, None);
+    }
+
+    #[test]
+    fn a_graphical_client_cannot_see_what_a_terminal_cannot() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Hidden Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        let mut flags = w.get(lamp).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(lamp, flags).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        assert!(!v.contents.iter().any(|c| c.name == "Hidden Lamp"));
+    }
+
+    #[test]
+    fn a_dark_room_shows_you_only_yourself() {
+        let (mut w, p, alice) = scene();
+        let mut flags = w.get(Dbref::LIMBO).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(Dbref::LIMBO, flags).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        // You can always see yourself; nobody else is visible.
+        assert_eq!(v.contents.len(), 1);
+        assert!(v.contents[0].is_self);
+        // The way out is still shown, or you could never leave.
+        assert_eq!(v.exits.len(), 1);
+    }
+
+    #[test]
+    fn a_dark_exit_is_hidden() {
+        let (mut w, p, alice) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        let mut flags = w.get(exit).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(exit, flags).unwrap();
+        assert!(room_view(&w, &p, alice).unwrap().exits.is_empty());
+    }
+
+    #[test]
+    fn icons_and_sizes_come_from_the_object() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        w.set_attr(lamp, "ICON", "/assets/lamp.png", Dbref::GOD).unwrap();
+        w.set_attr(lamp, "ICON_SIZE", "128", Dbref::GOD).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let lamp_view = v.contents.iter().find(|c| c.name == "Lamp").unwrap();
+        assert_eq!(lamp_view.icon, "/assets/lamp.png");
+        assert_eq!(lamp_view.size, 128);
+        // Anything unset falls back to a size the page can draw.
+        let god = v.contents.iter().find(|c| c.name == "God").unwrap();
+        assert_eq!(god.size, DEFAULT_ICON_SIZE);
+        assert!(god.icon.is_empty());
+    }
+
+    #[test]
+    fn a_picture_object_is_marked_as_one() {
+        let (mut w, p, alice) = scene();
+        let painting = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.move_to(painting, Dbref::LIMBO).unwrap();
+        w.set_attr(painting, "PICTURE", "/assets/portrait.jpg", Dbref::GOD)
+            .unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        assert!(found.is_picture);
+        assert!(!v.contents.iter().find(|c| c.name == "God").unwrap().is_picture);
+    }
+
+    #[test]
+    fn the_view_follows_the_viewer_as_they_move() {
+        let (mut w, p, alice) = scene();
+        assert_eq!(room_view(&w, &p, alice).unwrap().name, "Limbo");
+
+        let hall = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North)
+            .and_then(|e| w.get(e).map(|o| o.destination))
+            .unwrap();
+        w.move_to(alice, hall).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        assert_eq!(v.name, "Great Hall");
+        // God stayed behind, so the Hall holds only Alice.
+        assert_eq!(v.contents.len(), 1);
+        assert!(v.contents[0].is_self);
+    }
+
+    #[test]
+    fn a_disconnected_character_stays_in_the_room_but_is_shown_asleep() {
+        // Their body does not vanish when they close the window, so the icon
+        // stays; it is dimmed instead.
+        let (w, mut p, alice) = scene();
+        p.disconnect_all(Dbref::GOD);
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let god = v.contents.iter().find(|c| c.name == "God").unwrap();
+        assert!(!god.connected, "God should be shown asleep");
+        assert!(v.contents.iter().find(|c| c.name == "Alice").unwrap().connected);
+    }
+
+    #[test]
+    fn a_thing_is_never_asleep() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        let v = room_view(&w, &p, alice).unwrap();
+        assert!(v.contents.iter().find(|c| c.name == "Lamp").unwrap().connected);
+    }
+
+    #[test]
+    fn a_viewer_who_is_nowhere_has_no_view() {
+        let (mut w, p, alice) = scene();
+        w.move_to(alice, Dbref::NOTHING).unwrap();
+        assert!(room_view(&w, &p, alice).is_none());
+        assert!(room_view(&w, &p, Dbref(999)).is_none());
+    }
+
+    #[test]
+    fn the_view_serializes_with_the_type_the_page_switches_on() {
+        let (w, p, alice) = scene();
+        let event = room_event(&w, &p, alice).unwrap();
+        assert_eq!(event["type"], "room");
+        assert_eq!(event["name"], "Limbo");
+        assert!(event["contents"].is_array());
+        assert!(event["exits"].is_array());
+    }
+}

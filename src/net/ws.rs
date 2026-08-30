@@ -96,6 +96,11 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
         })));
         h.announce_presence(who, "has connected.");
         h.show_surroundings(who);
+        // A brand new connection has seen nothing, so any memory of an older
+        // session that happened to reuse this id must not suppress the first
+        // room it is sent.
+        h.invalidate_view(session_id);
+        h.push_views();
     }
 
     tracing::info!(%host, player = %who, "browser connected");
@@ -124,6 +129,8 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
         if !h.presence.is_connected(who) {
             h.announce_presence(who, "has disconnected.");
         }
+        // Everyone left behind should see the icon go.
+        h.push_views();
     }
     tracing::info!(%host, player = %who, "browser disconnected");
 
