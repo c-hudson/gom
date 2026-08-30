@@ -11,6 +11,7 @@ pub mod bytecode;
 pub mod compiler;
 pub mod host;
 pub mod lexer;
+pub mod net;
 pub mod parser;
 pub mod sched;
 pub mod script;

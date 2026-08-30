@@ -166,6 +166,7 @@ fn cmd_ps(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
             .map_or_else(|| process.object.to_string(), |o| o.name.clone());
         let state = match &process.state {
             crate::lang::sched::State::Sleeping { .. } => "waiting",
+            crate::lang::sched::State::Blocked { .. } => "outside",
             crate::lang::sched::State::Ready => "running",
             crate::lang::sched::State::Finished => "done",
             crate::lang::sched::State::Failed(_) => "stopped",

@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::cmd::Output;
 use crate::db::object::{Dbref, canon_attr_name};
 use crate::db::world::World;
+use crate::lang::net::{self, Fetcher, Method, Request, RequestId};
 use crate::lang::value::Value;
 use crate::lang::vm::Host;
 use crate::perm;
@@ -31,6 +32,11 @@ pub struct WorldHost<'a> {
     /// Who set the event off, if anyone.
     actor: Dbref,
     pause: Option<Duration>,
+    /// A request just sent outside, waiting to be reported to the VM.
+    request: Option<RequestId>,
+    /// Where outside requests go. Absent when the world has no way out, in
+    /// which case asking for one is refused rather than silently ignored.
+    fetcher: Option<&'a mut Fetcher>,
 }
 
 impl<'a> WorldHost<'a> {
@@ -43,7 +49,15 @@ impl<'a> WorldHost<'a> {
             owner: Dbref::NOTHING,
             actor: Dbref::NOTHING,
             pause: None,
+            request: None,
+            fetcher: None,
         }
+    }
+
+    /// Give this host a way to reach outside.
+    pub fn with_fetcher(mut self, fetcher: &'a mut Fetcher) -> Self {
+        self.fetcher = Some(fetcher);
+        self
     }
 
     /// Who set off the script about to run.
@@ -119,6 +133,44 @@ impl<'a> WorldHost<'a> {
     /// Refuse anything the owner would not be allowed to do by hand.
     fn may(&self, target: Dbref, access: perm::Access) -> bool {
         perm::can(self.world, self.owner, target, access)
+    }
+
+    /// Send a request outside, if the owner's profiles allow it.
+    ///
+    /// The check happens **before** anything is sent, and on the host named in
+    /// the URL rather than on wherever a redirect might lead — which is why
+    /// redirects are not followed at all.
+    fn reach(&mut self, method: Method, url: &str, body: Option<String>) -> Result<Value, String> {
+        let Some(host) = net::host_of(url) else {
+            return Err(format!(
+                "\"{url}\" is not a web address I can reach. It needs to begin \
+                 http:// or https://, and carry no username."
+            ));
+        };
+
+        if !perm::may_reach(self.world, self.owner, &host) {
+            // Named plainly, because the fix is for God to allow the host and
+            // the owner needs to know which one to ask for.
+            return Err(format!(
+                "this script is not allowed to reach {host}. \
+                 Ask God for: @netallow <profile>={host}"
+            ));
+        }
+
+        let Some(fetcher) = self.fetcher.as_mut() else {
+            return Err("this world has no way out".into());
+        };
+        let id = fetcher.next_id();
+        fetcher.send(Request {
+            id,
+            method,
+            url: url.to_string(),
+            body,
+        });
+        self.request = Some(id);
+        // Nothing useful yet: the script is about to be parked, and the answer
+        // arrives in `it` when it comes.
+        Ok(Value::Nothing)
     }
 }
 
@@ -208,6 +260,14 @@ impl Host for WorldHost<'_> {
                 }
                 self.world.move_to(what, to).map_err(|e| e.to_string())?;
                 Ok(Value::Nothing)
+            }
+
+            // ---- Reaching outside ----
+            "http" | "https" | "fetch" | "post" => {
+                let method = Method::parse(verb).unwrap_or(Method::Get);
+                let url = Self::text_of(args, 0);
+                let body = (method == Method::Post).then(|| Self::text_of(args, 1));
+                self.reach(method, &url, body)
             }
 
             other => Err(format!("I do not know how to \"{other}\"")),
@@ -359,6 +419,10 @@ impl Host for WorldHost<'_> {
     fn take_pause(&mut self) -> Option<Duration> {
         self.pause.take()
     }
+
+    fn take_request(&mut self) -> Option<RequestId> {
+        self.request.take()
+    }
 }
 
 /// Build a context out of what a script produced, so the hub can deliver it.
@@ -371,7 +435,8 @@ pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
 
 /// The verbs a script may use, for `help`.
 pub const VERBS: &[&str] = &[
-    "say", "pose", "emote", "tell", "page", "emit", "announce", "wait", "move",
+    "say", "pose", "emote", "tell", "page", "emit", "announce", "wait", "move", "http",
+    "https", "fetch", "post",
 ];
 
 /// The functions a script may call, for `help`.
@@ -444,6 +509,9 @@ mod tests {
                 Outcome::Finished(_) => return Ok(into_output(host)),
                 Outcome::Paused => continue,
                 Outcome::Waiting(_) => continue,
+                // These tests give the host no way out, so a script that got
+                // this far would wait for an answer that can never come.
+                Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
                 Outcome::Failed(e) => return Err(e.message),
             }
         }
@@ -720,6 +788,102 @@ mod tests {
         let mut s = scene();
         run(&mut s, r#"put "Newly polished." into the desc of me"#).unwrap();
         assert_eq!(s.world.attr_value(s.lamp, "DESC"), Some("Newly polished."));
+    }
+
+    // ---- Reaching outside ----
+
+    #[test]
+    fn a_script_may_not_reach_outside_by_default() {
+        let mut s = scene();
+        let err = run(&mut s, r#"get http "https://example.com/api""#).unwrap_err();
+        assert!(err.contains("not allowed to reach example.com"), "{err}");
+        // And it says how to be allowed, since the owner has to ask for it.
+        assert!(err.contains("@netallow"), "{err}");
+    }
+
+    #[test]
+    fn a_profile_can_open_the_way_out() {
+        let mut s = scene();
+        let mut builder = crate::perm::profile::get(&s.world, "builder").unwrap();
+        builder.net_hosts = vec!["*.example.com".into()];
+        crate::perm::profile::put(&mut s.world, &builder).unwrap();
+
+        // Allowed now, so it gets as far as needing somewhere to send it.
+        let err = run(&mut s, r#"get http "https://api.example.com/x""#).unwrap_err();
+        assert!(err.contains("no way out"), "{err}");
+        // And a host that is not on the list is still refused.
+        let err = run(&mut s, r#"get http "https://elsewhere.net/x""#).unwrap_err();
+        assert!(err.contains("not allowed to reach"), "{err}");
+    }
+
+    #[test]
+    fn something_that_is_not_a_web_address_is_refused_before_anything_is_checked() {
+        let mut s = scene();
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.com",
+            "example.com",
+            "https://evil.com@trusted.net/",
+        ] {
+            let err = run(&mut s, &format!(r#"get http "{bad}""#)).unwrap_err();
+            assert!(
+                err.contains("not a web address"),
+                "{bad} gave: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_that_reaches_outside_is_parked_rather_than_waiting() {
+        let mut s = scene();
+        let mut builder = crate::perm::profile::get(&s.world, "builder").unwrap();
+        builder.net_hosts = vec!["*".into()];
+        crate::perm::profile::put(&mut s.world, &builder).unwrap();
+
+        let (mut fetcher, mut requests, _answers) = Fetcher::new();
+        let program = std::sync::Arc::new(
+            build(r#"get http "https://example.com/api"
+say it"#).unwrap(),
+        );
+        let mut vm =
+            Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1)).unwrap();
+
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host =
+            WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
+        host.enter(lamp, alice);
+
+        match vm.run(&mut host) {
+            Outcome::Blocked(id) => {
+                let sent = requests.try_recv().expect("nothing was sent");
+                assert_eq!(sent.id, id);
+                assert_eq!(sent.url, "https://example.com/api");
+                assert_eq!(sent.method, Method::Get);
+            }
+            other => panic!("{other:?}"),
+        }
+        // And nothing was said, because the script has not got that far.
+        assert!(host.out.is_empty());
+    }
+
+    #[test]
+    fn god_owned_scripts_may_reach_anywhere() {
+        let mut s = scene();
+        // Owned by God rather than Alice.
+        s.world.set_owner(s.lamp, Dbref::GOD).unwrap();
+
+        let (mut fetcher, mut requests, _answers) = Fetcher::new();
+        let program =
+            std::sync::Arc::new(build(r#"get http "https://anywhere.example/x""#).unwrap());
+        let mut vm =
+            Vm::start(program, HandlerKind::On, "", &[], Scheduler::limits_for(1)).unwrap();
+        let lamp = s.lamp;
+        let mut host =
+            WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
+        host.enter(lamp, Dbref::GOD);
+
+        assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
+        assert!(requests.try_recv().is_ok());
     }
 
     #[test]

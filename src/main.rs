@@ -230,6 +230,18 @@ async fn run() -> Result<()> {
         Arc::clone(&hub),
         Arc::clone(&config),
     ));
+    {
+        // Scripts reach outside through a task of their own, so a slow far end
+        // delays only the script that asked for it.
+        let (fetcher, requests, answers) = crate::lang::net::Fetcher::new();
+        let limits = crate::lang::net::NetLimits {
+            timeout: std::time::Duration::from_secs(config.script.net_timeout_secs),
+            max_bytes: config.script.net_max_response_bytes,
+        };
+        tokio::spawn(crate::lang::net::run(requests, answers, limits));
+        hub.lock().expect("hub lock").attach_fetcher(fetcher);
+    }
+
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
 
     tokio::select! {

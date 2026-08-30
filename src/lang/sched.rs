@@ -14,6 +14,8 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use super::net::RequestId;
+use super::value::Value;
 use super::vm::{Host, Limits, Outcome, Vm};
 use crate::db::object::Dbref;
 
@@ -40,6 +42,8 @@ pub enum State {
     Ready,
     /// Asked to wait, and not due yet.
     Sleeping { until: Instant },
+    /// Waiting for an answer from outside.
+    Blocked { request: RequestId },
     Finished,
     Failed(String),
 }
@@ -123,6 +127,8 @@ pub struct Scheduler {
     /// nothing at all: a tick looks at the front of this list, and if that one
     /// is not due yet, none of them are.
     sleeping: Vec<Process>,
+    /// Scripts waiting for an answer from outside, by request.
+    blocked: std::collections::HashMap<RequestId, Process>,
     next_pid: Pid,
     limits: TickLimits,
 }
@@ -138,18 +144,24 @@ impl Scheduler {
         Scheduler {
             processes: VecDeque::new(),
             sleeping: Vec::new(),
+            blocked: std::collections::HashMap::new(),
             next_pid: 1,
             limits,
         }
     }
 
-    /// Every script, running or sleeping.
+    /// Every script: running, sleeping, or waiting on the outside world.
     pub fn len(&self) -> usize {
-        self.processes.len() + self.sleeping.len()
+        self.processes.len() + self.sleeping.len() + self.blocked.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.processes.is_empty() && self.sleeping.is_empty()
+        self.processes.is_empty() && self.sleeping.is_empty() && self.blocked.is_empty()
+    }
+
+    /// How many are waiting for an answer from outside.
+    pub fn blocked(&self) -> usize {
+        self.blocked.len()
     }
 
     /// How many are waiting for their turn rather than for a time.
@@ -162,7 +174,10 @@ impl Scheduler {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Process> {
-        self.processes.iter().chain(self.sleeping.iter())
+        self.processes
+            .iter()
+            .chain(self.sleeping.iter())
+            .chain(self.blocked.values())
     }
 
     pub fn get(&self, pid: Pid) -> Option<&Process> {
@@ -211,11 +226,12 @@ impl Scheduler {
         }
     }
 
-    /// Stop a script, whether it is running or sleeping.
+    /// Stop a script, wherever it is waiting.
     pub fn kill(&mut self, pid: Pid) -> bool {
         let before = self.len();
         self.processes.retain(|p| p.pid != pid);
         self.sleeping.retain(|p| p.pid != pid);
+        self.blocked.retain(|_, p| p.pid != pid);
         self.len() != before
     }
 
@@ -224,7 +240,29 @@ impl Scheduler {
         let before = self.len();
         self.processes.retain(|p| p.object != object);
         self.sleeping.retain(|p| p.object != object);
+        self.blocked.retain(|_, p| p.object != object);
         before - self.len()
+    }
+
+    /// Hand a waiting script the answer it asked for, and let it run again.
+    ///
+    /// An answer for a request nobody is waiting on is dropped: the script was
+    /// killed while the far end was thinking, which is not an error.
+    pub fn deliver(&mut self, request: RequestId, answer: Result<String, String>) -> bool {
+        let Some(mut process) = self.blocked.remove(&request) else {
+            return false;
+        };
+        // A failure lands in `it` as text, so a script can look at what went
+        // wrong instead of simply stopping. Whether that matters is the
+        // script's business, not the server's.
+        let value = match answer {
+            Ok(body) => Value::Text(body),
+            Err(why) => Value::Text(why),
+        };
+        process.vm.deliver(value);
+        process.state = State::Ready;
+        self.processes.push_back(process);
+        true
     }
 
     /// Move every script whose time has come back into the run queue.
@@ -308,6 +346,10 @@ impl Scheduler {
                     self.processes.push_back(process);
                 }
                 Outcome::Waiting(how_long) => self.sleep(process, now + how_long),
+                Outcome::Blocked(request) => {
+                    process.state = State::Blocked { request };
+                    self.blocked.insert(request, process);
+                }
                 Outcome::Failed(e) => {
                     report.failed += 1;
                     report.failures.push((process.pid, e.to_string()));

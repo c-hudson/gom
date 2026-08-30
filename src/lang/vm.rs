@@ -51,6 +51,14 @@ pub trait Host {
     fn take_pause(&mut self) -> Option<std::time::Duration> {
         None
     }
+
+    /// Has the world just sent a request outside on this script's behalf?
+    ///
+    /// Like a pause, but the script waits for an answer rather than for a
+    /// time. The identifier is how the answer finds its way back.
+    fn take_request(&mut self) -> Option<crate::lang::net::RequestId> {
+        None
+    }
 }
 
 /// Why a script stopped early.
@@ -78,6 +86,9 @@ pub enum Outcome {
     Paused,
     /// It asked to wait. Call again once the time has passed.
     Waiting(std::time::Duration),
+    /// It is waiting for an answer from outside. Call `deliver` when one
+    /// arrives, and then call again.
+    Blocked(crate::lang::net::RequestId),
     Failed(RuntimeError),
 }
 
@@ -185,6 +196,16 @@ impl Vm {
         self.statements
     }
 
+    /// Hand a waiting script the answer it asked for.
+    ///
+    /// It lands in `it`, which is where `get` puts everything, so a script
+    /// reads the answer to a web request exactly as it reads any other.
+    pub fn deliver(&mut self, value: Value) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.variables.insert("it".to_string(), value);
+        }
+    }
+
     fn error<T>(&self, message: impl Into<String>) -> Result<T, RuntimeError> {
         Err(RuntimeError {
             message: message.into(),
@@ -198,6 +219,11 @@ impl Vm {
         loop {
             if self.frames.is_empty() {
                 return Outcome::Finished(self.finished.take().unwrap_or(Value::Nothing));
+            }
+            // Checked before a pause, because a request is the more specific
+            // thing to be waiting for and a verb never asks for both.
+            if let Some(id) = host.take_request() {
+                return Outcome::Blocked(id);
             }
             if let Some(pause) = host.take_pause() {
                 // Asked for between one instruction and the next, so the script

@@ -1,18 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 6.6 — Event dispatch and attaching code to an object
+**NEXT:** step 7.2 — Outbound telnet from scripts, same allowlist
 
-> **Phases 1–5 complete.** 705 tests green. The world runs, persists, rewinds to
-> any past moment, and enforces per-profile permissions. Phase 6 is the
-> scripting language. The world survives a
-> restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
-> `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
-> world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
-> drives the same dispatcher telnet uses. A browser player and a telnet player
-> see and hear each other. Web assets live in `web/`, served relative to the
-> working directory.
-
-> Phase 1 complete. 154 tests green.
+> **Phases 1–6 complete, and scripts reach outside.** 786 tests green.
 
 ## How to resume
 
@@ -89,7 +79,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 6.7 Builtins — say/tell/move/attr access, `wait` off the run queue (+ `@ps`, `@kill`)
 
 ## Phase 7 — Scripted networking and GUI depth
-- [ ] 7.1 Outbound http/https, `Waiting` state, per-profile host allowlist
+- [x] 7.1 Outbound http/https, `Blocked` state, per-profile host allowlist
 - [ ] 7.2 Outbound telnet from scripts
 - [ ] 7.3 Double-click object detail windows
 - [ ] 7.4 Picture objects; owner-settable icon size
@@ -648,3 +638,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   and `random(6)` gives 1 to 6 like a die rather than 0 to 5 like an array.
 - 6.7: **Still outstanding:** a script's *output* is unbounded even though its
   statements are not. A per-tick output cap belongs in phase 8.
+- 7.1: A script asking for a page is **parked off the run queue entirely** until
+  an answer comes back, so a far end that takes ten seconds costs the world
+  nothing. The scheduler now holds three sets: running, sleeping, and blocked.
+- 7.1: The allowlist is checked on the host named in the URL, **before anything
+  is sent** — and **redirects are not followed at all**, because a redirect is
+  the easiest way to be sent somewhere the allowlist never saw.
+- 7.1: A URL carrying credentials is refused outright. `evil.com@trusted.net`
+  reads as trusted.net to a person and as something else to a parser, and a
+  permission check must never turn on that kind of subtlety.
+- 7.1: A refusal **names the host and says how to be allowed**
+  (`@netallow <profile>=example.com`), since the owner is the one who must ask.
+- 7.1: A failure from outside lands in `it` as text rather than stopping the
+  script, so a script can notice and say something sensible.
+- 7.1: An answer arriving for a script that was killed while the far end was
+  thinking is dropped quietly — that is not an error.
+- 7.1: Replies are capped twice: by `Content-Length` before reading, and by
+  length after, for a reply that never said how long it was.
+- **Housekeeping:** several `PROGRESS.md` updates were written as exact-string
+  replacements and one failed silently, leaving the NEXT pointer stale for two
+  steps. Update it by pattern, and check `grep NEXT PROGRESS.md` after editing.

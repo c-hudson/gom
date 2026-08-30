@@ -29,6 +29,7 @@ use crate::db::journal::Journal;
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
 use crate::lang::host::WorldHost;
+use crate::lang::net::Fetcher;
 use crate::lang::sched::Scheduler;
 use crate::lang::script::{self, Fired};
 use crate::lang::value::Value;
@@ -82,6 +83,8 @@ pub struct Hub {
     pub scheduler: Scheduler,
     /// Compiled scripts, kept until their source changes.
     scripts: script::Scripts,
+    /// How scripts reach outside, once a runner has been started for them.
+    fetcher: Option<Fetcher>,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
     /// The last view of each kind each session was sent, as a hash.
@@ -147,6 +150,7 @@ impl Hub {
             journal: None,
             scheduler: Scheduler::default(),
             scripts: script::Scripts::new(),
+            fetcher: None,
             senders: HashMap::new(),
             last_view: HashMap::new(),
         }
@@ -450,13 +454,34 @@ impl Hub {
         }
     }
 
+    /// Let scripts reach outside, through this.
+    pub fn attach_fetcher(&mut self, fetcher: Fetcher) {
+        self.fetcher = Some(fetcher);
+    }
+
     /// Give every waiting script a slice, and send out whatever they said.
     pub fn run_scripts(&mut self) {
+        // Answers from outside first, so a script that has been waiting gets
+        // its turn in this tick rather than the next.
+        if let Some(fetcher) = self.fetcher.as_mut() {
+            for answer in fetcher.drain() {
+                if !self.scheduler.deliver(answer.id, answer.result) {
+                    // The script was killed while the far end was thinking,
+                    // which is not an error.
+                    tracing::debug!(request = answer.id, "an answer arrived for nobody");
+                }
+            }
+        }
+
         if self.scheduler.is_empty() {
             return;
         }
+
         let out = {
             let mut host = WorldHost::new(&mut self.world, &self.presence);
+            if let Some(fetcher) = self.fetcher.as_mut() {
+                host = host.with_fetcher(fetcher);
+            }
             let report = self.scheduler.tick(&mut host);
             for (pid, why) in &report.failures {
                 tracing::info!(pid, why, "a script stopped");
@@ -2278,5 +2303,151 @@ mod tests {
             lines.iter().any(|l| l.contains("Nothing of yours")),
             "{lines:?}"
         );
+    }
+
+    // ---- Scripts reaching outside ----
+
+    #[test]
+    fn a_script_waiting_on_the_outside_world_is_parked_and_resumed() {
+        let (mut h, mut rx, _) = listening();
+        let (fetcher, mut requests, answers) = crate::lang::net::Fetcher::new();
+        h.attach_fetcher(fetcher);
+
+        // God owns Limbo, and God-owned scripts may reach anywhere.
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n get http \"https://example.com/greeting\"\n say it\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say go");
+        h.run_scripts();
+
+        assert_eq!(h.scheduler.blocked(), 1, "it should be waiting on the answer");
+        assert_eq!(h.scheduler.ready(), 0, "it should not be on the run queue");
+
+        let sent = requests.try_recv().expect("nothing was sent");
+        assert_eq!(sent.url, "https://example.com/greeting");
+
+        // Nothing said yet.
+        heard(&mut h, Dbref::GOD, &mut rx);
+        h.run_scripts();
+        assert!(heard(&mut h, Dbref::GOD, &mut rx).is_empty());
+
+        // The answer arrives.
+        answers
+            .send(crate::lang::net::Answer {
+                id: sent.id,
+                result: Ok("good afternoon".into()),
+            })
+            .unwrap();
+        for _ in 0..3 {
+            h.run_scripts();
+        }
+
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        assert!(
+            lines.iter().any(|l| l.contains("good afternoon")),
+            "{lines:?}"
+        );
+        assert!(h.scheduler.is_empty());
+    }
+
+    #[test]
+    fn a_failure_from_outside_reaches_the_script_rather_than_stopping_it() {
+        // So a script can notice and say something sensible instead of simply
+        // ending where it stood.
+        let (mut h, mut rx, _) = listening();
+        let (fetcher, mut requests, answers) = crate::lang::net::Fetcher::new();
+        h.attach_fetcher(fetcher);
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n get http \"https://example.com/x\"\n say \"it said:\" && it\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say go");
+        h.run_scripts();
+        let sent = requests.try_recv().unwrap();
+        heard(&mut h, Dbref::GOD, &mut rx);
+
+        answers
+            .send(crate::lang::net::Answer {
+                id: sent.id,
+                result: Err("it did not answer in time".into()),
+            })
+            .unwrap();
+        for _ in 0..3 {
+            h.run_scripts();
+        }
+
+        let lines = heard(&mut h, Dbref::GOD, &mut rx);
+        assert!(
+            lines.iter().any(|l| l.contains("did not answer in time")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_script_that_may_not_reach_a_host_never_sends_anything() {
+        let (mut h, _rx, _) = listening();
+        let (fetcher, mut requests, _answers) = crate::lang::net::Fetcher::new();
+        h.attach_fetcher(fetcher);
+
+        // Owned by an ordinary player, whose profile allows nowhere.
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let lamp = h.world.create(ObjType::Thing, "Lamp", alice).unwrap();
+        h.world.move_to(lamp, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr(
+                lamp,
+                "SCRIPT",
+                "on say_heard\n get http \"https://example.com/x\"\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say go");
+        h.run_scripts();
+
+        assert!(requests.try_recv().is_err(), "a refused request was sent anyway");
+        assert!(h.scheduler.is_empty(), "the script should have stopped");
+    }
+
+    #[test]
+    fn a_script_killed_while_waiting_leaves_nothing_behind() {
+        let (mut h, _rx, _) = listening();
+        let (fetcher, mut requests, answers) = crate::lang::net::Fetcher::new();
+        h.attach_fetcher(fetcher);
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n get http \"https://example.com/x\"\n say it\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say go");
+        h.run_scripts();
+        let sent = requests.try_recv().unwrap();
+        let pid = h.scheduler.iter().next().unwrap().pid;
+
+        assert!(h.scheduler.kill(pid));
+        // The answer turns up after the script is gone, which is not an error.
+        answers
+            .send(crate::lang::net::Answer {
+                id: sent.id,
+                result: Ok("too late".into()),
+            })
+            .unwrap();
+        h.run_scripts();
+        assert!(h.scheduler.is_empty());
     }
 }
