@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 7.4 — Picture objects; owner-settable icon size
+**NEXT:** step 7.5 — Crowd icon: 4 least-idle stay individual, remainder collapse
 
-> **Phases 1–6 complete.** 804 tests green.
+> **Phases 1–6 complete.** 812 tests green.
 
 ## How to resume
 
@@ -82,7 +82,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 7.1 Outbound http/https, `Blocked` state, per-profile host allowlist
 - [x] 7.2 Outbound telnet from scripts
 - [x] 7.3 Double-click object detail windows
-- [ ] 7.4 Picture objects; owner-settable icon size
+- [x] 7.4 Picture objects; owner-settable icon size
 - [ ] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
 - [ ] 7.6 Shortcuts bar sourced from master room `#0`
 - [ ] 7.7 Prefs persistence to `_ui_*`
@@ -689,3 +689,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 7.3: A container's contents are openable in turn, so a box can be looked into.
 - 7.3: Windows are dragged by their bar and kept on screen — one dragged off the
   edge is one lost.
+- 7.4: A picture object with no icon of its own **uses its picture as its
+  icon**, scaled down by the page. Doing it in the browser rather than on the
+  server means no second copy of every image to keep, invalidate and serve. An
+  owner who wants a different icon may still say so.
+- 7.4: `@picture <object>=<image>` sets both halves of what that means — the
+  image and the flag — so nobody has to know it takes two attributes to say one
+  thing. `@picture <object>=` takes it back down.
+- 7.4: `@iconsize` goes through the attribute registry, which already knows the
+  bounds a desktop can show (16–512). Without them one object could fill the
+  icon column and hide everything else.
+- 7.4: **Not implemented:** uploading an image. A picture is named by a path the
+  server already serves (`/assets/…`). An upload endpoint would need its own
+  storage, size limits and content checks, and belongs with the asset work
+  rather than here.

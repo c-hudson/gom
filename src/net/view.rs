@@ -26,6 +26,11 @@ pub struct IconView {
     /// `player` or `thing`; exits are listed separately.
     pub kind: &'static str,
     /// Image for the icon, or empty to let the page draw a default.
+    ///
+    /// A picture object with no icon of its own uses its picture, scaled down
+    /// by the page. That is what the design asks for, and doing it in the
+    /// browser rather than on the server means no second copy of every image
+    /// to keep, invalidate and serve.
     pub icon: String,
     /// Edge length in pixels the owner asked for.
     pub size: u32,
@@ -139,7 +144,7 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
             } else {
                 "thing"
             },
-            icon: o.attr_value("ICON").unwrap_or_default().to_string(),
+            icon: icon_for(o),
             size: icon_size(world, o.id),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
@@ -218,7 +223,7 @@ pub fn object_view(
             dbref: o.id.as_i64(),
             name: o.name.clone(),
             kind: if o.otype == ObjType::Player { "player" } else { "thing" },
-            icon: o.attr_value("ICON").unwrap_or_default().to_string(),
+            icon: icon_for(o),
             size: icon_size(world, o.id),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
@@ -243,7 +248,7 @@ pub fn object_view(
         owner: world
             .get(object.owner)
             .map_or_else(String::new, |o| o.name.clone()),
-        icon: object.attr_value("ICON").unwrap_or_default().to_string(),
+        icon: icon_for(object),
         size: icon_size(world, target),
         picture: object.attr_value("PICTURE").unwrap_or_default().to_string(),
         is_picture: is_picture(object),
@@ -268,6 +273,23 @@ pub fn object_event(
 /// Is this object a picture, which is shown instead of its stats?
 fn is_picture(object: &crate::db::object::Object) -> bool {
     object.has_flag("PICTURE") || !object.attr_value("PICTURE").unwrap_or_default().is_empty()
+}
+
+/// What to draw as an object's icon.
+///
+/// Its own icon if it has been given one; failing that, its picture, which the
+/// page scales down. An owner who wants a different icon from their picture can
+/// still say so — this only decides what happens when they have not.
+fn icon_for(object: &crate::db::object::Object) -> String {
+    let icon = object.attr_value("ICON").unwrap_or_default();
+    if !icon.trim().is_empty() {
+        return icon.to_string();
+    }
+    object
+        .attr_value("PICTURE")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -416,6 +438,62 @@ mod tests {
         let god = v.contents.iter().find(|c| c.name == "God").unwrap();
         assert_eq!(god.size, DEFAULT_ICON_SIZE);
         assert!(god.icon.is_empty());
+    }
+
+    #[test]
+    fn a_picture_object_uses_its_picture_as_its_icon() {
+        // Scaled down by the page, so there is no second copy of every image
+        // to keep, invalidate and serve.
+        let (mut w, p, alice) = scene();
+        let painting = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.move_to(painting, Dbref::LIMBO).unwrap();
+        w.set_attr(painting, "PICTURE", "/assets/portrait.jpg", Dbref::GOD)
+            .unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        assert_eq!(found.icon, "/assets/portrait.jpg");
+        assert!(found.is_picture);
+    }
+
+    #[test]
+    fn an_icon_of_its_own_wins_over_the_picture() {
+        // An owner who wants a different icon from their picture may say so.
+        let (mut w, p, alice) = scene();
+        let painting = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.move_to(painting, Dbref::LIMBO).unwrap();
+        w.set_attr(painting, "PICTURE", "/assets/portrait.jpg", Dbref::GOD)
+            .unwrap();
+        w.set_attr(painting, "ICON", "/assets/frame.png", Dbref::GOD)
+            .unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        assert_eq!(found.icon, "/assets/frame.png");
+    }
+
+    #[test]
+    fn an_owner_sets_how_large_their_picture_is_drawn() {
+        let (mut w, p, alice) = scene();
+        let painting = w.create(ObjType::Thing, "Portrait", alice).unwrap();
+        w.move_to(painting, Dbref::LIMBO).unwrap();
+        w.set_attr(painting, "PICTURE", "/assets/portrait.jpg", alice)
+            .unwrap();
+        w.set_attr(painting, "ICON_SIZE", "192", alice).unwrap();
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        assert_eq!(found.size, 192);
+    }
+
+    #[test]
+    fn an_icon_size_is_kept_within_what_a_desktop_can_show() {
+        // Otherwise one object could fill the column and hide everything else.
+        let (mut w, _, alice) = scene();
+        let painting = w.create(ObjType::Thing, "Portrait", alice).unwrap();
+        assert!(w.set_attr(painting, "ICON_SIZE", "5000", alice).is_err());
+        assert!(w.set_attr(painting, "ICON_SIZE", "1", alice).is_err());
+        assert!(w.set_attr(painting, "ICON_SIZE", "256", alice).is_ok());
     }
 
     #[test]

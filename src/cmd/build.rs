@@ -67,6 +67,19 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_setattr,
     },
     Command {
+        name: "@picture",
+        aliases: &["@pic"],
+        help: "@picture <object>=<image> — make it a picture object. \
+               @picture <object>= to stop being one.",
+        handler: cmd_picture,
+    },
+    Command {
+        name: "@iconsize",
+        aliases: &[],
+        help: "@iconsize <object>=<pixels> — how large its icon is drawn.",
+        handler: cmd_iconsize,
+    },
+    Command {
         name: "inventory",
         aliases: &["i", "inv"],
         help: "inventory — list what you are carrying.",
@@ -323,6 +336,45 @@ fn set_attribute(ctx: &mut Ctx<'_>, id: Dbref, attribute: &str, value: &str) -> 
     ctx.world.set_attr(id, &canon, value, ctx.actor)?;
     ctx.reply(format!("{canon} set."));
     Ok(())
+}
+
+/// Make something a picture object, or stop it being one.
+///
+/// Both halves of what that means — the image and the flag — in one command,
+/// so nobody has to know it takes two attributes to say one thing.
+fn cmd_picture(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, image) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@picture <object>=<image>"))?;
+    let id = target(ctx, what)?;
+    let name = ctx.world.expect(id)?.name.clone();
+
+    let mut flags = ctx.world.expect(id)?.flags;
+    if image.is_empty() {
+        ctx.world.clear_attr(id, "PICTURE")?;
+        flags.clear("PICTURE").map_err(|e| fail(e.to_string()))?;
+        ctx.world.set_flags(id, flags)?;
+        ctx.reply(format!("{name} is no longer a picture."));
+        return Ok(());
+    }
+
+    let actor = ctx.actor;
+    ctx.world.set_attr(id, "PICTURE", image, actor)?;
+    flags.set("PICTURE").map_err(|e| fail(e.to_string()))?;
+    ctx.world.set_flags(id, flags)?;
+    ctx.reply(format!(
+        "{name} now shows {image}. Its icon will be that picture, \
+         scaled down; @iconsize {name}=<pixels> to change how large."
+    ));
+    Ok(())
+}
+
+fn cmd_iconsize(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, size) =
+        split_eq(args).ok_or(CmdError::NeedsArgument("@iconsize <object>=<pixels>"))?;
+    let id = target(ctx, what)?;
+    // Validated by the attribute registry, which already knows the bounds a
+    // desktop can show.
+    set_attribute(ctx, id, "ICON_SIZE", size)
 }
 
 fn cmd_inventory(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
@@ -769,6 +821,63 @@ mod tests {
         run(&mut w, &p, alice, "&SMELL Lamp=Oil.");
         run(&mut w, &p, alice, "&SMELL Lamp=");
         assert_eq!(w.attr_value(lamp, "SMELL"), None);
+    }
+
+    #[test]
+    fn one_command_makes_something_a_picture() {
+        // Nobody should have to know it takes two attributes to say one thing.
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Portrait");
+        let portrait = w.get(alice).unwrap().contents[0];
+
+        let reply = said(&mut w, &p, alice, "@picture Portrait=/assets/portrait.jpg");
+        assert!(reply.contains("now shows"), "{reply}");
+        assert_eq!(
+            w.attr_value(portrait, "PICTURE"),
+            Some("/assets/portrait.jpg")
+        );
+        assert!(w.get(portrait).unwrap().has_flag("PICTURE"));
+    }
+
+    #[test]
+    fn a_picture_can_be_taken_back_down() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Portrait");
+        let portrait = w.get(alice).unwrap().contents[0];
+        run(&mut w, &p, alice, "@picture Portrait=/assets/portrait.jpg");
+
+        let reply = said(&mut w, &p, alice, "@picture Portrait=");
+        assert!(reply.contains("no longer a picture"), "{reply}");
+        assert_eq!(w.attr_value(portrait, "PICTURE"), Some(""));
+        assert!(!w.get(portrait).unwrap().has_flag("PICTURE"));
+    }
+
+    #[test]
+    fn an_owner_says_how_large_their_icon_is_drawn() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, alice, "@create Portrait");
+        let portrait = w.get(alice).unwrap().contents[0];
+
+        assert_eq!(
+            said(&mut w, &p, alice, "@iconsize Portrait=192"),
+            "ICON_SIZE set."
+        );
+        assert_eq!(w.attr_value(portrait, "ICON_SIZE"), Some("192"));
+
+        // And a size no desktop could show is refused with the reason.
+        let reply = said(&mut w, &p, alice, "@iconsize Portrait=5000");
+        assert!(reply.contains("between 16 and 512"), "{reply}");
+    }
+
+    #[test]
+    fn you_cannot_hang_a_picture_on_what_is_not_yours() {
+        let (mut w, p, alice) = scene();
+        let idol = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(idol, Dbref::LIMBO).unwrap();
+        assert_eq!(
+            said(&mut w, &p, alice, "@picture Idol=/assets/x.jpg"),
+            "You do not control Idol."
+        );
     }
 
     #[test]
