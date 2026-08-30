@@ -5,7 +5,7 @@
 //! with the full profile system — the commands themselves will not change,
 //! because they already ask the question in exactly one place.
 
-use super::{Command, Ctx, CmdError, CmdResult, controls, fail, look};
+use super::{Command, Ctx, CmdError, CmdResult, controls, fail, look, may_destroy};
 use crate::db::attr;
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType, canon_attr_name};
@@ -215,8 +215,14 @@ fn cmd_destroy(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     if what.is_empty() {
         return Err(CmdError::NeedsArgument("@destroy <object>"));
     }
-    let id = target(ctx, what)?;
+    // Destroying is its own permission, so a profile can allow changing
+    // something without allowing its removal.
+    let id = look::resolve(ctx.world, ctx.actor, what)
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
     let name = ctx.world.expect(id)?.name.clone();
+    if !may_destroy(ctx.world, ctx.actor, id) {
+        return Err(fail(format!("You are not allowed to destroy {name}.")));
+    }
 
     // Destroying a room turns everyone in it out; they should be told why.
     if ctx.world.is_type(id, ObjType::Room) {
@@ -361,7 +367,9 @@ mod tests {
     fn scene() -> (World, Presence, Dbref) {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, alice, &["builder".into()]).unwrap();
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
         // Alice owns the room she is standing in, so she may build in it.
@@ -618,7 +626,7 @@ mod tests {
         w.move_to(theirs, Dbref::LIMBO).unwrap();
         assert_eq!(
             said(&mut w, &p, alice, "@destroy Idol"),
-            "You do not control Idol."
+            "You are not allowed to destroy Idol."
         );
         assert!(w.exists(theirs));
     }

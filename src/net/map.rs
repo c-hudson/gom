@@ -142,7 +142,9 @@ mod tests {
         grid::dig(&mut w, a, Direction::North, "Gallery", Dbref::GOD).unwrap();
         grid::dig(&mut w, Dbref::LIMBO, Direction::East, "Solar", Dbref::GOD).unwrap();
 
+        crate::perm::profile::seed(&mut w);
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, alice, &["builder".into()]).unwrap();
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
         movement::mark_visited(&mut w, alice, Dbref::LIMBO);

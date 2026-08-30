@@ -9,8 +9,8 @@
 //! they are journalled, snapshotted and restored exactly like everything else
 //! rather than needing a persistence path of their own.
 //!
-//! Most of what is here is read by `perm::can` in step 5.2 and by `@profile`
-//! in 5.3; the allow below comes off as those land.
+//! `remove`, `is_builtin` and the host lists are reached through `@profile`
+//! and `@netallow` in step 5.3.
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
@@ -242,10 +242,12 @@ pub fn builtin() -> Vec<Profile> {
                 "inventory", "i", "inv",
             ]),
             read: Scope::Everything,
-            // Not even their own: a guest character is shared and recycled, so
-            // anything one guest changed the next would inherit.
-            write: Scope::Nothing,
-            delete: Scope::Nothing,
+            // Own, like everyone: the rule that a person may change what they
+            // own holds for guests too. What keeps a guest harmless is the
+            // command list — with no way to create anything, a guest owns
+            // nothing for that permission to apply to.
+            write: Scope::Own,
+            delete: Scope::Own,
             priority: 10,
             ..Profile::empty("guest")
         },
@@ -420,7 +422,7 @@ mod tests {
         assert_eq!(guest.priority, 10);
         assert!(guest.commands.allows("say"));
         assert!(!guest.commands.allows("@dig"));
-        assert_eq!(guest.write, Scope::Nothing);
+        assert_eq!(guest.write, Scope::Own);
     }
 
     #[test]
@@ -455,9 +457,10 @@ mod tests {
         for refused in ["@dig", "@create", "@destroy", "page", "whisper"] {
             assert!(!guest.commands.allows(refused), "{refused} was allowed");
         }
-        // Not even their own things: a guest character is recycled, so what
-        // one guest changed the next would inherit.
-        assert_eq!(guest.write, Scope::Nothing);
+        // A guest may change what they own, like anyone — but with no way to
+        // create anything, they own nothing for that to apply to.
+        assert_eq!(guest.write, Scope::Own);
+        assert!(!guest.commands.allows("@create"));
     }
 
     #[test]

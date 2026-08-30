@@ -179,11 +179,13 @@ mod tests {
     fn scene() -> (World, Dbref, Dbref) {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         let hall = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Great Hall", Dbref::GOD)
             .unwrap();
         w.set_attr_internal(hall, "DESC", "A long hall of grey stone.")
             .unwrap();
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, alice, &["builder".into()]).unwrap();
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
         (w, alice, hall)

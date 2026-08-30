@@ -764,6 +764,7 @@ mod tests {
     fn hub() -> Hub {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         Hub::new(w)
     }
 
@@ -952,6 +953,9 @@ mod tests {
     async fn start_server(with_tls: bool) -> TestServer {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        // The real server seeds these at boot; a test world needs them too, or
+        // nobody but God could run a command.
+        crate::perm::profile::seed(&mut w);
         let shared: Shared = Arc::new(Mutex::new(Hub::new(w)));
 
         let mut config = Config::default();

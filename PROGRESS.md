@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 5.2 — `perm::can` choke point, wired into every command
+**NEXT:** step 5.3 — `@profile`, `@netallow`, login whitelist/blacklist
 
-> **Phase 4 complete: persistence works.** 500 tests green. The world survives a
+> **Phase 4 complete: persistence works.** 515 tests green. The world survives a
 > restart, and `gom restore --to <rfc3339>` reconstructs any past moment. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
@@ -74,7 +74,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 5 — Permissions
 - [x] 5.1 `Profile`, the six seeded profiles, assignment storage
-- [ ] 5.2 `perm::can` choke point, wired into every command
+- [x] 5.2 `perm::can` choke point, wired into every command
 - [ ] 5.3 `@profile`, `@netallow`, login whitelist/blacklist
 
 ## Phase 6 — GOMTalk language
@@ -486,3 +486,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   written on them but resolves to no permissions.
 - 5.1: A login **deny always beats an allow** — a blacklist an allow entry could
   override would not be a blacklist.
+- 5.2: Three rules underlie everything: **God is bound by nothing** (checked
+  first, short-circuits); **everyone may change what they own** (a floor, not a
+  scope — no profile lowers it); **rights are the union across profiles**.
+- 5.2: A **contradiction in the spec had to be settled.** "Every person should
+  be able to modify their own objects" against "a guest may only talk and move".
+  Resolved in favour of the floor: a guest's scope is `Own` like everyone's, and
+  what keeps them harmless is the *command list* — with no way to create
+  anything, a guest owns nothing for the permission to apply to.
+- 5.2: `may_run` is a separate question from `can`. Whether a command exists
+  *for you* is not the same as what you may point it at, and asking before the
+  handler runs means a refusal never half-happens.
+- 5.2: Command permission is matched on a command's **canonical name**, not the
+  alias typed, or a profile would have to list every spelling of every verb.
+- 5.2: Destroying is its own permission, so a profile can allow changing
+  something without allowing its removal.
+- 5.2: A script is governed by **its owner's** profiles, which is what step 7.1
+  will lean on when scripts start reaching outside.

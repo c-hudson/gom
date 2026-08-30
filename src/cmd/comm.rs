@@ -224,9 +224,13 @@ mod tests {
     fn scene() -> (World, Presence, Dbref, Dbref, Dbref) {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         let hall = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Hall", Dbref::GOD).unwrap();
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
         let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        for who in [alice, bob] {
+            crate::perm::profile::assign(&mut w, who, &["builder".into()]).unwrap();
+        }
         w.move_to(alice, Dbref::LIMBO).unwrap();
         w.move_to(bob, Dbref::LIMBO).unwrap();
 

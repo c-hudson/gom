@@ -25,6 +25,7 @@ use std::fmt;
 use crate::db::grid::GridError;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::{World, WorldError};
+use crate::perm;
 use crate::session::Presence;
 
 /// One line of output addressed to one object.
@@ -209,15 +210,15 @@ impl From<GridError> for CmdError {
 
 /// May the actor change this object?
 ///
-/// The whole of the permission model until phase 5: God may change anything,
-/// and everyone may change what they own. Phase 5 replaces the body with the
-/// profile system, and no command needs to change, because every one of them
-/// already asks the question here rather than deciding for itself.
+/// A thin name over [`perm::can`], kept because "controls" is what the
+/// building commands mean and reads better at the call sites.
 pub fn controls(world: &World, actor: Dbref, target: Dbref) -> bool {
-    if actor == Dbref::GOD {
-        return true;
-    }
-    world.get(target).is_some_and(|o| o.owner == actor)
+    perm::can(world, actor, target, perm::Access::Write)
+}
+
+/// May the actor destroy this object?
+pub fn may_destroy(world: &World, actor: Dbref, target: Dbref) -> bool {
+    perm::can(world, actor, target, perm::Access::Delete)
 }
 
 /// Shorthand for building a [`CmdError::Failed`].
@@ -353,6 +354,13 @@ pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Out
     }
 
     if let Some(cmd) = table.iter().find(|c| c.answers_to(verb)) {
+        // Whether a command exists *for you* is asked before it runs, so a
+        // refusal never half-happens. Matched on the canonical name, not the
+        // alias typed, or a profile would have to list every spelling.
+        if !perm::may_run(ctx.world, ctx.actor, cmd.name) {
+            ctx.reply(format!("You are not allowed to {}.", cmd.name));
+            return Outcome::Ran(cmd.name);
+        }
         if let Err(e) = (cmd.handler)(ctx, args) {
             ctx.reply(e.to_string());
         }
@@ -455,8 +463,12 @@ mod tests {
     fn scene() -> (World, Dbref, Dbref) {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         let hall = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Hall", Dbref::GOD).unwrap();
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        // The dispatcher tests use invented verbs, so their actor needs a
+        // profile that allows every command.
+        crate::perm::profile::assign(&mut w, alice, &["admin".into()]).unwrap();
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
         (w, alice, hall)
