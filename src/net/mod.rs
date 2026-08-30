@@ -2,6 +2,7 @@
 
 pub mod mux;
 pub mod telnet;
+pub mod tls;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -10,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::io::AsyncWriteExt;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
 use tokio::sync::mpsc;
 
 use crate::cmd::{self, Ctx, Output};
@@ -20,7 +21,7 @@ use crate::config::Config;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::password::{self, PasswordError};
 use crate::db::world::World;
-use crate::net::mux::{PeekStream, Protocol};
+use crate::net::mux::Protocol;
 use crate::session::Presence;
 
 /// How many login attempts a connection gets before it is dropped.
@@ -270,14 +271,37 @@ pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    tracing::info!(%addr, "listening — telnet and http on one port");
-    serve_listener(hub, config, listener).await
+    // Built once at startup: a certificate problem should stop the server now,
+    // not surprise the first person who tries to connect over TLS.
+    let acceptor = if config.tls.enabled {
+        match tls::acceptor(&config) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::error!(error = %e, "TLS disabled: could not prepare a certificate");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    tracing::info!(
+        %addr,
+        tls = acceptor.is_some(),
+        "listening — telnet, http and tls share this port"
+    );
+    serve_listener(hub, config, listener, acceptor).await
 }
 
 /// Accept connections on an already-bound listener.
 ///
 /// Separate from [`listen`] so tests can bind port 0 and get a real socket.
-pub async fn serve_listener(hub: Shared, config: Arc<Config>, listener: TcpListener) -> Result<()> {
+pub async fn serve_listener(
+    hub: Shared,
+    config: Arc<Config>,
+    listener: TcpListener,
+    acceptor: Option<TlsAcceptor>,
+) -> Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -289,8 +313,9 @@ pub async fn serve_listener(hub: Shared, config: Arc<Config>, listener: TcpListe
         };
         let hub = Arc::clone(&hub);
         let config = Arc::clone(&config);
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve(hub, stream, peer, config).await {
+            if let Err(e) = serve(hub, stream, peer, config, acceptor).await {
                 tracing::debug!(%peer, error = %e, "connection ended");
             }
         });
@@ -306,23 +331,52 @@ enum Stage {
 }
 
 /// Work out what a connection is speaking, and hand it to the right handler.
-async fn serve(hub: Shared, stream: TcpStream, peer: SocketAddr, config: Arc<Config>) -> Result<()> {
+async fn serve(
+    hub: Shared,
+    stream: TcpStream,
+    peer: SocketAddr,
+    config: Arc<Config>,
+    acceptor: Option<TlsAcceptor>,
+) -> Result<()> {
     let host = peer.ip().to_string();
     let _ = stream.set_nodelay(true);
     // Split first, so classification only ever borrows the reading half and
     // the writing half stays a plain socket.
     let (reader, writer) = stream.into_split();
 
-    let (protocol, reader) = mux::detect(reader, config.server.protocol_detect_timeout()).await?;
+    let patience = config.server.protocol_detect_timeout();
+    let (protocol, reader) = mux::detect(reader, patience).await?;
     tracing::debug!(%host, ?protocol, "connection classified");
 
     match protocol {
         Protocol::Telnet => serve_telnet(hub, reader, writer, host, config).await,
         Protocol::Http => serve_http(reader, writer, config).await,
-        // Step 3.2 hands this to the TLS layer and classifies again inside.
         Protocol::Tls => {
-            tracing::info!(%host, "refused a TLS connection; TLS arrives in step 3.2");
-            Ok(())
+            let Some(acceptor) = acceptor else {
+                tracing::info!(%host, "a TLS connection arrived but TLS is not configured");
+                return Ok(());
+            };
+
+            // The handshake needs both halves together, and it begins with the
+            // very bytes classification consumed — so they are handed back.
+            let (read_half, peeked) = reader.into_parts();
+            let rejoined = read_half
+                .reunite(writer)
+                .map_err(|e| anyhow::anyhow!("rejoining the socket: {e}"))?;
+            let stream = mux::PeekStream::new(rejoined, peeked);
+
+            let tls_stream = acceptor.accept(stream).await.context("TLS handshake")?;
+            let (reader, writer) = tokio::io::split(tls_stream);
+
+            // What is inside TLS is a protocol in its own right, so it is
+            // classified all over again. TLS within TLS cannot arise: this
+            // dispatches to the handlers, never back to here.
+            let (inner, reader) = mux::detect(reader, patience).await?;
+            tracing::debug!(%host, ?inner, "tls connection classified");
+            match inner {
+                Protocol::Http => serve_http(reader, writer, config).await,
+                _ => serve_telnet(hub, reader, writer, host, config).await,
+            }
         }
     }
 }
@@ -331,11 +385,11 @@ async fn serve(hub: Shared, stream: TcpStream, peer: SocketAddr, config: Arc<Con
 ///
 /// It exists now so the multiplexer's HTTP branch is reachable and testable
 /// rather than a hole waiting two steps to be filled.
-async fn serve_http(
-    reader: PeekStream<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
-    config: Arc<Config>,
-) -> Result<()> {
+async fn serve_http<R, W>(reader: R, mut writer: W, config: Arc<Config>) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     // Read the request line only; nothing here varies by path yet.
     let mut lines = telnet::LineReader::new(reader);
     let request = lines.next_line().await?.unwrap_or_default();
@@ -361,13 +415,17 @@ async fn serve_http(
 }
 
 /// Serve one telnet connection from banner to hangup.
-async fn serve_telnet(
+async fn serve_telnet<R, W>(
     hub: Shared,
-    reader: PeekStream<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
+    reader: R,
+    mut writer: W,
     host: String,
     config: Arc<Config>,
-) -> Result<()> {
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
 
     // Output goes through a channel so that a slow client can never stall a
     // command: the hub sends and moves on, and this task does the waiting.
@@ -708,8 +766,21 @@ mod tests {
 
     // ---- One port, both protocols ----
 
-    /// Start a server on an ephemeral port and return the address it got.
-    async fn running_server() -> SocketAddr {
+    /// A server on an ephemeral port, with the certificate it is using.
+    struct TestServer {
+        addr: SocketAddr,
+        cert_pem: Option<String>,
+    }
+
+    async fn running_server() -> TestServer {
+        start_server(false).await
+    }
+
+    async fn running_tls_server() -> TestServer {
+        start_server(true).await
+    }
+
+    async fn start_server(with_tls: bool) -> TestServer {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
         let shared: Shared = Arc::new(Mutex::new(Hub::new(w)));
@@ -720,16 +791,57 @@ mod tests {
         config.server.protocol_detect_ms = 80;
         let config = Arc::new(config);
 
+        // Generated in memory rather than on disk: these tests are about the
+        // multiplexer, not about where certificates are kept.
+        let (acceptor, cert_pem) = if with_tls {
+            let (cert, key) = tls::generate_self_signed().unwrap();
+            let server_config = tls::server_config(&cert, &key).unwrap();
+            (
+                Some(TlsAcceptor::from(Arc::new(server_config))),
+                Some(cert),
+            )
+        } else {
+            (None, None)
+        };
+
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = serve_listener(shared, config, listener).await;
+            let _ = serve_listener(shared, config, listener, acceptor).await;
         });
-        addr
+        TestServer { addr, cert_pem }
+    }
+
+    /// A TLS client that trusts exactly the server's own certificate.
+    async fn tls_connect(
+        server: &TestServer,
+    ) -> tokio_rustls::client::TlsStream<TcpStream> {
+        use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+        let pem = server.cert_pem.as_ref().expect("server has no certificate");
+        let certs: Vec<CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut pem.as_bytes())
+                .collect::<Result<_, _>>()
+                .unwrap();
+        let mut roots = RootCertStore::empty();
+        for cert in certs {
+            roots.add(cert).unwrap();
+        }
+        let client_config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+
+        // Connected by address but verified by name: the generated certificate
+        // carries "localhost" as a subject name.
+        let tcp = TcpStream::connect(server.addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        connector.connect(name, tcp).await.unwrap()
     }
 
     /// Read whatever arrives within a short window.
-    async fn read_available(stream: &mut TcpStream) -> String {
+    async fn read_available<S: AsyncRead + Unpin>(stream: &mut S) -> String {
         let mut out = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -749,7 +861,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_port_serves_http_and_telnet_alike() {
-        let addr = running_server().await;
+        let addr = running_server().await.addr;
 
         // A browser gets a page.
         let mut http = TcpStream::connect(addr).await.unwrap();
@@ -768,7 +880,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_telnet_session_still_works_through_the_multiplexer() {
-        let addr = running_server().await;
+        let addr = running_server().await.addr;
         let mut s = TcpStream::connect(addr).await.unwrap();
         assert!(read_available(&mut s).await.contains("Graphical OS MUD"));
 
@@ -787,7 +899,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_telnet_client_that_announces_itself_is_not_mistaken_for_a_browser() {
-        let addr = running_server().await;
+        let addr = running_server().await.addr;
         let mut s = TcpStream::connect(addr).await.unwrap();
         // IAC WILL NAWS, as a real client sends before anything is typed.
         s.write_all(&[0xFF, 0xFB, 0x1F]).await.unwrap();
@@ -797,7 +909,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_peeked_request_line_reaches_the_http_handler_intact() {
-        let addr = running_server().await;
+        let addr = running_server().await.addr;
         let mut s = TcpStream::connect(addr).await.unwrap();
         // Sent in two pieces, straddling the classification boundary.
         s.write_all(b"GET /desk").await.unwrap();
@@ -807,5 +919,81 @@ mod tests {
             .unwrap();
         let response = read_available(&mut s).await;
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    }
+
+    // ---- TLS on the same port ----
+
+    #[tokio::test]
+    async fn https_works_on_the_same_port_as_everything_else() {
+        let server = running_tls_server().await;
+        let mut tls = tls_connect(&server).await;
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let response = read_available(&mut tls).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("<title>GOM</title>"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn telnet_over_tls_gets_the_banner_and_can_play() {
+        let server = running_tls_server().await;
+        let mut tls = tls_connect(&server).await;
+
+        // Nothing sent: inside TLS, silence still means a person.
+        let banner = read_available(&mut tls).await;
+        assert!(banner.contains("connect <name> <password>"), "{banner}");
+
+        tls.write_all(b"connect God opensesame\r\n").await.unwrap();
+        assert!(read_available(&mut tls).await.contains("Limbo"));
+
+        tls.write_all(b"@dig Great Hall=north\r\n").await.unwrap();
+        assert!(read_available(&mut tls).await.contains("Great Hall created"));
+    }
+
+    #[tokio::test]
+    async fn plain_and_encrypted_clients_share_one_world() {
+        // The point of the single port: a telnet user and a TLS user are in
+        // the same room and hear each other.
+        let server = running_tls_server().await;
+
+        let mut plain = TcpStream::connect(server.addr).await.unwrap();
+        read_available(&mut plain).await;
+        plain.write_all(b"connect God opensesame\r\n").await.unwrap();
+        read_available(&mut plain).await;
+
+        let mut secure = tls_connect(&server).await;
+        read_available(&mut secure).await;
+        secure
+            .write_all(b"create Alice hunter2000\r\n")
+            .await
+            .unwrap();
+        read_available(&mut secure).await;
+
+        // God, on plain telnet, saw the TLS user arrive.
+        let seen = read_available(&mut plain).await;
+        assert!(seen.contains("Alice has connected."), "{seen}");
+
+        // And hears her speak.
+        secure.write_all(b"say hello\r\n").await.unwrap();
+        read_available(&mut secure).await;
+        let heard = read_available(&mut plain).await;
+        assert!(heard.contains(r#"Alice says, "hello""#), "{heard}");
+    }
+
+    #[tokio::test]
+    async fn a_tls_connection_to_a_server_without_tls_is_declined_quietly() {
+        let server = running_server().await;
+        let mut s = TcpStream::connect(server.addr).await.unwrap();
+        // A ClientHello, to a server with no certificate configured.
+        s.write_all(&[0x16, 0x03, 0x01, 0x00, 0x05, 1, 2, 3, 4, 5])
+            .await
+            .unwrap();
+        // Closed without a reply, and without taking the server down.
+        assert!(read_available(&mut s).await.is_empty());
+
+        // The server is still serving.
+        let mut after = TcpStream::connect(server.addr).await.unwrap();
+        assert!(read_available(&mut after).await.contains("Graphical OS MUD"));
     }
 }

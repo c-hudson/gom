@@ -106,11 +106,19 @@ impl<S> PeekStream<S> {
         &self.prefix[self.pos..]
     }
 
-    /// Consumed by the TLS layer in step 3.2, which classifies again inside
-    /// the finished handshake.
     #[allow(dead_code)]
     pub fn into_inner(self) -> S {
         self.inner
+    }
+
+    /// Take the stream apart, keeping the bytes not yet replayed.
+    ///
+    /// TLS needs the reading and writing halves rejoined for its handshake, so
+    /// the peeked ClientHello has to be handed back rather than dropped — it is
+    /// the start of the handshake, and without it there is nothing to shake.
+    pub fn into_parts(self) -> (S, Vec<u8>) {
+        let PeekStream { inner, prefix, pos } = self;
+        (inner, prefix[pos.min(prefix.len())..].to_vec())
     }
 }
 
@@ -304,6 +312,22 @@ mod tests {
         // Not merely consumed — freed, so a long-lived connection does not hold
         // its opening bytes for its whole life.
         assert!(stream.buffered().is_empty());
+    }
+
+    #[tokio::test]
+    async fn taking_a_stream_apart_keeps_what_was_not_yet_replayed() {
+        let source = std::io::Cursor::new(b"CD".to_vec());
+        let stream = PeekStream::new(source, b"AB".to_vec());
+        let (_, prefix) = stream.into_parts();
+        assert_eq!(prefix, b"AB", "the peeked bytes were dropped");
+
+        // And after a partial read, only the remainder comes back.
+        let source = std::io::Cursor::new(b"CD".to_vec());
+        let mut stream = PeekStream::new(source, b"AB".to_vec());
+        let mut one = [0u8; 1];
+        stream.read_exact(&mut one).await.unwrap();
+        let (_, prefix) = stream.into_parts();
+        assert_eq!(prefix, b"B");
     }
 
     #[tokio::test]

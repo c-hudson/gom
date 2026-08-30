@@ -1,9 +1,10 @@
 # GOM build progress
 
-**NEXT:** step 3.2 — TLS + self-signed dev cert; peek again inside TLS (`src/net/tls.rs`)
+**NEXT:** step 3.3 — axum router, `POST /login`, session cookie, splash screen (`src/net/http.rs`)
 
-> 304 tests green. One port now serves telnet *and* HTTP: `cargo run`, then
-> `telnet localhost 4201` and `curl http://localhost:4201/` both work.
+> 317 tests green. **All four protocols share one port**: telnet, telnet-over-TLS,
+> HTTP and HTTPS. Verified against a real server with a real TLS client
+> (TLS 1.3), with a plain and an encrypted player in the same room.
 
 > Phase 1 complete. 154 tests green.
 
@@ -50,7 +51,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 3 — Web GUI and port multiplexing
 - [x] 3.1 `PeekStream` + mux — HTTP vs telnet on one port
-- [ ] 3.2 TLS + self-signed dev cert; peek-again inside TLS
+- [x] 3.2 TLS + self-signed dev cert; peek-again inside TLS
 - [ ] 3.3 axum router, `POST /login`, session cookie, splash screen
 - [ ] 3.4 WebSocket protocol + `app.js` skeleton
 - [ ] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
@@ -270,3 +271,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   port, including a request split across the classification boundary.
 - 3.1: The HTTP branch answers with a placeholder page rather than being a hole
   waiting two steps to be filled; step 3.3 replaces it with the real router.
+- 3.2: TLS is not a protocol here, it is a *wrapper* around one. After the
+  handshake the contents are classified all over again, so telnet-over-TLS and
+  HTTPS both work. TLS within TLS cannot arise: the inner branch dispatches to
+  the handlers, never back to `serve`.
+- 3.2: The handshake needs both socket halves rejoined, and it *begins with the
+  very bytes classification consumed* — so `PeekStream::into_parts` hands the
+  ClientHello back before the halves are reunited. Dropping it would leave
+  nothing to shake.
+- 3.2: `serve_telnet` and `serve_http` are generic over reader and writer, so
+  the same code serves a plain socket and a TLS stream.
+- 3.2: The acceptor is built once at startup, so a certificate problem stops the
+  server then rather than surprising the first person to connect over TLS.
+- 3.2: A generated certificate is written to disk and reused on the next start —
+  a fresh one each restart would undo whatever trust an operator had granted.
+  The key is created 0600 rather than fixed up afterwards.
