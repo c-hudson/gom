@@ -1,8 +1,10 @@
 # GOM build progress
 
-**NEXT:** step 3.8 — `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
+**NEXT:** step 4.1 — `ChangeRecord` types; before/after capture in the mutation choke point
 
-> 395 tests green. After 3.8 the vertical slice is complete. **The browser is live**: log in over HTTPS, and the input box
+> **Vertical slice complete.** 404 tests green. `cargo run`, then either
+> `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
+> world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
 > see and hear each other. Web assets live in `web/`, served relative to the
 > working directory.
@@ -58,7 +60,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
 - [x] 3.6 Icon column + `room` payload
 - [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
-- [ ] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
+- [x] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
 
 > Vertical slice complete after 3.8 — server usable by both telnet and browser.
 
@@ -373,3 +375,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   disabled one — there is nothing there to press.
 - 3.7: `last_view` is keyed by (session, kind) so the room and the map are
   compared independently; moving redraws both, but speaking redraws neither.
+- 3.8: `cargo run --bin fetch-art` fetches the five backgrounds from the Met's
+  Open Access API and Wikimedia Commons, **verifying each is public domain
+  before saving it** and refusing anything with attribution or share-alike
+  terms. Results are committed, so a running server never depends on a museum
+  being reachable.
+- 3.8: A room's scene is chosen from **its dbref, not at random**. A random
+  choice would silently redecorate the whole world every time a snapshot was
+  reloaded. Consecutive dbrefs get different scenes, so neighbours differ.
+- 3.8: Commons metadata needed cleaning: names arrive wrapped in a link *and*
+  repeated as bare text ("Unknown authorUnknown author"), and dates carry a
+  trailing Wikidata qualifier. `undouble` and `trim_qualifier` handle both.
+- 3.8: **`reqwest` had silently vanished from `Cargo.toml`.** The original
+  `cargo add` used `rustls-tls`, which reqwest 0.13 renamed to `rustls`; the
+  add failed and wrote nothing. It is back, with the right feature name.
+- 3.8: A test asserts every scene in `SCENES` exists on disk and is credited in
+  `CREDITS.md`, so the list and the files cannot drift apart.

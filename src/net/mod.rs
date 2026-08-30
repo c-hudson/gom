@@ -1767,4 +1767,51 @@ mod tests {
         let rooms = ws.drain_of_type("room").await;
         assert_eq!(rooms.last().unwrap()["name"], "Hall");
     }
+
+    // ---- Room backgrounds ----
+
+    #[tokio::test]
+    async fn a_room_arrives_with_a_background_the_page_can_load() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+
+        let rooms = ws.drain_of_type("room").await;
+        let background = rooms.last().unwrap()["background"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(background.starts_with("/assets/backgrounds/"), "{background}");
+
+        // And that path really is served.
+        let response = http_request(
+            addr,
+            &format!(
+                "GET {background} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{}", &response[..80.min(response.len())]);
+        assert!(response.contains("image/jpeg"), "{}", &response[..120.min(response.len())]);
+    }
+
+    #[tokio::test]
+    async fn a_newly_dug_room_is_decorated_too() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@dig Great Hall=north"}"#).await;
+        ws.drain().await;
+        ws.send(r#"{"type":"cmd","line":"north"}"#).await;
+
+        let rooms = ws.drain_of_type("room").await;
+        let room = rooms.last().unwrap();
+        assert_eq!(room["name"], "Great Hall");
+        assert!(
+            room["background"].as_str().unwrap_or_default().ends_with(".jpg"),
+            "{room:?}"
+        );
+    }
 }

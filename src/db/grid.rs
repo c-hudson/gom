@@ -381,6 +381,7 @@ pub fn dig(
 
     let room = world.create(ObjType::Room, name, owner)?;
     set_coords(world, room, target)?;
+    super::background::assign_default(world, room);
 
     // Both exits, or neither: unwind the new room if linking fails.
     if let Err(e) = link(world, from, room, dir, owner) {

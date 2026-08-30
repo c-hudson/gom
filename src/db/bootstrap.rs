@@ -67,6 +67,7 @@ pub fn bootstrap(
     // digging and make a coordinate lookup ambiguous.
     grid::set_coords(world, master, Coords::OFFGRID).expect("master room is a room");
     grid::set_coords(world, limbo, Coords::ORIGIN).expect("Limbo is a room");
+    super::background::assign_default(world, limbo);
 
     // Anyone may make Limbo their home; it is the fallback for everyone.
     let mut flags = world.get(limbo).expect("Limbo exists").flags;
