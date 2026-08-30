@@ -32,6 +32,14 @@ pub struct WorldHost<'a> {
     /// Who set the event off, if anyone.
     actor: Dbref,
     pause: Option<Duration>,
+    /// How much each object's scripts have said, kept across ticks.
+    ///
+    /// The statement budget bounds how *fast* a script can talk, but not for
+    /// how long: a loop that says something is stopped ten times a second and
+    /// resumed ten times a second, and floods a room for as long as it lives.
+    /// This bounds the total, and is held by the hub rather than here because
+    /// a host is built fresh for every tick.
+    spoken: Option<&'a mut std::collections::HashMap<Dbref, usize>>,
     /// A request just sent outside, waiting to be reported to the VM.
     request: Option<RequestId>,
     /// Where outside requests go. Absent when the world has no way out, in
@@ -49,9 +57,19 @@ impl<'a> WorldHost<'a> {
             owner: Dbref::NOTHING,
             actor: Dbref::NOTHING,
             pause: None,
+            spoken: None,
             request: None,
             fetcher: None,
         }
+    }
+
+    /// Keep count of how much each object's scripts have said.
+    pub fn with_tally(
+        mut self,
+        tally: &'a mut std::collections::HashMap<Dbref, usize>,
+    ) -> Self {
+        self.spoken = Some(tally);
+        self
     }
 
     /// Give this host a way to reach outside.
@@ -217,6 +235,22 @@ impl Host for WorldHost<'_> {
 
     fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String> {
         let args = &Self::meaningful(args)[..];
+        if matches!(
+            verb,
+            "say" | "pose" | "emote" | "tell" | "page" | "emit" | "announce"
+        ) {
+            let me = self.me;
+            if let Some(tally) = self.spoken.as_deref_mut() {
+                let said = tally.entry(me).or_insert(0);
+                *said += 1;
+                if *said > MAX_LINES {
+                    return Err(format!(
+                        "this has said {MAX_LINES} things and shows no sign of stopping. \
+                         Is it speaking inside a repeat with no way out?"
+                    ));
+                }
+            }
+        }
         match verb {
             // ---- Speaking ----
             "say" => {
@@ -469,6 +503,18 @@ impl Host for WorldHost<'_> {
 pub fn into_output(host: WorldHost<'_>) -> Output {
     host.out
 }
+
+/// How much one object's scripts may say before they are stopped.
+///
+/// Counted across ticks, not within one. The statement budget already bounds
+/// how *fast* a script talks; without a total, a loop that says something is
+/// paused and resumed ten times a second and floods a room for as long as it
+/// lives. Generous for anything sensible, and reached in seconds by a runaway.
+///
+/// A script that reaches it is **stopped and told why**, rather than having
+/// its output quietly dropped: silence would leave its author wondering why
+/// half of what they wrote never appeared.
+pub const MAX_LINES: usize = 500;
 
 /// The words a script may use without defining them, for `help`.
 pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
@@ -997,6 +1043,56 @@ say it"#).unwrap(),
 
         assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
         assert!(requests.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_script_that_will_not_stop_talking_is_stopped_and_told_why() {
+        // The statement budget bounds how fast a script talks, not for how
+        // long. Without a total, a loop that says something floods a room for
+        // as long as it lives.
+        let mut s = scene();
+        let mut tally = std::collections::HashMap::new();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let mut host = WorldHost::new(&mut s.world, &s.presence).with_tally(&mut tally);
+        host.enter(lamp, alice);
+
+        for n in 0..MAX_LINES {
+            assert!(
+                host.perform("say", &[Value::text("x")]).is_ok(),
+                "stopped after only {n}"
+            );
+        }
+        let err = host.perform("say", &[Value::text("x")]).unwrap_err();
+        assert!(err.contains("shows no sign of stopping"), "{err}");
+        // And it says what to look for, rather than only that it stopped.
+        assert!(err.contains("repeat"), "{err}");
+    }
+
+    #[test]
+    fn an_ordinary_amount_of_talking_is_not_disturbed() {
+        let mut s = scene();
+        let out = run(&mut s, "repeat 20 times\n  say \"hello\"\nend repeat").unwrap();
+        assert_eq!(out.lines_for(s.alice).len(), 20);
+    }
+
+    #[test]
+    fn one_talkative_object_does_not_silence_another() {
+        // The count is per object, so a chatty lamp does not spend the world's
+        // whole allowance.
+        let mut s = scene();
+        let mut tally = std::collections::HashMap::new();
+        let (lamp, alice) = (s.lamp, s.alice);
+        let bell = s.world.create(ObjType::Thing, "Bell", alice).unwrap();
+
+        let mut host = WorldHost::new(&mut s.world, &s.presence).with_tally(&mut tally);
+        host.enter(lamp, alice);
+        for _ in 0..MAX_LINES {
+            let _ = host.perform("say", &[Value::text("x")]);
+        }
+        assert!(host.perform("say", &[Value::text("x")]).is_err());
+
+        host.enter(bell, alice);
+        assert!(host.perform("say", &[Value::text("x")]).is_ok());
     }
 
     #[test]

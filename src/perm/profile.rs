@@ -193,7 +193,7 @@ pub fn builtin() -> Vec<Profile> {
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
-                "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
+                "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@global", "@unglobal",
@@ -211,7 +211,7 @@ pub fn builtin() -> Vec<Profile> {
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
-                "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
+                "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
             ]),
@@ -227,7 +227,7 @@ pub fn builtin() -> Vec<Profile> {
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
-                "who", "wh", "inventory", "i", "inv", "@create", "@name", "@describe",
+                "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@create", "@name", "@describe",
                 "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize",
                 // A player may already make things; refusing to let them give
                 // one a script would be an odd place to draw a line.

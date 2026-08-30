@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 8.2 — Remaining TinyMUSH-alike commands
+**NEXT:** step 8.2 (continued) — `@password`, `@teleport`, `@chown`, `@boot`, `@find`
 
-> **Phases 1–7 complete.** 862 tests green.
+> **Phases 1–7 complete.** 880 tests green. `take`, `drop`, `give` and
+> `examine` are in; the script output cap is closed.
 
 ## How to resume
 
@@ -767,3 +768,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   starts as, and — for the server's own — that nobody may change it.
 - 8.1: `help` is granted to every profile including `guest`, who has the most
   need of it.
+- 8.2: **The output gap from 6.7 is closed** — and the first attempt was wrong.
+  A per-*tick* cap never fired, because the statement budget stops a script at
+  ten lines a tick long before any burst limit. The real problem was duration,
+  not burst: a loop is paused and resumed ten times a second and floods a room
+  for as long as it lives. The limit is now **cumulative per object** (500
+  lines), held by the hub since a host is built fresh each tick, and cleared
+  when nothing is running so a quiet object gets its allowance back.
+- 8.2: A script that reaches it is **stopped and told why**, rather than having
+  its output dropped — silence would leave its author wondering why half of
+  what they wrote never appeared.
+- 8.2: `take`, `drop`, `give` and `examine`. Anything lying in a room may be
+  picked up whoever owns it — a world where you could not pick up a stranger's
+  dropped lamp would be a strange one. Keeping it is what STICKY answers, and a
+  STICKY thing goes home when dropped.
+- 8.2: `examine` shows attributes only to whoever controls the object: it is how
+  a builder reads their own work, not how anyone reads everyone's. A script is
+  shown as a line count, since `@program` prints it properly.

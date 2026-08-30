@@ -22,6 +22,7 @@ pub mod help;
 pub mod look;
 pub mod movement;
 pub mod program;
+pub mod things;
 
 use std::fmt;
 
@@ -307,6 +308,7 @@ pub fn commands() -> &'static [Command] {
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);
         table.extend_from_slice(program::COMMANDS);
+        table.extend_from_slice(things::COMMANDS);
 
         debug_assert!(
             no_duplicate_verbs(&table),

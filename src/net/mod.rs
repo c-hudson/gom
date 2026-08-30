@@ -85,6 +85,9 @@ pub struct Hub {
     scripts: script::Scripts,
     /// How scripts reach outside, once a runner has been started for them.
     fetcher: Option<Fetcher>,
+    /// How much each object's scripts have said. Cleared when nothing is
+    /// running, so an object gets its allowance back once it is quiet.
+    spoken: HashMap<Dbref, usize>,
     /// Where each live connection's output goes, by session id.
     senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
     /// The last view of each kind each session was sent, as a hash.
@@ -151,6 +154,7 @@ impl Hub {
             scheduler: Scheduler::default(),
             scripts: script::Scripts::new(),
             fetcher: None,
+            spoken: HashMap::new(),
             senders: HashMap::new(),
             last_view: HashMap::new(),
         }
@@ -474,11 +478,14 @@ impl Hub {
         }
 
         if self.scheduler.is_empty() {
+            // Nothing running, so everyone starts again with a clean slate.
+            self.spoken.clear();
             return;
         }
 
         let out = {
-            let mut host = WorldHost::new(&mut self.world, &self.presence);
+            let mut host =
+                WorldHost::new(&mut self.world, &self.presence).with_tally(&mut self.spoken);
             if let Some(fetcher) = self.fetcher.as_mut() {
                 host = host.with_fetcher(fetcher);
             }
