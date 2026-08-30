@@ -522,4 +522,100 @@ mod tests {
         assert!(!page.contains("<img"), "{page}");
         assert!(page.contains("&lt;img"), "{page}");
     }
+
+    // ---- The desktop page itself ----
+    //
+    // These read the files the server actually serves, so a change to the
+    // markup that breaks the layout's contract fails here rather than being
+    // discovered in a browser.
+
+    fn asset(name: &str) -> String {
+        std::fs::read_to_string(format!("web/{name}"))
+            .unwrap_or_else(|e| panic!("web/{name}: {e}"))
+    }
+
+    #[test]
+    fn the_text_window_has_no_way_to_close_it() {
+        // The whole point: it may be made small but never dismissed, because
+        // it is how the world speaks to you.
+        let html = asset("index.html");
+        let js = asset("app.js");
+        for forbidden in ["textwindow-close", "Close the world"] {
+            assert!(!html.contains(forbidden), "index.html offers {forbidden:?}");
+            assert!(!js.contains(forbidden), "app.js offers {forbidden:?}");
+        }
+        // And it does have the two controls it should.
+        assert!(html.contains("id=\"textwindow-minimize\""));
+        assert!(html.contains("id=\"textwindow-grip\""));
+    }
+
+    #[test]
+    fn the_desktop_lays_out_as_the_design_asks() {
+        let css = asset("desktop.css");
+        // Icons down the left spanning every row, shortcuts and map along the
+        // top, the text window above the input.
+        for row in [
+            "\"icons shortcuts map\"",
+            "\"icons .         .\"",
+            "\"icons text      text\"",
+            "\"icons input     input\"",
+        ] {
+            assert!(css.contains(row), "missing grid row {row}");
+        }
+    }
+
+    #[test]
+    fn every_panel_the_page_declares_is_placed_by_the_stylesheet() {
+        let html = asset("index.html");
+        let css = asset("desktop.css");
+        for panel in ["icons", "shortcuts", "map", "textwindow", "inputbar"] {
+            assert!(
+                html.contains(&format!("id=\"{panel}\"")),
+                "no #{panel} in html"
+            );
+            assert!(css.contains(&format!("#{panel}")), "no #{panel} in css");
+        }
+    }
+
+    #[test]
+    fn the_room_background_is_cover_fit_and_centred() {
+        // The text window covers the middle, so the detail that matters is at
+        // the edges and the centre is what gets cropped.
+        let css = asset("desktop.css");
+        assert!(css.contains("background-size: cover"), "{css}");
+        assert!(css.contains("background-position: center"), "{css}");
+    }
+
+    #[test]
+    fn the_text_window_size_is_driven_by_variables_the_script_can_set() {
+        let css = asset("desktop.css");
+        let js = asset("app.js");
+        assert!(css.contains("--text-height"));
+        assert!(css.contains("--text-width"));
+        assert!(js.contains("--text-height"));
+        assert!(js.contains("--text-width"));
+    }
+
+    #[test]
+    fn the_splash_screen_asks_for_a_name_and_a_password() {
+        let html = asset("login.html");
+        assert!(html.contains("action=\"/login\""));
+        assert!(html.contains("name=\"name\""));
+        assert!(html.contains("name=\"password\""));
+        assert!(
+            html.contains("type=\"password\""),
+            "the password would be shown in the clear"
+        );
+        // And it does not leak the desktop to someone not logged in.
+        assert!(!html.contains("id=\"desktop\""));
+    }
+
+    #[test]
+    fn the_page_opens_its_socket_with_the_scheme_it_was_loaded_with() {
+        // A page served over HTTPS must not open an insecure socket, which a
+        // browser would refuse anyway.
+        let js = asset("app.js");
+        assert!(js.contains("wss:"), "{js}");
+        assert!(js.contains("location.protocol"), "{js}");
+    }
 }

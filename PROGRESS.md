@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 3.5 — Desktop CSS grid; resizable, minimizable, non-closable text window
+**NEXT:** step 3.6 — Icon column + `room` payload
 
-> 350 tests green. **The browser is live**: log in over HTTPS, and the input box
+> 357 tests green. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
 > see and hear each other. Web assets live in `web/`, served relative to the
 > working directory.
@@ -55,7 +55,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 3.2 TLS + self-signed dev cert; peek-again inside TLS
 - [x] 3.3 axum router, `POST /login`, session cookie, splash screen
 - [x] 3.4 WebSocket protocol + `app.js` skeleton
-- [ ] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
+- [x] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
 - [ ] 3.6 Icon column + `room` payload
 - [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
 - [ ] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
@@ -325,3 +325,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   not interrupted by someone else speaking.
 - 3.4: Unknown message types are ignored by the page, so an older tab never
   breaks against a newer server.
+- 3.5: The grid has **four** rows, not three. The empty row between the
+  shortcuts and the text window is deliberate — it is where the room shows
+  through, and it absorbs whatever height the text window is not using, which
+  is what makes the window resizable without the layout fighting back.
+- 3.5: The window's bottom and right edges are pinned by the layout, so it
+  grows *up and to the left*. That is why the resize grip is at the **top-left**
+  corner: dragging away from the corner makes the window bigger.
+- 3.5: Geometry is kept in `localStorage`, so it is per browser. Step 7.7 moves
+  it onto the character (`_UI`) so it follows a player between machines, and
+  this becomes the fallback for a viewer without one. Every storage access is
+  wrapped — a private window or blocked storage just forgets rather than erroring.
+- 3.5: The grip is focusable and takes arrow keys, so the window can be resized
+  without a pointer.
+- 3.5: **No screenshot.** Headless Firefox cannot map a framebuffer in this
+  environment (`RenderCompositorSWGL failed`) and there is no xvfb, so the
+  layout is verified structurally instead: seven tests read the files the server
+  actually serves and assert the grid rows, the panel set, cover-fit background,
+  and the absence of any close affordance. Worth an eyeball in a real browser.

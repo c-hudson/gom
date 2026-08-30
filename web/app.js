@@ -11,8 +11,11 @@
   const output = document.getElementById("output");
   const form = document.getElementById("inputbar");
   const input = document.getElementById("input");
+  const desktop = document.getElementById("desktop");
   const textwindow = document.getElementById("textwindow");
   const minimize = document.getElementById("textwindow-minimize");
+  const grip = document.getElementById("textwindow-grip");
+  const bar = document.getElementById("textwindow-bar");
 
   let socket = null;
   let me = null;
@@ -41,13 +44,165 @@
     if (atBottom) output.scrollTop = output.scrollHeight;
   }
 
-  // The text window may be made small but never closed: it is how the world
-  // speaks to you. Step 7.7 remembers this choice on the character.
+  // ---- Size and state of the text window ----
+  //
+  // The window may be made small but never closed: it is how the world speaks
+  // to you, so there is no close control anywhere on it.
+  //
+  // Geometry is kept in localStorage for now, which makes it per browser.
+  // Step 7.7 moves it onto the character so it follows a player between
+  // machines, and this becomes the fallback for a viewer with no character.
+
+  const STORE = "gom.textwindow";
+  const MIN_HEIGHT = 90;
+  const MIN_WIDTH = 220;
+
+  /** Fraction of the viewport the window may not exceed. */
+  const MAX_HEIGHT_FRACTION = 0.85;
+
+  const geometry = { height: null, width: null, minimized: false };
+
+  function loadGeometry() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(STORE) || "null");
+    } catch (e) {
+      // A browser with storage blocked is not an error; it just forgets.
+      saved = null;
+    }
+    if (!saved) return;
+    if (typeof saved.height === "number") geometry.height = saved.height;
+    if (typeof saved.width === "number") geometry.width = saved.width;
+    geometry.minimized = !!saved.minimized;
+  }
+
+  function saveGeometry() {
+    try {
+      localStorage.setItem(STORE, JSON.stringify(geometry));
+    } catch (e) {
+      // Private windows and blocked storage both land here. Nothing to do.
+    }
+  }
+
+  function applyGeometry() {
+    const style = desktop.style;
+    if (geometry.height !== null) {
+      style.setProperty("--text-height", geometry.height + "px");
+    }
+    if (geometry.width !== null) {
+      style.setProperty("--text-width", geometry.width + "px");
+    }
+    textwindow.classList.toggle("minimized", geometry.minimized);
+    desktop.classList.toggle("text-minimized", geometry.minimized);
+    minimize.textContent = geometry.minimized ? "+" : "–";
+    minimize.title = geometry.minimized ? "Restore" : "Minimize";
+    minimize.setAttribute(
+      "aria-label",
+      (geometry.minimized ? "Restore" : "Minimize") + " the world window"
+    );
+  }
+
+  function setMinimized(value) {
+    geometry.minimized = value;
+    applyGeometry();
+    saveGeometry();
+    if (!value) output.scrollTop = output.scrollHeight;
+  }
+
   minimize.addEventListener("click", function () {
-    const hidden = textwindow.classList.toggle("minimized");
-    minimize.textContent = hidden ? "+" : "–";
-    minimize.title = hidden ? "Restore" : "Minimize";
+    setMinimized(!geometry.minimized);
   });
+
+  // Double-clicking the title bar is the other way everyone expects to do it.
+  bar.addEventListener("dblclick", function (event) {
+    if (event.target.closest("button")) return;
+    setMinimized(!geometry.minimized);
+  });
+
+  // ---- Resizing ----
+  //
+  // The window's bottom and right edges are pinned by the layout, so it grows
+  // upward and to the left. That is why the grip is at the top-left corner:
+  // dragging it away from the corner makes the window bigger.
+
+  let drag = null;
+
+  grip.addEventListener("pointerdown", function (event) {
+    if (geometry.minimized) return;
+    event.preventDefault();
+    const box = textwindow.getBoundingClientRect();
+    drag = { x: event.clientX, y: event.clientY, height: box.height, width: box.width };
+    grip.setPointerCapture(event.pointerId);
+    desktop.classList.add("resizing");
+  });
+
+  grip.addEventListener("pointermove", function (event) {
+    if (!drag) return;
+    // Up and left are negative, and both should grow the window.
+    const height = drag.height - (event.clientY - drag.y);
+    const width = drag.width - (event.clientX - drag.x);
+    const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
+
+    geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
+    geometry.width = Math.round(Math.max(MIN_WIDTH, width));
+    applyGeometry();
+  });
+
+  function endDrag(event) {
+    if (!drag) return;
+    drag = null;
+    desktop.classList.remove("resizing");
+    if (event && event.pointerId !== undefined && grip.hasPointerCapture(event.pointerId)) {
+      grip.releasePointerCapture(event.pointerId);
+    }
+    saveGeometry();
+  }
+
+  grip.addEventListener("pointerup", endDrag);
+  grip.addEventListener("pointercancel", endDrag);
+
+  // The grip is focusable, so the keyboard can resize too.
+  grip.addEventListener("keydown", function (event) {
+    const step = event.shiftKey ? 40 : 10;
+    const box = textwindow.getBoundingClientRect();
+    const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
+    let handled = true;
+
+    switch (event.key) {
+      case "ArrowUp":
+        geometry.height = Math.min(box.height + step, ceiling);
+        break;
+      case "ArrowDown":
+        geometry.height = Math.max(box.height - step, MIN_HEIGHT);
+        break;
+      case "ArrowLeft":
+        geometry.width = box.width + step;
+        break;
+      case "ArrowRight":
+        geometry.width = Math.max(box.width - step, MIN_WIDTH);
+        break;
+      default:
+        handled = false;
+    }
+    if (!handled) return;
+    event.preventDefault();
+    geometry.height = Math.round(geometry.height !== null ? geometry.height : box.height);
+    geometry.width = Math.round(geometry.width !== null ? geometry.width : box.width);
+    applyGeometry();
+    saveGeometry();
+  });
+
+  // A window sized on a large screen must not swallow a small one.
+  window.addEventListener("resize", function () {
+    const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
+    if (geometry.height !== null && geometry.height > ceiling) {
+      geometry.height = Math.round(ceiling);
+      applyGeometry();
+    }
+  });
+
+  loadGeometry();
+  applyGeometry();
 
   // ---- The socket ----
 

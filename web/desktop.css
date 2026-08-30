@@ -16,6 +16,12 @@
   --error: #e2725b;
   --radius: 6px;
   --gap: 10px;
+
+  /* The text window's size. Dragged by the grip at its top-left corner, and
+     remembered per browser. Step 7.7 moves this onto the character so it
+     follows a player between machines. */
+  --text-height: 38vh;
+  --text-width: 100%;
 }
 
 * { box-sizing: border-box; }
@@ -101,9 +107,13 @@ html, body {
   gap: var(--gap);
   /* icons | middle | map */
   grid-template-columns: minmax(90px, 130px) 1fr minmax(140px, 200px);
-  grid-template-rows: auto 1fr auto;
+  /* The empty row between the shortcuts and the text window is deliberate:
+     it is where the room shows through, and it absorbs whatever height the
+     text window is not using. */
+  grid-template-rows: auto 1fr var(--text-height) auto;
   grid-template-areas:
     "icons shortcuts map"
+    "icons .         ."
     "icons text      text"
     "icons input     input";
   /* The room background sits behind everything, cropped from the centre:
@@ -116,7 +126,17 @@ html, body {
 #icons     { grid-area: icons; overflow-y: auto; }
 #shortcuts { grid-area: shortcuts; min-height: 2.2rem; }
 #map       { grid-area: map; }
-#textwindow { grid-area: text; display: flex; flex-direction: column; min-height: 0; }
+#textwindow {
+  grid-area: text;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  /* Its bottom and right edges are pinned by the layout, so it grows up and
+     to the left — which is why the grip lives at the top-left corner. */
+  width: var(--text-width);
+  justify-self: end;
+}
 #inputbar  { grid-area: input; }
 
 #shortcuts, #map, #textwindow {
@@ -126,11 +146,33 @@ html, body {
   backdrop-filter: blur(3px);
 }
 
+/* Drag to resize. Sized generously enough to be grabbed without care, and
+   sitting outside the window's padding so it never covers the title. */
+#textwindow-grip {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  border-top: 2px solid var(--edge);
+  border-left: 2px solid var(--edge);
+  border-top-left-radius: var(--radius);
+  touch-action: none;
+}
+
+#textwindow-grip:hover,
+#desktop.resizing #textwindow-grip { border-color: var(--accent); }
+
+/* While dragging, the pointer must not select text under it. */
+#desktop.resizing { user-select: none; cursor: nwse-resize; }
+
 #textwindow-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0.25rem 0.55rem;
+  padding-left: 1.15rem;
   border-bottom: 1px solid var(--edge);
   font-size: 0.78rem;
   letter-spacing: 0.1em;
@@ -164,8 +206,11 @@ html, body {
   overflow-wrap: anywhere;
 }
 
+/* Minimized: the bar alone remains. The row collapses to fit it, giving the
+   room back the space. */
 #textwindow.minimized #output { display: none; }
-#textwindow.minimized { flex: 0 0 auto; }
+#textwindow.minimized #textwindow-grip { display: none; }
+#desktop.text-minimized { grid-template-rows: auto 1fr auto auto; }
 
 #input {
   width: 100%;
