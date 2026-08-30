@@ -169,6 +169,27 @@ impl Host for WorldHost<'_> {
                 Ok(Value::Nothing)
             }
 
+            "page" => {
+                let who = args
+                    .first()
+                    .and_then(|v| self.resolve(v))
+                    .ok_or_else(|| format!("I cannot find \"{}\"", Self::text_of(args, 0)))?;
+                if self.world.get(who).is_some_and(|o| o.has_flag("HAVEN")) {
+                    return Err("they are not accepting pages".into());
+                }
+                let name = self.my_name();
+                self.out
+                    .to(who, format!("{name} pages: {}", Self::text_of(args, 1)));
+                Ok(Value::Nothing)
+            }
+            // Speaking without a name in front of it, for scenery and effects.
+            "emit" | "announce" => {
+                let here = self.where_am_i();
+                self.out
+                    .to_room(self.world, here, &[], Self::text_of(args, 0));
+                Ok(Value::Nothing)
+            }
+
             // ---- Moving ----
             "move" => {
                 let what = args
@@ -295,6 +316,42 @@ impl Host for WorldHost<'_> {
                 .and_then(Value::as_number)
                 .map(Value::Number)
                 .unwrap_or(Value::Nothing)),
+            "words" => Ok(Value::Number(
+                Self::text_of(args, 0).split_whitespace().count() as f64,
+            )),
+            "word" => {
+                // `word(2, "a b c")` is "b" — counting from one, as a person
+                // counts words rather than as a machine counts slots.
+                let at = args.first().and_then(Value::as_number).unwrap_or(0.0) as i64;
+                let text = Self::text_of(args, 1);
+                Ok(match at.checked_sub(1).and_then(|i| usize::try_from(i).ok()) {
+                    Some(i) => text
+                        .split_whitespace()
+                        .nth(i)
+                        .map(Value::text)
+                        .unwrap_or(Value::Nothing),
+                    None => Value::Nothing,
+                })
+            }
+            "contents" => {
+                // How many things are inside something.
+                let who = args.first().and_then(|v| self.resolve(v));
+                Ok(match who.and_then(|w| self.world.get(w)) {
+                    Some(object) => Value::Number(object.contents.len() as f64),
+                    None => Value::Nothing,
+                })
+            }
+            "here" => Ok(Value::Object(self.where_am_i())),
+            "random" => {
+                // `random(6)` gives 1 to 6, the way dice are counted.
+                let sides = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                if sides < 1.0 {
+                    return Some(Err("random needs a number of at least 1".into()));
+                }
+                Ok(Value::Number(
+                    (rand::random_range(0..sides as u64) + 1) as f64,
+                ))
+            }
             _ => return None,
         })
     }
@@ -313,10 +370,15 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
 pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
 
 /// The verbs a script may use, for `help`.
-pub const VERBS: &[&str] = &["say", "pose", "tell", "wait", "move"];
+pub const VERBS: &[&str] = &[
+    "say", "pose", "emote", "tell", "page", "emit", "announce", "wait", "move",
+];
 
 /// The functions a script may call, for `help`.
-pub const FUNCTIONS: &[&str] = &["length", "upper", "lower", "trim", "name", "number"];
+pub const FUNCTIONS: &[&str] = &[
+    "length", "upper", "lower", "trim", "name", "number", "words", "word", "contents",
+    "here", "random",
+];
 
 #[cfg(test)]
 mod tests {
@@ -584,6 +646,80 @@ mod tests {
         let mut s = scene();
         let out = run(&mut s, "tell the actor name(me)").unwrap();
         assert_eq!(lines(&out, s.alice), vec!["Brass Lamp"]);
+    }
+
+    #[test]
+    fn a_script_can_speak_without_its_name_in_front() {
+        // For scenery and effects, where "The candle gutters." reads better
+        // than "Candle says, \"The candle gutters.\"".
+        let mut s = scene();
+        let out = run(&mut s, r#"emit "The candle gutters.""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["The candle gutters."]);
+    }
+
+    #[test]
+    fn a_script_can_page_someone_who_is_elsewhere() {
+        let mut s = scene();
+        let hall = s.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        s.world.move_to(s.alice, hall).unwrap();
+
+        let out = run(&mut s, r#"page "Alice" "come back""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["Brass Lamp pages: come back"]);
+    }
+
+    #[test]
+    fn paging_someone_who_wants_to_be_left_alone_is_refused() {
+        let mut s = scene();
+        let mut flags = s.world.get(s.alice).unwrap().flags;
+        flags.set("HAVEN").unwrap();
+        s.world.set_flags(s.alice, flags).unwrap();
+
+        let err = run(&mut s, r#"page "Alice" "hello""#).unwrap_err();
+        assert!(err.contains("not accepting pages"), "{err}");
+    }
+
+    #[test]
+    fn the_text_functions_count_the_way_a_person_would() {
+        let mut s = scene();
+        let out = run(
+            &mut s,
+            r#"tell the actor words("one two three") && word(2, "one two three")"#,
+        )
+        .unwrap();
+        // Counting from one, as a person counts words.
+        assert_eq!(lines(&out, s.alice), vec!["3 two"]);
+    }
+
+    #[test]
+    fn asking_for_a_word_that_is_not_there_gives_nothing() {
+        let mut s = scene();
+        let out = run(&mut s, r#"tell the actor "[" & word(9, "a b") & "]""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["[]"]);
+        let out = run(&mut s, r#"tell the actor "[" & word(0, "a b") & "]""#).unwrap();
+        assert_eq!(lines(&out, s.alice), vec!["[]"]);
+    }
+
+    #[test]
+    fn random_rolls_within_its_range() {
+        let mut s = scene();
+        for _ in 0..20 {
+            let out = run(&mut s, "tell the actor random(6)").unwrap();
+            let rolled: i64 = lines(&out, s.alice)[0].parse().unwrap();
+            assert!((1..=6).contains(&rolled), "rolled {rolled}");
+        }
+    }
+
+    #[test]
+    fn random_of_nothing_is_refused_rather_than_guessed_at() {
+        let mut s = scene();
+        assert!(run(&mut s, "tell the actor random(0)").is_err());
+    }
+
+    #[test]
+    fn a_property_can_be_written_with_put_as_well_as_set() {
+        let mut s = scene();
+        run(&mut s, r#"put "Newly polished." into the desc of me"#).unwrap();
+        assert_eq!(s.world.attr_value(s.lamp, "DESC"), Some("Newly polished."));
     }
 
     #[test]

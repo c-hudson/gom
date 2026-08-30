@@ -195,7 +195,7 @@ pub fn builtin() -> Vec<Profile> {
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr",
-                "@program", "@prog", "@unprogram", "@check",
+                "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -212,7 +212,7 @@ pub fn builtin() -> Vec<Profile> {
                 "move", "home", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr",
-                "@program", "@prog", "@unprogram", "@check",
+                "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -230,7 +230,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@desc", "@destroy", "@link", "@set", "@setattr",
                 // A player may already make things; refusing to let them give
                 // one a script would be an odd place to draw a line.
-                "@program", "@prog", "@unprogram", "@check",
+                "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
             ]),
             read: Scope::Everything,
             write: Scope::Own,

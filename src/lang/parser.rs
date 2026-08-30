@@ -354,13 +354,38 @@ impl Parser {
         self.bump();
         let value = self.expression()?;
         self.expect_word("into", "a put")?;
-        match self.peek().word() {
-            Some(name) => {
-                self.bump();
-                Ok(Stmt::Put { value, into: name })
-            }
-            None => self.error("put … into what? I expected a name here"),
+
+        // `put 5 into count` names a variable; `put "mossy" into the desc of
+        // me` names a property. Told apart by what follows the name, which is
+        // the same way `the name of X` is recognized in an expression.
+        let had_the = self.peek().is_word("the");
+        if had_the {
+            self.bump();
         }
+        let Some(name) = self.peek().word() else {
+            return self.error("put … into what? I expected a name here");
+        };
+        self.bump();
+
+        if self.eat_word("of") {
+            let of = self.word_or_primary()?;
+            return Ok(Stmt::Put {
+                value,
+                into: Target::Property { name, of },
+            });
+        }
+        if had_the {
+            // `put 1 into the count` reads as a variable called count, since
+            // `the` is decoration everywhere else too.
+            return Ok(Stmt::Put {
+                value,
+                into: Target::Variable(name),
+            });
+        }
+        Ok(Stmt::Put {
+            value,
+            into: Target::Variable(name),
+        })
     }
 
     fn set(&mut self) -> PResult<Stmt> {
@@ -757,7 +782,14 @@ fn render_body(body: &[Statement]) -> String {
 
 fn render_stmt(s: &Stmt) -> String {
     match s {
-        Stmt::Put { value, into } => format!("put {} into {into}", render_expr(value)),
+        Stmt::Put { value, into } => match into {
+            Target::Variable(name) => format!("put {} into {name}", render_expr(value)),
+            Target::Property { name, of } => format!(
+                "put {} into {name} of {}",
+                render_expr(value),
+                render_expr(of)
+            ),
+        },
         Stmt::Get(Fetch::Value(e)) => format!("get {}", render_expr(e)),
         Stmt::Get(Fetch::From { verb, args }) => format!(
             "get {verb} {}",
@@ -970,6 +1002,21 @@ mod tests {
         // What lets `tell the actor "hi"` read without a comma.
         assert_eq!(body(r#"tell the actor "hi""#), r#"tell actor, "hi""#);
         assert_eq!(body(r#"tell the actor, "hi""#), r#"tell actor, "hi""#);
+    }
+
+    #[test]
+    fn put_can_write_a_property_as_well_as_a_variable() {
+        assert_eq!(body("put 5 into count"), "put 5 into count");
+        assert_eq!(body("put 5 into the count"), "put 5 into count");
+        assert_eq!(
+            body(r#"put "mossy" into the desc of me"#),
+            r#"put "mossy" into desc of me"#
+        );
+        // Which is another way of saying the same thing as `set`.
+        assert_eq!(
+            body(r#"put "mossy" into desc of me"#),
+            body(r#"put "mossy" into the desc of me"#)
+        );
     }
 
     #[test]

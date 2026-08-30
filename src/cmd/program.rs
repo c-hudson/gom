@@ -25,6 +25,18 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_unprogram,
     },
     Command {
+        name: "@ps",
+        aliases: &["@scripts"],
+        help: "@ps — list the scripts that are running.",
+        handler: cmd_ps,
+    },
+    Command {
+        name: "@kill",
+        aliases: &[],
+        help: "@kill <number> — stop a running script.",
+        handler: cmd_kill,
+    },
+    Command {
         name: "@check",
         aliases: &[],
         help: "@check <object> — read its script and say whether it makes sense.",
@@ -138,6 +150,69 @@ fn cmd_check(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         }
         Err(e) => ctx.reply(format!("{name}'s script will not run: {e}")),
     }
+    Ok(())
+}
+
+fn cmd_ps(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
+    // Everyone sees their own; whoever may change a thing may see its scripts.
+    let mut rows = Vec::new();
+    for process in ctx.scripts.iter() {
+        if !controls(ctx.world, ctx.actor, process.object) {
+            continue;
+        }
+        let name = ctx
+            .world
+            .get(process.object)
+            .map_or_else(|| process.object.to_string(), |o| o.name.clone());
+        let state = match &process.state {
+            crate::lang::sched::State::Sleeping { .. } => "waiting",
+            crate::lang::sched::State::Ready => "running",
+            crate::lang::sched::State::Finished => "done",
+            crate::lang::sched::State::Failed(_) => "stopped",
+        };
+        rows.push(format!(
+            "{:>4}  {:<16} {:<12} {:<8} line {}",
+            process.pid, name, process.event, state, process.line()
+        ));
+    }
+
+    if rows.is_empty() {
+        ctx.reply("Nothing of yours is running.");
+        return Ok(());
+    }
+    ctx.reply(format!(
+        "{:>4}  {:<16} {:<12} {:<8} {}",
+        "No.", "On", "Event", "State", "At"
+    ));
+    for row in rows {
+        ctx.reply(row);
+    }
+    Ok(())
+}
+
+fn cmd_kill(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let number = args.trim();
+    if number.is_empty() {
+        return Err(CmdError::NeedsArgument("@kill <number>"));
+    }
+    let pid: u64 = number
+        .parse()
+        .map_err(|_| fail(format!("\"{number}\" is not a script number. Try @ps.")))?;
+
+    let Some(process) = ctx.scripts.get(pid) else {
+        return Err(fail(format!("There is no script number {pid}.")));
+    };
+    let object = process.object;
+    if !controls(ctx.world, ctx.actor, object) {
+        return Err(fail("That is not yours to stop."));
+    }
+    let name = ctx
+        .world
+        .get(object)
+        .map_or_else(|| object.to_string(), |o| o.name.clone());
+
+    ctx.kill_script = Some(pid);
+    ctx.reply(format!("Stopped script {pid} on {name}."));
     Ok(())
 }
 

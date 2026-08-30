@@ -388,16 +388,23 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (out, moved, spoke) = {
-            let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
+        let (out, moved, spoke, kill) = {
+            // The scheduler is handed over to be *read* — `@ps` lists it — and
+            // a request to stop something comes back rather than being done
+            // inside, so the queue is only ever changed in one place.
+            let mut ctx =
+                Ctx::with_scripts(&mut self.world, &self.presence, &self.scheduler, who);
             let outcome = cmd::dispatch(&mut ctx, cmd::commands(), line);
             let moved = match outcome {
                 cmd::Outcome::Moved { exit, to } => Some((exit, to)),
                 _ => None,
             };
             let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
-            (ctx.out, moved, spoke)
+            (ctx.out, moved, spoke, ctx.kill_script)
         };
+        if let Some(pid) = kill {
+            self.scheduler.kill(pid);
+        }
         self.deliver(&out);
 
         // Whatever the command did, the room may now want to answer it.
@@ -2181,5 +2188,95 @@ mod tests {
         let (mut h, _rx, _) = listening();
         h.run_command(Dbref::GOD, "say hello");
         assert!(h.scheduler.is_empty());
+    }
+
+    #[test]
+    fn a_runaway_script_can_be_seen_and_stopped() {
+        // The case that matters: a script nobody can stop is a script that
+        // owns the world.
+        let (mut h, mut rx, _) = listening();
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n repeat\n  say \"forever\"\n end repeat\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        h.run_command(Dbref::GOD, "say go");
+        h.run_scripts();
+        assert_eq!(h.scheduler.ready(), 1, "it should still be running");
+
+        h.run_command(Dbref::GOD, "@ps");
+        let listing = heard(&mut h, Dbref::GOD, &mut rx).join("\n");
+        assert!(listing.contains("say_heard"), "{listing}");
+        assert!(listing.contains("Limbo"), "{listing}");
+
+        let pid = h.scheduler.iter().next().unwrap().pid;
+        h.run_command(Dbref::GOD, &format!("@kill {pid}"));
+        let reply = heard(&mut h, Dbref::GOD, &mut rx).join("\n");
+        assert!(reply.contains("Stopped script"), "{reply}");
+        assert!(h.scheduler.is_empty(), "it is still running");
+
+        // And ticking now does nothing at all.
+        h.run_scripts();
+        assert!(heard(&mut h, Dbref::GOD, &mut rx).is_empty());
+    }
+
+    #[test]
+    fn nobody_may_stop_a_script_that_is_not_theirs() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let session = h.log_in(alice, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach(session, tx);
+        h.log_in(Dbref::GOD, "console");
+
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n repeat\n  say \"x\"\n end repeat\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+        h.run_command(Dbref::GOD, "say go");
+        let pid = h.scheduler.iter().next().unwrap().pid;
+
+        h.run_command(alice, &format!("@kill {pid}"));
+        // Drained with the helper, which steps past the structured messages a
+        // browser would use: a plain `while let Ok(Wire::Text(..))` stops at
+        // the first one and reports nothing.
+        let reply = heard(&mut h, alice, &mut rx);
+        assert!(reply.iter().any(|l| l.contains("not yours")), "{reply:?}");
+        assert_eq!(h.scheduler.len(), 1, "it was stopped anyway");
+    }
+
+    #[test]
+    fn ps_shows_only_what_is_yours() {
+        let mut h = hub();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let session = h.log_in(alice, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach(session, tx);
+        h.log_in(Dbref::GOD, "console");
+
+        h.world
+            .set_attr(
+                Dbref::LIMBO,
+                "SCRIPT",
+                "on say_heard\n repeat\n  say \"x\"\n end repeat\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+        h.run_command(Dbref::GOD, "say go");
+
+        h.run_command(alice, "@ps");
+        let lines = heard(&mut h, alice, &mut rx);
+        assert!(
+            lines.iter().any(|l| l.contains("Nothing of yours")),
+            "{lines:?}"
+        );
     }
 }

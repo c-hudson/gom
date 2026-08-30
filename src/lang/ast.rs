@@ -81,8 +81,8 @@ pub struct Statement {
 /// What a step of a script does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
-    /// `put 5 into count`
-    Put { value: Expr, into: String },
+    /// `put 5 into count`, or `put "mossy" into the desc of me`.
+    Put { value: Expr, into: Target },
     /// `get …` — the answer lands in `it`.
     Get(Fetch),
     /// `set the name of me to "Lamp"`
@@ -101,6 +101,15 @@ pub enum Stmt {
     /// `exit arrive` — leave the handler being run.
     ExitHandler(String),
     Return(Option<Expr>),
+}
+
+/// Where a `put` puts something.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// A variable of the script's own.
+    Variable(String),
+    /// A property of an object, which is the same thing `set` writes.
+    Property { name: String, of: Expr },
 }
 
 /// What a `get` fetches.

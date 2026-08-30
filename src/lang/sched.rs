@@ -117,6 +117,12 @@ pub enum SpawnError {
 pub struct Scheduler {
     /// In the order they will next be given a slice.
     processes: VecDeque<Process>,
+    /// Scripts waiting for a time to come, soonest first.
+    ///
+    /// Kept apart from the run queue so that a thousand sleeping scripts cost
+    /// nothing at all: a tick looks at the front of this list, and if that one
+    /// is not due yet, none of them are.
+    sleeping: Vec<Process>,
     next_pid: Pid,
     limits: TickLimits,
 }
@@ -131,30 +137,41 @@ impl Scheduler {
     pub fn new(limits: TickLimits) -> Self {
         Scheduler {
             processes: VecDeque::new(),
+            sleeping: Vec::new(),
             next_pid: 1,
             limits,
         }
     }
 
+    /// Every script, running or sleeping.
     pub fn len(&self) -> usize {
-        self.processes.len()
+        self.processes.len() + self.sleeping.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.processes.is_empty()
+        self.processes.is_empty() && self.sleeping.is_empty()
+    }
+
+    /// How many are waiting for their turn rather than for a time.
+    pub fn ready(&self) -> usize {
+        self.processes.len()
+    }
+
+    pub fn asleep(&self) -> usize {
+        self.sleeping.len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Process> {
-        self.processes.iter()
+        self.processes.iter().chain(self.sleeping.iter())
     }
 
     pub fn get(&self, pid: Pid) -> Option<&Process> {
-        self.processes.iter().find(|p| p.pid == pid)
+        self.iter().find(|p| p.pid == pid)
     }
 
     /// How many scripts an object currently has queued.
     pub fn queued_for(&self, object: Dbref) -> usize {
-        self.processes.iter().filter(|p| p.object == object).count()
+        self.iter().filter(|p| p.object == object).count()
     }
 
     /// Put a prepared script into the queue.
@@ -194,18 +211,52 @@ impl Scheduler {
         }
     }
 
-    /// Stop a script.
+    /// Stop a script, whether it is running or sleeping.
     pub fn kill(&mut self, pid: Pid) -> bool {
-        let before = self.processes.len();
+        let before = self.len();
         self.processes.retain(|p| p.pid != pid);
-        self.processes.len() != before
+        self.sleeping.retain(|p| p.pid != pid);
+        self.len() != before
     }
 
     /// Stop every script belonging to an object.
     pub fn kill_for(&mut self, object: Dbref) -> usize {
-        let before = self.processes.len();
+        let before = self.len();
         self.processes.retain(|p| p.object != object);
-        before - self.processes.len()
+        self.sleeping.retain(|p| p.object != object);
+        before - self.len()
+    }
+
+    /// Move every script whose time has come back into the run queue.
+    fn wake(&mut self, now: Instant) {
+        // Sorted soonest first, so the moment one is not due, none are.
+        while let Some(first) = self.sleeping.first() {
+            let State::Sleeping { until } = first.state else {
+                // Only a sleeping script belongs here; anything else is put
+                // back to run rather than left where it cannot be reached.
+                let awake = self.sleeping.remove(0);
+                self.processes.push_back(awake);
+                continue;
+            };
+            if now < until {
+                return;
+            }
+            let mut awake = self.sleeping.remove(0);
+            awake.state = State::Ready;
+            self.processes.push_back(awake);
+        }
+    }
+
+    /// Park a script until its time comes.
+    fn sleep(&mut self, mut process: Process, until: Instant) {
+        process.state = State::Sleeping { until };
+        let at = self
+            .sleeping
+            .partition_point(|p| match p.state {
+                State::Sleeping { until: theirs } => theirs <= until,
+                _ => true,
+            });
+        self.sleeping.insert(at, process);
     }
 
     /// Give every ready script one slice.
@@ -221,19 +272,15 @@ impl Scheduler {
         let mut report = Report::default();
         let mut statements = 0u32;
 
+        // Anything whose time has come rejoins the queue first, so it is
+        // considered in this tick rather than the next.
+        self.wake(now);
+
         // At most one pass over the queue: each script gets one slice.
         for _ in 0..self.processes.len() {
             let Some(mut process) = self.processes.pop_front() else {
                 break;
             };
-
-            // A sleeping script that is not due goes to the back untouched.
-            if let State::Sleeping { until } = process.state
-                && now < until
-            {
-                self.processes.push_back(process);
-                continue;
-            }
 
             if statements >= self.limits.statements_per_tick {
                 // Out of time for this tick. It keeps its place at the front,
@@ -260,12 +307,7 @@ impl Scheduler {
                 Outcome::Paused => {
                     self.processes.push_back(process);
                 }
-                Outcome::Waiting(how_long) => {
-                    process.state = State::Sleeping {
-                        until: now + how_long,
-                    };
-                    self.processes.push_back(process);
-                }
+                Outcome::Waiting(how_long) => self.sleep(process, now + how_long),
                 Outcome::Failed(e) => {
                     report.failed += 1;
                     report.failures.push((process.pid, e.to_string()));
@@ -531,6 +573,68 @@ mod tests {
         assert!(report.failures[0].1.contains("cannot be done"));
         assert!(sched.is_empty());
         assert!(host.from(Dbref(7)).is_empty());
+    }
+
+    #[test]
+    fn a_sleeping_script_is_not_in_the_run_queue_at_all() {
+        // A thousand sleeping scripts must cost nothing: the tick looks at the
+        // front of the sleeping list, and if that one is not due, none are.
+        let mut sched = Scheduler::default();
+        for object in 1..=20 {
+            spawn(&mut sched, object, 1, "wait 60\nsay \"later\"");
+        }
+
+        let mut host = Recorder::default();
+        let start = Instant::now();
+        sched.tick_at(&mut host, start);
+        assert_eq!(sched.asleep(), 20);
+        assert_eq!(sched.ready(), 0);
+
+        // And a tick over them all does no work whatsoever.
+        let report = sched.tick_at(&mut host, start + Duration::from_secs(1));
+        assert_eq!(report.ran, 0);
+        assert_eq!(report.statements, 0);
+    }
+
+    #[test]
+    fn sleeping_scripts_wake_in_the_order_their_times_come() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 1, 1, "wait 30\nsay \"third\"");
+        spawn(&mut sched, 2, 1, "wait 10\nsay \"first\"");
+        spawn(&mut sched, 3, 1, "wait 20\nsay \"second\"");
+
+        let mut host = Recorder::default();
+        let start = Instant::now();
+        sched.tick_at(&mut host, start);
+        assert_eq!(sched.asleep(), 3);
+
+        for _ in 0..3 {
+            sched.tick_at(&mut host, start + Duration::from_secs(31));
+        }
+        let order: Vec<&str> = host.said.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(order, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn a_sleeping_script_can_still_be_stopped() {
+        let mut sched = Scheduler::default();
+        let pid = spawn(&mut sched, 7, 1, "wait 600\nsay \"never\"");
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        assert_eq!(sched.asleep(), 1);
+
+        assert!(sched.kill(pid));
+        assert!(sched.is_empty());
+    }
+
+    #[test]
+    fn a_sleeping_script_still_counts_against_its_object() {
+        let mut sched = Scheduler::default();
+        spawn(&mut sched, 7, 1, "wait 600\nsay \"never\"");
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        assert_eq!(sched.queued_for(Dbref(7)), 1);
+        assert!(sched.get(1).is_some(), "a sleeping script should still be findable");
     }
 
     #[test]

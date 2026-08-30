@@ -86,7 +86,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 6.4 VM — frames, stack, `put`/`get`/`if`/`repeat`/`exit`/`return`
 - [x] 6.5 Scheduler — tick, `11 - priority` budgets, global cap, fairness
 - [x] 6.6 Event dispatch + attaching code to an object
-- [ ] 6.7 Builtins — say/tell/move/attr access, `wait` on a timer wheel
+- [x] 6.7 Builtins — say/tell/move/attr access, `wait` off the run queue (+ `@ps`, `@kill`)
 
 ## Phase 7 — Scripted networking and GUI depth
 - [ ] 7.1 Outbound http/https, `Waiting` state, per-profile host allowlist
@@ -629,3 +629,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 6.6: **Known gap for later:** a script that says something in an endless loop
   floods everyone in the room. The *scheduler* is bounded, but output is not —
   worth a per-tick output cap in phase 8.
+- 6.7: Sleeping scripts are kept in **their own list, sorted by wake time**, so
+  a thousand of them cost nothing: a tick looks at the front, and if that one is
+  not due, none are. They are still findable, killable, and still count against
+  their object's queue.
+- 6.7: **`set` could not also be a verb** — the parser always read it as the
+  statement. Rather than rename it, `put` learned to write a property:
+  `put "mossy" into the desc of me`, which is HyperTalk's own idiom and reads
+  better than a `set` verb would have.
+- 6.7: Added `@ps` and `@kill` beyond the planned list. The previous step turned
+  up a script that floods a room forever; **a script nobody can stop is a script
+  that owns the world**, so being able to see and end one is not optional.
+  `@ps` shows only what you control, and `@kill` refuses anything else.
+- 6.7: A command may *read* the scheduler but not change it. `@kill` records a
+  request on the context and the hub acts on it, so the queue is only ever
+  altered in one place.
+- 6.7: New functions count the way a person does — `word(2, "a b c")` is `"b"`,
+  and `random(6)` gives 1 to 6 like a die rather than 0 to 5 like an array.
+- 6.7: **Still outstanding:** a script's *output* is unbounded even though its
+  statements are not. A per-tick output cap belongs in phase 8.

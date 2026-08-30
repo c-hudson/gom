@@ -9,7 +9,7 @@
 //! what the scheduler counts, because a statement is the unit a person writing
 //! one can see, and a budget measured in anything else would be unpredictable.
 
-use super::ast::{self, Expr, Fetch, RepeatKind, Script, Statement, Stmt};
+use super::ast::{self, Expr, Fetch, RepeatKind, Script, Statement, Stmt, Target};
 use super::bytecode::{Address, Chunk, Handler, Instruction, Program};
 
 /// Why a script could not be compiled.
@@ -103,11 +103,25 @@ impl Compiler {
         self.chunk.emit(Instruction::Statement { line: statement.line });
 
         match &statement.kind {
-            Stmt::Put { value, into } => {
+            Stmt::Put {
+                value,
+                into: Target::Variable(name),
+            } => {
                 self.expression(value)?;
-                let name = self.chunk.intern(into);
+                let name = self.chunk.intern(name);
                 self.chunk.emit(Instruction::Store(name));
                 self.chunk.emit(Instruction::Pop);
+            }
+            Stmt::Put {
+                value,
+                into: Target::Property { name, of },
+            } => {
+                // The same instructions `set` produces: one way of writing a
+                // property, whichever way it was said.
+                self.expression(of)?;
+                self.expression(value)?;
+                let name = self.chunk.intern(&name.to_lowercase());
+                self.chunk.emit(Instruction::StoreProperty(name));
             }
             Stmt::Get(Fetch::Value(value)) => {
                 self.expression(value)?;

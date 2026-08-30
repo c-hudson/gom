@@ -126,6 +126,14 @@ pub struct Ctx<'a> {
     /// Who typed the line.
     pub actor: Dbref,
     pub out: Output,
+    /// The scripts currently running, so `@ps` can list them.
+    ///
+    /// Read-only: stopping one is asked for through `kill_script`, because the
+    /// scheduler is the hub's to change and a command that reached into it
+    /// would be reaching around the world lock.
+    pub scripts: &'a crate::lang::sched::Scheduler,
+    /// A script the actor has asked to stop.
+    pub kill_script: Option<u64>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -136,9 +144,29 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn new(world: &'a mut World, presence: &'a Presence, actor: Dbref) -> Self {
+        // Tests that do not care about scripts get an empty scheduler, which
+        // is the truthful answer for a world where none are running.
+        static NONE: std::sync::OnceLock<crate::lang::sched::Scheduler> =
+            std::sync::OnceLock::new();
+        Ctx::with_scripts(
+            world,
+            presence,
+            NONE.get_or_init(crate::lang::sched::Scheduler::default),
+            actor,
+        )
+    }
+
+    pub fn with_scripts(
+        world: &'a mut World,
+        presence: &'a Presence,
+        scripts: &'a crate::lang::sched::Scheduler,
+        actor: Dbref,
+    ) -> Self {
         Ctx {
             world,
             presence,
+            scripts,
+            kill_script: None,
             actor,
             out: Output::new(),
             moved: None,
