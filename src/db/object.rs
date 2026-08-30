@@ -393,6 +393,25 @@ impl Object {
         self.aliases.iter().any(|a| a.eq_ignore_ascii_case(want))
     }
 
+    /// A looser match, used only when nothing matched exactly.
+    ///
+    /// `lamp` finds a `Brass Lamp`, because any word of any name may be
+    /// matched by its prefix. Kept separate from [`Object::matches_name`] so
+    /// callers can try every candidate exactly before settling for a near
+    /// miss — otherwise a thing actually called `lamp` could lose to a
+    /// `Brass Lamp` that merely happened to come first.
+    pub fn matches_name_partially(&self, name: &str) -> bool {
+        let want = name.trim();
+        if want.is_empty() {
+            return false;
+        }
+        self.all_names().any(|candidate| {
+            candidate
+                .split_whitespace()
+                .any(|word| word.len() >= want.len() && word[..want.len()].eq_ignore_ascii_case(want))
+        })
+    }
+
     /// Every name this object answers to, primary name first.
     pub fn all_names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))

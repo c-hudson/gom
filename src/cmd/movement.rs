@@ -7,13 +7,85 @@
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::{Command, Ctx, CmdError, CmdResult, fail};
+use super::{Command, Ctx, CmdError, CmdResult, fail, look};
+use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
 
-/// Commands owned by this module. Movement verbs arrive in step 2.2; exits are
-/// walked by naming them, which the dispatcher handles directly.
-pub static COMMANDS: &[Command] = &[];
+/// The cardinal directions are registered as commands even though naming an
+/// exit already walks you through it. Without them, `north` in a room with no
+/// north exit would come back as "I do not understand", when the truth is that
+/// the direction is understood perfectly well and there is simply no way out.
+pub static COMMANDS: &[Command] = &[
+    Command {
+        name: "north",
+        aliases: &["n"],
+        help: "north — go north.",
+        handler: |ctx, _| go_direction(ctx, Direction::North),
+    },
+    Command {
+        name: "south",
+        aliases: &["s"],
+        help: "south — go south.",
+        handler: |ctx, _| go_direction(ctx, Direction::South),
+    },
+    Command {
+        name: "east",
+        aliases: &["e"],
+        help: "east — go east.",
+        handler: |ctx, _| go_direction(ctx, Direction::East),
+    },
+    Command {
+        name: "west",
+        aliases: &["w"],
+        help: "west — go west.",
+        handler: |ctx, _| go_direction(ctx, Direction::West),
+    },
+    Command {
+        name: "go",
+        aliases: &["move"],
+        help: "go <direction or exit> — leave by a particular way.",
+        handler: cmd_go,
+    },
+    Command {
+        name: "home",
+        aliases: &[],
+        help: "home — return to your home.",
+        handler: cmd_home,
+    },
+];
+
+/// Leave in a cardinal direction.
+fn go_direction(ctx: &mut Ctx<'_>, dir: Direction) -> CmdResult {
+    let here = ctx.location();
+    let exit = grid::exit_in_direction(ctx.world, here, dir)
+        .ok_or_else(|| fail("You cannot go that way."))?;
+    go(ctx, exit)?;
+    Ok(())
+}
+
+fn cmd_go(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let args = args.trim();
+    if args.is_empty() {
+        return Err(CmdError::NeedsArgument("go <direction or exit>"));
+    }
+    if let Some(dir) = Direction::parse(args) {
+        return go_direction(ctx, dir);
+    }
+    let here = ctx.location();
+    let exit = super::find_exit(ctx.world, here, args)
+        .ok_or_else(|| fail(format!("There is no way out called \"{args}\".")))?;
+    go(ctx, exit)?;
+    Ok(())
+}
+
+fn cmd_home(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
+    let actor = ctx.actor;
+    send_home(ctx, actor)?;
+    let here = ctx.location();
+    look::show_room(ctx, here);
+    Ok(())
+}
 
 /// Rooms a player has entered, as the map's fog of war reads them.
 pub fn visited(world: &World, player: Dbref) -> Vec<Dbref> {
@@ -95,6 +167,10 @@ pub fn go(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
         format!("{actor_name} arrives."),
     );
 
+    // Arriving somewhere shows you where you are.
+    look::show_room(ctx, destination);
+
+    ctx.moved = Some((exit, destination));
     Ok(destination)
 }
 
@@ -168,8 +244,10 @@ mod tests {
         assert_eq!(out.lines_for(Dbref::GOD), vec!["Alice leaves."]);
         // Bob was already in the Hall and saw her come in.
         assert_eq!(out.lines_for(bob), vec!["Alice arrives."]);
-        // The mover is told nothing here; step 2.2 shows her the new room.
-        assert!(out.lines_for(alice).is_empty());
+        // The mover is shown where she now is, not told that she left.
+        let alice_saw = out.lines_for(alice);
+        assert_eq!(alice_saw[0], "Hall");
+        assert!(!alice_saw.iter().any(|l| l.contains("leaves")));
     }
 
     #[test]
@@ -288,6 +366,91 @@ mod tests {
         let mut ctx = Ctx::new(&mut w, alice);
         send_home(&mut ctx, rock).unwrap();
         assert_eq!(w.get(rock).unwrap().location, Dbref::LIMBO);
+    }
+
+    // ---- The movement verbs ----
+
+    fn dispatch_line(world: &mut World, actor: Dbref, line: &str) -> (crate::cmd::Outcome, Output) {
+        let mut ctx = Ctx::new(world, actor);
+        let outcome = crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), line);
+        (outcome, ctx.out)
+    }
+
+    #[test]
+    fn a_cardinal_verb_reports_movement_not_just_that_a_command_ran() {
+        let (mut w, alice, hall) = scene();
+        // Callers care that the player moved, not which of the three ways of
+        // saying so they used.
+        for line in ["north", "n", "go north", "go n"] {
+            let (outcome, _) = dispatch_line(&mut w, alice, line);
+            assert!(
+                matches!(outcome, crate::cmd::Outcome::Moved { to, .. } if to == hall),
+                "{line} gave {outcome:?}"
+            );
+            dispatch_line(&mut w, alice, "south");
+        }
+    }
+
+    #[test]
+    fn a_direction_with_no_exit_says_so_rather_than_being_unknown() {
+        let (mut w, alice, _) = scene();
+        // Limbo has only a north exit. "east" is understood perfectly well;
+        // there is simply no way out that way.
+        let (outcome, out) = dispatch_line(&mut w, alice, "east");
+        assert_eq!(outcome, crate::cmd::Outcome::Ran("east"));
+        assert_eq!(out.lines_for(alice), vec!["You cannot go that way."]);
+    }
+
+    #[test]
+    fn go_accepts_an_exit_by_name() {
+        let (mut w, alice, hall) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        grid::rename_exit(&mut w, exit, "Oak Door", vec![]).unwrap();
+
+        let (outcome, _) = dispatch_line(&mut w, alice, "go Oak Door");
+        assert!(matches!(outcome, crate::cmd::Outcome::Moved { to, .. } if to == hall));
+    }
+
+    #[test]
+    fn go_without_an_argument_asks_for_one() {
+        let (mut w, alice, _) = scene();
+        let (_, out) = dispatch_line(&mut w, alice, "go");
+        assert_eq!(out.lines_for(alice), vec!["Usage: go <direction or exit>"]);
+    }
+
+    #[test]
+    fn go_towards_nothing_says_so() {
+        let (mut w, alice, _) = scene();
+        let (_, out) = dispatch_line(&mut w, alice, "go dragon");
+        assert_eq!(
+            out.lines_for(alice),
+            vec![r#"There is no way out called "dragon"."#]
+        );
+    }
+
+    #[test]
+    fn home_returns_you_and_shows_you_the_room() {
+        let (mut w, alice, _) = scene();
+        dispatch_line(&mut w, alice, "north");
+        let (_, out) = dispatch_line(&mut w, alice, "home");
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+        assert_eq!(out.lines_for(alice)[0], "Limbo");
+    }
+
+    #[test]
+    fn every_command_answers_to_a_distinct_word() {
+        // Otherwise which one runs would depend on the order of the table.
+        let table = crate::cmd::commands();
+        let mut seen = std::collections::HashSet::new();
+        for cmd in table {
+            for verb in std::iter::once(cmd.name).chain(cmd.aliases.iter().copied()) {
+                assert!(
+                    seen.insert(verb.to_ascii_lowercase()),
+                    "{verb} is claimed twice"
+                );
+            }
+        }
+        assert!(!table.is_empty());
     }
 
     #[test]

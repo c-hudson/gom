@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 
+pub mod look;
 pub mod movement;
 
 use std::fmt;
@@ -113,6 +114,12 @@ pub struct Ctx<'a> {
     /// Who typed the line.
     pub actor: Dbref,
     pub out: Output,
+    /// Set by movement when the actor actually went somewhere.
+    ///
+    /// Recorded here rather than inferred from which branch of the dispatcher
+    /// ran, because a player can move by naming an exit, by typing a cardinal
+    /// verb, or by going `home`, and callers care that they moved, not how.
+    pub moved: Option<(Dbref, Dbref)>,
 }
 
 impl<'a> Ctx<'a> {
@@ -121,6 +128,7 @@ impl<'a> Ctx<'a> {
             world,
             actor,
             out: Output::new(),
+            moved: None,
         }
     }
 
@@ -197,6 +205,7 @@ pub fn fail(message: impl Into<String>) -> CmdError {
 pub type CmdResult = Result<(), CmdError>;
 
 /// A builtin command.
+#[derive(Clone, Copy)]
 pub struct Command {
     /// The canonical name, as `help` lists it.
     pub name: &'static str,
@@ -227,12 +236,34 @@ pub enum Outcome {
     NotFound,
 }
 
-/// The builtin command table.
+/// The builtin command table, assembled from the modules that own each verb.
 ///
-/// Grows through phase 2. Kept as a function rather than a `const` so the
-/// dispatcher can be handed a different table in tests.
+/// A function rather than a `const` so the dispatcher can be handed a different
+/// table in tests, and so each module can keep its own commands beside their
+/// implementations instead of in one list that drifts.
 pub fn commands() -> &'static [Command] {
-    movement::COMMANDS
+    static TABLE: std::sync::OnceLock<Vec<Command>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table: Vec<Command> = Vec::new();
+        table.extend_from_slice(look::COMMANDS);
+        table.extend_from_slice(movement::COMMANDS);
+
+        debug_assert!(
+            no_duplicate_verbs(&table),
+            "two commands answer to the same word"
+        );
+        table
+    })
+}
+
+/// No two commands may answer to the same word, or which one runs would depend
+/// on table order.
+fn no_duplicate_verbs(table: &[Command]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    table
+        .iter()
+        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
+        .all(|verb| seen.insert(verb.to_ascii_lowercase()))
 }
 
 /// Rewrite the punctuation shorthands into ordinary verbs.
@@ -296,7 +327,12 @@ pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Out
         if let Err(e) = (cmd.handler)(ctx, args) {
             ctx.reply(e.to_string());
         }
-        return Outcome::Ran(cmd.name);
+        // A cardinal verb, `go` and `home` all move the actor; report that as
+        // movement rather than as an anonymous command having run.
+        return match ctx.moved {
+            Some((exit, to)) => Outcome::Moved { exit, to },
+            None => Outcome::Ran(cmd.name),
+        };
     }
 
     // Not a builtin. The whole line — not just the first word — is offered to

@@ -1,0 +1,450 @@
+//! Looking at things.
+//!
+//! `look` with no argument describes the room; with one, it describes whatever
+//! that names. Arriving somewhere shows you the room, which is why movement
+//! calls [`show_room`] rather than reimplementing the description.
+
+use super::{Command, Ctx, CmdResult, fail};
+use crate::db::object::{Dbref, ObjType};
+use crate::db::world::World;
+
+pub static COMMANDS: &[Command] = &[Command {
+    name: "look",
+    aliases: &["l"],
+    help: "look [thing] — describe the room, or something in it.",
+    handler: cmd_look,
+}];
+
+fn cmd_look(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    if args.trim().is_empty() {
+        let room = ctx.location();
+        show_room(ctx, room);
+        return Ok(());
+    }
+    look_at(ctx, args.trim())
+}
+
+/// What a name refers to, from where the actor is standing.
+///
+/// Searched nearest-first: yourself, the room itself, what you are carrying,
+/// what is lying about, then the ways out. Carrying beats lying about so that
+/// `look lamp` describes your own lamp rather than someone else's.
+///
+/// Every candidate is tried for an exact name first, and only then for a
+/// partial one. Otherwise a thing actually named `lamp` could lose to a
+/// `Brass Lamp` that merely happened to be nearer.
+pub fn resolve(world: &World, actor: Dbref, name: &str) -> Option<Dbref> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let here = world.get(actor)?.location;
+
+    if name.eq_ignore_ascii_case("me") || name.eq_ignore_ascii_case("self") {
+        return Some(actor);
+    }
+    if name.eq_ignore_ascii_case("here") {
+        return world.exists(here).then_some(here);
+    }
+    // Only an explicit `#7` is a dbref; a bare `7` stays a name, or a thing
+    // called "7" could never be referred to.
+    if name.starts_with('#')
+        && let Ok(dbref) = name.parse::<Dbref>()
+        && world.exists(dbref)
+    {
+        return Some(dbref);
+    }
+
+    // Nearest first, and within that, exact before partial.
+    for exact in [true, false] {
+        let hit = |id: &&Dbref| {
+            world.get(**id).is_some_and(|o| {
+                if exact {
+                    o.matches_name(name)
+                } else {
+                    o.matches_name_partially(name)
+                }
+            })
+        };
+        if let Some(carried) = world.get(actor)?.contents.iter().find(hit) {
+            return Some(*carried);
+        }
+        let room = world.get(here)?;
+        if let Some(present) = room.contents.iter().find(hit) {
+            return Some(*present);
+        }
+        if let Some(way) = room.exits.iter().find(hit) {
+            return Some(*way);
+        }
+    }
+    None
+}
+
+/// Describe one thing to the actor.
+pub fn look_at(ctx: &mut Ctx<'_>, name: &str) -> CmdResult {
+    let target = resolve(ctx.world, ctx.actor, name)
+        .ok_or_else(|| fail(format!("You see no \"{name}\" here.")))?;
+
+    if ctx.world.is_type(target, ObjType::Room) {
+        show_room(ctx, target);
+        return Ok(());
+    }
+
+    let obj = ctx.world.expect(target)?;
+    let heading = obj.name.clone();
+    let desc = obj
+        .attr_value("DESC")
+        .unwrap_or("You see nothing special.")
+        .to_string();
+    let carried: Vec<String> = obj
+        .contents
+        .iter()
+        .filter_map(|c| ctx.world.get(*c))
+        .filter(|c| !c.has_flag("DARK"))
+        .map(|c| c.name.clone())
+        .collect();
+
+    ctx.reply(heading);
+    ctx.reply(desc);
+    if !carried.is_empty() {
+        ctx.reply("Carrying:");
+        for line in carried {
+            ctx.reply(line);
+        }
+    }
+    Ok(())
+}
+
+/// Describe a room to the actor: its name, its description, who and what is
+/// there, and the ways out.
+///
+/// A DARK room shows its name and description but keeps its contents to itself.
+pub fn show_room(ctx: &mut Ctx<'_>, room: Dbref) {
+    let Some(obj) = ctx.world.get(room) else {
+        ctx.reply("You are nowhere.");
+        return;
+    };
+
+    let name = obj.name.clone();
+    let desc = obj
+        .attr_value("DESC")
+        .unwrap_or("You see nothing special.")
+        .to_string();
+    let dark = obj.has_flag("DARK");
+    let actor = ctx.actor;
+
+    let contents: Vec<String> = if dark {
+        Vec::new()
+    } else {
+        obj.contents
+            .iter()
+            .filter(|c| **c != actor)
+            .filter_map(|c| ctx.world.get(*c))
+            .filter(|c| !c.has_flag("DARK"))
+            .map(|c| c.name.clone())
+            .collect()
+    };
+
+    let exits: Vec<String> = obj
+        .exits
+        .iter()
+        .filter_map(|e| ctx.world.get(*e))
+        .filter(|e| !e.has_flag("DARK"))
+        .map(|e| e.name.clone())
+        .collect();
+
+    ctx.reply(name);
+    if !desc.is_empty() {
+        ctx.reply(desc);
+    }
+    if !contents.is_empty() {
+        ctx.reply("Contents:");
+        for line in contents {
+            ctx.reply(line);
+        }
+    }
+    if !exits.is_empty() {
+        ctx.reply(format!("Obvious exits: {}", exits.join("  ")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{Outcome, dispatch};
+    use crate::db::bootstrap::bootstrap;
+    use crate::db::grid::{self, Direction};
+
+    fn scene() -> (World, Dbref, Dbref) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let hall = grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Great Hall", Dbref::GOD)
+            .unwrap();
+        w.set_attr_internal(hall, "DESC", "A long hall of grey stone.")
+            .unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, Dbref::LIMBO).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        (w, alice, hall)
+    }
+
+    fn run(world: &mut World, actor: Dbref, line: &str) -> Vec<String> {
+        let mut ctx = Ctx::new(world, actor);
+        dispatch(&mut ctx, crate::cmd::commands(), line);
+        ctx.out
+            .lines_for(actor)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn looking_describes_the_room() {
+        let (mut w, alice, _) = scene();
+        let seen = run(&mut w, alice, "look");
+        assert_eq!(seen[0], "Limbo");
+        assert!(seen[1].contains("quiet grey room"), "{seen:?}");
+    }
+
+    #[test]
+    fn the_short_alias_works() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(run(&mut w, alice, "l"), run(&mut w, alice, "look"));
+    }
+
+    #[test]
+    fn the_room_lists_who_is_there_but_not_you() {
+        let (mut w, alice, _) = scene();
+        let seen = run(&mut w, alice, "look");
+        assert!(seen.contains(&"Contents:".to_string()), "{seen:?}");
+        assert!(seen.contains(&"God".to_string()), "{seen:?}");
+        assert!(!seen.contains(&"Alice".to_string()), "you see yourself");
+    }
+
+    #[test]
+    fn the_room_lists_the_ways_out() {
+        let (mut w, alice, _) = scene();
+        let seen = run(&mut w, alice, "look");
+        assert!(
+            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("north")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_room_with_no_exits_says_nothing_about_them() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+        let seen = run(&mut w, alice, "look");
+        assert!(!seen.iter().any(|l| l.starts_with("Obvious exits")), "{seen:?}");
+    }
+
+    #[test]
+    fn a_dark_room_keeps_its_contents_to_itself() {
+        let (mut w, alice, _) = scene();
+        let mut flags = w.get(Dbref::LIMBO).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(Dbref::LIMBO, flags).unwrap();
+
+        let seen = run(&mut w, alice, "look");
+        assert_eq!(seen[0], "Limbo");
+        assert!(!seen.contains(&"Contents:".to_string()), "{seen:?}");
+        assert!(!seen.contains(&"God".to_string()), "{seen:?}");
+        // But the way out is still visible, or you could never leave.
+        assert!(seen.iter().any(|l| l.starts_with("Obvious exits")), "{seen:?}");
+    }
+
+    #[test]
+    fn a_dark_object_is_not_listed() {
+        let (mut w, alice, _) = scene();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        assert!(run(&mut w, alice, "look").contains(&"Rock".to_string()));
+
+        let mut flags = w.get(rock).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(rock, flags).unwrap();
+        assert!(!run(&mut w, alice, "look").contains(&"Rock".to_string()));
+    }
+
+    #[test]
+    fn looking_at_a_thing_describes_it() {
+        let (mut w, alice, _) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", Dbref::GOD).unwrap();
+        w.set_attr(lamp, "DESC", "It is dented.", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let seen = run(&mut w, alice, "look lamp");
+        assert_eq!(seen, vec!["Brass Lamp", "It is dented."]);
+    }
+
+    #[test]
+    fn looking_at_yourself_works() {
+        let (mut w, alice, _) = scene();
+        w.set_attr(alice, "DESC", "Travel-stained.", Dbref::GOD).unwrap();
+        assert_eq!(run(&mut w, alice, "look me"), vec!["Alice", "Travel-stained."]);
+    }
+
+    #[test]
+    fn looking_at_here_describes_the_room() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(run(&mut w, alice, "look here"), run(&mut w, alice, "look"));
+    }
+
+    #[test]
+    fn looking_by_dbref_works() {
+        let (mut w, alice, hall) = scene();
+        let seen = run(&mut w, alice, &format!("look #{}", hall.as_i64()));
+        assert_eq!(seen[0], "Great Hall");
+    }
+
+    #[test]
+    fn a_bare_number_is_not_a_dbref() {
+        // Otherwise a thing called "7" could never be looked at.
+        let (mut w, alice, _) = scene();
+        let seven = w.create(ObjType::Thing, "7", Dbref::GOD).unwrap();
+        w.set_attr(seven, "DESC", "A painted numeral.", Dbref::GOD).unwrap();
+        w.move_to(seven, Dbref::LIMBO).unwrap();
+        assert_eq!(run(&mut w, alice, "look 7"), vec!["7", "A painted numeral."]);
+    }
+
+    #[test]
+    fn what_you_carry_is_found_before_what_lies_about() {
+        let (mut w, alice, _) = scene();
+        let theirs = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.set_attr(theirs, "DESC", "Not yours.", Dbref::GOD).unwrap();
+        w.move_to(theirs, Dbref::LIMBO).unwrap();
+
+        let mine = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.set_attr(mine, "DESC", "Yours.", Dbref::GOD).unwrap();
+        w.move_to(mine, alice).unwrap();
+
+        assert_eq!(run(&mut w, alice, "look lamp"), vec!["Lamp", "Yours."]);
+    }
+
+    #[test]
+    fn a_container_lists_what_it_holds() {
+        let (mut w, alice, _) = scene();
+        let box_ = w.create(ObjType::Thing, "Box", Dbref::GOD).unwrap();
+        let coin = w.create(ObjType::Thing, "Coin", Dbref::GOD).unwrap();
+        w.move_to(box_, Dbref::LIMBO).unwrap();
+        w.move_to(coin, box_).unwrap();
+
+        let seen = run(&mut w, alice, "look box");
+        assert!(seen.contains(&"Carrying:".to_string()), "{seen:?}");
+        assert!(seen.contains(&"Coin".to_string()), "{seen:?}");
+    }
+
+    #[test]
+    fn looking_at_nothing_in_particular_says_so() {
+        let (mut w, alice, _) = scene();
+        assert_eq!(
+            run(&mut w, alice, "look dragon"),
+            vec![r#"You see no "dragon" here."#]
+        );
+    }
+
+    #[test]
+    fn an_exit_can_be_looked_at_by_name() {
+        let (mut w, alice, _) = scene();
+        let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        w.set_attr(exit, "DESC", "An arch of pale stone.", Dbref::GOD).unwrap();
+        let seen = run(&mut w, alice, "look north");
+        assert_eq!(seen, vec!["north", "An arch of pale stone."]);
+    }
+
+    // ---- The step's own requirement: walking the grid describes each room ----
+
+    #[test]
+    fn walking_a_dug_grid_describes_each_room_on_arrival() {
+        let (mut w, alice, _) = scene();
+
+        let seen = run(&mut w, alice, "north");
+        assert_eq!(seen[0], "Great Hall", "{seen:?}");
+        assert_eq!(seen[1], "A long hall of grey stone.", "{seen:?}");
+        assert!(
+            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("south")),
+            "{seen:?}"
+        );
+
+        let seen = run(&mut w, alice, "south");
+        assert_eq!(seen[0], "Limbo", "{seen:?}");
+    }
+
+    #[test]
+    fn walking_a_longer_grid_keeps_the_descriptions_straight() {
+        let (mut w, alice, hall) = scene();
+        let east = grid::dig(&mut w, hall, Direction::East, "Solar", Dbref::GOD).unwrap();
+        w.set_attr_internal(east, "DESC", "Sunlight through narrow glass.")
+            .unwrap();
+
+        assert_eq!(run(&mut w, alice, "north")[0], "Great Hall");
+        assert_eq!(run(&mut w, alice, "east")[0], "Solar");
+        assert_eq!(run(&mut w, alice, "west")[0], "Great Hall");
+        assert_eq!(run(&mut w, alice, "south")[0], "Limbo");
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn a_partial_name_finds_a_thing() {
+        let (mut w, alice, _) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", Dbref::GOD).unwrap();
+        w.set_attr(lamp, "DESC", "It is dented.", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        // Any word of the name may be matched by its prefix.
+        for query in ["lamp", "LAMP", "bras", "Brass Lamp"] {
+            assert_eq!(
+                run(&mut w, alice, &format!("look {query}"))[0],
+                "Brass Lamp",
+                "on {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_exact_name_beats_a_nearer_partial_one() {
+        let (mut w, alice, _) = scene();
+        // The partial candidate is carried, so it is searched first.
+        let carried = w.create(ObjType::Thing, "Brass Lamp", alice).unwrap();
+        w.set_attr(carried, "DESC", "The near one.", Dbref::GOD).unwrap();
+        w.move_to(carried, alice).unwrap();
+
+        let exact = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.set_attr(exact, "DESC", "The exact one.", Dbref::GOD).unwrap();
+        w.move_to(exact, Dbref::LIMBO).unwrap();
+
+        // Exactness wins over nearness, or a thing named "Lamp" would be
+        // unreachable while holding anything else with Lamp in its name.
+        assert_eq!(run(&mut w, alice, "look lamp")[1], "The exact one.");
+    }
+
+    #[test]
+    fn a_partial_name_matches_a_word_start_not_the_middle() {
+        let (mut w, alice, _) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        assert_eq!(
+            run(&mut w, alice, "look amp"),
+            vec![r#"You see no "amp" here."#]
+        );
+    }
+
+    #[test]
+    fn arriving_shows_the_room_to_the_mover_and_not_to_the_room() {
+        let (mut w, alice, hall) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, hall).unwrap();
+
+        let mut ctx = Ctx::new(&mut w, alice);
+        let outcome = dispatch(&mut ctx, crate::cmd::commands(), "north");
+        assert!(matches!(outcome, Outcome::Moved { .. }));
+
+        let alice_saw = ctx.out.lines_for(alice);
+        let bob_saw = ctx.out.lines_for(bob);
+        assert_eq!(alice_saw[0], "Great Hall");
+        // Bob is told she arrived, not handed a room description.
+        assert_eq!(bob_saw, vec!["Alice arrives."]);
+    }
+}

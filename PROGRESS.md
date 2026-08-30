@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 2.2 — Movement verbs and `look` (`src/cmd/look.rs`)
+**NEXT:** step 2.3 — `say` / `pose` / `emote` / `whisper` / `who` (`src/cmd/comm.rs`)
 
 > Phase 1 complete. 154 tests green.
 
@@ -40,7 +40,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 2 — Commands and telnet
 - [x] 2.1 Command dispatcher — builtin table, exit match, error
-- [ ] 2.2 Movement and `look`
+- [x] 2.2 Movement and `look`
 - [ ] 2.3 `say` / `pose` / `emote` / `whisper` / `who` with room broadcast
 - [ ] 2.4 `@dig` `@create` `@name` `@describe` `@destroy` `@link` `@set`
 - [ ] 2.5 Telnet listener — login banner, `connect`, `create`
@@ -179,3 +179,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 2.1: **Both `src/db/mod.rs` and `src/cmd/mod.rs` carry `#![allow(dead_code)]`.**
   Remove both in step 2.5, when the listener finally calls `dispatch` and the
   cascade of unused warnings resolves itself.
+- 2.2: Cardinal directions are registered as *commands* even though naming an
+  exit already walks you through one. Without that, `east` in a room with no
+  east exit came back "I do not understand", when the direction is understood
+  perfectly well and there is simply no way out.
+- 2.2: That change made `Outcome::Moved` lie — a cardinal verb reported
+  `Ran("north")`. Movement now records itself on `Ctx.moved` and the dispatcher
+  reads it, so callers learn that the actor moved without caring whether they
+  named an exit, typed a direction, or went `home`.
+- 2.2: Name resolution tries **every** candidate exactly before trying any
+  partially, rather than exact-then-partial per candidate. Otherwise a thing
+  actually named `Lamp` would lose to a `Brass Lamp` that merely happened to be
+  nearer. Partial matches are word-prefix only: `lamp` finds `Brass Lamp`, `amp`
+  finds nothing.
+- 2.2: A bare `7` stays a name — only an explicit `#7` is a dbref — or a thing
+  called "7" could never be referred to.
+- 2.2: `commands()` is assembled from per-module tables so verbs live beside
+  their implementations. A debug assertion and a test both refuse duplicate
+  verbs, since which one ran would otherwise depend on table order.
