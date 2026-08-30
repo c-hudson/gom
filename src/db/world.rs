@@ -16,7 +16,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use time::OffsetDateTime;
+
 use super::attr::{self, AttrError};
+use super::change::{ChangeRecord, Lsn, Op};
 use super::object::{Attr, AttrFlags, Dbref, FlagSet, ObjType, Object, canon_attr_name};
 
 /// Why a change to the world was refused.
@@ -63,7 +66,7 @@ impl From<AttrError> for WorldError {
 type Result<T> = std::result::Result<T, WorldError>;
 
 /// The object store.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct World {
     /// Indexed by dbref. A `None` slot is a destroyed object awaiting reuse.
     objects: Vec<Option<Object>>,
@@ -71,11 +74,185 @@ pub struct World {
     free: Vec<usize>,
     /// Lowercased player name to dbref, so `connect` is a lookup rather than a scan.
     players: HashMap<String, Dbref>,
+
+    /// Changes made since the last flush, oldest first.
+    pending: Vec<ChangeRecord>,
+    /// The next sequence number to hand out.
+    next_lsn: Lsn,
+    /// Who is held responsible for changes made right now.
+    actor: Dbref,
+    /// Whether changes are being recorded.
+    ///
+    /// Turned off while replaying the journal or loading a snapshot: those are
+    /// how the world is rebuilt *from* the log, and recording them would write
+    /// the same history down a second time.
+    recording: bool,
+}
+
+/// Written out rather than derived, because `Dbref` deliberately has no
+/// `Default` — `#0` is the master room, and a defaulted actor would blame it
+/// for everything that happens before anyone connects.
+impl Default for World {
+    fn default() -> Self {
+        World {
+            objects: Vec::new(),
+            free: Vec::new(),
+            players: HashMap::new(),
+            pending: Vec::new(),
+            // Sequence numbers start at 1, leaving 0 to mean "before anything".
+            next_lsn: 1,
+            actor: Dbref::NOTHING,
+            recording: true,
+        }
+    }
 }
 
 impl World {
     pub fn new() -> Self {
         World::default()
+    }
+
+    // ---- The change log ----------------------------------------------------
+    //
+    // Consumed by the journal writer in 4.2, the loader in 4.4 and the restore
+    // tool in 4.5. The session layer starts using `set_actor` in 4.2.
+
+    /// Who to blame for what happens next.
+    ///
+    /// Set by the session layer before running a command, so the journal says
+    /// who did each thing rather than only what was done.
+    #[allow(dead_code)]
+    pub fn set_actor(&mut self, actor: Dbref) {
+        self.actor = actor;
+    }
+
+    #[allow(dead_code)]
+    pub fn actor(&self) -> Dbref {
+        self.actor
+    }
+
+    /// Changes waiting to be written, oldest first.
+    #[allow(dead_code)]
+    pub fn pending(&self) -> &[ChangeRecord] {
+        &self.pending
+    }
+
+    /// Take the pending changes, leaving the log empty.
+    #[allow(dead_code)]
+    pub fn take_pending(&mut self) -> Vec<ChangeRecord> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// The sequence number the next change will be given.
+    #[allow(dead_code)]
+    pub fn next_lsn(&self) -> Lsn {
+        self.next_lsn
+    }
+
+    /// Resume numbering from a known point, after loading a snapshot.
+    #[allow(dead_code)]
+    pub fn resume_lsn(&mut self, next: Lsn) {
+        self.next_lsn = next.max(self.next_lsn);
+    }
+
+    /// Run something without writing it to the change log.
+    ///
+    /// Used when rebuilding the world *from* the log, where recording would
+    /// write the same history down twice.
+    #[allow(dead_code)]
+    pub fn replaying<T>(&mut self, body: impl FnOnce(&mut World) -> T) -> T {
+        let was = self.recording;
+        self.recording = false;
+        let result = body(self);
+        self.recording = was;
+        result
+    }
+
+    #[allow(dead_code)]
+    pub fn is_recording(&self) -> bool {
+        self.recording
+    }
+
+    /// Apply a recorded change to the world, without recording it again.
+    ///
+    /// This is the one path used by forward replay *and* backward rewind — a
+    /// rewind applies each change's [`Op::inverse`] — so the two can never
+    /// disagree about what a change meant.
+    #[allow(dead_code)]
+    pub fn apply(&mut self, op: &Op) {
+        self.replaying(|w| match op {
+            Op::Create { object, .. } => w.restore((**object).clone()),
+            Op::Destroy { id, .. } => {
+                // Straight removal: the sub-changes that emptied the object
+                // were recorded separately and are replayed in their own right.
+                w.detach(*id);
+                if let Some(index) = id.index()
+                    && let Some(slot) = w.objects.get_mut(index)
+                    && let Some(gone) = slot.take()
+                {
+                    w.free.push(index);
+                    if gone.otype == ObjType::Player {
+                        w.players.remove(&gone.name.to_lowercase());
+                    }
+                }
+            }
+            Op::Move { id, after, .. } => {
+                let _ = w.move_to(*id, *after);
+            }
+            Op::SetAttr { id, name, after, .. } => {
+                if !w.exists(*id) {
+                    return;
+                }
+                match after {
+                    Some(attr) => {
+                        w.object_mut(*id).attrs.insert(canon_attr_name(name), attr.clone());
+                    }
+                    None => {
+                        w.object_mut(*id).attrs.remove(&canon_attr_name(name));
+                    }
+                }
+            }
+            Op::SetName { id, after, .. } => {
+                let _ = w.set_name(*id, after.clone());
+            }
+            Op::SetAliases { id, after, .. } => {
+                let _ = w.set_aliases(*id, after.clone());
+            }
+            Op::SetOwner { id, after, .. } => {
+                let _ = w.set_owner(*id, *after);
+            }
+            Op::SetHome { id, after, .. } => {
+                let _ = w.set_home(*id, *after);
+            }
+            Op::SetDestination { id, after, .. } => {
+                let _ = w.set_destination(*id, *after);
+            }
+            Op::SetFlags { id, after, .. } => {
+                let _ = w.set_flags(*id, *after);
+            }
+        });
+    }
+
+    /// Undo a recorded change.
+    #[allow(dead_code)]
+    pub fn revert(&mut self, op: &Op) {
+        self.apply(&op.inverse());
+    }
+
+    /// Add a change to the log.
+    fn record(&mut self, op: Op) {
+        // A change that changed nothing is not history worth keeping, and
+        // filtering here saves every caller from checking.
+        if !self.recording || op.is_noop() {
+            return;
+        }
+        self.pending.push(ChangeRecord {
+            lsn: self.next_lsn,
+            ts: OffsetDateTime::now_utc(),
+            actor: self.actor,
+            op,
+        });
+        self.next_lsn += 1;
     }
 
     // ---- Reading -----------------------------------------------------------
@@ -182,14 +359,18 @@ impl World {
         }
 
         let slot = id.index().expect("allocated dbrefs are non-negative");
-        self.objects[slot] = Some(obj);
+        self.objects[slot] = Some(obj.clone());
+        self.record(Op::Create {
+            id,
+            object: Box::new(obj),
+        });
         Ok(id)
     }
 
     /// Create an object owned by itself. Used for God, who predates any owner.
     pub fn create_self_owned(&mut self, otype: ObjType, name: impl Into<String>) -> Result<Dbref> {
         let id = self.create(otype, name, Dbref::NOTHING)?;
-        self.object_mut(id).owner = id;
+        self.set_owner(id, id)?;
         Ok(id)
     }
 
@@ -215,7 +396,18 @@ impl World {
         let own_exits = obj.exits.clone();
         let name = obj.name.clone();
 
-        // Evacuate first, so nothing is ever momentarily homeless.
+        // Anything that called this home is homeless from now on, and this is
+        // settled *before* anyone is evacuated: someone whose home is the room
+        // being destroyed would otherwise be sent to the very room that is
+        // disappearing, and left standing in a place that no longer exists.
+        if otype == ObjType::Room {
+            let orphans: Vec<Dbref> = self.iter().filter(|o| o.home == id).map(|o| o.id).collect();
+            for orphan in orphans {
+                self.set_home(orphan, Dbref::NOTHING)?;
+            }
+        }
+
+        // Then evacuate, so nothing is ever momentarily homeless.
         let refuge_is_usable = self
             .get(location)
             .is_some_and(|l| l.otype.is_container() && l.id != id);
@@ -225,6 +417,8 @@ impl World {
             } else {
                 self.home_or_limbo(item)
             };
+            // Belt and braces: whatever is being destroyed is never a refuge.
+            let dest = if dest == id { Dbref::NOTHING } else { dest };
             if dest.is_valid() {
                 self.move_to(item, dest)?;
             } else {
@@ -241,24 +435,32 @@ impl World {
             }
         }
 
-        // Anything that called this home now falls back to Limbo.
-        if otype == ObjType::Room {
-            let orphans: Vec<Dbref> = self
-                .iter()
-                .filter(|o| o.home == id)
-                .map(|o| o.id)
-                .collect();
-            for orphan in orphans {
-                self.object_mut(orphan).home = Dbref::NOTHING;
-            }
-        }
-
         self.detach(id);
         if otype == ObjType::Player {
             self.players.remove(&name.to_lowercase());
         }
         self.remove_object(id);
         Ok(())
+    }
+
+    /// Put an object back exactly as it was.
+    ///
+    /// The one way an object may be given a dbref it does not choose: used by
+    /// the snapshot loader and by undoing a destruction, both of which are
+    /// restoring something that already existed.
+    #[allow(dead_code)]
+    pub fn restore(&mut self, object: Object) {
+        let id = object.id;
+        let Some(slot) = id.index() else { return };
+        if self.objects.len() <= slot {
+            self.objects.resize(slot + 1, None);
+        }
+        self.free.retain(|f| *f != slot);
+        if object.otype == ObjType::Player {
+            self.players.insert(object.name.to_lowercase(), id);
+        }
+        self.next_lsn = self.next_lsn.max(1);
+        self.objects[slot] = Some(object);
     }
 
     /// Every exit anywhere whose destination is `room`.
@@ -292,18 +494,30 @@ impl World {
             }
         }
 
+        let before = self.object(id).location;
         self.detach(id);
 
         if destination.is_valid() {
             let is_exit = self.object(id).otype == ObjType::Exit;
             let dest = self.object_mut(destination);
-            if is_exit {
-                dest.exits.push(id);
+            let list = if is_exit {
+                &mut dest.exits
             } else {
-                dest.contents.push(id);
-            }
+                &mut dest.contents
+            };
+            // Kept in dbref order rather than order of arrival. Two worlds
+            // that hold the same things must serialize identically, or a
+            // snapshot would not match the world it was taken from and a
+            // rewind would not match the moment it wound back to.
+            let at = list.partition_point(|existing| *existing < id);
+            list.insert(at, id);
             self.object_mut(id).location = destination;
         }
+        self.record(Op::Move {
+            id,
+            before,
+            after: destination,
+        });
         Ok(())
     }
 
@@ -320,27 +534,47 @@ impl World {
             self.players.insert(name.to_lowercase(), id);
         }
 
-        self.object_mut(id).name = name;
+        self.object_mut(id).name = name.clone();
+        self.record(Op::SetName {
+            id,
+            before: old,
+            after: name,
+        });
         Ok(())
     }
 
     pub fn set_aliases(&mut self, id: Dbref, aliases: Vec<String>) -> Result<()> {
-        self.expect(id)?;
-        self.object_mut(id).aliases = aliases;
+        let before = self.expect(id)?.aliases.clone();
+        self.object_mut(id).aliases = aliases.clone();
+        self.record(Op::SetAliases {
+            id,
+            before,
+            after: aliases,
+        });
         Ok(())
     }
 
     pub fn set_owner(&mut self, id: Dbref, owner: Dbref) -> Result<()> {
-        self.expect(id)?;
+        let before = self.expect(id)?.owner;
         self.object_mut(id).owner = owner;
+        self.record(Op::SetOwner {
+            id,
+            before,
+            after: owner,
+        });
         Ok(())
     }
 
     /// Set an object's home. Rooms and exits do not have one, but this does not
     /// police that — the command layer does, where a useful message can be given.
     pub fn set_home(&mut self, id: Dbref, home: Dbref) -> Result<()> {
-        self.expect(id)?;
+        let before = self.expect(id)?.home;
         self.object_mut(id).home = home;
+        self.record(Op::SetHome {
+            id,
+            before,
+            after: home,
+        });
         Ok(())
     }
 
@@ -352,13 +586,24 @@ impl World {
                 WorldError::NoSuchObject(id)
             });
         }
+        let before = self.object(id).destination;
         self.object_mut(id).destination = destination;
+        self.record(Op::SetDestination {
+            id,
+            before,
+            after: destination,
+        });
         Ok(())
     }
 
     pub fn set_flags(&mut self, id: Dbref, flags: FlagSet) -> Result<()> {
-        self.expect(id)?;
+        let before = self.expect(id)?.flags;
         self.object_mut(id).flags = flags;
+        self.record(Op::SetFlags {
+            id,
+            before,
+            after: flags,
+        });
         Ok(())
     }
 
@@ -417,19 +662,20 @@ impl World {
         }
 
         match attr::spec(&canon).filter(|s| s.applies(otype)) {
+            // A registered attribute goes back to its default rather than
+            // vanishing, so every object keeps its full editable surface.
             Some(s) => {
                 let owner = self.object(id).owner;
-                self.object_mut(id).attrs.insert(
-                    canon,
-                    Attr {
-                        value: s.default.to_string(),
-                        owner,
-                        flags: s.flags(),
-                    },
-                );
+                self.write_attr(id, &canon, s.default.to_string(), owner, s.flags());
             }
             None => {
-                self.object_mut(id).attrs.remove(&canon);
+                let before = self.object_mut(id).attrs.remove(&canon);
+                self.record(Op::SetAttr {
+                    id,
+                    name: canon,
+                    before,
+                    after: None,
+                });
             }
         }
         Ok(())
@@ -449,14 +695,19 @@ impl World {
         owner: Dbref,
         flags: AttrFlags,
     ) {
-        self.object_mut(id).attrs.insert(
-            canon_attr_name(name),
-            Attr {
-                value,
-                owner,
-                flags,
-            },
-        );
+        let canon = canon_attr_name(name);
+        let after = Attr {
+            value,
+            owner,
+            flags,
+        };
+        let before = self.object_mut(id).attrs.insert(canon.clone(), after.clone());
+        self.record(Op::SetAttr {
+            id,
+            name: canon,
+            before,
+            after: Some(after),
+        });
     }
 
     fn check_player_name_free(&self, name: &str) -> Result<()> {
@@ -478,6 +729,9 @@ impl World {
     }
 
     /// Unlink an object from whatever currently holds it, leaving it nowhere.
+    ///
+    /// Silent: the callers that move things record the move themselves, and
+    /// the one that destroys them records the object whole.
     fn detach(&mut self, id: Dbref) {
         let Some(obj) = self.get(id) else { return };
         let location = obj.location;
@@ -494,9 +748,13 @@ impl World {
         self.detach(id);
         if let Some(index) = id.index()
             && let Some(slot) = self.objects.get_mut(index)
-            && slot.take().is_some()
+            && let Some(object) = slot.take()
         {
             self.free.push(index);
+            self.record(Op::Destroy {
+                id,
+                object: Box::new(object),
+            });
         }
     }
 
@@ -936,5 +1194,305 @@ mod tests {
                 obj.id
             );
         }
+    }
+
+    // ---- The change log ----
+
+    /// A world with the three founding objects, and its log cleared so a test
+    /// sees only the changes it makes itself.
+    fn logged() -> World {
+        let mut w = bootstrapped();
+        w.take_pending();
+        w.set_actor(Dbref::GOD);
+        w
+    }
+
+    /// Everything about the world that persistence must reproduce.
+    fn fingerprint(w: &World) -> String {
+        let mut objects: Vec<String> = w
+            .iter()
+            .map(|o| serde_json::to_string(o).expect("an object should serialize"))
+            .collect();
+        objects.sort();
+        objects.join("\n")
+    }
+
+    /// Compare two worlds, reporting the first object that differs.
+    ///
+    /// Comparing whole fingerprints prints two screens of JSON on failure and
+    /// leaves you to find the difference by eye.
+    fn assert_same_world(left: &World, right: &World) {
+        let ids: std::collections::BTreeSet<Dbref> =
+            left.iter().chain(right.iter()).map(|o| o.id).collect();
+        for id in ids {
+            let a = left.get(id).map(|o| serde_json::to_string(o).unwrap());
+            let b = right.get(id).map(|o| serde_json::to_string(o).unwrap());
+            assert_eq!(a, b, "objects at {id} differ");
+        }
+        assert_eq!(left.len(), right.len());
+    }
+
+    #[test]
+    fn every_kind_of_change_is_recorded() {
+        let mut w = logged();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        w.set_name(rock, "Stone").unwrap();
+        w.set_aliases(rock, vec!["pebble".into()]).unwrap();
+        w.set_attr(rock, "DESC", "mossy", Dbref::GOD).unwrap();
+        w.set_home(rock, Dbref::LIMBO).unwrap();
+        w.set_owner(rock, Dbref::GOD).unwrap();
+        let mut flags = w.get(rock).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(rock, flags).unwrap();
+
+        let kinds: Vec<String> = w.pending().iter().map(|r| r.op.describe()).collect();
+        assert!(kinds.iter().any(|k| k.starts_with("create")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("move")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("name")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("aliases")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("set ")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("home")), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k.starts_with("flags")), "{kinds:?}");
+    }
+
+    #[test]
+    fn sequence_numbers_increase_without_gaps() {
+        let mut w = logged();
+        let start = w.next_lsn();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        w.set_attr(rock, "DESC", "mossy", Dbref::GOD).unwrap();
+
+        let lsns: Vec<u64> = w.pending().iter().map(|r| r.lsn).collect();
+        assert_eq!(lsns, (start..start + lsns.len() as u64).collect::<Vec<_>>());
+        assert_eq!(w.next_lsn(), start + lsns.len() as u64);
+    }
+
+    #[test]
+    fn changes_are_attributed_to_whoever_made_them() {
+        let mut w = logged();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_actor(alice);
+        w.create(ObjType::Thing, "Rock", alice).unwrap();
+        assert_eq!(w.pending().last().unwrap().actor, alice);
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_is_not_recorded() {
+        let mut w = logged();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.take_pending();
+
+        w.set_name(rock, "Rock").unwrap();
+        w.set_owner(rock, Dbref::GOD).unwrap();
+        w.set_attr(rock, "DESC", "You see nothing special.", Dbref::GOD).unwrap();
+        assert!(w.pending().is_empty(), "{:?}", w.pending());
+    }
+
+    #[test]
+    fn taking_the_log_empties_it_without_losing_the_numbering() {
+        let mut w = logged();
+        w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        let next = w.next_lsn();
+        assert_eq!(w.take_pending().len(), 1);
+        assert!(w.pending().is_empty());
+        // Numbering continues, so the log a standby receives has no repeats.
+        assert_eq!(w.next_lsn(), next);
+        w.create(ObjType::Thing, "Stick", Dbref::GOD).unwrap();
+        assert_eq!(w.pending()[0].lsn, next);
+    }
+
+    #[test]
+    fn replaying_does_not_record_history_twice() {
+        let mut w = logged();
+        w.replaying(|w| {
+            w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        });
+        assert!(w.pending().is_empty());
+        // And recording resumes afterwards.
+        w.create(ObjType::Thing, "Stick", Dbref::GOD).unwrap();
+        assert_eq!(w.pending().len(), 1);
+    }
+
+    // ---- Rewinding ----
+
+    #[test]
+    fn undoing_a_change_restores_exactly_what_was_there() {
+        let mut w = logged();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        w.take_pending();
+
+        let before = fingerprint(&w);
+        w.set_attr(rock, "DESC", "mossy", Dbref::GOD).unwrap();
+        w.set_name(rock, "Boulder").unwrap();
+        let changes = w.take_pending();
+        assert_ne!(fingerprint(&w), before);
+
+        for record in changes.iter().rev() {
+            w.revert(&record.op);
+        }
+        assert_eq!(fingerprint(&w), before, "the rewind did not land where it started");
+    }
+
+    #[test]
+    fn undoing_a_creation_removes_the_object() {
+        let mut w = logged();
+        let before = fingerprint(&w);
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+
+        let changes = w.take_pending();
+        for record in changes.iter().rev() {
+            w.revert(&record.op);
+        }
+        assert!(!w.exists(rock));
+        assert_eq!(fingerprint(&w), before);
+    }
+
+    #[test]
+    fn undoing_a_destruction_puts_everything_back() {
+        // The hard case: destroying a room turns people out, removes doors and
+        // clears homes. Each of those was its own record, so unwinding them in
+        // reverse order should restore the lot.
+        let mut w = logged();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, hall).unwrap();
+        w.move_to(alice, hall).unwrap();
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, hall).unwrap();
+        w.take_pending();
+
+        let before = fingerprint(&w);
+        w.destroy(hall).unwrap();
+        let changes = w.take_pending();
+        assert!(!w.exists(hall));
+        assert_ne!(w.get(alice).unwrap().location, hall);
+
+        for record in changes.iter().rev() {
+            w.revert(&record.op);
+        }
+
+        assert!(w.exists(hall), "the room did not come back");
+        assert_eq!(w.get(alice).unwrap().location, hall, "Alice was not put back");
+        assert_eq!(w.get(alice).unwrap().home, hall, "her home was not restored");
+        assert_eq!(w.get(lamp).unwrap().location, hall);
+        assert_eq!(fingerprint(&w), before);
+    }
+
+    #[test]
+    fn replaying_a_log_forward_rebuilds_the_same_world() {
+        // From nothing at all, including the bootstrap: exactly what a standby
+        // does when it is fed the log from the beginning.
+        let mut original = bootstrapped();
+        original.set_actor(Dbref::GOD);
+        let hall = original.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let alice = original.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        original.move_to(alice, hall).unwrap();
+        original.set_attr(hall, "DESC", "Stone.", Dbref::GOD).unwrap();
+        let lamp = original.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        original.move_to(lamp, alice).unwrap();
+        original.set_name(lamp, "Lantern").unwrap();
+        original.destroy(lamp).unwrap();
+        let changes = original.take_pending();
+
+        let mut standby = World::new();
+        for record in &changes {
+            standby.apply(&record.op);
+        }
+
+        assert_same_world(&standby, &original);
+        assert!(standby.pending().is_empty(), "replay recorded its own history");
+        // Even the founding objects, whose creation times a fresh bootstrap
+        // would have stamped differently.
+        assert_eq!(
+            standby.get(Dbref::GOD).unwrap().created,
+            original.get(Dbref::GOD).unwrap().created
+        );
+    }
+
+    #[test]
+    fn a_standby_that_replays_everything_matches_object_for_object() {
+        let mut original = bootstrapped();
+        original.set_actor(Dbref::GOD);
+        // A busier world: nesting, renaming, destruction and recycling.
+        let hall = original.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let box_ = original.create(ObjType::Thing, "Box", Dbref::GOD).unwrap();
+        let coin = original.create(ObjType::Thing, "Coin", Dbref::GOD).unwrap();
+        original.move_to(box_, hall).unwrap();
+        original.move_to(coin, box_).unwrap();
+        original.destroy(box_).unwrap();
+        let stick = original.create(ObjType::Thing, "Stick", Dbref::GOD).unwrap();
+        original.move_to(stick, hall).unwrap();
+        original.set_aliases(stick, vec!["twig".into()]).unwrap();
+        let mut flags = original.get(hall).unwrap().flags;
+        flags.set("DARK").unwrap();
+        original.set_flags(hall, flags).unwrap();
+
+        let changes = original.take_pending();
+        let mut standby = World::new();
+        for record in &changes {
+            standby.apply(&record.op);
+        }
+        assert_same_world(&standby, &original);
+    }
+
+    #[test]
+    fn a_world_can_be_wound_back_and_forth_repeatedly() {
+        let mut w = logged();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        w.take_pending();
+        let before = fingerprint(&w);
+
+        w.set_attr(hall, "DESC", "Stone.", Dbref::GOD).unwrap();
+        w.set_name(hall, "Great Hall").unwrap();
+        let changes = w.take_pending();
+        let after = fingerprint(&w);
+
+        for _ in 0..3 {
+            for record in changes.iter().rev() {
+                w.revert(&record.op);
+            }
+            assert_eq!(fingerprint(&w), before);
+            for record in &changes {
+                w.apply(&record.op);
+            }
+            assert_eq!(fingerprint(&w), after);
+        }
+    }
+
+    #[test]
+    fn a_restored_object_keeps_its_creation_time() {
+        // Recreating from a name and type would stamp it with the time of the
+        // replay, so a rebuilt world would not match the original.
+        let mut w = logged();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        let created = w.get(rock).unwrap().created;
+        let changes = w.take_pending();
+
+        let mut rebuilt = logged();
+        for record in &changes {
+            rebuilt.apply(&record.op);
+        }
+        assert_eq!(rebuilt.get(rock).unwrap().created, created);
+    }
+
+    #[test]
+    fn contents_are_held_in_a_canonical_order() {
+        // Two worlds holding the same things must serialize identically, or a
+        // snapshot would not match the world it was taken from.
+        let mut w = logged();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let a = w.create(ObjType::Thing, "A", Dbref::GOD).unwrap();
+        let b = w.create(ObjType::Thing, "B", Dbref::GOD).unwrap();
+        let c = w.create(ObjType::Thing, "C", Dbref::GOD).unwrap();
+
+        // Put them in deliberately backwards.
+        w.move_to(c, hall).unwrap();
+        w.move_to(b, hall).unwrap();
+        w.move_to(a, hall).unwrap();
+        assert_eq!(w.get(hall).unwrap().contents, vec![a, b, c]);
     }
 }

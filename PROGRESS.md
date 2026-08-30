@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 4.1 — `ChangeRecord` types; before/after capture in the mutation choke point
+**NEXT:** step 4.2 — Journal writer: header/records/footer, crc32, sha256, 10-minute flush
 
-> **Vertical slice complete.** 404 tests green. `cargo run`, then either
+> **Vertical slice complete.** 425 tests green. `cargo run`, then either
 > `telnet localhost 4201` or `https://localhost:4201/` — both reach the same
 > world, with icons, a fog-of-war map and room backgrounds in the browser. **The browser is live**: log in over HTTPS, and the input box
 > drives the same dispatcher telnet uses. A browser player and a telnet player
@@ -65,7 +65,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 > Vertical slice complete after 3.8 — server usable by both telnet and browser.
 
 ## Phase 4 — Persistence
-- [ ] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
+- [x] 4.1 `ChangeRecord` types; before/after capture in the mutation choke point
 - [ ] 4.2 Journal writer — header/records/footer, crc32, sha256, 10-minute flush
 - [ ] 4.3 Snapshot dump, `.manifest`, daily timer, dump on shutdown
 - [ ] 4.4 Loader — snapshot + journal replay, all six integrity checks
@@ -391,3 +391,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   add failed and wrote nothing. It is back, with the right feature name.
 - 3.8: A test asserts every scene in `SCENES` exists on disk and is credited in
   `CREDITS.md`, so the list and the files cannot drift apart.
+- 4.1: Records are produced at the level of the world's **primitives**, not
+  commands. Destroying a room does not record one "room destroyed" event: it
+  records each person sent home, each door removed, then the room. Replaying
+  that forward rebuilds it exactly; unwinding it in reverse puts everyone back
+  where they were standing.
+- 4.1: Undo is expressed as `Op::inverse()` fed through the *same* `apply`, so
+  forward replay and backward rewind cannot disagree about what a change meant.
+- 4.1: A `Create` record keeps the **whole object**, not its name and type.
+  Recreating from scratch would stamp it with the replay's timestamp, so a
+  rebuilt world would not match the original. A test pins this down.
+- 4.1: **Bug found: destroying a room stranded anyone who called it home.**
+  `home_or_limbo` returned the room being destroyed, since it still existed at
+  evacuation time, so they were "moved" nowhere and left standing in a room
+  that no longer existed. Homes pointing at the room are now cleared *before*
+  anyone is evacuated.
+- 4.1: **Contents are kept in dbref order**, not order of arrival. A rewind
+  restores things in reverse, so insertion order was not reproducible and a
+  rebuilt world would not serialize identically to the original.
+- 4.1: A change that changes nothing is not recorded, which saves every caller
+  from having to check.

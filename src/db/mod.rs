@@ -3,6 +3,7 @@
 pub mod attr;
 pub mod background;
 pub mod bootstrap;
+pub mod change;
 pub mod grid;
 pub mod object;
 pub mod password;
