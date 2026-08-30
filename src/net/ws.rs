@@ -156,10 +156,19 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
             h.run_command(who, &line);
             None
         }
-        ClientMessage::Open { dbref } => Some(json!({
-            "type": "text",
-            "text": format!("Opening #{dbref} arrives in step 7.3."),
-        })),
+        ClientMessage::Open { dbref } => {
+            let h = hub.lock().ok()?;
+            let target = Dbref::new(dbref);
+            match crate::net::view::object_event(&h.world, &h.presence, who, target) {
+                Some(window) => Some(window),
+                // Refused rather than empty: a window that opened onto nothing
+                // would leave a person wondering whether it had worked.
+                None => Some(json!({
+                    "type": "error",
+                    "text": format!("You cannot look at #{dbref}."),
+                })),
+            }
+        }
         ClientMessage::Ping => Some(json!({ "type": "pong" })),
     }
 }

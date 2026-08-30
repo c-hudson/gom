@@ -11,9 +11,11 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::db::attr;
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
+use crate::perm;
 use crate::session::Presence;
 
 /// One thing in the room, as an icon.
@@ -62,6 +64,42 @@ pub struct RoomView {
     pub exits: Vec<ExitView>,
 }
 
+/// One attribute, as the detail window shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AttributeView {
+    pub name: String,
+    pub value: String,
+    /// What it is for, from the registry, or empty for one a builder invented.
+    pub about: &'static str,
+    /// Whether this viewer may change it.
+    pub editable: bool,
+}
+
+/// What is shown when an object is opened.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ObjectView {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub dbref: i64,
+    pub name: String,
+    pub what: &'static str,
+    pub owner: String,
+    pub icon: String,
+    pub size: u32,
+    /// A picture object shows this and nothing else.
+    pub picture: String,
+    pub is_picture: bool,
+    pub desc: String,
+    pub attributes: Vec<AttributeView>,
+    pub contents: Vec<IconView>,
+    /// Whether anyone is at the keyboard, for a character.
+    pub connected: bool,
+    /// How long they have been quiet, for a character.
+    pub idle: String,
+    /// Whether the viewer may change this object at all.
+    pub mine: bool,
+}
+
 /// Default icon size when an object has not been given one.
 const DEFAULT_ICON_SIZE: u32 = 64;
 
@@ -104,8 +142,7 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
             icon: o.attr_value("ICON").unwrap_or_default().to_string(),
             size: icon_size(world, o.id),
             is_self: o.id == viewer,
-            is_picture: o.has_flag("PICTURE")
-                || !o.attr_value("PICTURE").unwrap_or_default().is_empty(),
+            is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
         })
         .collect();
@@ -138,6 +175,101 @@ pub fn room_event(world: &World, presence: &Presence, viewer: Dbref) -> Option<V
     serde_json::to_value(room_view(world, presence, viewer)?).ok()
 }
 
+/// Build what a viewer should see when they open an object.
+///
+/// Returns `None` when they may not look at it at all. What they see beyond
+/// that is filtered rather than refused: an object's name and description are
+/// public in a way its attributes are not.
+pub fn object_view(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    target: Dbref,
+) -> Option<ObjectView> {
+    if !perm::can(world, viewer, target, perm::Access::Read) {
+        return None;
+    }
+    let object = world.get(target)?;
+    let mine = perm::can(world, viewer, target, perm::Access::Write);
+
+    // Server-maintained attributes are never listed. They are not a viewer's
+    // business, and showing them read-only would only invite the question of
+    // why they cannot be changed.
+    let mut attributes: Vec<AttributeView> = object
+        .attrs
+        .iter()
+        .filter(|(name, attr)| !attr.flags.is_internal() && !attr::is_internal(name))
+        .map(|(name, attr)| AttributeView {
+            name: name.clone(),
+            value: attr.value.clone(),
+            about: attr::spec(name).map_or("", |s| s.doc),
+            editable: mine,
+        })
+        .collect();
+    attributes.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let contents = object
+        .contents
+        .iter()
+        .filter_map(|id| world.get(*id))
+        .filter(|o| !o.has_flag("DARK"))
+        .filter(|o| matches!(o.otype, ObjType::Player | ObjType::Thing))
+        .map(|o| IconView {
+            dbref: o.id.as_i64(),
+            name: o.name.clone(),
+            kind: if o.otype == ObjType::Player { "player" } else { "thing" },
+            icon: o.attr_value("ICON").unwrap_or_default().to_string(),
+            size: icon_size(world, o.id),
+            is_self: o.id == viewer,
+            is_picture: is_picture(o),
+            connected: o.otype != ObjType::Player || presence.is_connected(o.id),
+        })
+        .collect();
+
+    let idle = if object.otype == ObjType::Player {
+        presence
+            .idle(target)
+            .map(crate::session::brief_duration)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    Some(ObjectView {
+        kind: "window",
+        dbref: target.as_i64(),
+        name: object.name.clone(),
+        what: object.otype.name(),
+        owner: world
+            .get(object.owner)
+            .map_or_else(String::new, |o| o.name.clone()),
+        icon: object.attr_value("ICON").unwrap_or_default().to_string(),
+        size: icon_size(world, target),
+        picture: object.attr_value("PICTURE").unwrap_or_default().to_string(),
+        is_picture: is_picture(object),
+        desc: object.attr_value("DESC").unwrap_or_default().to_string(),
+        attributes,
+        contents,
+        connected: object.otype != ObjType::Player || presence.is_connected(target),
+        idle,
+        mine,
+    })
+}
+
+pub fn object_event(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    target: Dbref,
+) -> Option<Value> {
+    serde_json::to_value(object_view(world, presence, viewer, target)?).ok()
+}
+
+/// Is this object a picture, which is shown instead of its stats?
+fn is_picture(object: &crate::db::object::Object) -> bool {
+    object.has_flag("PICTURE") || !object.attr_value("PICTURE").unwrap_or_default().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +278,7 @@ mod tests {
     fn scene() -> (World, Presence, Dbref) {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
         grid::dig(&mut w, Dbref::LIMBO, Direction::North, "Great Hall", Dbref::GOD).unwrap();
         let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
@@ -354,5 +487,135 @@ mod tests {
         assert_eq!(event["name"], "Limbo");
         assert!(event["contents"].is_array());
         assert!(event["exits"].is_array());
+    }
+
+    // ---- Opening an object ----
+
+    #[test]
+    fn opening_a_thing_shows_what_it_is_and_who_owns_it() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        w.set_attr(lamp, "DESC", "It is dented.", alice).unwrap();
+
+        let v = object_view(&w, &p, alice, lamp).unwrap();
+        assert_eq!(v.kind, "window");
+        assert_eq!(v.name, "Brass Lamp");
+        assert_eq!(v.what, "thing");
+        assert_eq!(v.owner, "Alice");
+        assert_eq!(v.desc, "It is dented.");
+        assert!(v.mine, "she owns it");
+    }
+
+    #[test]
+    fn the_servers_own_attributes_are_never_listed() {
+        // Not a viewer's business, and showing them read-only would only invite
+        // the question of why they cannot be changed.
+        let (w, p, alice) = scene();
+        let v = object_view(&w, &p, alice, alice).unwrap();
+        let names: Vec<&str> = v.attributes.iter().map(|a| a.name.as_str()).collect();
+        assert!(names.contains(&"DESC"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with('_')), "{names:?}");
+    }
+
+    #[test]
+    fn attributes_come_back_in_a_settled_order_with_what_they_are_for() {
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.set_attr(lamp, "WICK", "trimmed", alice).unwrap();
+
+        let v = object_view(&w, &p, alice, lamp).unwrap();
+        let names: Vec<&str> = v.attributes.iter().map(|a| a.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "the order should not wander");
+
+        let desc = v.attributes.iter().find(|a| a.name == "DESC").unwrap();
+        assert!(!desc.about.is_empty(), "a registered attribute says what it is for");
+        let wick = v.attributes.iter().find(|a| a.name == "WICK").unwrap();
+        assert!(wick.about.is_empty(), "an invented one has nothing to say");
+    }
+
+    #[test]
+    fn what_you_do_not_own_is_shown_but_not_offered_for_changing() {
+        let (mut w, p, alice) = scene();
+        let idol = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(idol, Dbref::LIMBO).unwrap();
+
+        let v = object_view(&w, &p, alice, idol).unwrap();
+        assert!(!v.mine);
+        assert!(v.attributes.iter().all(|a| !a.editable), "{:?}", v.attributes);
+        // But she can still read it, which is how looking at things works.
+        assert_eq!(v.name, "Idol");
+    }
+
+    #[test]
+    fn a_picture_object_says_it_is_one() {
+        let (mut w, p, alice) = scene();
+        let portrait = w.create(ObjType::Thing, "Portrait", alice).unwrap();
+        w.set_attr(portrait, "PICTURE", "/assets/portrait.jpg", alice)
+            .unwrap();
+
+        let v = object_view(&w, &p, alice, portrait).unwrap();
+        assert!(v.is_picture);
+        assert_eq!(v.picture, "/assets/portrait.jpg");
+    }
+
+    #[test]
+    fn opening_a_character_says_whether_anyone_is_there() {
+        let (w, p, alice) = scene();
+        let v = object_view(&w, &p, alice, alice).unwrap();
+        assert_eq!(v.what, "player");
+        assert!(v.connected);
+        assert!(!v.idle.is_empty(), "a connected character has an idle time");
+
+        // And a character nobody is at is shown as such.
+        let mut quiet = p;
+        quiet.disconnect_all(Dbref::GOD);
+        let v = object_view(&w, &quiet, alice, Dbref::GOD).unwrap();
+        assert!(!v.connected);
+    }
+
+    #[test]
+    fn opening_a_container_lists_what_is_inside() {
+        let (mut w, p, alice) = scene();
+        let box_ = w.create(ObjType::Thing, "Box", alice).unwrap();
+        let coin = w.create(ObjType::Thing, "Coin", alice).unwrap();
+        w.move_to(box_, Dbref::LIMBO).unwrap();
+        w.move_to(coin, box_).unwrap();
+
+        let v = object_view(&w, &p, alice, box_).unwrap();
+        assert_eq!(v.contents.len(), 1);
+        assert_eq!(v.contents[0].name, "Coin");
+    }
+
+    #[test]
+    fn a_hidden_thing_inside_is_not_listed() {
+        let (mut w, p, alice) = scene();
+        let box_ = w.create(ObjType::Thing, "Box", alice).unwrap();
+        let secret = w.create(ObjType::Thing, "Secret", alice).unwrap();
+        w.move_to(box_, Dbref::LIMBO).unwrap();
+        w.move_to(secret, box_).unwrap();
+        let mut flags = w.get(secret).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(secret, flags).unwrap();
+
+        let v = object_view(&w, &p, alice, box_).unwrap();
+        assert!(v.contents.is_empty());
+    }
+
+    #[test]
+    fn opening_something_that_is_not_there_gives_nothing() {
+        let (w, p, alice) = scene();
+        assert!(object_view(&w, &p, alice, Dbref(999)).is_none());
+    }
+
+    #[test]
+    fn the_window_serializes_with_the_type_the_page_switches_on() {
+        let (w, p, alice) = scene();
+        let event = object_event(&w, &p, alice, alice).unwrap();
+        assert_eq!(event["type"], "window");
+        assert!(event["attributes"].is_array());
+        assert!(event["contents"].is_array());
     }
 }

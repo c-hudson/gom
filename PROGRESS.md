@@ -1,8 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 7.3 — Double-click object detail windows
+**NEXT:** step 7.4 — Picture objects; owner-settable icon size
 
-> **Phases 1–6 complete, and scripts reach outside.** 792 tests green.
+> **Phases 1–6 complete.** 804 tests green.
 
 ## How to resume
 
@@ -81,7 +81,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 7 — Scripted networking and GUI depth
 - [x] 7.1 Outbound http/https, `Blocked` state, per-profile host allowlist
 - [x] 7.2 Outbound telnet from scripts
-- [ ] 7.3 Double-click object detail windows
+- [x] 7.3 Double-click object detail windows
 - [ ] 7.4 Picture objects; owner-settable icon size
 - [ ] 7.5 Crowd icon — 4 least-idle stay individual, remainder collapse
 - [ ] 7.6 Shortcuts bar sourced from master room `#0`
@@ -674,3 +674,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 7.2: Telnet negotiation is stripped from what comes back, reusing the same
   filter the server's own listener uses. A script should not have to know that
   IAC exists.
+- 7.3: A detail window shows an object's name, kind, owner, description, what it
+  is holding and its attributes. **Server-maintained attributes are never
+  listed** — they are not a viewer's business, and showing them read-only would
+  only invite the question of why they cannot be changed.
+- 7.3: What you do not own is **shown but not offered for changing**: an
+  object's name and description are public in a way its settings are not.
+- 7.3: Unlike the text window, detail windows **can** be closed — they are
+  things you went to look at, not the way the world speaks to you. One window
+  per object, so opening the same thing twice brings it forward rather than
+  stacking copies.
+- 7.3: Opening something you cannot see gives an error rather than an empty
+  window, which would leave a person wondering whether it had worked.
+- 7.3: A container's contents are openable in turn, so a box can be looked into.
+- 7.3: Windows are dragged by their bar and kept on screen — one dragged off the
+  edge is one lost.

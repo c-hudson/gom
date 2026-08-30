@@ -269,6 +269,9 @@
       case "map":
         drawMap(message);
         break;
+      case "window":
+        openWindow(message);
+        break;
       case "pong":
         break;
       // room, icons and map arrive in steps 3.6 and 3.7. Unknown types are
@@ -434,6 +437,158 @@
     if (!button) return;
     send({ type: "cmd", line: button.dataset.dir });
   });
+
+  // ---- Detail windows ----
+  //
+  // Opened by double-clicking an icon. Unlike the text window these *can* be
+  // closed — they are things you went to look at, not the way the world speaks
+  // to you. One window per object, so opening the same thing twice brings the
+  // one you have to the front rather than stacking copies.
+
+  const windows = new Map();
+  let topmost = 20;
+
+  function openWindow(view) {
+    const existing = windows.get(view.dbref);
+    if (existing) existing.remove();
+
+    const panel = document.createElement("section");
+    panel.className = "detail";
+    if (view.is_picture) panel.classList.add("detail-picture");
+    panel.style.zIndex = String(++topmost);
+    // Staggered, so a second window does not land exactly on the first.
+    const offset = (windows.size % 6) * 18;
+    panel.style.top = 60 + offset + "px";
+    panel.style.left = 120 + offset + "px";
+
+    const bar = document.createElement("div");
+    bar.className = "detail-bar";
+    const title = document.createElement("span");
+    title.textContent = view.name;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "detail-close";
+    close.title = "Close";
+    close.setAttribute("aria-label", "Close " + view.name);
+    close.textContent = "×";
+    close.addEventListener("click", function () {
+      panel.remove();
+      windows.delete(view.dbref);
+    });
+    bar.append(title, close);
+
+    const body = document.createElement("div");
+    body.className = "detail-body";
+
+    if (view.is_picture && view.picture) {
+      // A picture object is its picture. Nothing else belongs in the window.
+      const image = document.createElement("img");
+      image.src = view.picture;
+      image.alt = view.name;
+      body.appendChild(image);
+    } else {
+      body.appendChild(describe(view));
+    }
+
+    panel.append(bar, body);
+    document.body.appendChild(panel);
+    windows.set(view.dbref, panel);
+
+    dragBy(bar, panel);
+    panel.addEventListener("pointerdown", function () {
+      panel.style.zIndex = String(++topmost);
+    });
+  }
+
+  function describe(view) {
+    const wrap = document.createElement("div");
+
+    const heading = document.createElement("p");
+    heading.className = "detail-what";
+    heading.textContent =
+      view.what + (view.owner ? ", belonging to " + view.owner : "");
+    if (view.what === "player") {
+      heading.textContent +=
+        " — " + (view.connected ? "here, idle " + view.idle : "asleep");
+    }
+    wrap.appendChild(heading);
+
+    if (view.desc) {
+      const desc = document.createElement("p");
+      desc.className = "detail-desc";
+      desc.textContent = view.desc;
+      wrap.appendChild(desc);
+    }
+
+    if (view.contents && view.contents.length) {
+      wrap.appendChild(heading2("Holding"));
+      const list = document.createElement("ul");
+      list.className = "detail-list";
+      for (const entry of view.contents) {
+        const item = document.createElement("li");
+        item.textContent = entry.name;
+        item.dataset.dbref = entry.dbref;
+        // Openable in turn, so a box's contents can be looked into.
+        item.addEventListener("dblclick", function () {
+          send({ type: "open", dbref: entry.dbref });
+        });
+        list.appendChild(item);
+      }
+      wrap.appendChild(list);
+    }
+
+    if (view.attributes && view.attributes.length) {
+      wrap.appendChild(heading2(view.mine ? "Settings" : "Details"));
+      const table = document.createElement("dl");
+      table.className = "detail-attrs";
+      for (const attribute of view.attributes) {
+        const name = document.createElement("dt");
+        name.textContent = attribute.name;
+        if (attribute.about) name.title = attribute.about;
+        const value = document.createElement("dd");
+        value.textContent = attribute.value || "—";
+        if (!attribute.editable) value.classList.add("detail-fixed");
+        table.append(name, value);
+      }
+      wrap.appendChild(table);
+    }
+
+    return wrap;
+  }
+
+  function heading2(text) {
+    const h = document.createElement("h2");
+    h.textContent = text;
+    return h;
+  }
+
+  /** Let a panel be dragged by its bar. */
+  function dragBy(handle, panel) {
+    let from = null;
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.target.closest("button")) return;
+      const box = panel.getBoundingClientRect();
+      from = { x: event.clientX - box.left, y: event.clientY - box.top };
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", function (event) {
+      if (!from) return;
+      // Kept on screen: a window dragged off the edge is a window lost.
+      const x = Math.max(0, Math.min(event.clientX - from.x, window.innerWidth - 80));
+      const y = Math.max(0, Math.min(event.clientY - from.y, window.innerHeight - 40));
+      panel.style.left = x + "px";
+      panel.style.top = y + "px";
+    });
+    const stop = function (event) {
+      if (!from) return;
+      from = null;
+      if (event.pointerId !== undefined && handle.hasPointerCapture(event.pointerId)) {
+        handle.releasePointerCapture(event.pointerId);
+      }
+    };
+    handle.addEventListener("pointerup", stop);
+    handle.addEventListener("pointercancel", stop);
+  }
 
   // ---- Input ----
 

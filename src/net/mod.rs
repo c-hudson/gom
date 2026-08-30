@@ -2450,4 +2450,67 @@ mod tests {
         h.run_scripts();
         assert!(h.scheduler.is_empty());
     }
+
+    // ---- Opening things from the desktop ----
+
+    #[tokio::test]
+    async fn double_clicking_an_object_opens_a_window_on_it() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"cmd","line":"@create Brass Lamp"}"#).await;
+        ws.send(r#"{"type":"cmd","line":"@describe Lamp=It is dented."}"#).await;
+        ws.drain().await;
+
+        // God is holding it, so its dbref comes from his own window.
+        ws.send(r#"{"type":"open","dbref":1}"#).await;
+        let windows = ws.drain_of_type("window").await;
+        let me = windows.last().expect("a window on God");
+        assert_eq!(me["name"], "God");
+        assert_eq!(me["what"], "player");
+        assert_eq!(me["connected"], true);
+        assert_eq!(me["mine"], true);
+
+        let lamp = me["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Brass Lamp")
+            .expect("he is holding it");
+        let dbref = lamp["dbref"].as_i64().unwrap();
+
+        ws.send(&format!(r#"{{"type":"open","dbref":{dbref}}}"#)).await;
+        let windows = ws.drain_of_type("window").await;
+        let view = windows.last().expect("a window on the lamp");
+        assert_eq!(view["name"], "Brass Lamp");
+        assert_eq!(view["desc"], "It is dented.");
+        let names: Vec<&str> = view["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["name"].as_str())
+            .collect();
+        assert!(names.contains(&"DESC"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with('_')), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn opening_something_that_is_not_there_says_so() {
+        // Rather than an empty window, which would leave a person wondering
+        // whether it had worked.
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
+        ws.drain().await;
+
+        ws.send(r#"{"type":"open","dbref":9999}"#).await;
+        let errors = ws.drain_of_type("error").await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]["text"].as_str().unwrap().contains("cannot look at"),
+            "{errors:?}"
+        );
+    }
 }
