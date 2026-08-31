@@ -20,7 +20,6 @@
   const title = document.getElementById("textwindow-title");
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
-  const themeChoice = document.getElementById("theme-choice");
 
   let socket = null;
   let me = null;
@@ -105,34 +104,6 @@
   }
 
   /** Apply a layout the server remembered for this character. */
-  /**
-   * Fill the theme control from what the server said it has.
-   *
-   * Rebuilt rather than patched, because the list arrives once and the choice
-   * can change at any time — including from a terminal, by somebody typing
-   * `@theme` on the other side of the world.
-   */
-  function drawThemeChoices() {
-    if (!themeChoice) return;
-    themeChoice.replaceChildren();
-    for (const name of themes) {
-      const option = document.createElement("option");
-      option.value = name;
-      option.textContent = name;
-      option.selected = name === (geometry.theme || themes[0]);
-      themeChoice.appendChild(option);
-    }
-    themeChoice.hidden = themes.length === 0;
-  }
-
-  if (themeChoice) {
-    // Through the command table, like every other change the page can ask for.
-    // One path for the change, whether it was chosen here or typed.
-    themeChoice.addEventListener("change", function () {
-      send({ type: "cmd", line: "@theme " + themeChoice.value });
-    });
-  }
-
   function applyTheme(name) {
     if (typeof name !== "string" || themes.indexOf(name) === -1) return;
     geometry.theme = name;
@@ -142,7 +113,6 @@
     } catch (e) {
       // Nothing to do.
     }
-    drawThemeChoices();
   }
 
   function applySavedPrefs(ui) {
@@ -343,7 +313,6 @@
         document.title = message.name + " — GOM";
         if (Array.isArray(message.themes) && message.themes.length) {
           themes = message.themes;
-          drawThemeChoices();
         }
         if (message.upload) {
           // Taken from the server rather than assumed, so the size this page

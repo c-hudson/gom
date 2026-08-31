@@ -1174,26 +1174,3 @@ html, body {
 }
 [data-theme="fluent"] .detail-min:hover { background: rgba(0, 0, 0, 0.06); }
 [data-theme="fluent"] .detail-close:hover { background: #c42b1c; color: #fff; }
-
-/* The tools at the right of the world window's bar: which theme, and whether
-   the window is rolled up. */
-#textwindow-tools {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  flex: 0 0 auto;
-}
-
-#theme-choice {
-  font: inherit;
-  font-size: 0.72rem;
-  padding: 0.05rem 0.2rem;
-  background: var(--surface);
-  color: var(--ink-dim);
-  border: 1px solid var(--edge);
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-#theme-choice:hover { color: var(--ink); border-color: var(--accent); }
-#theme-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

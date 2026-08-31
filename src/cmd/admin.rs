@@ -511,7 +511,7 @@ fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 /// terminal can set the theme their browser will use the next time they open
 /// one — and so there is one path for the change however it was asked for.
 fn cmd_theme(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
-    let themes = crate::net::view::THEMES;
+    let themes = crate::db::attr::THEMES;
     let wanted = args.trim().to_lowercase();
     let wearing = crate::net::view::theme_of(ctx.world, ctx.actor);
 
@@ -532,7 +532,10 @@ fn cmd_theme(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         )));
     }
 
-    ctx.world.set_attr_internal(ctx.actor, "_THEME", &wanted)?;
+    // Through the ordinary attribute path, so the registry's own list is what
+    // accepts or refuses it — the same check the settings window gets.
+    let actor = ctx.actor;
+    ctx.world.set_attr(actor, "THEME", &wanted, actor)?;
     ctx.reply(format!(
         "Your desktop is {wanted} now.{}",
         if ctx.world.is_type(ctx.actor, ObjType::Player) {

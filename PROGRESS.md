@@ -1,9 +1,9 @@
 # GOM build progress
 
-**NEXT:** nothing — the desktop is themed and the windows behave like windows.
+**NEXT:** step 14.2 — Every window drags, the map and the world window included
 
-> **Phases 0–13 complete.** 1053 tests green, no clippy warnings on any target.
-> Five themes, chosen per character. See README.md.
+> **Phases 0–13 are the themed desktop.** Phase 14 makes the desktop
+> arrangeable: every window movable, icons movable, and a menu to tidy them.
 
 ## How to resume
 
@@ -126,6 +126,12 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 13.3 Shortcut icons the size of icons
 - [x] 13.4 The five themes
 - [x] 13.5 Choosing one: `@theme`, the hello list, a control on the page
+
+## Phase 14 — An arrangeable desktop
+- [x] 14.1 The theme moves onto the character's own settings
+- [ ] 14.2 Every window drags, the map and the world window included
+- [ ] 14.3 Icons can be moved, and remember where they were put
+- [ ] 14.4 A right-click menu to arrange them
 
 ---
 
@@ -1278,3 +1284,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   the plan warned. It counted the bare string `detail-bar` and was tripped by a
   CSS selector that merely *names* the bar — not a second window builder. It
   counts where the class is assigned now, which is what it always meant.
+- 14.1: `THEME` is an ordinary attribute on the character now, not the internal
+  `_THEME` it started as. Being `AttrKind::Enum` it gets a dropdown in the
+  settings window **for nothing** — the registry has generated editors since
+  phase 7 and this is the first attribute to use `Enum`, which is why it was
+  sitting there unused.
+- 14.1: That deleted the picker from the world window's title bar. A setting
+  about the person belongs with the person's other settings, not bolted to a
+  piece of window chrome, and `@theme` still works from a terminal.
+- 14.1: The command writes through `set_attr` rather than `set_attr_internal`,
+  so the registry's own list is what accepts or refuses a name — the same check
+  the settings window gets, rather than a second one that could disagree.
+- 14.1: The theme list moved to `db::attr` beside the spec. It is the list the
+  settings window offers, the list `@theme` accepts and the list the browser is
+  told about, and three copies of it would eventually have been two.

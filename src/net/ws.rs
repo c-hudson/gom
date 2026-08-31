@@ -129,7 +129,7 @@ async fn run(
             },
             // So the page can offer exactly the themes that exist, rather than
             // keeping a list of its own that could drift from this one.
-            "themes": crate::net::view::THEMES,
+            "themes": crate::db::attr::THEMES,
         })));
         h.announce_presence(who, "has connected.");
         h.show_surroundings(who);

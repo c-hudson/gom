@@ -746,14 +746,16 @@ mod tests {
     fn a_theme_is_chosen_by_the_character_and_offered_by_the_server() {
         let js = asset("app.js");
         let html = asset("index.html");
-        // The page offers what the server says exists, rather than a list of
-        // its own that could drift from it.
+        // The page is told which themes exist rather than assuming.
         assert!(js.contains("message.themes"), "the page assumes what themes exist");
-        assert!(html.contains("id=\"theme-choice\""), "no way to pick one");
-        // And changing it goes through the command table, like every other
-        // change the page can ask for.
-        assert!(js.contains("\"@theme \""), "the picker does not use the command");
         assert!(js.contains("document.documentElement.dataset.theme"));
+        // It is a setting on the character, in the character's own window,
+        // rather than a control bolted to a title bar — so the page has no
+        // picker of its own at all.
+        assert!(
+            !html.contains("theme-choice") && !js.contains("theme-choice"),
+            "the theme picker is still living on the window chrome"
+        );
     }
 
     #[test]

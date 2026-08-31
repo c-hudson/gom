@@ -41,7 +41,7 @@ pub fn type_bit(otype: ObjType) -> u8 {
 ///
 /// Values are stored as strings throughout — this drives validation and tells
 /// the settings window which editor to render.
-/// Bool, Ref and Enum have no attribute using them yet; they are here because
+/// Bool and Ref have no attribute using them yet; they are here because
 /// the settings window in step 7.8 renders one editor per kind.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,13 @@ pub enum AttrKind {
 }
 
 /// One attribute's schema.
+/// The desktop themes a character may wear.
+///
+/// Here rather than in the page or the view layer, because this is the list the
+/// settings window offers, the list `@theme` accepts and the list the browser
+/// is told about — and three copies of it would eventually be two.
+pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct AttrSpec {
     /// Canonical (uppercase) name.
@@ -201,6 +208,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               @program.",
     },
     AttrSpec {
+        name: "THEME",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Enum(THEMES),
+        default: "aqua",
+        internal: false,
+        doc: "How this character's desktop looks. Yours to change, and nobody \
+              else's business — pick it here or with @theme.",
+    },
+    AttrSpec {
         name: "VISIBLE_TO",
         applies_to: applies::TANGIBLE,
         kind: AttrKind::Line,
@@ -214,14 +230,6 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     // The picture attributes below are why the reserved namespace exists. If a
     // builder could write _PIC_STATE they could approve their own picture, and
     // the whole moderation queue would be decoration.
-    AttrSpec {
-        name: "_THEME",
-        applies_to: applies::PLAYER,
-        kind: AttrKind::Line,
-        default: "",
-        internal: true,
-        doc: "Which desktop theme this character sees. Changed with @theme.",
-    },
     AttrSpec {
         name: "_TOOL",
         applies_to: applies::THING,
@@ -720,5 +728,20 @@ mod tests {
                 assert!(!is_reserved_attr_name(s.name));
             }
         }
+    }
+
+    #[test]
+    fn a_character_can_choose_a_theme_from_the_settings_window() {
+        // Enum is what makes the settings window draw a dropdown rather than a
+        // text box, so a player cannot type a theme that does not exist. This
+        // is the first attribute to use it.
+        let theme = spec("THEME").expect("THEME should be in the registry");
+        assert!(matches!(theme.kind, AttrKind::Enum(_)));
+        assert!(!theme.internal, "a theme is the player's own to set");
+        assert_eq!(theme.default, THEMES[0]);
+        for name in THEMES {
+            assert!(check_kind("THEME", theme.kind, name).is_ok(), "{name} refused");
+        }
+        assert!(check_kind("THEME", theme.kind, "chartreuse").is_err());
     }
 }

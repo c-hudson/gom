@@ -457,22 +457,17 @@ pub fn shortcuts_event(world: &World, viewer: Dbref) -> Value {
     })
 }
 
-/// The themes a character may choose between.
-///
-/// One list, in one place. The page is told it when it connects rather than
-/// carrying its own copy, because a page offering a theme the server does not
-/// have — or missing one it does — is a bug nobody would see until somebody
-/// picked the wrong entry.
-pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
-
 /// The theme a character has chosen, or the default if they have not.
+///
+/// The list itself lives with the attribute registry, which is what makes the
+/// settings window offer exactly these and nothing else.
 pub fn theme_of(world: &World, who: Dbref) -> &'static str {
-    let saved = world.attr_value(who, "_THEME").unwrap_or_default().trim();
-    THEMES
+    let saved = world.attr_value(who, "THEME").unwrap_or_default().trim();
+    attr::THEMES
         .iter()
         .find(|name| **name == saved)
         .copied()
-        .unwrap_or(THEMES[0])
+        .unwrap_or(attr::THEMES[0])
 }
 
 /// The most a saved desktop layout may take up.
