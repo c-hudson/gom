@@ -561,3 +561,112 @@ html, body {
   opacity: 0.55;
   transition: opacity 0.15s ease;
 }
+
+/* ---- Panels: windows a script opened ----
+ *
+ * The server says what is in one; this decides what that looks like. Two
+ * arrangements, a row of buttons, and a way to show which items are picked.
+ */
+.panel-window .detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 260px;
+}
+
+.panel-thumbnails {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 0.5rem;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.panel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.3rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: default;
+}
+
+.panel-list .panel-item {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.panel-item:hover,
+.panel-item:focus-visible {
+  border-color: var(--edge);
+}
+
+/* Picked. Both a tint and a border, so it does not rest on colour alone. */
+.panel-item.chosen {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.panel-art {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  background-size: cover;
+  background-position: center;
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.panel-label {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.panel-sub {
+  font-size: 0.72rem;
+  opacity: 0.65;
+}
+
+/* The buttons sit along the bottom, with the way out on the left so it is
+ * never where a thumb lands after reading the list. */
+.panel-buttons {
+  display: flex;
+  gap: 0.4rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--edge);
+}
+
+.panel-button {
+  font: inherit;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.panel-button:hover {
+  border-color: var(--accent);
+}
+
+.panel-danger {
+  border-color: color-mix(in srgb, #c0392b 60%, var(--edge));
+  color: #e07a6c;
+}
+
+.panel-cancel {
+  margin-right: auto;
+  opacity: 0.8;
+}

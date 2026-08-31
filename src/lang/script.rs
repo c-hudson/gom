@@ -130,7 +130,17 @@ pub fn fire(
         return Fired::Nothing;
     };
 
-    match scheduler.spawn(object, owner, event, priority, vm) {
+    // The actor rides with the process. Events are fired with the person who
+    // caused them as the first argument, which is also what binds to a
+    // handler's first parameter when it declares one.
+    let actor = arguments
+        .first()
+        .and_then(|v| match v {
+            Value::Object(d) => Some(*d),
+            _ => None,
+        })
+        .unwrap_or(Dbref::NOTHING);
+    match scheduler.spawn(object, owner, actor, event, priority, vm) {
         Ok(pid) => Fired::Started(pid),
         Err(SpawnError::TooManyQueued { .. }) => Fired::TooBusy,
         Err(SpawnError::NoSuchHandler) => Fired::Nothing,

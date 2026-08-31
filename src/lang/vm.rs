@@ -24,7 +24,14 @@ pub trait Host {
     ///
     /// Called before every slice, because one host serves every script and
     /// each needs `me` to mean its own object.
-    fn enter(&mut self, _object: crate::db::object::Dbref, _owner: crate::db::object::Dbref) {}
+    /// Which object is running, under whose permissions, set off by whom.
+    fn enter(
+        &mut self,
+        _object: crate::db::object::Dbref,
+        _owner: crate::db::object::Dbref,
+        _actor: crate::db::object::Dbref,
+    ) {
+    }
 
     /// Run a verb for its effect: `say "hello"`, `move me to #7`.
     fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String>;

@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 11.4 — A reusable window factory in the page
+**NEXT:** step 12.1 — Per-viewer shortcuts and `VISIBLE_TO`
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -113,8 +113,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 11.1 The `panel` protocol
 - [x] 11.2 GOMTalk panel verbs
 - [x] 11.3 Delivery and action routing
-- [ ] 11.4 A reusable window factory in the page
-- [ ] 11.5 Fire `on double_click`
+- [x] 11.4 A reusable window factory in the page
+- [x] 11.5 Fire `on double_click`
 
 ## Phase 12 — The Admin shortcut and the gallery
 - [ ] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
@@ -1095,3 +1095,30 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   opening the same window twice gives two windows rather than silence. Stale
   entries are dropped when their viewer disconnects, on the next open.
 - 11.3: `Hub::send_event` was dead code from phase 7. This is what it was for.
+- 11.4: One `makeWindow` where there were three copies of the same forty lines
+  (object details, the crowd list, and now panels). A test asserts `detail-bar`
+  and `detail-close` each appear exactly once, so the copies cannot quietly
+  come back.
+- 11.4: Fixed both bugs the phase-11 exploration turned up: the window map was
+  never pruned on reopen, so the cascade offset drifted all session; and crowd
+  windows were untracked, so they stacked without limit and never came to the
+  front when clicked. Both fall out of going through the one factory.
+- 11.4: Closing a panel by the corner cross sends the same `cancel` a Cancel
+  button does. Two ways out that behaved differently would be a trap of a
+  subtler kind.
+- 11.5: `on double_click` was named, lexed, parsed and documented in phase 6 and
+  **never fired by anything**. Now an object with a handler answers a
+  double-click itself; anything else gets the stats window exactly as before,
+  which has its own test so that wiring this up cannot have taken away what was
+  there.
+- 11.5: **A real bug, found by building on it.** `the actor` was `#-1` in every
+  script fired by an event, and had been since phase 6 — the scheduler never
+  told the host who set a script off, and only the unit tests set it, by hand.
+  So the `on arrive` example in the README and the plan could never have worked.
+  Confirmed live (`I cannot find "#-1"`), fixed by carrying the actor on the
+  `Process` where it belongs, alongside the object and the owner, since a host
+  is rebuilt every tick and a script outlives many. Verified live:
+  `Greeter says, "hello, God"`.
+- 11.5: That is the second time this phase that writing a new thing on top of an
+  old one has shown the old one never worked. Worth remembering as an argument
+  for building the demonstration rather than just the mechanism.

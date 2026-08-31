@@ -675,6 +675,57 @@ impl Hub {
         }
     }
 
+    /// Somebody double-clicked an object.
+    ///
+    /// An object with an `on double_click` handler answers for itself — that is
+    /// how a scripted thing opens a window of its own instead of the stats
+    /// panel. Anything else gets the stats panel, as it always did.
+    ///
+    /// The event has been named in the language since phase 6 and never fired
+    /// until now; this is where it comes from.
+    pub fn double_clicked(&mut self, who: Dbref, target: Dbref) -> Option<serde_json::Value> {
+        if !perm::can(&self.world, who, target, perm::Access::Read) {
+            return Some(serde_json::json!({
+                "type": "error",
+                "text": format!("You cannot look at {target}."),
+            }));
+        }
+
+        self.world.set_actor(who);
+        let fired = crate::lang::script::fire(
+            &self.world,
+            &mut self.scripts,
+            &mut self.scheduler,
+            target,
+            "double_click",
+            &[Value::Object(who)],
+        );
+        match fired {
+            // It has a script and the script has taken it from here.
+            crate::lang::script::Fired::Started(_) => None,
+            crate::lang::script::Fired::TooBusy => Some(serde_json::json!({
+                "type": "error",
+                "text": "That is busy. Try again in a moment.",
+            })),
+            crate::lang::script::Fired::Broken(why) => {
+                tracing::info!(%target, why, "a script will not compile");
+                Some(serde_json::json!({
+                    "type": "error",
+                    "text": "That has a mistake in its script.",
+                }))
+            }
+            // No handler: the ordinary window, exactly as before.
+            crate::lang::script::Fired::Nothing => {
+                view::object_event(&self.world, &self.presence, who, target).or_else(|| {
+                    Some(serde_json::json!({
+                        "type": "error",
+                        "text": format!("You cannot look at {target}."),
+                    }))
+                })
+            }
+        }
+    }
+
     /// A panel the person backed out of. Nothing is told; it simply goes.
     pub fn panel_closed(&mut self, id: &str, who: Dbref) {
         if self.open_panels.get(id).is_some_and(|o| o.viewer == who) {

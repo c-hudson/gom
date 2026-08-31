@@ -299,6 +299,9 @@
       case "map":
         drawMap(message);
         break;
+      case "panel":
+        openPanel(message);
+        break;
       case "window":
         openWindow(message);
         break;
@@ -381,28 +384,10 @@
 
   /** The window that opens on the crowd icon: everyone folded into it. */
   function openCrowd(crowd) {
-    const panel = document.createElement("section");
-    panel.className = "detail";
-    panel.style.zIndex = String(++topmost);
-    panel.style.top = "80px";
-    panel.style.left = "140px";
-
-    const bar = document.createElement("div");
-    bar.className = "detail-bar";
-    const title = document.createElement("span");
-    title.textContent = crowd.count + " more here";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "detail-close";
-    close.title = "Close";
-    close.textContent = "×";
-    close.addEventListener("click", function () {
-      panel.remove();
+    const made = makeWindow({
+      key: "crowd",
+      title: crowd.count + " more here",
     });
-    bar.append(title, close);
-
-    const body = document.createElement("div");
-    body.className = "detail-body";
     const list = document.createElement("ul");
     list.className = "detail-list";
     for (const person of crowd.members) {
@@ -413,11 +398,7 @@
       });
       list.appendChild(item);
     }
-    body.appendChild(list);
-
-    panel.append(bar, body);
-    document.body.appendChild(panel);
-    dragBy(bar, panel);
+    made.body.appendChild(list);
   }
 
   /** The first letter of a name, for an object with no icon of its own. */
@@ -737,20 +718,35 @@
   // to you. One window per object, so opening the same thing twice brings the
   // one you have to the front rather than stacking copies.
 
+  // ---- Floating windows ----
+  //
+  // Three things float above the desktop — an object's details, the list behind
+  // a crowd icon, and a panel a script opened — and they were three copies of
+  // the same forty lines. This is the one copy. The text window is not among
+  // them: it lives in the grid and cannot be closed at all.
+
   const windows = new Map();
   let topmost = 20;
 
-  function openWindow(view) {
-    const existing = windows.get(view.dbref);
-    if (existing) existing.remove();
+  /**
+   * A window with a title bar, a close button and a body to fill.
+   *
+   * `key` names it, so opening the same thing twice replaces rather than
+   * stacks. Returns the panel and its body; the caller fills the body in.
+   */
+  function makeWindow(options) {
+    const key = options.key;
+    const existing = windows.get(key);
+    // Deleting as well as removing: without this the map only ever grows, and
+    // the cascade offset below drifts further off with every window opened.
+    if (existing) {
+      existing.remove();
+      windows.delete(key);
+    }
 
     const panel = document.createElement("section");
     panel.className = "detail";
-    // Named here so a picture can be dropped on a window you already have open
-    // rather than hunted for in the icon column again.
-    panel.dataset.dbref = view.dbref;
-    panel.dataset.name = view.name;
-    if (view.is_picture) panel.classList.add("detail-picture");
+    if (options.className) panel.classList.add(options.className);
     panel.style.zIndex = String(++topmost);
     // Staggered, so a second window does not land exactly on the first.
     const offset = (windows.size % 6) * 18;
@@ -760,40 +756,161 @@
     const bar = document.createElement("div");
     bar.className = "detail-bar";
     const title = document.createElement("span");
-    title.textContent = view.name;
+    title.textContent = options.title;
     const close = document.createElement("button");
     close.type = "button";
     close.className = "detail-close";
     close.title = "Close";
-    close.setAttribute("aria-label", "Close " + view.name);
+    close.setAttribute("aria-label", "Close " + options.title);
     close.textContent = "×";
     close.addEventListener("click", function () {
-      panel.remove();
-      windows.delete(view.dbref);
+      closeWindow(key);
+      if (options.onClose) options.onClose();
     });
     bar.append(title, close);
 
     const body = document.createElement("div");
     body.className = "detail-body";
+    panel.append(bar, body);
+    document.body.appendChild(panel);
+    windows.set(key, panel);
+
+    dragBy(bar, panel);
+    // Every window comes to the front when touched, which the crowd list used
+    // to be left out of.
+    panel.addEventListener("pointerdown", function () {
+      panel.style.zIndex = String(++topmost);
+    });
+
+    return { panel: panel, body: body, key: key };
+  }
+
+  function closeWindow(key) {
+    const panel = windows.get(key);
+    if (panel) panel.remove();
+    windows.delete(key);
+  }
+
+  function openWindow(view) {
+    const made = makeWindow({
+      key: "object:" + view.dbref,
+      title: view.name,
+      className: view.is_picture ? "detail-picture" : null,
+    });
+    // Named here so a picture can be dropped on a window you already have open
+    // rather than hunted for in the icon column again.
+    made.panel.dataset.dbref = view.dbref;
+    made.panel.dataset.name = view.name;
 
     if (view.is_picture && view.picture) {
       // A picture object is its picture. Nothing else belongs in the window.
       const image = document.createElement("img");
       image.src = view.picture;
       image.alt = view.name;
-      body.appendChild(image);
+      made.body.appendChild(image);
     } else {
-      body.appendChild(describe(view));
+      made.body.appendChild(describe(view));
     }
+  }
 
-    panel.append(bar, body);
-    document.body.appendChild(panel);
-    windows.set(view.dbref, panel);
+  // ---- Panels ----
+  //
+  // A window a script asked for. The server sends what is in it — a title, some
+  // items, some buttons, and how many may be picked — and this decides what
+  // that looks like. Neither end knows anything about the other's business,
+  // which is what makes the Approval Gallery a script rather than a feature.
 
-    dragBy(bar, panel);
-    panel.addEventListener("pointerdown", function () {
-      panel.style.zIndex = String(++topmost);
+  function openPanel(view) {
+    const chosen = new Set();
+
+    const made = makeWindow({
+      key: "panel:" + view.id,
+      title: view.title,
+      className: "panel-window",
+      // Closing by the corner cross is backing out, exactly like Cancel.
+      onClose: function () {
+        send({ type: "panel_action", id: view.id, button: "cancel", selection: [] });
+      },
     });
+
+    const items = document.createElement("div");
+    items.className =
+      view.layout === "thumbnails" ? "panel-thumbnails" : "panel-list";
+
+    for (const entry of view.items || []) {
+      const cell = document.createElement("div");
+      cell.className = "panel-item";
+      cell.dataset.key = entry.key;
+      cell.tabIndex = 0;
+
+      if (entry.image) {
+        const art = document.createElement("span");
+        art.className = "panel-art";
+        art.style.backgroundImage = "url(" + CSS.escape(entry.image) + ")";
+        cell.appendChild(art);
+      }
+      const label = document.createElement("span");
+      label.className = "panel-label";
+      label.textContent = entry.label;
+      cell.appendChild(label);
+      if (entry.sub) {
+        const sub = document.createElement("span");
+        sub.className = "panel-sub";
+        sub.textContent = entry.sub;
+        cell.appendChild(sub);
+      }
+
+      if (view.select !== "none") {
+        cell.addEventListener("click", function () {
+          if (view.select === "one") {
+            chosen.clear();
+            for (const other of items.children) {
+              other.classList.remove("chosen");
+            }
+          }
+          if (chosen.has(entry.key)) {
+            chosen.delete(entry.key);
+            cell.classList.remove("chosen");
+          } else {
+            chosen.add(entry.key);
+            cell.classList.add("chosen");
+          }
+        });
+      }
+      // Opening one leaves the panel where it is, so looking at a picture does
+      // not throw away the list you were working through.
+      cell.addEventListener("dblclick", function () {
+        send({ type: "panel_open", id: view.id, item: entry.key });
+      });
+
+      items.appendChild(cell);
+    }
+    made.body.appendChild(items);
+
+    const buttons = document.createElement("div");
+    buttons.className = "panel-buttons";
+    for (const entry of view.buttons || []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "panel-button";
+      if (entry.danger) button.classList.add("panel-danger");
+      if (entry.cancel) button.classList.add("panel-cancel");
+      button.textContent = entry.label;
+      button.addEventListener("click", function () {
+        send({
+          type: "panel_action",
+          id: view.id,
+          button: entry.key,
+          selection: Array.from(chosen),
+        });
+        // The server closes it at its end; closing here without telling it
+        // again is what keeps the corner cross from sending a second cancel.
+        windows.delete(made.key);
+        made.panel.remove();
+      });
+      buttons.appendChild(button);
+    }
+    made.body.appendChild(buttons);
   }
 
   function describe(view) {

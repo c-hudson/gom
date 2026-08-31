@@ -166,7 +166,12 @@ impl Socket {
     }
 
     fn command(&mut self, line: &str) {
-        let body = serde_json::json!({ "type": "cmd", "line": line }).to_string();
+        self.send_raw(serde_json::json!({ "type": "cmd", "line": line }));
+    }
+
+    /// Send any message the page could send.
+    fn send_raw(&mut self, message: serde_json::Value) {
+        let body = message.to_string();
         let payload = body.as_bytes();
         let mut frame = vec![0x81u8];
         // A client frame must be masked, so the mask is not optional even here.
@@ -374,4 +379,109 @@ fn a_crowded_room_folds_the_latecomers_into_one_icon() {
             "{name} is on the crowd icon but not in the crowd: {room}"
         );
     }
+}
+
+#[test]
+fn a_script_can_open_a_window_and_hear_what_was_pressed() {
+    // The claim phase 11 rests on: the Approval Gallery is not a feature the
+    // server has, it is a script using a general mechanism. So this test opens
+    // a window that has nothing to do with pictures.
+    let server = Server::start("panels");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    desktop.command("@create Ledger");
+    desktop.command("drop Ledger");
+    for line in [
+        "on double_click",
+        "  new panel \"What shall we do?\"",
+        "  arrange \"thumbnails\"",
+        "  choose \"many\"",
+        "  add \"one\" \"The first\" \"a subtitle\"",
+        "  add \"two\" \"The second\"",
+        "  button \"go\" \"Go ahead\"",
+        "  danger \"burn\" \"Burn it\"",
+        "  show panel to the actor",
+        "end double_click",
+        "on panel_action button selection",
+        "  say \"pressed\" && button && \"with\" && selection",
+        "end panel_action",
+    ] {
+        desktop.command(&format!("@program Ledger = {line}"));
+    }
+
+    // Find the Ledger in the room the desktop can see.
+    let room = {
+        desktop.command("look");
+        desktop.next_of("room", Duration::from_secs(10))
+    };
+    let ledger = room["contents"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|o| o["name"] == "Ledger")
+                .and_then(|o| o["dbref"].as_i64())
+        })
+        .expect("the Ledger should be in the room");
+
+    // Double-clicking it gets the script's window, not the stats window.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": ledger }));
+    let panel = desktop.next_of("panel", Duration::from_secs(10));
+
+    assert_eq!(panel["title"], "What shall we do?");
+    assert_eq!(panel["layout"], "thumbnails");
+    assert_eq!(panel["select"], "many");
+
+    let items = panel["items"].as_array().cloned().unwrap_or_default();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["key"], "one");
+    assert_eq!(items[0]["label"], "The first");
+    assert_eq!(items[0]["sub"], "a subtitle");
+
+    let buttons: Vec<&str> = panel["buttons"]
+        .as_array()
+        .map(|b| b.iter().filter_map(|x| x["label"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        buttons,
+        ["Go ahead", "Burn it", "Cancel"],
+        "every panel gets a way out whether or not the script asked"
+    );
+    assert_eq!(panel["buttons"][1]["danger"], true);
+
+    // Press one, with two things picked, and the script hears about it.
+    let id = panel["id"].as_str().expect("a panel is named").to_string();
+    desktop.send_raw(serde_json::json!({
+        "type": "panel_action",
+        "id": id,
+        "button": "go",
+        "selection": ["one", "two"],
+    }));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut heard = String::new();
+    while Instant::now() < deadline && !heard.contains("pressed") {
+        if let Some(event) = desktop.next(Duration::from_millis(800))
+            && event["type"] == "text"
+        {
+            heard = event["text"].as_str().unwrap_or_default().to_string();
+        }
+    }
+    assert!(
+        heard.contains("pressed go with one two"),
+        "the script did not hear the button and the selection; it said {heard:?}"
+    );
+}
+
+#[test]
+fn an_object_with_no_script_still_opens_the_ordinary_window() {
+    // Wiring up double_click must not have taken away what was there before.
+    let server = Server::start("plain-open");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let room = desktop.next_of("room", Duration::from_secs(10));
+    let me = room["dbref"].as_i64().unwrap_or(2);
+
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": me }));
+    let window = desktop.next_of("window", Duration::from_secs(10));
+    says(window["name"].as_str().unwrap_or_default(), "Limbo");
 }

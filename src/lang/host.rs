@@ -371,7 +371,8 @@ impl<'a> WorldHost<'a> {
 }
 
 impl Host for WorldHost<'_> {
-    fn enter(&mut self, object: Dbref, owner: Dbref) {
+    fn enter(&mut self, object: Dbref, owner: Dbref, actor: Dbref) {
+        self.actor = actor;
         self.me = object;
         self.owner = owner;
     }
@@ -797,8 +798,7 @@ mod tests {
 
         let (lamp, alice) = (scene.lamp, scene.alice);
         let mut host = WorldHost::new(&mut scene.world, &scene.presence);
-        host.set_actor(alice);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         // Generous: these tests are about what a script may do, not about
         // being interrupted, which the scheduler's own tests cover.
@@ -835,8 +835,7 @@ mod tests {
         let (lamp, alice) = (scene.lamp, scene.alice);
         let mut host =
             WorldHost::new(&mut scene.world, &scene.presence).with_drafts(drafts);
-        host.set_actor(alice);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         loop {
             match vm.run(&mut host) {
@@ -959,8 +958,7 @@ mod tests {
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host = WorldHost::new(&mut s.world, &s.presence);
         // Set off by God, but owned by Alice.
-        host.set_actor(Dbref::GOD);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, Dbref::GOD);
 
         assert!(matches!(vm.run(&mut host), Outcome::Failed(_)));
         assert_eq!(
@@ -1003,7 +1001,7 @@ mod tests {
             .unwrap();
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host = WorldHost::new(&mut s.world, &s.presence);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         match vm.run(&mut host) {
             Outcome::Waiting(d) => assert_eq!(d, Duration::from_secs(2)),
@@ -1019,7 +1017,7 @@ mod tests {
             .unwrap();
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host = WorldHost::new(&mut s.world, &s.presence);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         match vm.run(&mut host) {
             Outcome::Waiting(d) => assert!(d <= Duration::from_secs(86_400), "{d:?}"),
@@ -1182,7 +1180,7 @@ say it"#).unwrap(),
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host =
             WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         match vm.run(&mut host) {
             Outcome::Blocked(id) => {
@@ -1239,7 +1237,7 @@ say it"#).unwrap(),
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host =
             WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
         let sent = requests.try_recv().expect("nothing was sent");
@@ -1264,7 +1262,7 @@ say it"#).unwrap(),
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host =
             WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
         assert_eq!(requests.try_recv().unwrap().body, None);
@@ -1284,7 +1282,7 @@ say it"#).unwrap(),
         let lamp = s.lamp;
         let mut host =
             WorldHost::new(&mut s.world, &s.presence).with_fetcher(&mut fetcher);
-        host.enter(lamp, Dbref::GOD);
+        host.enter(lamp, Dbref::GOD, Dbref::GOD);
 
         assert!(matches!(vm.run(&mut host), Outcome::Blocked(_)));
         assert!(requests.try_recv().is_ok());
@@ -1299,7 +1297,7 @@ say it"#).unwrap(),
         let mut tally = std::collections::HashMap::new();
         let (lamp, alice) = (s.lamp, s.alice);
         let mut host = WorldHost::new(&mut s.world, &s.presence).with_tally(&mut tally);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
 
         for n in 0..MAX_LINES {
             assert!(
@@ -1330,13 +1328,13 @@ say it"#).unwrap(),
         let bell = s.world.create(ObjType::Thing, "Bell", alice).unwrap();
 
         let mut host = WorldHost::new(&mut s.world, &s.presence).with_tally(&mut tally);
-        host.enter(lamp, alice);
+        host.enter(lamp, alice, alice);
         for _ in 0..MAX_LINES {
             let _ = host.perform("say", &[Value::text("x")]);
         }
         assert!(host.perform("say", &[Value::text("x")]).is_err());
 
-        host.enter(bell, alice);
+        host.enter(bell, alice, alice);
         assert!(host.perform("say", &[Value::text("x")]).is_ok());
     }
 

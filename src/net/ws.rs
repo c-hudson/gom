@@ -183,17 +183,10 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
             None
         }
         ClientMessage::Open { dbref } => {
-            let h = hub.lock().ok()?;
-            let target = Dbref::new(dbref);
-            match crate::net::view::object_event(&h.world, &h.presence, who, target) {
-                Some(window) => Some(window),
-                // Refused rather than empty: a window that opened onto nothing
-                // would leave a person wondering whether it had worked.
-                None => Some(json!({
-                    "type": "error",
-                    "text": format!("You cannot look at #{dbref}."),
-                })),
-            }
+            // A write lock, not a read one: an object with a script answers a
+            // double-click itself, and starting that script changes the world.
+            let mut h = hub.lock().ok()?;
+            h.double_clicked(who, Dbref::new(dbref))
         }
         ClientMessage::PanelAction {
             id,

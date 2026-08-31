@@ -55,6 +55,11 @@ pub struct Process {
     pub object: Dbref,
     /// Whose profile governs it, which is where its priority comes from.
     pub owner: Dbref,
+    /// Who set it off, if anyone — what `the actor` means inside it.
+    ///
+    /// Carried by the process rather than set on the host, because a host is
+    /// built fresh every tick and a script outlives many of them.
+    pub actor: Dbref,
     /// What set it going, for reporting.
     pub event: String,
     pub priority: u8,
@@ -194,6 +199,7 @@ impl Scheduler {
         &mut self,
         object: Dbref,
         owner: Dbref,
+        actor: Dbref,
         event: impl Into<String>,
         priority: u8,
         vm: Vm,
@@ -210,6 +216,7 @@ impl Scheduler {
             pid,
             object,
             owner,
+            actor,
             event: event.into(),
             priority,
             state: State::Ready,
@@ -331,7 +338,7 @@ impl Scheduler {
 
             process.state = State::Ready;
             let before = process.vm.statements_used();
-            host.enter(process.object, process.owner);
+            host.enter(process.object, process.owner, process.actor);
             let outcome = process.vm.run(host);
             let used = (process.vm.statements_used() - before) as u32;
             statements += used;
@@ -392,7 +399,7 @@ mod tests {
     }
 
     impl Host for Recorder {
-        fn enter(&mut self, object: Dbref, _owner: Dbref) {
+        fn enter(&mut self, object: Dbref, _owner: Dbref, _actor: Dbref) {
             self.current = object;
         }
 
@@ -460,7 +467,7 @@ mod tests {
     fn spawn(sched: &mut Scheduler, object: i64, priority: u8, source: &str) -> Pid {
         let vm = vm_for(source, priority);
         sched
-            .spawn(Dbref(object), Dbref::GOD, "test", priority, vm)
+            .spawn(Dbref(object), Dbref::GOD, Dbref::NOTHING, "test", priority, vm)
             .expect("should spawn")
     }
 
@@ -727,7 +734,7 @@ mod tests {
         spawn(&mut sched, 7, 1, r#"say "b""#);
 
         let vm = vm_for(r#"say "c""#, 1);
-        let refused = sched.spawn(Dbref(7), Dbref::GOD, "test", 1, vm);
+        let refused = sched.spawn(Dbref(7), Dbref::GOD, Dbref::NOTHING, "test", 1, vm);
         assert_eq!(
             refused,
             Err(SpawnError::TooManyQueued {
@@ -737,7 +744,7 @@ mod tests {
         );
         // Another object is unaffected: the limit is per object, not global.
         let vm = vm_for(r#"say "d""#, 1);
-        assert!(sched.spawn(Dbref(8), Dbref::GOD, "test", 1, vm).is_ok());
+        assert!(sched.spawn(Dbref(8), Dbref::GOD, Dbref::NOTHING, "test", 1, vm).is_ok());
     }
 
     #[test]

@@ -605,6 +605,41 @@ mod tests {
     }
 
     #[test]
+    fn the_page_can_draw_a_window_a_script_opened() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("case \"panel\""), "app.js ignores panel events");
+        assert!(js.contains("panel_action"), "app.js never answers a panel");
+        assert!(js.contains("panel_open"), "app.js never opens an item");
+        // Both arrangements the server can ask for.
+        for shape in [".panel-thumbnails", ".panel-list"] {
+            assert!(css.contains(shape), "desktop.css cannot draw {shape}");
+        }
+        // Picked items are marked by more than colour alone.
+        assert!(css.contains(".panel-item.chosen"));
+    }
+
+    #[test]
+    fn there_is_one_window_builder_rather_than_three() {
+        // Object details, the crowd list and a script's panel were three copies
+        // of the same forty lines. A change to window chrome should be made
+        // once, so this asserts the copies did not come back.
+        let js = asset("app.js");
+        assert!(js.contains("function makeWindow"));
+        assert_eq!(
+            js.matches("detail-bar").count(),
+            1,
+            "more than one place builds a title bar"
+        );
+        assert_eq!(
+            js.matches("detail-close").count(),
+            1,
+            "more than one place builds a close button"
+        );
+    }
+
+    #[test]
     fn the_desktop_lays_out_as_the_design_asks() {
         let css = asset("desktop.css");
         // Icons down the left spanning every row, shortcuts and map along the
