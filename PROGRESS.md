@@ -1,12 +1,10 @@
 # GOM build progress
 
-**NEXT:** nothing — the build is complete.
+**NEXT:** step 9.2 — Blobs in the journal and the standby feed
 
-> **All eight phases done.** 927 tests green (913 unit, 14 end-to-end), no
-> clippy warnings on any target. See README.md for what it is and how to run it.
-> The one thing still worth fixing is written down in the Notes and in the
-> README: an `@boot`ed player does not reliably see the notice before their
-> socket closes.
+> **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
+> uploads, moderation, and windows a script can open. The plan is at
+> `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## How to resume
 
@@ -97,6 +95,30 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 8.2 Remaining TinyMUSH-alike commands
 - [x] 8.3 Standby replication feed
 - [x] 8.4 Test broadening and README
+
+## Phase 9 — Blobs
+- [x] 9.1 Content-addressed blob store
+- [ ] 9.2 `PutBlob`/`PurgeBlob` in the journal, snapshot and standby
+- [ ] 9.3 `restore --out` copies the blobs it references
+
+## Phase 10 — Upload, derive, serve
+- [ ] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
+- [ ] 10.2 `POST /upload/:dbref`
+- [ ] 10.3 Moderation state and the pending quota
+- [ ] 10.4 `GET /picture/:dbref` — the blur boundary
+- [ ] 10.5 Drag and drop in the browser
+
+## Phase 11 — Panels: windows a script can open
+- [ ] 11.1 The `panel` protocol
+- [ ] 11.2 GOMTalk panel verbs
+- [ ] 11.3 Delivery and action routing
+- [ ] 11.4 A reusable window factory in the page
+- [ ] 11.5 Fire `on double_click`
+
+## Phase 12 — The Admin shortcut and the gallery
+- [ ] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
+- [ ] 12.2 The bar becomes a bare area
+- [ ] 12.3 Admin and Approval Gallery, written in GOMTalk
 
 ---
 
@@ -855,3 +877,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   — the same stale-edit slip recorded above. Ticked now, and rather than take
   the box's word for it the desktop suite grew a test that walks a player around
   and asserts the fog: a room you dug but never entered stays off your map.
+- 9.1: `src/db/blob.rs`. Pictures are kept by the SHA-256 of their contents,
+  with objects holding only the hash. The journal records the whole before and
+  after value of every attribute write, so a photograph in an attribute would
+  be copied into the change log twice per edit, into every snapshot, and down
+  the standby feed; a hash costs 64 bytes.
+- 9.1: `BlobHash` is a type rather than a `String` because it ends up in a file
+  path. The only ways to get one are hashing real bytes or parsing a candidate
+  digit by digit, so a name arriving from a change file or a URL cannot contain
+  a separator. Refused at the serde boundary too, which is where saved worlds
+  and change files come back in.
+- 9.1: `put_as` checks the bytes against the name it was given. A record whose
+  hash and body disagree has been damaged, and writing it would leave a file in
+  the store that lies about what it holds.
+- 9.1: Storing something already held is a no-op, not an error — that is what
+  makes replaying a change log twice safe, and what makes one picture uploaded
+  by two people cost one copy.
+- 9.1: `purge` really deletes, and phase 9.2 will make it survive a rewind. A
+  rejection that left the bytes on disk, fetchable by anyone who knew the hash,
+  would not be a rejection.

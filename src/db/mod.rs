@@ -2,6 +2,7 @@
 //!
 pub mod attr;
 pub mod background;
+pub mod blob;
 pub mod bootstrap;
 pub mod change;
 pub mod grid;
