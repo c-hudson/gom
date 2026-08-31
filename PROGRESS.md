@@ -1,9 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 15.6 — `enter` and `leave`
+**NEXT:** nothing — objects say what their windows are, and you can climb inside them.
 
-> **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
-> say what its window is, and lets you climb inside things.
+> **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
 ## How to resume
 
@@ -139,7 +138,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 15.3 A properties control in every window's title bar
 - [x] 15.4 Admin becomes a folder
 - [x] 15.5 Changing a password from your own window
-- [ ] 15.6 `enter` and `leave`
+- [x] 15.6 `enter` and `leave`
 
 ---
 
@@ -1427,3 +1426,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 15.5: Worth writing down: `cargo test 2>&1 | grep …` inside `$(…)` has
   silently truncated its output several times this session and reported
   failures that were not there. Capture the run to a file and grep the file.
+- 15.6: `ENTER_OK`, and the TinyMUSH rule: anything you control, or anything
+  marked. Refused in the words of the world — the containment check underneath
+  says `#7 cannot be put inside #9`, which is no use to somebody standing in a
+  room.
+- 15.6: **The desktop was the real work, and the failure it guards against is
+  not a blank screen but a stale one.** `room_view` returned `None` for anyone
+  whose location was not a room, and `push_views` skips a `None` — so the
+  browser would have been told nothing at all and sat there showing the room
+  you had just left, with your own icon still standing in it. It now renders
+  any container as a place, and a container's picture becomes the backdrop,
+  because being inside something ought to look like it.
+- 15.6: The map walks up to the enclosing room rather than giving up, for the
+  same reason and with the same failure mode. Bounded by the object count: it
+  runs on every command and a corrupt store could otherwise cycle for ever.
+- 15.6: `log_in` sent anyone whose location was not a room home. Being inside a
+  box is a place to be, and logging out of one should not tip you onto the
+  floor — it now evicts only when where you were is gone, or was never
+  somewhere anything could be.
+- 15.6: Verified live: `ENTER_OK` lets a stranger in, the room is told, `here`
+  still reaches the container from inside it, and `leave` comes back out.

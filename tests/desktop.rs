@@ -854,3 +854,52 @@ fn telling_an_object_to_be_a_folder_takes_the_click_from_its_script() {
         "the script answered a click it had been told not to: {window}"
     );
 }
+
+#[test]
+fn climbing_into_something_takes_the_desktop_with_you() {
+    // The failure this guards against is not an empty desktop but a stale one:
+    // push_views skips a view it cannot build, so before this the screen would
+    // sit showing the room you had left, with your own icon still in it.
+    let server = Server::start("enter");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let limbo = desktop.next_of("room", Duration::from_secs(10));
+    assert_eq!(limbo["name"], "Limbo");
+
+    desktop.command("@create Cart");
+    desktop.command("drop Cart");
+    desktop.command("@describe Cart = Straw and old sacking.");
+
+    desktop.command("enter Cart");
+    let inside = desktop.room_named("Cart", Duration::from_secs(10));
+    assert_eq!(inside["desc"], "Straw and old sacking.");
+    assert!(
+        inside["exits"].as_array().is_none_or(|e| e.is_empty()),
+        "a cart has no doors: {inside}"
+    );
+
+    // No map assertion here on purpose: the cart is in the room you were
+    // already standing in, so the map is genuinely unchanged and not sending
+    // one is right. A map that had gone missing would look identical from out
+    // here, which is why that case is pinned by a unit test instead.
+
+    desktop.command("leave");
+    let back = desktop.room_named("Limbo", Duration::from_secs(10));
+    assert_eq!(back["name"], "Limbo");
+}
+
+#[test]
+fn you_are_still_inside_it_when_you_come_back() {
+    // log_in used to send anyone whose location was not a room home, which
+    // would have tipped you onto the floor for the crime of logging out.
+    let server = Server::start("enter-persist");
+    {
+        let mut god = server.as_god();
+        god.send("@create Cart");
+        god.send("drop Cart");
+        says(&god.send("enter Cart"), "Cart");
+    }
+
+    let mut again = server.as_god();
+    let here = again.send("look");
+    says(&here, "Cart");
+}

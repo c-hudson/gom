@@ -179,6 +179,8 @@ pub const FLAG_NAMES: &[(&str, u64)] = &[
     ("PICTURE", 1 << 7),
     // A shortcut object: visible from every room, not just the master room.
     ("GLOBAL", 1 << 8),
+    // Anyone may climb inside it. Without this only its owner may.
+    ("ENTER_OK", 1 << 9),
 ];
 
 /// A set of object flags.

@@ -115,6 +115,38 @@ any rule. A test reads the stylesheet and fails if any theme has left a token
 out, because a half-defined theme does not look broken in an obvious way — it
 looks wrong in one corner.
 
+## What a window shows
+
+Every object carries a `VIEW`, and it decides what opening the object does:
+
+| | |
+|---|---|
+| `auto` | work it out — a picture if it has one, a folder if it holds things, else properties |
+| `properties` | its settings, editable if it is yours |
+| `folder` | what is inside it, as icons |
+| `list` | what is inside it, as names |
+| `picture` | the picture and nothing else |
+| `note` | its `TEXT` as a readable page — a sign, a book, a letter |
+| `gallery` | what is inside it, as large thumbnails |
+| `script` | whatever its own `on double_click` opens |
+
+A window showing anything other than properties has a control in its title bar
+that opens them, which is the only way to reach the settings of an object that
+answers its own clicks.
+
+Your own window also offers to change your password.
+
+## Going inside things
+
+```
+enter <thing>     # anything you control, or anything set ENTER_OK
+leave
+```
+
+You stay where you were when you disconnect, and the desktop comes with you:
+the container is drawn as the place you are standing, its picture becomes the
+backdrop, and the map keeps showing the room the container is in.
+
 ## Pictures
 
 Drag an image from your desktop onto an icon in the browser and it becomes that
@@ -300,7 +332,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1057 of them. Most reach into a module directly, which is the right way to test a
+1091 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

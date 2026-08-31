@@ -48,6 +48,18 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_go,
     },
     Command {
+        name: "enter",
+        aliases: &["in"],
+        help: "enter <thing> — climb inside something.",
+        handler: cmd_enter,
+    },
+    Command {
+        name: "leave",
+        aliases: &["out"],
+        help: "leave — climb back out of whatever you are inside.",
+        handler: cmd_leave,
+    },
+    Command {
         name: "home",
         aliases: &[],
         help: "home — return to your home.",
@@ -129,6 +141,78 @@ pub fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_default()
+}
+
+/// Climb inside something.
+///
+/// Anything you control, or anything marked `ENTER_OK` — which is how TinyMUSH
+/// decides it. Without a rule of some kind a room full of things is a room full
+/// of hiding places; with this one you can always get inside your own things
+/// and nobody gets inside yours uninvited.
+fn cmd_enter(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let what = args.trim();
+    if what.is_empty() {
+        return Err(CmdError::NeedsArgument("enter <thing>"));
+    }
+    let id = look::resolve(ctx.world, ctx.actor, what)
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+
+    let object = ctx.world.expect(id)?;
+    let name = object.name.clone();
+    if object.otype != ObjType::Thing {
+        // Said in the words of the world rather than of the database.
+        return Err(fail(format!("{name} is not something you can get inside.")));
+    }
+    if id == ctx.location() {
+        return Err(fail(format!("You are already inside {name}.")));
+    }
+    if !object.has_flag("ENTER_OK") && !crate::cmd::controls(ctx.world, ctx.actor, id) {
+        return Err(fail(format!("{name} is not yours to climb into.")));
+    }
+
+    let actor_name = ctx.actor_name();
+    ctx.announce(format!("{actor_name} climbs into {name}."));
+
+    // The world refuses a loop — climbing into a box you are carrying, or into
+    // something already inside you — but it says so in dbrefs, which is no use
+    // to anybody standing in a room.
+    let actor = ctx.actor;
+    if ctx.world.move_to(actor, id).is_err() {
+        return Err(fail(format!("You cannot get inside {name} from where you are.")));
+    }
+    let _ = ctx.world.set_attr_internal(actor, "_ARRIVED", now());
+    ctx.out
+        .to_room(ctx.world, id, &[actor], format!("{actor_name} climbs in."));
+    look::show_room(ctx, id);
+    ctx.moved = Some((Dbref::NOTHING, id));
+    Ok(())
+}
+
+/// Climb back out of whatever you are inside.
+fn cmd_leave(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
+    let inside = ctx.location();
+    let container = ctx.world.expect(inside)?;
+    if container.otype == ObjType::Room {
+        return Err(fail("You are not inside anything."));
+    }
+    let name = container.name.clone();
+    let out = container.location;
+    if !ctx.world.exists(out) {
+        return Err(fail(format!("{name} is nowhere, so there is nowhere to step out to.")));
+    }
+
+    let actor_name = ctx.actor_name();
+    ctx.announce(format!("{actor_name} climbs out."));
+
+    let actor = ctx.actor;
+    ctx.world.move_to(actor, out)?;
+    mark_visited(ctx.world, actor, out);
+    let _ = ctx.world.set_attr_internal(actor, "_ARRIVED", now());
+    ctx.out
+        .to_room(ctx.world, out, &[actor], format!("{actor_name} climbs out of {name}."));
+    look::show_room(ctx, out);
+    ctx.moved = Some((Dbref::NOTHING, out));
+    Ok(())
 }
 
 /// Walk the actor through an exit, returning the room they end up in.
@@ -474,5 +558,93 @@ mod tests {
         let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
         mark_visited(&mut w, rock, hall);
         assert!(visited(&w, rock).is_empty());
+    }
+
+    // ---- Getting inside things ---------------------------------------------
+
+    /// Run a line as somebody, and give back what they were told.
+    fn said(world: &mut World, actor: Dbref, line: &str) -> String {
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(world, &presence, actor);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), line);
+        ctx.out
+            .lines_for(actor)
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn you_may_climb_into_your_own_things() {
+        let (mut w, alice, _) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", alice).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+
+        let said = said(&mut w, alice, "enter Cart");
+        assert!(said.contains("Cart"), "{said}");
+        assert_eq!(w.get(alice).unwrap().location, cart);
+    }
+
+    #[test]
+    fn somebody_elses_thing_is_not_yours_to_climb_into() {
+        let (mut w, alice, _) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", Dbref::GOD).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+
+        let said = said(&mut w, alice, "enter Cart");
+        assert!(said.contains("not yours"), "{said}");
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn enter_ok_lets_anyone_in() {
+        let (mut w, alice, _) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", Dbref::GOD).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        let mut flags = w.get(cart).unwrap().flags;
+        flags.set("ENTER_OK").unwrap();
+        w.set_flags(cart, flags).unwrap();
+
+        said(&mut w, alice, "enter Cart");
+        assert_eq!(w.get(alice).unwrap().location, cart);
+    }
+
+    #[test]
+    fn you_climb_out_to_where_the_thing_is() {
+        let (mut w, alice, _) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", alice).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        said(&mut w, alice, "enter Cart");
+
+        let said = said(&mut w, alice, "leave");
+        assert!(said.contains("Limbo"), "{said}");
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn leaving_a_room_you_are_merely_standing_in_says_so() {
+        let (mut w, alice, _) = scene();
+        assert!(said(&mut w, alice, "leave").contains("not inside anything"));
+    }
+
+    #[test]
+    fn a_box_you_are_carrying_is_not_somewhere_to_hide() {
+        // The world refuses the loop; what matters is that it is refused in
+        // words rather than in dbrefs.
+        let (mut w, alice, _) = scene();
+        let box_ = w.create(ObjType::Thing, "Box", alice).unwrap();
+        w.move_to(box_, alice).unwrap();
+
+        let said = said(&mut w, alice, "enter Box");
+        assert!(said.contains("cannot get inside"), "{said}");
+        assert!(!said.contains('#'), "the refusal talks in dbrefs: {said}");
+    }
+
+    #[test]
+    fn a_room_is_not_something_you_climb_into() {
+        let (mut w, alice, _) = scene();
+        // `here` is the one word that resolves to the room you are standing in.
+        let said = said(&mut w, alice, "enter here");
+        assert!(said.contains("not something you can get inside"), "{said}");
     }
 }

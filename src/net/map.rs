@@ -57,8 +57,27 @@ fn exits_of(world: &World, room: Dbref) -> Vec<&'static str> {
 }
 
 /// Build the map a player should see.
+/// The room something is in, however deep inside other things it is.
+///
+/// Bounded by the object count: a corrupt store could otherwise cycle here for
+/// ever, and this runs on every command.
+fn enclosing_room(world: &World, mut at: Dbref) -> Option<Dbref> {
+    for _ in 0..world.len().max(1) {
+        let object = world.get(at)?;
+        if object.otype == ObjType::Room {
+            return Some(at);
+        }
+        at = object.location;
+    }
+    None
+}
+
 pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
     let here = world.get(viewer)?.location;
+    // Somebody inside a thing is still somewhere on the map: where the thing
+    // is. Walking up rather than giving up, because giving up leaves the map
+    // frozen on the last room they stood in — `push_views` skips a `None`.
+    let here = enclosing_room(world, here)?;
     let centre = grid::coords(world, here)?;
 
     // An off-grid room is not anywhere, so there is no map to draw around it.
@@ -335,5 +354,35 @@ mod tests {
         assert_eq!(event["radius"], 3);
         assert!(event["cells"].is_array());
         assert!(event["buttons"].is_array());
+    }
+
+    #[test]
+    fn somebody_inside_a_thing_gets_the_map_of_where_the_thing_is() {
+        // Otherwise the map freezes on the last room they stood in, because
+        // `push_views` skips a `None`.
+        let (mut w, alice) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", Dbref::GOD).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        w.move_to(alice, cart).unwrap();
+
+        let view = map_view(&w, alice, 3).expect("a cart in a room is on the map");
+        let here = view
+            .cells
+            .iter()
+            .find(|c| c.here)
+            .expect("the room the cart is in should be marked as where you are");
+        assert_eq!(here.dbref, Dbref::LIMBO.as_i64());
+    }
+
+    #[test]
+    fn a_thing_inside_a_thing_still_finds_its_room() {
+        let (mut w, alice) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", Dbref::GOD).unwrap();
+        let crate_ = w.create(ObjType::Thing, "Crate", Dbref::GOD).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        w.move_to(crate_, cart).unwrap();
+        w.move_to(alice, crate_).unwrap();
+
+        assert!(map_view(&w, alice, 3).is_some());
     }
 }

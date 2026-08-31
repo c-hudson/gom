@@ -317,7 +317,14 @@ impl Hub {
         // Somewhere to stand. A character whose room was destroyed while they
         // were away comes back home rather than nowhere.
         let location = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
-        if !self.world.is_type(location, ObjType::Room) {
+        // Sent home only when where they were is gone, or was never somewhere
+        // anything could be. Being inside a box is a place to be, and logging
+        // out of one should not tip you onto the floor.
+        let lost = !self
+            .world
+            .get(location)
+            .is_some_and(|o| o.otype.is_container());
+        if lost {
             let home = self.world.home_or_limbo(who);
             let _ = self.world.move_to(who, home);
         }

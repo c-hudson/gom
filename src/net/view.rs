@@ -217,7 +217,11 @@ pub fn room_view_with(
 ) -> Option<RoomView> {
     let here = world.get(viewer)?.location;
     let room = world.get(here)?;
-    if room.otype != ObjType::Room {
+    // Not only a room. Somebody who has climbed inside a thing is somewhere,
+    // and the desktop has to say where — the alternative is not an empty
+    // screen but a stale one, still showing the room they left with their own
+    // icon standing in it, because `push_views` skips a view that is `None`.
+    if !room.otype.is_container() {
         return None;
     }
 
@@ -323,7 +327,16 @@ pub fn room_view_with(
         dbref: here.as_i64(),
         name: room.name.clone(),
         desc: room.attr_value("DESC").unwrap_or_default().to_string(),
-        background: room.attr_value("BACKGROUND").unwrap_or_default().to_string(),
+        background: {
+            let painted = room.attr_value("BACKGROUND").unwrap_or_default();
+            if painted.is_empty() && room.otype != ObjType::Room {
+                // A container has no background of its own, but it usually has
+                // a picture, and being inside something ought to look like it.
+                room.attr_value("PICTURE").unwrap_or_default().to_string()
+            } else {
+                painted.to_string()
+            }
+        },
         contents,
         crowd,
         exits,
@@ -1671,5 +1684,47 @@ end double_click", Dbref::GOD)
         p.connect(wanderer, "10.0.0.9");
 
         assert!(!object_view(&w, &p, wanderer, wanderer).unwrap().may_change_password);
+    }
+
+    #[test]
+    fn somebody_inside_a_thing_is_still_somewhere() {
+        // Not a nicety. `push_views` skips a view that is `None`, so the
+        // alternative to this is not an empty desktop but a stale one — still
+        // showing the room they left, with their own icon standing in it.
+        let (mut w, p, alice) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", alice).unwrap();
+        w.set_attr(cart, "DESC", "Straw and old sacking.", alice).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        w.move_to(alice, cart).unwrap();
+
+        let view = room_view(&w, &p, alice).expect("inside a cart is somewhere");
+        assert_eq!(view.name, "Cart");
+        assert_eq!(view.desc, "Straw and old sacking.");
+        assert!(view.exits.is_empty(), "a cart has no doors");
+    }
+
+    #[test]
+    fn being_inside_something_looks_like_it() {
+        let (mut w, p, alice) = scene();
+        let cart = w.create(ObjType::Thing, "Cart", alice).unwrap();
+        w.set_attr(cart, "PICTURE", "/picture/9", alice).unwrap();
+        w.move_to(cart, Dbref::LIMBO).unwrap();
+        w.move_to(alice, cart).unwrap();
+
+        let view = room_view(&w, &p, alice).unwrap();
+        assert_eq!(
+            view.background, "/picture/9",
+            "a container has no background of its own, so its picture is the backdrop"
+        );
+    }
+
+    #[test]
+    fn an_exit_is_still_nowhere_to_be() {
+        let (mut w, p, alice) = scene();
+        let door = w.create(ObjType::Exit, "north", Dbref::GOD).unwrap();
+        // Not reachable by any command, but the guard should hold regardless.
+        let _ = w.move_to(alice, door);
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+        assert!(room_view(&w, &p, alice).is_some());
     }
 }
