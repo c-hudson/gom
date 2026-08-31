@@ -1,8 +1,9 @@
 # GOM build progress
 
-**NEXT:** nothing — the desktop can be rearranged.
+**NEXT:** step 15.2 — `VIEW`, and the eight windows
 
-> **Phases 0–14 complete.** 1057 tests green, no clippy warnings on any target.
+> **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
+> say what its window is, and lets you climb inside things.
 
 ## How to resume
 
@@ -131,6 +132,14 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 14.2 Every window drags, the map and the world window included
 - [x] 14.3 Icons can be moved, and remember where they were put
 - [x] 14.4 A right-click menu to arrange them
+
+## Phase 15 — Objects decide what their window is
+- [x] 15.1 `@teleport` moves you, and counts as arriving
+- [ ] 15.2 `VIEW`, and the eight windows
+- [ ] 15.3 A properties control in every window's title bar
+- [ ] 15.4 Admin becomes a folder
+- [ ] 15.5 Changing a password from your own window
+- [ ] 15.6 `enter` and `leave`
 
 ---
 
@@ -1326,3 +1335,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   made — better than the dawn of the world, and better than stamping every
   `move_to`, since that primitive also runs when the world is rebuilt from its
   log and would then record the time of the replay rather than of the move.
+- 15.1: **The reported bug was not what it looked like.** "@teleport does not
+  update the GUI room" was `@teleport <room>` — the one-argument TinyMUSH form,
+  which sends *you* — being refused with a usage line. Nothing moved, so
+  nothing updated. Reproduced against a running server before touching
+  anything, which is the only reason the actual cause was found: the room event
+  fires perfectly well on the two-argument form.
+- 15.1: Three real defects alongside it, all from `cmd_teleport` doing the move
+  and stopping where `movement::go` does four more things. A teleport did not
+  set `ctx.moved`, so **`leave` and `arrive` never fired and no script ever saw
+  one**; it did not `mark_visited`, so the map's fog never learned the room; and
+  it did not stamp `_ARRIVED`, so arriving by teleport did not count as
+  arriving when icons are sorted by arrival.
+- 15.1: Teleporting yourself now shows you the room, as walking does. Teleporting
+  something else does not follow it there.

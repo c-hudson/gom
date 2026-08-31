@@ -377,8 +377,16 @@ fn cmd_password(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 }
 
 fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
-    let (what, where_) =
-        split_eq(args).ok_or(CmdError::NeedsArgument("@teleport <object>=<room>"))?;
+    // `@teleport <room>` sends you, `@teleport <object>=<room>` sends something
+    // else. The one-argument form is how TinyMUSH does it and how anyone who
+    // has used one will type it — and refusing it with a usage line, while the
+    // desktop sat unchanged because nothing had moved, is exactly what it
+    // looked like when this was reported as the GUI not updating.
+    let (what, where_) = match split_eq(args) {
+        Some(pair) => pair,
+        None if !args.trim().is_empty() => ("me", args.trim()),
+        None => return Err(CmdError::NeedsArgument("@teleport <room>, or <object>=<room>")),
+    };
 
     let id = look::resolve(ctx.world, ctx.actor, what)
         .or_else(|| ctx.world.player_by_name(what))
@@ -401,6 +409,10 @@ fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let to = ctx.world.expect(destination)?.name.clone();
     let from = ctx.world.get(id).map(|o| o.location).unwrap_or(Dbref::NOTHING);
 
+    if from == destination {
+        return Err(fail(format!("{name} is already there.")));
+    }
+
     // Both rooms are told, as they are for walking: something appearing out of
     // nowhere is more startling than someone arriving through a door.
     ctx.out
@@ -409,6 +421,20 @@ fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     ctx.out
         .to_room(ctx.world, destination, &[id], format!("{name} appears."));
     ctx.out.to(id, format!("You are somewhere else: {to}."));
+
+    // Everything walking through a door does, because arriving is arriving
+    // however you got there. Without these a teleport was invisible to any
+    // script watching the room, left no mark on the map's fog, and did not
+    // count as having arrived when icons were sorted by arrival.
+    crate::cmd::movement::mark_visited(ctx.world, id, destination);
+    let _ = ctx
+        .world
+        .set_attr_internal(id, "_ARRIVED", crate::cmd::movement::now());
+    if id == ctx.actor {
+        look::show_room(ctx, destination);
+        // Reported as movement, so the rooms hear `leave` and `arrive`.
+        ctx.moved = Some((Dbref::NOTHING, destination));
+    }
 
     ctx.reply(format!("{name} sent to {to}."));
     Ok(())
@@ -1350,5 +1376,68 @@ mod tests {
     fn an_empty_queue_says_so() {
         let (mut w, p, admin) = scene();
         assert!(said(&mut w, &p, admin, "@pending").contains("No pictures"));
+    }
+
+    // ---- Teleporting -------------------------------------------------------
+
+    #[test]
+    fn one_argument_teleports_you_the_way_tinymush_does() {
+        // The form anyone who has used a MUSH will type. It used to be refused
+        // with a usage line, and since nothing moved, the desktop sat unchanged
+        // — which is what "the GUI does not update" turned out to be.
+        let (mut w, p, admin) = scene();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+
+        let said = said(&mut w, &p, admin, "@teleport Hall");
+        assert!(said.contains("Hall"), "{said}");
+        assert_eq!(w.get(admin).unwrap().location, hall);
+    }
+
+    #[test]
+    fn teleporting_counts_as_arriving() {
+        // Everything walking through a door does. Without these a teleport was
+        // invisible to any script watching the room, left no mark on the map's
+        // fog, and did not count as having arrived when icons were sorted by
+        // arrival time.
+        let (mut w, p, admin) = scene();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        said(&mut w, &p, admin, "@teleport Hall");
+
+        let visited = crate::cmd::movement::visited(&w, admin);
+        assert!(visited.contains(&hall), "the map's fog did not learn the room");
+        assert!(
+            !w.attr_value(admin, "_ARRIVED").unwrap_or_default().is_empty(),
+            "arriving by teleport did not count as arriving"
+        );
+    }
+
+    #[test]
+    fn teleporting_yourself_is_reported_as_movement() {
+        // Which is what makes the rooms hear `leave` and `arrive`.
+        let (mut w, p, admin) = scene();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let mut ctx = crate::cmd::Ctx::new(&mut w, &p, admin);
+        let _ = dispatch(&mut ctx, crate::cmd::commands(), "@teleport Hall");
+        assert_eq!(ctx.moved.map(|(_, to)| to), Some(hall));
+    }
+
+    #[test]
+    fn teleporting_something_else_still_needs_the_long_form() {
+        let (mut w, p, admin) = scene();
+        let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let rock = w.create(ObjType::Thing, "Rock", admin).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+
+        said(&mut w, &p, admin, "@teleport Rock = Hall");
+        assert_eq!(w.get(rock).unwrap().location, hall);
+        // And the sender did not go with it.
+        assert_ne!(w.get(admin).unwrap().location, hall);
+    }
+
+    #[test]
+    fn teleporting_where_you_already_are_says_so() {
+        let (mut w, p, admin) = scene();
+        let said = said(&mut w, &p, admin, "@teleport Limbo");
+        assert!(said.contains("already there"), "{said}");
     }
 }

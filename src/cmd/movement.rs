@@ -124,7 +124,8 @@ pub fn mark_visited(world: &mut World, player: Dbref, room: Dbref) {
     let _ = world.set_attr_internal(player, "_VISITED", joined);
 }
 
-fn now() -> String {
+/// The moment, as the world writes moments down.
+pub fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_default()
