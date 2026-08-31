@@ -68,6 +68,24 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_find,
     },
     Command {
+        name: "@pending",
+        aliases: &["@waiting"],
+        help: "@pending — pictures waiting to be approved.",
+        handler: cmd_pending,
+    },
+    Command {
+        name: "@approve",
+        aliases: &[],
+        help: "@approve <object> — let everyone see its uploaded picture.",
+        handler: cmd_approve,
+    },
+    Command {
+        name: "@reject",
+        aliases: &[],
+        help: "@reject <object> — destroy its uploaded picture. The object stays.",
+        handler: cmd_reject,
+    },
+    Command {
         name: "@global",
         aliases: &[],
         help: "@global <object> — put it on everyone's shortcut bar.",
@@ -479,6 +497,107 @@ fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
     ctx.reply(format!("{} thing(s).", found.len()));
     Ok(())
+}
+
+/// Pictures waiting to be looked at, newest first.
+///
+/// The gallery in the master room shows these as thumbnails; this is the same
+/// list for anyone at a terminal, which is the rule the whole server follows —
+/// one dispatcher, and the browser gets no commands of its own.
+fn cmd_pending(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
+    may_moderate(ctx)?;
+    let waiting = crate::net::pictures::waiting(ctx.world);
+    if waiting.is_empty() {
+        ctx.reply("No pictures are waiting to be approved.");
+        return Ok(());
+    }
+    ctx.reply(format!(
+        "{} picture{} waiting:",
+        waiting.len(),
+        if waiting.len() == 1 { "" } else { "s" }
+    ));
+    for id in waiting {
+        let object = ctx.world.expect(id)?;
+        let by = object.attr_value("_PIC_BY").unwrap_or_default().to_string();
+        let uploader = by
+            .parse::<Dbref>()
+            .ok()
+            .and_then(|d| ctx.world.get(d))
+            .map(|o| o.name.clone())
+            .unwrap_or_else(|| by.clone());
+        ctx.reply(format!("  {}({}) — from {uploader}", object.name, object.id));
+    }
+    Ok(())
+}
+
+/// Let a picture be seen.
+fn cmd_approve(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let id = picture_named(ctx, args, "@approve")?;
+    let name = ctx.world.expect(id)?.name.clone();
+    if ctx.world.attr_value(id, "_PIC_STATE") == Some("approved") {
+        return Err(fail(format!("{name}'s picture is already approved.")));
+    }
+    ctx.world.set_attr_internal(id, "_PIC_STATE", "approved")?;
+    ctx.reply(format!("{name}'s picture is approved and everyone can see it."));
+    Ok(())
+}
+
+/// Take a picture away for good.
+///
+/// The bytes go, not merely the reference. A rejection that left the picture on
+/// disk, still fetchable by anyone who knew its hash, would not be a rejection.
+/// The object itself stays: somebody's lamp is still their lamp.
+fn cmd_reject(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let id = picture_named(ctx, args, "@reject")?;
+    let name = ctx.world.expect(id)?.name.clone();
+    let removed = crate::net::pictures::remove(ctx.world, id).map_err(fail)?;
+    ctx.reply(format!(
+        "{name}'s picture is gone{}.",
+        if removed == 0 {
+            " (there was nothing stored)"
+        } else {
+            ""
+        }
+    ));
+    Ok(())
+}
+
+/// Refuse anyone who may not moderate pictures.
+fn may_moderate(ctx: &Ctx<'_>) -> Result<(), CmdError> {
+    if crate::perm::may_moderate(ctx.world, ctx.actor) {
+        return Ok(());
+    }
+    Err(fail("Only God and administrators may do that."))
+}
+
+/// The object named, if the asker may moderate and it has a picture at all.
+fn picture_named(ctx: &Ctx<'_>, args: &str, usage: &'static str) -> Result<Dbref, CmdError> {
+    may_moderate(ctx)?;
+    let what = args.trim();
+    if what.is_empty() {
+        return Err(CmdError::NeedsArgument(match usage {
+            "@approve" => "@approve <object>",
+            _ => "@reject <object>",
+        }));
+    }
+    // By dbref anywhere in the world, not only what is underfoot: a moderator
+    // works from a list, and the thing on it is usually somewhere else.
+    let id = what
+        .parse::<Dbref>()
+        .ok()
+        .filter(|d| ctx.world.exists(*d))
+        .or_else(|| look::resolve(ctx.world, ctx.actor, what))
+        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+    if ctx
+        .world
+        .attr_value(id, "_PIC_STATE")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        let name = ctx.world.expect(id)?.name.clone();
+        return Err(fail(format!("{name} has no uploaded picture.")));
+    }
+    Ok(id)
 }
 
 /// Put something on every desktop.
@@ -1005,5 +1124,166 @@ mod tests {
         w.take_pending();
         run(&mut w, &p, Dbref::GOD, "@newprofile courier");
         assert!(!w.pending().is_empty(), "the new profile was not recorded");
+    }
+
+    // ---- Moderating pictures ------------------------------------------------
+
+    use crate::db::blob::scratch;
+
+    /// The usual scene, plus somewhere to keep pictures and an ordinary player
+    /// who has uploaded one.
+    fn gallery() -> (scratch::Dir, World, Presence, Dbref, Dbref, Dbref) {
+        let dir = scratch::Dir::new();
+        let (mut w, mut p, admin) = scene();
+        w.attach_blobs(dir.blobs());
+
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        w.move_to(ada, Dbref::LIMBO).unwrap();
+        profile::assign(&mut w, ada, &["player".into()]).unwrap();
+        p.connect(ada, "10.0.0.2");
+
+        let thing = w.create(ObjType::Thing, "Portrait", ada).unwrap();
+        w.move_to(thing, Dbref::LIMBO).unwrap();
+        let full = w.put_blob(b"the picture".to_vec()).unwrap();
+        let thumb = w.put_blob(b"the small one".to_vec()).unwrap();
+        let blur = w.put_blob(b"the soft one".to_vec()).unwrap();
+        for (name, value) in [
+            ("_PIC_FULL", full.as_str()),
+            ("_PIC_THUMB", thumb.as_str()),
+            ("_PIC_BLUR", blur.as_str()),
+            ("_PIC_STATE", "pending"),
+            ("_PIC_BY", &ada.to_string()),
+            ("_PIC_AT", "2026-08-30T12:00:00Z"),
+        ] {
+            w.set_attr_internal(thing, name, value).unwrap();
+        }
+        w.set_attr_internal(thing, "PICTURE", format!("/picture/{}", thing.as_i64()))
+            .unwrap();
+        (dir, w, p, admin, ada, thing)
+    }
+
+    #[test]
+    fn an_admin_sees_what_is_waiting() {
+        let (_dir, mut w, p, admin, _ada, _thing) = gallery();
+        let said = said(&mut w, &p, admin, "@pending");
+        assert!(said.contains("1 picture waiting"), "{said}");
+        assert!(said.contains("Portrait"), "{said}");
+        assert!(said.contains("from Ada"), "{said}");
+    }
+
+    #[test]
+    fn an_ordinary_player_may_not_see_the_queue_or_act_on_it() {
+        let (_dir, mut w, p, _admin, ada, thing) = gallery();
+        for line in ["@pending", &format!("@approve #{}", thing.as_i64())] {
+            let said = said(&mut w, &p, ada, line);
+            // Refused by the command table before the handler is even reached,
+            // since the profile does not carry these. The handler checks again
+            // anyway, for the case where a profile does grant one of them.
+            assert!(
+                said.contains("not allowed"),
+                "a player got {said:?} from {line:?}"
+            );
+        }
+        assert_eq!(
+            w.attr_value(thing, "_PIC_STATE"),
+            Some("pending"),
+            "nothing should have changed"
+        );
+    }
+
+    #[test]
+    fn seeing_the_queue_is_not_the_same_as_being_allowed_to_act_on_it() {
+        // Moderation is the `@approve` permission, so a profile that hands out
+        // `@pending` alone gets past the command table and is stopped by the
+        // handler. That second check is the reason this cannot be granted by
+        // accident.
+        let (_dir, mut w, p, _admin, ada, _thing) = gallery();
+        let mut relaxed = profile::get(&w, "player").unwrap();
+        relaxed.commands = Commands::only(["look", "say", "@pending"]);
+        profile::put(&mut w, &relaxed).unwrap();
+
+        assert!(!crate::perm::may_moderate(&w, ada));
+        let said = said(&mut w, &p, ada, "@pending");
+        assert!(said.contains("Only God and administrators"), "{said}");
+    }
+
+    #[test]
+    fn approving_lets_the_picture_be_seen() {
+        let (_dir, mut w, p, admin, _ada, thing) = gallery();
+        let said = said(&mut w, &p, admin, &format!("@approve #{}", thing.as_i64()));
+        assert!(said.contains("approved"), "{said}");
+        assert_eq!(w.attr_value(thing, "_PIC_STATE"), Some("approved"));
+    }
+
+    #[test]
+    fn approving_twice_says_so_rather_than_pretending_to_work() {
+        let (_dir, mut w, p, admin, _ada, thing) = gallery();
+        let line = format!("@approve #{}", thing.as_i64());
+        said(&mut w, &p, admin, &line);
+        let again = said(&mut w, &p, admin, &line);
+        assert!(again.contains("already approved"), "{again}");
+    }
+
+    #[test]
+    fn rejecting_destroys_the_bytes_and_leaves_the_object() {
+        let (_dir, mut w, p, admin, _ada, thing) = gallery();
+        let hashes: Vec<String> = ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR"]
+            .iter()
+            .map(|n| w.attr_value(thing, n).unwrap().to_string())
+            .collect();
+
+        let said = said(&mut w, &p, admin, &format!("@reject #{}", thing.as_i64()));
+        assert!(said.contains("gone"), "{said}");
+
+        for hash in hashes {
+            let parsed = crate::db::blob::BlobHash::parse(&hash).unwrap();
+            assert!(
+                !w.blobs().unwrap().has(&parsed),
+                "a rejected picture is still on disk"
+            );
+        }
+        assert!(w.exists(thing), "the object itself should survive");
+        assert_eq!(w.attr_value(thing, "_PIC_STATE"), Some(""));
+        assert_eq!(w.attr_value(thing, "PICTURE"), Some(""));
+    }
+
+    #[test]
+    fn rejecting_frees_a_place_in_the_queue() {
+        let (_dir, mut w, p, admin, ada, thing) = gallery();
+        assert_eq!(crate::net::pictures::pending_for(&w, ada), 1);
+        said(&mut w, &p, admin, &format!("@reject #{}", thing.as_i64()));
+        assert_eq!(crate::net::pictures::pending_for(&w, ada), 0);
+    }
+
+    #[test]
+    fn a_picture_two_objects_are_wearing_is_not_destroyed_by_one_rejection() {
+        // The one place content-addressing needs care: the same bytes on two
+        // objects are one file, and rejecting one must not blank the other.
+        let (_dir, mut w, p, admin, ada, thing) = gallery();
+        let full = w.attr_value(thing, "_PIC_FULL").unwrap().to_string();
+        let other = w.create(ObjType::Thing, "Copy", ada).unwrap();
+        w.set_attr_internal(other, "_PIC_FULL", full.clone()).unwrap();
+
+        said(&mut w, &p, admin, &format!("@reject #{}", thing.as_i64()));
+        let parsed = crate::db::blob::BlobHash::parse(&full).unwrap();
+        assert!(
+            w.blobs().unwrap().has(&parsed),
+            "the copy's picture was destroyed along with the original's"
+        );
+    }
+
+    #[test]
+    fn there_is_nothing_to_approve_on_something_with_no_picture() {
+        let (_dir, mut w, p, admin, _ada, _thing) = gallery();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        let said = said(&mut w, &p, admin, &format!("@approve #{}", rock.as_i64()));
+        assert!(said.contains("no uploaded picture"), "{said}");
+    }
+
+    #[test]
+    fn an_empty_queue_says_so() {
+        let (mut w, p, admin) = scene();
+        assert!(said(&mut w, &p, admin, "@pending").contains("No pictures"));
     }
 }

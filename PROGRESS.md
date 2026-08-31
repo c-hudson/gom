@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 10.5 — `@approve` and `@reject`
+**NEXT:** step 10.6 — Drag and drop in the browser
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -106,7 +106,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 10.2 `POST /upload/:dbref`
 - [x] 10.3 Moderation state and the pending quota
 - [x] 10.4 `GET /picture/:dbref` — the blur boundary
-- [ ] 10.5 `@approve` and `@reject`
+- [x] 10.5 `@approve` and `@reject`
 - [ ] 10.6 Drag and drop in the browser
 
 ## Phase 11 — Panels: windows a script can open
@@ -1007,3 +1007,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 10.4: Verified live with two people fetching the same URL: the uploader got
   3,417 bytes of blur from both the full and thumbnail paths; God got the
   96,314-byte picture and the real 6,006-byte thumbnail.
+- 10.5: **Not in the original plan.** Moderation was going to be script verbs in
+  phase 12, but the server's rule is one dispatcher and no browser-only
+  commands, so `@pending`, `@approve` and `@reject` are commands first. The
+  gallery's buttons will call the same code a moderator can type. It also made
+  10.4 testable end to end a phase early.
+- 10.5: Two gates, deliberately. The command table refuses anyone whose profile
+  lacks the command; the handler asks `perm::may_moderate` again. A profile
+  granting `@pending` alone gets past the first and is stopped by the second,
+  so moderation cannot be handed out by accident.
+- 10.5: `@reject` destroys the bytes but keeps the object — somebody's lamp is
+  still their lamp. It refuses to destroy bytes another object is also wearing,
+  which is the one place content-addressing needs care: two objects with the
+  same picture share one file.
+- 10.5: It also clears the public `PICTURE`/`ICON`/`BACKGROUND` attribute, but
+  only if it still points at the removed picture — a builder who has since set
+  a path of their own keeps it.
+- 10.5: Verified live across the whole life of a picture: uploaded (Ada gets
+  3,417 bytes of blur), approved (Ada gets the 96,314-byte original), rejected
+  (404, nothing left on disk, and the object still there with its owner and
+  attributes).

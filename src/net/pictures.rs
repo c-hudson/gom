@@ -382,6 +382,88 @@ fn serve(state: AppState, target: Dbref, want_thumb: bool, headers: HeaderMap) -
         .into_response()
 }
 
+/// Everything waiting to be approved, newest first.
+///
+/// Newest first because a queue a moderator works through from the top should
+/// put the thing somebody is waiting on at the top.
+pub fn waiting(world: &crate::db::world::World) -> Vec<Dbref> {
+    let mut found: Vec<(String, Dbref)> = world
+        .iter()
+        .filter(|o| o.attr_value("_PIC_STATE").unwrap_or_default() == "pending")
+        .map(|o| {
+            (
+                o.attr_value("_PIC_AT").unwrap_or_default().to_string(),
+                o.id,
+            )
+        })
+        .collect();
+    // Uploaded-at is RFC 3339, which sorts correctly as text. Ties break by
+    // dbref so the order is the same every time it is asked for — the views
+    // are compared by hash, and an order that wobbled would resend endlessly.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Destroy an object's picture: the bytes, and every trace of it on the object.
+///
+/// Returns how many stored pictures were actually removed. The object itself is
+/// left alone — somebody's lamp is still their lamp.
+pub fn remove(world: &mut crate::db::world::World, target: Dbref) -> Result<usize, String> {
+    let Some(object) = world.get(target) else {
+        return Err(format!("There is no object {target}."));
+    };
+    let hashes: Vec<BlobHash> = ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR"]
+        .iter()
+        .filter_map(|name| BlobHash::parse(object.attr_value(name).unwrap_or_default()))
+        .collect();
+
+    // Which public attribute was pointing at the picture. Cleared only if it
+    // still points here: a builder who has since set a path of their own
+    // should keep it.
+    let ours = format!("/picture/{}", target.as_i64());
+    let public: Vec<&str> = ["PICTURE", "ICON", "BACKGROUND"]
+        .into_iter()
+        .filter(|name| object.attr_value(name).unwrap_or_default() == ours)
+        .collect();
+
+    let mut removed = 0;
+    for hash in &hashes {
+        // A hash shared with another object is not ours to destroy. This is
+        // the one place content-addressing needs care: two objects wearing the
+        // same picture share the file.
+        if referenced_elsewhere(world, hash, target) {
+            continue;
+        }
+        if world.purge_blob(hash).map_err(|e| e.to_string())? {
+            removed += 1;
+        }
+    }
+    for name in ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_PIC_STATE", "_PIC_TYPE", "_PIC_BY", "_PIC_AT"] {
+        world
+            .set_attr_internal(target, name, "")
+            .map_err(|e| e.to_string())?;
+    }
+    for name in public {
+        world
+            .set_attr_internal(target, name, "")
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
+/// Is this picture also worn by something other than `except`?
+fn referenced_elsewhere(
+    world: &crate::db::world::World,
+    hash: &BlobHash,
+    except: Dbref,
+) -> bool {
+    world.iter().filter(|o| o.id != except).any(|o| {
+        ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR"]
+            .iter()
+            .any(|name| o.attr_value(name).unwrap_or_default() == hash.as_str())
+    })
+}
+
 /// Body limit for the upload route, as a tower layer.
 pub fn body_limit(config: &Arc<crate::config::Config>) -> axum::extract::DefaultBodyLimit {
     // Some slack over the picture limit, so an upload that is a little too big
