@@ -605,6 +605,9 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         if tools > 0 {
             tracing::info!(added = tools, "added admin tools this world did not have");
         }
+        // Likewise for the login page's backdrop. Does nothing to a world that
+        // already has one, so an operator's own choice is never overwritten.
+        db::background::assign_default(world, db::object::Dbref::MASTER);
         return Ok(());
     }
 

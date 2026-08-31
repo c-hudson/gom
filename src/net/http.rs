@@ -120,6 +120,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/login", post(login))
+        .route("/create", post(create))
+        .route("/guest", post(guest))
+        .route("/splash", get(splash))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
         .route("/picture/{dbref}", get(crate::net::pictures::picture))
@@ -221,32 +224,13 @@ async fn login(
     match outcome {
         Ok(token) => {
             tracing::info!(host = %host, name = %form.name, "web login");
-            let cookie = session_cookie(
-                &token,
-                state.secure,
-                state.config.web.session_ttl_secs as i64,
-            );
-            // See Other, so a reload does not repost the form.
-            let mut response = Response::builder()
-                .status(StatusCode::SEE_OTHER)
-                .header(header::LOCATION, "/")
-                .body(Body::empty())
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            if let Ok(value) = HeaderValue::from_str(&cookie) {
-                response.headers_mut().insert(header::SET_COOKIE, value);
-            }
-            response
+            welcome(&state, token)
         }
         Err(message) => {
             tracing::info!(host = %host, name = %form.name, "failed web login");
             // The message does not say which half was wrong, so this cannot be
             // used to find out which characters exist.
-            (
-                StatusCode::UNAUTHORIZED,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                login_page_with_error(&message),
-            )
-                .into_response()
+            refused(&state, &message)
         }
     }
 }
@@ -356,19 +340,151 @@ fn internal_error() -> Response {
 
 /// A minimal splash page carrying an error, used when the real one cannot be
 /// read from disk or when a login is refused.
-fn login_page_with_error(message: &str) -> String {
-    let escaped = html_escape(message);
-    format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>GOM</title>\
-         <link rel=\"stylesheet\" href=\"/desktop.css\">\
-         <main class=\"splash\"><h1>GOM</h1>\
-         <p class=\"error\">{escaped}</p>\
-         <form method=\"post\" action=\"/login\">\
-         <label>Name <input name=\"name\" autofocus autocomplete=\"username\"></label>\
-         <label>Password <input name=\"password\" type=\"password\" \
-         autocomplete=\"current-password\"></label>\
-         <button type=\"submit\">Connect</button></form></main>\n"
+fn login_page_with_error(config: &Config, message: &str) -> String {
+    let notice = format!("<p class=\"error\">{}</p>", html_escape(message));
+    // The page itself, with the message dropped into it — rather than a second
+    // copy of the form written out in Rust. There used to be one, and every
+    // control added to the login page had to be added to it twice or the two
+    // quietly drifted apart.
+    match std::fs::read_to_string(config.web.root.join("login.html")) {
+        Ok(page) => page.replace("<!-- ERROR -->", &notice),
+        // Whatever has happened to the page on disk, somebody still has to be
+        // told why they could not get in.
+        Err(_) => format!(
+            "<!doctype html><meta charset=\"utf-8\"><title>GOM</title>\
+             <link rel=\"stylesheet\" href=\"/desktop.css\">\
+             <main class=\"splash\"><h1>GOM</h1>{notice}\
+             <p><a href=\"/\">Try again</a></p></main>\n"
+        ),
+    }
+}
+
+/// The picture behind the login page: whatever the master room is wearing.
+///
+/// Public on purpose, and the only public picture there is. The master room is
+/// the one place whose background is the face this world shows to somebody who
+/// has not connected yet, so what is put there is deliberately on show — which
+/// is why this reads that one room and no other, rather than taking a dbref.
+async fn splash(State(state): State<AppState>) -> Response {
+    let background = {
+        let Ok(hub) = state.hub.lock() else {
+            return internal_error();
+        };
+        hub.world
+            .attr_value(Dbref::MASTER, "BACKGROUND")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    if background.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    // An uploaded picture, rather than a file that shipped with the server.
+    if let Some(rest) = background.strip_prefix("/picture/") {
+        let dbref = rest.split('/').next().unwrap_or_default();
+        let Ok(target) = dbref.parse::<Dbref>() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        return crate::net::pictures::serve_public(&state, target);
+    }
+
+    // Otherwise a path this server already serves to anybody.
+    let Some(relative) = safe_path(&background) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    serve_from_root(&state.config, &relative).await
+}
+
+/// Make a character from the login page.
+///
+/// The same rules telnet's `create` follows, because it is the same act — the
+/// host allow and deny lists, the name rules, and the shortest password.
+async fn create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<Credentials>,
+) -> Response {
+    let host = client_host(&headers);
+    let made = {
+        let Ok(mut hub) = state.hub.lock() else {
+            return internal_error();
+        };
+        hub.create_character(&form.name, &form.password, &host)
+            .map(|who| {
+                let token = hub.web.create(who, &host);
+                (who, token)
+            })
+    };
+
+    match made {
+        Ok((who, token)) => {
+            tracing::info!(host = %host, name = %form.name, %who, "character created on the web");
+            welcome(&state, token)
+        }
+        Err(e) => {
+            tracing::info!(host = %host, name = %form.name, "refused a new character");
+            refused(&state, &e.to_string())
+        }
+    }
+}
+
+/// Look around without making a character.
+async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let host = client_host(&headers);
+    let admitted = {
+        let Ok(mut hub) = state.hub.lock() else {
+            return internal_error();
+        };
+        hub.guest_login(&host).map(|who| {
+            let name = hub
+                .world
+                .get(who)
+                .map(|o| o.name.clone())
+                .unwrap_or_default();
+            let token = hub.web.create(who, &host);
+            (name, token)
+        })
+    };
+
+    match admitted {
+        Ok((name, token)) => {
+            tracing::info!(host = %host, guest = %name, "a guest connected");
+            welcome(&state, token)
+        }
+        Err(e) => {
+            tracing::info!(host = %host, why = %e, "a guest was turned away");
+            refused(&state, &e.to_string())
+        }
+    }
+}
+
+/// Set the session cookie and send them to the desktop.
+fn welcome(state: &AppState, token: String) -> Response {
+    let cookie = session_cookie(
+        &token,
+        state.secure,
+        state.config.web.session_ttl_secs as i64,
+    );
+    // See Other, so a reload does not repost the form.
+    let mut response = Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, "/")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+fn refused(state: &AppState, message: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        login_page_with_error(&state.config, message),
     )
+        .into_response()
 }
 
 /// Escape text for inclusion in HTML.
@@ -525,9 +641,23 @@ mod tests {
 
     #[test]
     fn a_refusal_message_cannot_inject_markup() {
-        let page = login_page_with_error("<img src=x onerror=alert(1)>");
+        let page = login_page_with_error(&Config::default(), "<img src=x onerror=alert(1)>");
         assert!(!page.contains("<img"), "{page}");
         assert!(page.contains("&lt;img"), "{page}");
+    }
+
+    #[test]
+    fn a_refusal_is_shown_on_the_login_page_itself() {
+        // Rather than on a second copy of it written out in Rust, which is
+        // what used to happen and which drifted from the real page every time
+        // a control was added to one and not the other.
+        let page = login_page_with_error(&Config::default(), "Nope.");
+        assert!(page.contains("Nope."), "{page}");
+        for control in ["/login", "/guest", "/create", "splash-ground"] {
+            assert!(page.contains(control), "the page lost {control}");
+        }
+        // The marker is replaced, not left lying about in the output.
+        assert!(!page.contains("<!-- ERROR -->"), "{page}");
     }
 
     // ---- The desktop page itself ----

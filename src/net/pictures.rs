@@ -382,6 +382,50 @@ fn serve(state: AppState, target: Dbref, want_thumb: bool, headers: HeaderMap) -
         .into_response()
 }
 
+/// Serve an object's picture to somebody who has not connected.
+///
+/// Only used for the login page's backdrop, and deliberately narrow: an
+/// **approved** picture only, and never the blurred stand-in, because a
+/// picture nobody has looked at yet has no business being the first thing a
+/// stranger sees of this world.
+pub fn serve_public(state: &AppState, target: Dbref) -> Response {
+    let found = {
+        let Ok(hub) = state.hub.lock() else {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "The world is busy.");
+        };
+        let Some(object) = hub.world.get(target) else {
+            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+        };
+        if object.attr_value("_PIC_STATE").unwrap_or_default() != "approved" {
+            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+        }
+        let Some(hash) = BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()) else {
+            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+        };
+        let content_type = match object.attr_value("_PIC_TYPE").unwrap_or_default() {
+            "image/png" => "image/png",
+            _ => "image/jpeg",
+        };
+        match hub.world.blobs().map(|store| store.get(&hash)) {
+            Some(Ok(Some(bytes))) => (hash, content_type, bytes),
+            _ => return refuse(StatusCode::NOT_FOUND, "That picture is no longer here."),
+        }
+    };
+    let (hash, content_type, bytes) = found;
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::ETAG, format!("\"{hash}\"")),
+            // Public, unlike every other picture this server serves: the same
+            // bytes go to everybody, connected or not.
+            (header::CACHE_CONTROL, "public, max-age=300".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 /// Everything waiting to be approved, newest first.
 ///
 /// Newest first because a queue a moderator works through from the top should

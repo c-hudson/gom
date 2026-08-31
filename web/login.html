@@ -4,9 +4,16 @@
 <title>GOM</title>
 <link rel="stylesheet" href="/desktop.css">
 
+<!-- The picture behind this page is whatever the master room is wearing. If it
+     is wearing nothing, /splash answers 404 and the page keeps its plain
+     ground, which is why nothing here depends on the image loading. -->
+<div class="splash-ground"></div>
+
 <main class="splash">
   <h1>GOM</h1>
   <p class="tagline">A Graphical OS MUD</p>
+
+  <!-- ERROR -->
 
   <form method="post" action="/login" autocomplete="on">
     <label>
@@ -19,6 +26,25 @@
     </label>
     <button type="submit">Connect</button>
   </form>
+
+  <form method="post" action="/guest" class="splash-guest">
+    <button type="submit">Look around as a guest</button>
+  </form>
+
+  <details class="splash-new">
+    <summary>Make a character</summary>
+    <form method="post" action="/create" autocomplete="on">
+      <label>
+        Name
+        <input name="name" autocomplete="username">
+      </label>
+      <label>
+        Password
+        <input name="password" type="password" autocomplete="new-password">
+      </label>
+      <button type="submit">Create</button>
+    </form>
+  </details>
 
   <p class="aside">
     This same port speaks telnet, if you would rather have a terminal.

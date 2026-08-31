@@ -127,6 +127,8 @@ pub enum LoginError {
     NameTaken(String),
     /// A name that cannot be a character name at all.
     BadName(&'static str),
+    /// Every guest character is in use.
+    NoGuestsFree,
     Password(PasswordError),
 }
 
@@ -143,6 +145,11 @@ impl std::fmt::Display for LoginError {
             }
             LoginError::NameTaken(n) => write!(f, "The name \"{n}\" is already taken."),
             LoginError::BadName(why) => f.write_str(why),
+            LoginError::NoGuestsFree => write!(
+                f,
+                "Every guest is out at the moment — {MAX_GUESTS} of them, and \
+                 all busy. Try again shortly, or make a character of your own."
+            ),
             LoginError::Password(e) => write!(f, "{e}"),
         }
     }
@@ -270,6 +277,87 @@ impl Hub {
             return Err(LoginError::NameTaken(name.to_string()));
         }
         Ok(())
+    }
+
+    /// Log in as a guest, making one if there is not a free one already.
+    ///
+    /// Guests are recycled: a character that nobody is connected to is sent
+    /// home and handed to the next person through the door, rather than the
+    /// world growing a new one every time somebody looks in. New ones are made
+    /// only while there are fewer than the limit, so a busy evening cannot
+    /// leave a hundred abandoned characters behind.
+    pub fn guest_login(&mut self, host: &str) -> Result<Dbref, LoginError> {
+        if let Some(guest) = profile::get(&self.world, "guest")
+            && !guest.admits(host)
+        {
+            return Err(LoginError::HostRefused);
+        }
+
+        let existing: Vec<Dbref> = self
+            .world
+            .iter()
+            .filter(|o| o.otype == ObjType::Player && o.has_flag("GUEST"))
+            .map(|o| o.id)
+            .collect();
+
+        // Somebody else's abandoned guest, tidied and reused.
+        if let Some(free) = existing
+            .iter()
+            .copied()
+            .find(|id| !self.presence.is_connected(*id))
+        {
+            self.reset_guest(free);
+            return Ok(free);
+        }
+
+        if existing.len() >= MAX_GUESTS {
+            return Err(LoginError::NoGuestsFree);
+        }
+
+        let name = self.free_guest_name().ok_or(LoginError::NoGuestsFree)?;
+        let who = self
+            .world
+            .create(ObjType::Player, &name, Dbref::NOTHING)
+            .map_err(|_| LoginError::NameTaken(name.clone()))?;
+        let _ = self.world.set_owner(who, who);
+        let _ = self.world.set_home(who, Dbref::LIMBO);
+        let mut flags = self.world.get(who).map(|o| o.flags).unwrap_or_default();
+        let _ = flags.set("GUEST");
+        let _ = self.world.set_flags(who, flags);
+        let _ = profile::assign(&mut self.world, who, &["guest".to_string()]);
+        let _ = self
+            .world
+            .set_attr_internal(who, "DESC", "A visitor, looking around.");
+        self.reset_guest(who);
+        tracing::info!(%host, guest = %name, "a guest character was made");
+        Ok(who)
+    }
+
+    /// The first element nobody is currently wearing.
+    fn free_guest_name(&self) -> Option<String> {
+        ELEMENTS
+            .iter()
+            .map(|element| format!("{element}_Guest"))
+            .find(|name| self.world.player_by_name(name).is_none())
+    }
+
+    /// Put a guest back the way one is handed out.
+    ///
+    /// Whatever the last visitor was carrying goes back where it came from,
+    /// and they start at the front door. A guest who inherited somebody else's
+    /// pockets would be a strange welcome.
+    fn reset_guest(&mut self, who: Dbref) {
+        let carried: Vec<Dbref> = self
+            .world
+            .get(who)
+            .map(|o| o.contents.clone())
+            .unwrap_or_default();
+        for thing in carried {
+            let home = self.world.home_or_limbo(thing);
+            let _ = self.world.move_to(thing, home);
+        }
+        let home = self.world.home_or_limbo(who);
+        let _ = self.world.move_to(who, home);
     }
 
     /// Make a new character.
@@ -870,6 +958,108 @@ impl Hub {
 }
 
 /// Shared handle to the hub.
+/// How many guests may be in the world at once.
+pub const MAX_GUESTS: usize = 5;
+
+/// Names for guest characters, in the order they are handed out.
+///
+/// The periodic table, which has the two properties this needs: everybody
+/// recognises the words, and there are far more of them than will ever be
+/// wanted at once.
+pub const ELEMENTS: &[&str] = &[
+    "Hydrogen",
+    "Helium",
+    "Lithium",
+    "Beryllium",
+    "Boron",
+    "Carbon",
+    "Nitrogen",
+    "Oxygen",
+    "Fluorine",
+    "Neon",
+    "Sodium",
+    "Magnesium",
+    "Aluminium",
+    "Silicon",
+    "Phosphorus",
+    "Sulfur",
+    "Chlorine",
+    "Argon",
+    "Potassium",
+    "Calcium",
+    "Scandium",
+    "Titanium",
+    "Vanadium",
+    "Chromium",
+    "Manganese",
+    "Iron",
+    "Cobalt",
+    "Nickel",
+    "Copper",
+    "Zinc",
+    "Gallium",
+    "Germanium",
+    "Arsenic",
+    "Selenium",
+    "Bromine",
+    "Krypton",
+    "Rubidium",
+    "Strontium",
+    "Yttrium",
+    "Zirconium",
+    "Niobium",
+    "Molybdenum",
+    "Technetium",
+    "Ruthenium",
+    "Rhodium",
+    "Palladium",
+    "Silver",
+    "Cadmium",
+    "Indium",
+    "Tin",
+    "Antimony",
+    "Tellurium",
+    "Iodine",
+    "Xenon",
+    "Caesium",
+    "Barium",
+    "Lanthanum",
+    "Cerium",
+    "Neodymium",
+    "Samarium",
+    "Europium",
+    "Gadolinium",
+    "Terbium",
+    "Holmium",
+    "Erbium",
+    "Thulium",
+    "Ytterbium",
+    "Lutetium",
+    "Hafnium",
+    "Tantalum",
+    "Tungsten",
+    "Rhenium",
+    "Osmium",
+    "Iridium",
+    "Platinum",
+    "Gold",
+    "Mercury",
+    "Thallium",
+    "Lead",
+    "Bismuth",
+    "Polonium",
+    "Astatine",
+    "Radon",
+    "Francium",
+    "Radium",
+    "Actinium",
+    "Thorium",
+    "Uranium",
+    "Neptunium",
+    "Plutonium",
+    "Americium",
+];
+
 pub type Shared = Arc<Mutex<Hub>>;
 
 /// Bind the configured address and accept connections until asked to stop.
@@ -1173,6 +1363,23 @@ fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, S
     let pass = words.next().unwrap_or_default().to_string();
 
     match verb.as_str() {
+        // `connect guest` is what somebody who has used a MUD before will
+        // type, so it means the same thing here as the `guest` verb rather
+        // than failing on a character nobody has made.
+        "guest" | "gu" => {
+            let mut h = hub.lock().expect("hub lock");
+            match h.guest_login(host) {
+                Ok(who) => {
+                    let named = h.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
+                    tracing::info!(%host, guest = %named, "a guest connected");
+                    Ok(Some(who))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        "connect" | "co" if name.eq_ignore_ascii_case("guest") && pass.is_empty() => {
+            handle_login(hub, "guest", host)
+        }
         "connect" | "co" => {
             if name.is_empty() || pass.is_empty() {
                 return Err("Usage: connect <name> <password>".to_string());
@@ -1215,7 +1422,8 @@ fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, S
             })
         }
         "help" | "h" => Err(
-            "connect <name> <password> | create <name> <password> | who | quit".to_string(),
+            "connect <name> <password> | create <name> <password> | guest | who | quit"
+                .to_string(),
         ),
         other => Err(format!(
             "\"{other}\" is not something you can do before connecting. Try help."
@@ -1258,6 +1466,117 @@ mod tests {
         assert_eq!(
             h.authenticate("God", "wrong", "10.0.0.1").unwrap_err().to_string(),
             h.authenticate("Nobody", "x", "10.0.0.1").unwrap_err().to_string()
+        );
+    }
+
+    #[test]
+    fn a_guest_is_made_on_the_way_in_and_named_after_an_element() {
+        let mut h = hub();
+        let who = h.guest_login("10.0.0.1").unwrap();
+        let guest = h.world.get(who).expect("the guest exists");
+        assert_eq!(guest.name, "Hydrogen_Guest");
+        assert!(guest.has_flag("GUEST"), "a guest should be marked as one");
+        assert_eq!(guest.location, Dbref::LIMBO);
+        // The command list is what makes a guest harmless, so it has to be on.
+        assert!(crate::perm::may_run(&h.world, who, "say"));
+        assert!(!crate::perm::may_run(&h.world, who, "@upload"));
+        assert!(!crate::perm::may_run(&h.world, who, "@password"));
+    }
+
+    #[test]
+    fn each_guest_gets_a_name_of_their_own() {
+        let mut h = hub();
+        let mut names = Vec::new();
+        for _ in 0..MAX_GUESTS {
+            let who = h.guest_login("10.0.0.1").unwrap();
+            h.log_in(who, "10.0.0.1");
+            names.push(h.world.get(who).unwrap().name.clone());
+        }
+        assert_eq!(
+            names,
+            ["Hydrogen", "Helium", "Lithium", "Beryllium", "Boron"].map(|e| format!("{e}_Guest"))
+        );
+    }
+
+    #[test]
+    fn the_sixth_guest_is_turned_away_rather_than_given_somebody_elses_body() {
+        let mut h = hub();
+        for _ in 0..MAX_GUESTS {
+            let who = h.guest_login("10.0.0.1").unwrap();
+            h.log_in(who, "10.0.0.1");
+        }
+        assert_eq!(h.guest_login("10.0.0.1"), Err(LoginError::NoGuestsFree));
+        // And the refusal says what is wrong, not merely that something is.
+        let why = h.guest_login("10.0.0.1").unwrap_err().to_string();
+        assert!(why.to_lowercase().contains("guest"), "{why}");
+    }
+
+    #[test]
+    fn a_guest_nobody_is_using_is_handed_to_the_next_visitor() {
+        let mut h = hub();
+        let first = h.guest_login("10.0.0.1").unwrap();
+        let session = h.log_in(first, "10.0.0.1");
+        h.log_out(first, session);
+
+        let second = h.guest_login("10.0.0.2").unwrap();
+        assert_eq!(
+            second, first,
+            "an idle guest should be reused, not a new one made"
+        );
+        assert_eq!(
+            h.world.iter().filter(|o| o.has_flag("GUEST")).count(),
+            1,
+            "the world grew a guest it did not need"
+        );
+    }
+
+    #[test]
+    fn a_recycled_guest_arrives_empty_handed_and_at_the_front_door() {
+        let mut h = hub();
+        let first = h.guest_login("10.0.0.1").unwrap();
+        let session = h.log_in(first, "10.0.0.1");
+        // Something picked up, and somewhere that is not home.
+        let lamp = h.world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        h.world.move_to(lamp, first).unwrap();
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        h.world.move_to(first, hall).unwrap();
+        h.log_out(first, session);
+
+        let again = h.guest_login("10.0.0.2").unwrap();
+        assert_eq!(again, first);
+        assert_eq!(h.world.get(first).unwrap().location, Dbref::LIMBO);
+        assert!(
+            h.world.get(first).unwrap().contents.is_empty(),
+            "a visitor should not inherit the last one's pockets"
+        );
+        assert_ne!(h.world.get(lamp).unwrap().location, first);
+    }
+
+    #[test]
+    fn a_host_the_guest_profile_refuses_gets_no_guest_at_all() {
+        let mut h = hub();
+        let mut guest = crate::perm::profile::get(&h.world, "guest").unwrap();
+        guest.login_deny.push("10.0.0.9".to_string());
+        crate::perm::profile::put(&mut h.world, &guest).unwrap();
+
+        assert_eq!(h.guest_login("10.0.0.9"), Err(LoginError::HostRefused));
+        // And no character was made on the way to refusing.
+        assert_eq!(h.world.iter().filter(|o| o.has_flag("GUEST")).count(), 0);
+        assert!(h.guest_login("10.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn there_are_far_more_element_names_than_guests() {
+        // The names run out long after the limit does, so `free_guest_name`
+        // returning None is a fallback rather than something anyone will meet.
+        assert!(ELEMENTS.len() > MAX_GUESTS * 10);
+        let mut sorted = ELEMENTS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ELEMENTS.len(), "an element is listed twice");
+        assert!(
+            ELEMENTS.iter().all(|e| !e.contains(' ')),
+            "a name with a space in it"
         );
     }
 

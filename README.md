@@ -46,6 +46,26 @@ https://localhost:4201
 The certificate is self-signed, so a browser will warn about it the first time.
 Point `[tls] cert` and `key` at a real one for anything but development.
 
+Either way there are three ways in, and no account is needed for two of them:
+connect as an existing character, make one, or take a guest. Guests are named
+after the periodic table — `Hydrogen_Guest` and so on — and five may be looking
+around at once; one nobody is using is emptied out and handed to the next
+visitor rather than left lying about. A guest may talk and move and nothing
+else, which is the `guest` profile's command list rather than a rule about
+guests written anywhere in particular.
+
+Behind the login page is the master room's own background. `#0` is a container
+for global objects rather than a place anyone stands in, which makes it exactly
+the right thing to hang the world's front picture on:
+
+```
+@set #0/BACKGROUND=/assets/backgrounds/tavern.jpg
+```
+
+or drop a photograph on it from the desktop. Only an **approved** picture is
+served there — the login page is seen by people who have not connected, and a
+picture still waiting to be looked at is not something to greet them with.
+
 ## One port, four protocols
 
 The listener accepts a connection and looks at the first few bytes without
@@ -332,7 +352,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1091 of them. Most reach into a module directly, which is the right way to test a
+1109 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
@@ -345,6 +365,7 @@ assembled program, not about any function in it.
 | `desktop` | a real WebSocket: room events, the fog-of-war map, and nine people folding into a crowd icon |
 | `persistence` | a polite shutdown, a power cut, and winding the world back |
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
+| `login` | the front door: the backdrop, a guest, and a character made from the page |
 
 `desktop` also covers the whole picture story end to end: a real upload over
 HTTP, a stranger being served the blur while an administrator is served the

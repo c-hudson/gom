@@ -68,6 +68,10 @@ pub fn bootstrap(
     grid::set_coords(world, master, Coords::OFFGRID).expect("master room is a room");
     grid::set_coords(world, limbo, Coords::ORIGIN).expect("Limbo is a room");
     super::background::assign_default(world, limbo);
+    // The master room is not a place, but its background is what a stranger
+    // sees behind the login page, so it is the one picture in the world that
+    // must never be missing.
+    super::background::assign_default(world, master);
 
     // Anyone may make Limbo their home; it is the fallback for everyone.
     let mut flags = world.get(limbo).expect("Limbo exists").flags;

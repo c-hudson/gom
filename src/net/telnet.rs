@@ -137,6 +137,7 @@ pub fn login_banner(server_name: &str) -> String {
 
   connect <name> <password>     enter as an existing character
   create  <name> <password>     make a new character
+  guest                         look around without one
   who                           see who is here
   quit                          disconnect
 

@@ -139,6 +139,11 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 15.4 Admin becomes a folder
 - [x] 15.5 Changing a password from your own window
 - [x] 15.6 `enter` and `leave`
+- [x] 15.7 Properties on a right-click, and a map that keeps its size
+
+## Phase 16 — The front door
+- [x] 16.1 A login page with the world behind it, a way in as a guest, and a
+      way to make a character
 
 ---
 
@@ -1464,3 +1469,35 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 15.7: A test of mine broke for the second time on formatting rather than
   behaviour: it asserted `dragBy(mapPanel, mapPanel` and was tripped by that
   call being wrapped across lines. It asserts what the drag *does* now.
+- 16.1: **The login page had one door and no picture.** It now has three — an
+  existing character, a guest, and a new character — over the master room's own
+  background. The master room is not a place anyone stands in, which makes it
+  exactly the right thing to hang the world's front picture on.
+- 16.1: `/splash` serves that background to somebody with no session at all,
+  which is a boundary worth naming: `pictures::serve_public` returns the
+  **approved** picture only, never the blur. A picture nobody has looked at yet
+  has no business being the first thing a stranger sees, and the end-to-end
+  test uploads a real one, watches `/splash` refuse it, approves it, and
+  watches the same URL start answering.
+- 16.1: **There were two copies of the login form** — the page on disk, and a
+  Rust string literal used whenever a login was refused. Every control added to
+  one had to be added to the other. `login_page_with_error` now reads the page
+  and drops the message into an `<!-- ERROR -->` marker, so there is one form.
+- 16.1: Guests are named after the periodic table, which has the two properties
+  wanted: everybody recognises the words, and there are ninety of them against
+  a limit of five. A guest nobody is using is emptied out, sent home and handed
+  to the next visitor rather than the world growing a character every time
+  somebody looks in — so the sixth *simultaneous* guest is turned away, not the
+  sixth ever.
+- 16.1: Nothing new was needed to keep a guest harmless. The `guest` profile
+  already lists what a guest may type, and `@upload` and `@password` are not on
+  it — so the picture quota and the password field both stay shut without a
+  single check that mentions guests.
+- 16.1: `connect guest` works as well as `guest`, because that is what somebody
+  who has used a MUD before will type. The banner offers both.
+- 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
+  never been rustfmt-clean, and the house style keeps method chains on one line
+  past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this
+  step's work onto the unformatted originals, so the diff is the change and
+  nothing else. Not worth adopting a `rustfmt.toml` mid-phase; worth knowing
+  before anyone runs it again.
