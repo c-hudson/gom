@@ -42,7 +42,7 @@ fn a_script_may_not_reach_a_host_its_owner_was_not_given() {
     // owner, not as whoever walked in, so this is what decides the question.
     let mut ada = server.telnet();
     ada.banner();
-    ada.send("create Ada swordfish99");
+    ada.send_slow("create Ada swordfish99");
     says(&god.send("@chown Lamp = Ada"), "belongs to Ada");
 
     trigger(&mut ada);
@@ -144,7 +144,7 @@ fn a_guest_may_only_talk_and_move() {
 
     let mut guest = server.telnet();
     guest.banner();
-    guest.send("create Wanderer swordfish99");
+    guest.send_slow("create Wanderer swordfish99");
     says(&god.send("@assign Wanderer = guest"), "guest");
 
     // Talking and moving: the two things a guest is for.

@@ -1417,3 +1417,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   not sit around being treated as one.
 - 15.5: Verified live end to end — wrong old refused, too short refused, changed
   accepted, then the old password rejected at login and the new one accepted.
+- 15.5: **Fixed a flaky test harness**, which had been failing about one run in
+  four across `playing` and `desktop`. The shared `Telnet` client allowed 700ms
+  for a reply, but connecting and making a character each verify or write an
+  argon2 hash — slow on purpose — and these suites run several servers side by
+  side. Logins now use `send_slow` with a ten-second window while ordinary
+  commands keep a short one, because most commands here answer with nothing at
+  all and would otherwise wait out the whole window.
+- 15.5: Worth writing down: `cargo test 2>&1 | grep …` inside `$(…)` has
+  silently truncated its output several times this session and reported
+  failures that were not there. Capture the run to a file and grep the file.

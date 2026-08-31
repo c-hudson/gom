@@ -216,7 +216,7 @@ impl Server {
     pub fn as_god(&self) -> Telnet {
         let mut session = self.telnet();
         session.banner();
-        let reply = session.send(&format!("connect God {GOD_PASSWORD}"));
+        let reply = session.send_slow(&format!("connect God {GOD_PASSWORD}"));
         assert!(
             !reply.to_lowercase().contains("that is not"),
             "could not connect as God: {reply}"
@@ -275,7 +275,7 @@ impl Telnet {
     pub fn connect(port: u16) -> Self {
         let stream = TcpStream::connect(("127.0.0.1", port)).expect("connecting to the server");
         stream
-            .set_read_timeout(Some(Duration::from_millis(200)))
+            .set_read_timeout(Some(Duration::from_millis(250)))
             .expect("setting a read timeout");
         Self { stream }
     }
@@ -286,7 +286,19 @@ impl Telnet {
     /// reply to a command, and may speak without being spoken to — so silence
     /// is the only end marker available.
     pub fn read(&mut self) -> String {
-        self.read_for(Duration::from_millis(700))
+        self.read_for(Duration::from_millis(1200))
+    }
+
+    /// Say something that will take a while to answer, and wait for it.
+    ///
+    /// Connecting and making a character both verify or write an argon2 hash,
+    /// which is slow on purpose, and these suites run several servers side by
+    /// side. The ordinary `send` cannot simply wait this long for everything:
+    /// a command that answers with nothing at all waits out the whole window,
+    /// and most commands here answer with nothing.
+    pub fn send_slow(&mut self, line: &str) -> String {
+        self.send_only(line);
+        self.read_for(Duration::from_secs(10))
     }
 
     pub fn read_for(&mut self, patience: Duration) -> String {
@@ -303,7 +315,7 @@ impl Telnet {
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
                     // Something arrived and then stopped: that is the whole reply.
-                    if !text.is_empty() && quiet_since.elapsed() >= Duration::from_millis(180) {
+                    if !text.is_empty() && quiet_since.elapsed() >= Duration::from_millis(280) {
                         break;
                     }
                 }
@@ -316,7 +328,7 @@ impl Telnet {
     /// The login screen, which arrives only after the server has decided this
     /// connection is not a browser.
     pub fn banner(&mut self) -> String {
-        self.read_for(Duration::from_millis(1500))
+        self.read_for(Duration::from_secs(6))
     }
 
     pub fn send(&mut self, line: &str) -> String {

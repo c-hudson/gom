@@ -16,7 +16,7 @@ fn a_person_can_connect_dig_walk_and_speak() {
     says(&banner, "Test GOM");
     says(&banner, "connect");
 
-    let arrival = god.send(&format!("connect God {}", harness::GOD_PASSWORD));
+    let arrival = god.send_slow(&format!("connect God {}", harness::GOD_PASSWORD));
     says(&arrival, "Limbo");
 
     says(&god.send("@dig Observatory = north"), "Observatory");
@@ -41,7 +41,7 @@ fn two_people_in_one_room_hear_and_see_each_other() {
     // A second character, made at the login screen the way a newcomer would.
     let mut ada = server.telnet();
     ada.banner();
-    says(&ada.send("create Ada swordfish99"), "Limbo");
+    says(&ada.send_slow("create Ada swordfish99"), "Limbo");
 
     // God walks out; Ada should be told.
     let saw_leave = {

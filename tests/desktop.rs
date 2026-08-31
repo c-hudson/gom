@@ -372,7 +372,7 @@ fn a_crowded_room_folds_the_latecomers_into_one_icon() {
     ] {
         let mut person = server.telnet();
         person.banner();
-        person.send(&format!("create {name} swordfish99"));
+        person.send_slow(&format!("create {name} swordfish99"));
         crowd.push(person);
     }
 
@@ -549,7 +549,7 @@ fn a_moderator_works_through_the_gallery_and_a_picture_becomes_visible() {
     // Ada makes something and drops a picture on it.
     let mut ada = server.telnet();
     ada.banner();
-    ada.send("create Ada swordfish99");
+    ada.send_slow("create Ada swordfish99");
     let made = ada.send("@create Portrait");
     let dbref: i64 = made
         .split('#')
