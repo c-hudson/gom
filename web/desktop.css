@@ -1349,3 +1349,33 @@ html, body {
   background: rgba(0, 0, 0, 0.09);
   margin-right: 0.3rem;
 }
+
+/* Changing your own password, in your own window. */
+.detail-password {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.detail-password label {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, auto) 1fr;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--ink-dim);
+}
+
+.detail-button {
+  justify-self: end;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.detail-button:hover { border-color: var(--accent); color: var(--accent); }

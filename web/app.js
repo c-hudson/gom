@@ -416,6 +416,9 @@
         if (Array.isArray(message.themes) && message.themes.length) {
           themes = message.themes;
         }
+        if (typeof message.password_min === "number") {
+          passwordMin = message.password_min;
+        }
         if (message.upload) {
           // Taken from the server rather than assumed, so the size this page
           // shrinks a picture to fit is the size the server will actually take.
@@ -832,6 +835,9 @@
   // desktop has drawn anyway.
   /** Filled in from the server on connecting; this is only what to draw until then. */
   let themes = [];
+
+  /** Told by the server on connecting; this is what to assume until then. */
+  let passwordMin = 6;
 
   const limits = {
     maxBytes: 2 * 1024 * 1024,
@@ -1569,6 +1575,11 @@
       wrap.appendChild(list);
     }
 
+    if (view.may_change_password) {
+      wrap.appendChild(heading2("Password"));
+      wrap.appendChild(passwordForm());
+    }
+
     if (view.attributes && view.attributes.length) {
       wrap.appendChild(heading2(view.mine ? "Settings" : "Details"));
       const table = document.createElement("dl");
@@ -1591,6 +1602,78 @@
     }
 
     return wrap;
+  }
+
+  /**
+   * Changing your own password, from your own window.
+   *
+   * Sends the command a person would type, like every other change the page
+   * asks for. Two things are deliberately different from the attribute editor
+   * beside it: nothing is kept in a closure between edits, and the fields are
+   * emptied the moment they are sent, because what is in them is not an
+   * attribute value and should not sit around being one.
+   */
+  function passwordForm() {
+    const form = document.createElement("form");
+    form.className = "detail-password";
+
+    const fields = {};
+    for (const [key, label, hint] of [
+      ["old", "Current", "current-password"],
+      ["fresh", "New", "new-password"],
+      ["again", "New again", "new-password"],
+    ]) {
+      const row = document.createElement("label");
+      row.textContent = label;
+      const field = document.createElement("input");
+      field.type = "password";
+      field.autocomplete = hint;
+      field.className = "detail-edit";
+      row.appendChild(field);
+      form.appendChild(row);
+      fields[key] = field;
+    }
+
+    const button = document.createElement("button");
+    button.type = "submit";
+    button.className = "detail-button";
+    button.textContent = "Change password";
+    form.appendChild(button);
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const old = fields.old.value;
+      const fresh = fields.fresh.value;
+
+      // `@password old=new` is split on the first = and both halves are
+      // trimmed, so a password holding either would be silently changed into a
+      // different one — which is a lockout, not a cosmetic problem. Refused
+      // here, with the reason, rather than discovered at the next login.
+      if (fresh !== fields.again.value) {
+        write("Those two are not the same password.", "error");
+        return;
+      }
+      if (fresh.length < passwordMin) {
+        write("A password must be at least " + passwordMin + " characters.", "error");
+        return;
+      }
+      if (old.indexOf("=") !== -1 || fresh.indexOf("=") !== -1) {
+        write("A password cannot contain an = sign.", "error");
+        return;
+      }
+      if (fresh !== fresh.trim() || old !== old.trim()) {
+        write("A password cannot begin or end with a space.", "error");
+        return;
+      }
+
+      send({ type: "cmd", line: "@password " + old + "=" + fresh });
+      // Emptied at once. The world window will say whether it worked.
+      fields.old.value = "";
+      fields.fresh.value = "";
+      fields.again.value = "";
+    });
+
+    return form;
   }
 
   /** The right control for one attribute, from what the registry said it is. */

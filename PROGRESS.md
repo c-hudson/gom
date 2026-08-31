@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 15.5 — Changing a password from your own window
+**NEXT:** step 15.6 — `enter` and `leave`
 
 > **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
 > say what its window is, and lets you climb inside things.
@@ -138,7 +138,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 15.2 `VIEW`, and the eight windows
 - [x] 15.3 A properties control in every window's title bar
 - [x] 15.4 Admin becomes a folder
-- [ ] 15.5 Changing a password from your own window
+- [x] 15.5 Changing a password from your own window
 - [ ] 15.6 `enter` and `leave`
 
 ---
@@ -1404,3 +1404,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 15.4: The end-to-end walkthrough changed shape, as expected: Admin answers
   with a `window` now rather than a `panel`, and the Gallery inside it opens the
   ordinary way instead of through `panel_open`.
+- 15.5: The section appears only where the server said it may: your own window,
+  a character, and a profile that actually has `@password`. Guests do not, and
+  a button that says no when pressed is worse than one that is not there.
+- 15.5: **`@password old=new` splits on the first `=` and trims both halves**,
+  so a password containing either would be silently turned into a different one
+  — a lockout, not a cosmetic problem. The field refuses both with the reason
+  rather than letting it be discovered at the next login.
+- 15.5: Two things are deliberately unlike the attribute editor beside it:
+  nothing is held in a closure between edits, and the fields are emptied the
+  moment they are sent. What is in them is not an attribute value and should
+  not sit around being treated as one.
+- 15.5: Verified live end to end — wrong old refused, too short refused, changed
+  accepted, then the old password rejected at login and the new one accepted.

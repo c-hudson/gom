@@ -161,6 +161,12 @@ pub struct ObjectView {
     pub idle: String,
     /// Whether the viewer may change this object at all.
     pub mine: bool,
+    /// Whether this window should offer to change a password.
+    ///
+    /// Only ever true on your own window, and only when you are allowed to run
+    /// the command — a guest cannot, and a control that refuses when pressed
+    /// is worse than one that is not there.
+    pub may_change_password: bool,
 }
 
 /// Default icon size when an object has not been given one.
@@ -425,6 +431,9 @@ pub fn object_view(
         connected: object.otype != ObjType::Player || presence.is_connected(target),
         idle,
         mine,
+        may_change_password: viewer == target
+            && object.otype == ObjType::Player
+            && perm::may_run(world, viewer, "@password"),
     })
 }
 
@@ -1630,5 +1639,37 @@ end double_click", Dbref::GOD)
 
         w.set_attr(rock, "VIEW", "gallery", Dbref::GOD).unwrap();
         assert_eq!(object_view(&w, &p, alice, rock).unwrap().view, "gallery");
+    }
+
+    #[test]
+    fn only_your_own_window_offers_to_change_your_password() {
+        let (mut w, p, alice) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut w, bob, &["player".into()]).unwrap();
+
+        assert!(object_view(&w, &p, alice, alice).unwrap().may_change_password);
+        assert!(
+            !object_view(&w, &p, alice, bob).unwrap().may_change_password,
+            "somebody else's window must not offer to change their password"
+        );
+
+        // Nor does a thing, which has no password to change.
+        let rock = w.create(ObjType::Thing, "Rock", alice).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        assert!(!object_view(&w, &p, alice, rock).unwrap().may_change_password);
+    }
+
+    #[test]
+    fn a_guest_is_not_offered_a_control_that_would_refuse_them() {
+        // Guests do not have `@password`, and a button that says no when
+        // pressed is worse than one that is not there.
+        let (mut w, mut p, _) = scene();
+        let wanderer = w.create(ObjType::Player, "Wanderer", Dbref::GOD).unwrap();
+        w.move_to(wanderer, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut w, wanderer, &["guest".into()]).unwrap();
+        p.connect(wanderer, "10.0.0.9");
+
+        assert!(!object_view(&w, &p, wanderer, wanderer).unwrap().may_change_password);
     }
 }

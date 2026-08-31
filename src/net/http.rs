@@ -704,6 +704,32 @@ mod tests {
     }
 
     #[test]
+    fn a_password_can_be_changed_from_your_own_window() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("function passwordForm"), "nowhere to change one");
+        assert!(js.contains("view.may_change_password"), "offered to everybody");
+        assert!(js.contains("\"@password \""), "not through the command table");
+        assert!(css.contains(".detail-password"));
+
+        // `@password old=new` splits on the first = and trims both halves, so a
+        // password holding either would be silently changed into a different
+        // one — a lockout, not a cosmetic problem.
+        assert!(js.contains("cannot contain an = sign"));
+        assert!(js.contains("cannot begin or end with a space"));
+
+        // Not kept anywhere. The attribute editor beside it holds its last
+        // value in a closure; that would be the wrong habit here.
+        assert!(
+            js.contains("fields.old.value = \"\""),
+            "the fields are not emptied once sent"
+        );
+        // And the length comes from the server rather than being written in.
+        assert!(js.contains("passwordMin"));
+    }
+
+    #[test]
     fn a_window_showing_something_else_offers_a_way_to_its_properties() {
         let js = asset("app.js");
         let css = asset("desktop.css");

@@ -136,6 +136,9 @@ async fn run(
             // So the page can offer exactly the themes that exist, rather than
             // keeping a list of its own that could drift from this one.
             "themes": crate::db::attr::THEMES,
+            // Same reasoning: the page tells somebody how long a password must
+            // be, and should be told rather than deciding for itself.
+            "password_min": crate::db::password::MIN_LENGTH,
         })));
         h.announce_presence(who, "has connected.");
         h.show_surroundings(who);
