@@ -907,9 +907,25 @@ mod tests {
             js.contains("type: \"properties\""),
             "the control goes through the path that re-runs the script"
         );
+        // What `openWindow` passes for the control, read as an expression
+        // rather than matched as a string: this assertion has now been broken
+        // twice by the line being rewrapped or extended, which taught nothing
+        // about the page except how it is punctuated.
+        let offered = js
+            .split("properties: kind ===")
+            .nth(1)
+            .and_then(|rest| rest.split('\n').find(|line| line.contains("view.dbref")))
+            .expect("openWindow no longer decides whether to offer the control");
+        // Never on a properties window, where it would open what is already open.
+        assert!(offered.contains("null"), "{offered}");
+        // And never on somebody else's object: that window is a read-only
+        // Details table, so the control would promise an edit the server would
+        // then refuse. `mine` is the same `perm::can(.., Write)` the server
+        // asks. Right-clicking still reaches the window, which is how you look
+        // at a stranger's object without being told you may change it.
         assert!(
-            js.contains("properties: kind === \"properties\" ? null : view.dbref"),
-            "a properties window offers a button to itself"
+            offered.contains("view.mine"),
+            "the control is offered without asking who owns it: {offered}"
         );
         // The three themes that have an opinion about where controls go each
         // say where this one goes; without that it looks wrong in at least two.

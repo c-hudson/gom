@@ -1451,7 +1451,12 @@
       key: "object:" + view.dbref,
       title: view.name,
       className: kind === "picture" ? "detail-picture" : "detail-" + kind,
-      properties: kind === "properties" ? null : view.dbref,
+      // Only for something you control. On anything else the window is a
+      // read-only Details table, and a control that opened it would promise an
+      // edit the server would then refuse — worse than not offering it.
+      // Right-clicking still reaches the same window, which is how you look at
+      // a stranger's object without being told you may change it.
+      properties: kind === "properties" || !view.mine ? null : view.dbref,
     });
     // Named here so a picture can be dropped on a window you already have open
     // rather than hunted for in the icon column again.

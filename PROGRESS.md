@@ -145,6 +145,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 16.1 A login page with the world behind it, a way in as a guest, and a
       way to make a character
 - [x] 16.2 The backdrop is actually visible
+- [x] 16.3 The properties control is only offered on what you control
 
 ---
 
@@ -1507,6 +1508,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 16.2: A photograph is somebody else's picture and may be any brightness, so
   the card sits on a light gradient and casts a shadow rather than trusting
   whatever turns up behind it.
+- 16.3: The properties control appeared on every window, including one showing
+  somebody else's object — where the window is a read-only Details table, so
+  the control promised an edit the server would then refuse. It asks `mine`,
+  which is the same `perm::can(.., Write)` the server asks. Right-clicking
+  still reaches the window, which is how a stranger's object is looked at
+  without being told it may be changed.
+- 16.3: A test broke for the fourth time on punctuation rather than behaviour —
+  it matched the whole `properties:` line as a string and was tripped by the
+  line being extended. It reads the expression now. Said last time that a
+  fourth would prompt a pass over the rest; that is worth doing before the next
+  page change rather than after it.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this
