@@ -796,6 +796,14 @@ fn a_scripted_object_can_still_be_asked_what_it_is() {
     let server = Server::start("properties");
     let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
     desktop.next_of("room", Duration::from_secs(10));
+    // Read now, while it is still being sent: the bar is only pushed when it
+    // changes, so waiting until it is wanted is waiting for ever.
+    let bar = desktop.next_of("shortcuts", Duration::from_secs(10));
+    let admin = bar["shortcuts"]
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["name"] == "Admin"))
+        .and_then(|s| s["dbref"].as_i64())
+        .unwrap_or_else(|| panic!("no Admin on the shortcut bar: {bar}"));
 
     desktop.command("@create Bell");
     desktop.command("drop Bell");
@@ -834,6 +842,30 @@ fn a_scripted_object_can_still_be_asked_what_it_is() {
             .as_array()
             .is_some_and(|a| a.iter().any(|x| x["name"] == "VIEW")),
         "the settings should be there, VIEW among them: {window}"
+    );
+
+    // And an object that says outright what its window is — Admin is
+    // `VIEW = folder` — rather than one that resolves `auto` to the settings
+    // table anyway. This is the case that was broken: the control answered
+    // with the object's *own* view, so pressing properties on Admin's folder
+    // drew the folder again, and the one window it exists to reach was the one
+    // window it could not.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": admin }));
+    let folder = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(folder["view"], "folder", "Admin should open as a folder");
+
+    desktop.send_raw(serde_json::json!({ "type": "properties", "dbref": admin }));
+    let settings = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(settings["name"], "Admin");
+    assert_eq!(
+        settings["view"], "properties",
+        "the properties control opened the folder again: {settings}"
+    );
+    assert!(
+        settings["attributes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["name"] == "VIEW")),
+        "no settings on the properties window: {settings}"
     );
 }
 

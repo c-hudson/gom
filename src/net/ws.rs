@@ -250,7 +250,7 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
         ClientMessage::Properties { dbref } => {
             let h = hub.lock().ok()?;
             let target = Dbref::new(dbref);
-            match crate::net::view::object_event(&h.world, &h.presence, who, target) {
+            match crate::net::view::properties_event(&h.world, &h.presence, who, target) {
                 Some(window) => Some(window),
                 None => Some(json!({
                     "type": "error",

@@ -574,29 +574,23 @@ impl Host for WorldHost<'_> {
 
             // ---- Leaving ----
             //
-            // What the `quit` command does, so a shortcut on the desktop and a
-            // word typed at a terminal go through one piece of code.
-            //
-            // Only ever the person who set the script off, unless whoever owns
-            // it may `@boot`. A script runs as its owner, so without that rule
-            // a Logout shortcut left lying about by God would be a way to turn
-            // anybody out of the world by getting them to click on it.
-            "disconnect" | "logout" => {
-                let target = match args.first().and_then(|v| self.resolve(v)) {
-                    Some(target) => target,
-                    // `logout` with nothing after it means whoever clicked.
-                    None => self.actor,
-                };
-                if target != self.actor && !perm::may_run(self.world, self.owner, "@boot") {
-                    return Err(
-                        "this script may only disconnect whoever set it off".into()
-                    );
+            // `quit`, spelled the way the command is and the way a MUD player
+            // already knows, and taking nothing: it always means whoever set
+            // the script off. There is no argument to pass, so there is no
+            // rule to get wrong — a script runs as its owner, and one that
+            // could name its victim would make a Logout object left lying
+            // about by God a way to turn anybody out of the world by getting
+            // them to click on it. Booting somebody else is `@boot`, which
+            // asks God and says so.
+            "quit" => {
+                if self.actor == Dbref::NOTHING {
+                    return Err("nobody set this off, so there is nobody to send home".into());
                 }
-                if target == Dbref::NOTHING {
-                    return Err("there is nobody here to disconnect".into());
+                if !args.is_empty() {
+                    return Err("quit takes nothing: it always means whoever set it off".into());
                 }
-                if !self.booted.contains(&target) {
-                    self.booted.push(target);
+                if !self.booted.contains(&self.actor) {
+                    self.booted.push(self.actor);
                 }
                 Ok(Value::Nothing)
             }
@@ -938,6 +932,49 @@ mod tests {
     }
 
     /// Run a script as the lamp, owned by Alice, set off by Alice.
+    /// Run a script and report who it asked to have disconnected.
+    fn run_for_booted(scene: &mut Scene, source: &str) -> Result<Vec<Dbref>, String> {
+        let program = Arc::new(build(source).expect("should compile"));
+        let mut vm = Vm::start(
+            program,
+            HandlerKind::On,
+            "",
+            &[],
+            Scheduler::limits_for(1),
+        )
+        .expect("nameless handler");
+
+        let (lamp, alice) = (scene.lamp, scene.alice);
+        let mut host = WorldHost::new(&mut scene.world, &scene.presence);
+        host.enter(lamp, alice, alice);
+        loop {
+            match vm.run(&mut host) {
+                Outcome::Finished(_) => return Ok(into_parts(host).3),
+                Outcome::Paused | Outcome::Waiting(_) => continue,
+                Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
+                Outcome::Failed(e) => return Err(e.message),
+            }
+        }
+    }
+
+    #[test]
+    fn quit_sends_home_whoever_set_the_script_off() {
+        let mut scene = scene();
+        let alice = scene.alice;
+        assert_eq!(run_for_booted(&mut scene, "quit").unwrap(), vec![alice]);
+    }
+
+    #[test]
+    fn quit_will_not_be_pointed_at_anybody_else() {
+        // A script runs as its owner, so a verb that could name its victim
+        // would make a Logout object left lying about by God a way to turn
+        // anyone out of the world by getting them to click on it. Booting
+        // somebody else is `@boot`, which asks God and says so.
+        let mut scene = scene();
+        let refused = run_for_booted(&mut scene, "quit me").unwrap_err();
+        assert!(refused.contains("takes nothing"), "{refused}");
+    }
+
     fn run(scene: &mut Scene, source: &str) -> Result<Output, String> {
         let program = Arc::new(build(source).expect("should compile"));
         let mut vm = Vm::start(

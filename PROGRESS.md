@@ -148,6 +148,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 16.3 The properties control is only offered on what you control
 - [x] 16.4 The map is one size, in the grid and out of it
 - [x] 16.5 A Logout shortcut, and `quit` for everyone
+- [x] 16.6 Properties means properties, and the script verb is `quit`
 
 ---
 
@@ -1562,6 +1563,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   world has one more thing in it and every desktop has a Logout. The view
   tests' `bar` helper filtered the furniture *by name*, so seeding one more
   shortcut broke five tests that were not about it; it filters on `_TOOL` now.
+- 16.6: **The properties control answered with the object's own view.** So
+  pressing it on Admin drew Admin's folder again: the one window the control
+  exists to reach was the one window it could not. `properties_event` says
+  `properties` outright. The test that was meant to guard this passed all
+  along, because the object it used had no `VIEW` of its own and resolved
+  `auto` to the settings table anyway — it exercises a real folder now.
+- 16.6: The script verb is `quit`, spelled like the command and like the word a
+  MUD player already knows, and it takes nothing. Dropping the argument was the
+  better half of the change: with nothing to pass there is no rule to get
+  wrong, and no way to write a Logout object that turns somebody *else* out of
+  the world. Booting another person is `@boot`, which asks God and says so.
+- 16.6: A world that had already booted on 16.5 carries `logout the actor`,
+  which no longer parses — so `seed_admin_tools` replaces that script the way
+  it replaced Admin's, and only when it still matches what the server shipped.
+  A Logout somebody has rewritten is theirs.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

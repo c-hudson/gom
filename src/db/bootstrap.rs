@@ -184,13 +184,26 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     };
 
-    if existing(world, "logout").is_none()
-        && let Ok(logout) = world.create(ObjType::Thing, "Logout", god)
-    {
-        added += 1;
-        world.move_to(logout, master).expect("the master room exists");
-        let _ = world.set_attr_internal(logout, TOOL_ATTR, "logout");
-        write_logout(world, logout);
+    match existing(world, "logout") {
+        Some(id) => {
+            // Written when the verb was `logout the actor`, which no longer
+            // parses. A world that had booted once on that version would carry
+            // a Logout that did nothing but log an error.
+            if world.attr_value(id, "SCRIPT").unwrap_or_default().trim()
+                == OLD_LOGOUT_SCRIPT.trim()
+            {
+                write_logout(world, id);
+                tracing::info!("the Logout shortcut says `quit` now");
+            }
+        }
+        None => {
+            if let Ok(logout) = world.create(ObjType::Thing, "Logout", god) {
+                added += 1;
+                world.move_to(logout, master).expect("the master room exists");
+                let _ = world.set_attr_internal(logout, TOOL_ATTR, "logout");
+                write_logout(world, logout);
+            }
+        }
     }
 
     if existing(world, "gallery").is_none()
@@ -205,6 +218,17 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 
     added
 }
+
+/// The Logout script as first shipped, when the verb took an argument.
+///
+/// Kept for the same reason as the Admin one below: what this server wrote it
+/// may replace, and what anybody else wrote is theirs.
+const OLD_LOGOUT_SCRIPT: &str = "\
+on double_click
+  tell the actor \"Goodbye.\"
+  logout the actor
+end double_click
+";
 
 /// The script Admin used to carry, before `VIEW = folder` did the same thing.
 ///
@@ -261,10 +285,10 @@ fn upgrade_admin(world: &mut World, admin: Dbref) -> bool {
 /// only some people can see is not one.
 ///
 /// A script rather than something the server knows about, for the reason the
-/// whole panel mechanism exists — and it is three lines, which is a fair
-/// demonstration that the mechanism is worth having. `logout` with nothing
-/// after it means whoever clicked, and a script may not disconnect anybody
-/// else unless its owner could `@boot` them.
+/// whole panel mechanism exists — and it is two lines, which is a fair
+/// demonstration that the mechanism is worth having. `quit` takes nothing and
+/// always means whoever set it off, so there is no way to write a Logout
+/// object that turns somebody *else* out of the world.
 fn write_logout(world: &mut World, logout: Dbref) {
     let _ = world.set_attr_internal(
         logout,
@@ -277,7 +301,7 @@ fn write_logout(world: &mut World, logout: Dbref) {
         "\
 on double_click
   tell the actor \"Goodbye.\"
-  logout the actor
+  quit
 end double_click
 ",
     );
@@ -379,6 +403,23 @@ mod tests {
             .find(|o| o.name == "Approval Gallery")
             .expect("an Approval Gallery");
         assert_eq!(gallery.location, admin.id, "it lives inside the Admin object");
+
+        // Everybody's way out, and it compiles: a seeded script that did not
+        // would be an error in the log and a shortcut that did nothing.
+        let logout = w
+            .iter()
+            .find(|o| o.name == "Logout")
+            .expect("a Logout shortcut");
+        assert_eq!(logout.location, Dbref::MASTER, "it should be a shortcut");
+        assert_eq!(
+            logout.attr_value("VISIBLE_TO").unwrap_or_default(),
+            "",
+            "a way out only some people can see is not one"
+        );
+        let source = logout.attr_value("SCRIPT").unwrap_or_default().to_string();
+        crate::lang::compiler::build(&source)
+            .unwrap_or_else(|e| panic!("the logout script does not compile: {e}"));
+        assert!(source.contains("quit"), "{source}");
 
         // Admin is a folder — the plainest description of a thing whose whole
         // job is to hold other things. It used to be a script that listed its
@@ -566,6 +607,37 @@ mod tests {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
         let _ = bootstrap(&mut w, Some("opensesame"));
+    }
+
+    #[test]
+    fn a_logout_written_by_an_older_server_is_brought_up_to_date() {
+        // It was first shipped as `logout the actor`, which no longer parses.
+        // A world that had booted once on that version would carry a shortcut
+        // that did nothing but write an error to the log.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let logout = w.iter().find(|o| o.name == "Logout").unwrap().id;
+
+        w.set_attr_internal(logout, "SCRIPT", OLD_LOGOUT_SCRIPT).unwrap();
+        assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
+
+        let source = w.attr_value(logout, "SCRIPT").unwrap_or_default().to_string();
+        assert!(source.contains("quit"), "it was left as it was: {source}");
+        crate::lang::compiler::build(&source).expect("the replacement does not compile");
+    }
+
+    #[test]
+    fn a_logout_somebody_has_rewritten_is_left_alone() {
+        // Only what this server wrote is replaced. An upgrade that quietly
+        // deleted somebody's work would be worse than one that never ran.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let logout = w.iter().find(|o| o.name == "Logout").unwrap().id;
+
+        let theirs = "on double_click\n  tell the actor \"Not today.\"\nend double_click\n";
+        w.set_attr_internal(logout, "SCRIPT", theirs).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(logout, "SCRIPT"), Some(theirs));
     }
 
     #[test]

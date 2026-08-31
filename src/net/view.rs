@@ -584,6 +584,25 @@ pub fn object_event(
     serde_json::to_value(object_view(world, presence, viewer, target)?).ok()
 }
 
+/// The same window, but showing what the thing *is* rather than what it says
+/// it is.
+///
+/// The title-bar control and the right-click item both mean "show me the
+/// properties", and answering them with the object's own view meant they
+/// opened what was already open: Admin is `VIEW = folder`, so pressing
+/// properties on Admin's folder drew the folder again. The one window that
+/// could not be reached from the desktop was the one this control exists for.
+pub fn properties_event(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    target: Dbref,
+) -> Option<Value> {
+    let mut view = object_view(world, presence, viewer, target)?;
+    view.view = "properties";
+    serde_json::to_value(view).ok()
+}
+
 /// How the page should offer an attribute for editing.
 ///
 /// The registry knows what kind of thing each attribute holds, so adding one
