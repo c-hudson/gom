@@ -74,6 +74,9 @@
     // Null means "wherever the layout puts you", which is where they start.
     textAt: null,
     mapAt: null,
+    /// The map's size while the grid still held it. Out of the grid there is
+    /// nothing to size it, so it is carried rather than recomputed.
+    mapSize: null,
     /// How icons are laid out: "default", "name", "arrival" or "grid".
     arrange: "default",
     /// Where individual icons have been dragged to, by dbref. Only the ones
@@ -84,6 +87,15 @@
   /** How many moved icons to remember. The whole layout is journalled and
       capped at 4 KB, so this cannot be unbounded. */
   const MAX_PLACED = 60;
+
+  function isSize(value) {
+    return (
+      !!value &&
+      typeof value === "object" &&
+      typeof value.w === "number" &&
+      typeof value.h === "number"
+    );
+  }
 
   function isPoint(value) {
     return (
@@ -108,6 +120,7 @@
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
+    if (isSize(saved.mapSize)) geometry.mapSize = saved.mapSize;
     if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
     if (saved.icons && typeof saved.icons === "object") geometry.icons = saved.icons;
     geometry.minimized = !!saved.minimized;
@@ -153,6 +166,7 @@
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
+    if (isSize(ui.mapSize) || ui.mapSize === null) geometry.mapSize = ui.mapSize;
     if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
     if (ui.icons && typeof ui.icons === "object") geometry.icons = ui.icons;
     // The column is already on screen by the time these arrive.
@@ -185,6 +199,15 @@
     // collapsed when it leaves, or the desktop would keep a hole its size.
     place(textwindow, geometry.textAt);
     place(mapPanel, geometry.mapAt);
+    if (geometry.mapAt && geometry.mapSize) {
+      // The grid was what gave it a size; out here it carries its own, and
+      // keeps the one it had rather than collapsing onto its contents.
+      mapPanel.style.width = geometry.mapSize.w + "px";
+      mapPanel.style.height = geometry.mapSize.h + "px";
+    } else {
+      mapPanel.style.width = "";
+      mapPanel.style.height = "";
+    }
     desktop.classList.toggle("text-floating", !!geometry.textAt);
 
     if (geometry.textAt) {
@@ -254,9 +277,22 @@
     geometry.textAt = at;
     applyGeometry();
   });
-  dragBy(mapPanel, mapPanel, "#map, .map-title", function (at) {
-    geometry.mapAt = at;
-  });
+  dragBy(
+    mapPanel,
+    mapPanel,
+    "#map, .map-title",
+    function (at) {
+      geometry.mapAt = at;
+    },
+    function () {
+      // Taken at the moment it is picked up, which is the last moment the grid
+      // is still deciding how big it is.
+      if (!geometry.mapSize) {
+        const box = mapPanel.getBoundingClientRect();
+        geometry.mapSize = { w: Math.round(box.width), h: Math.round(box.height) };
+      }
+    }
+  );
 
   // ---- Resizing ----
   //
@@ -752,22 +788,25 @@
     if (lastContents) drawIcons(lastContents);
   }
 
-  function showMenu(x, y) {
+  /**
+   * A menu at a point, built from whatever was asked for.
+   *
+   * @param items  { label, run, current }
+   */
+  function showMenu(x, y, items) {
     closeMenu();
     const menu = document.createElement("div");
     menu.className = "menu";
     menu.setAttribute("role", "menu");
-    for (const item of ARRANGEMENTS) {
+    for (const item of items) {
       const choice = document.createElement("button");
       choice.type = "button";
       choice.className = "menu-item";
       choice.setAttribute("role", "menuitem");
       choice.textContent = item.label;
-      if (item.key === geometry.arrange && item.key !== "grid") {
-        choice.classList.add("menu-current");
-      }
+      if (item.current) choice.classList.add("menu-current");
       choice.addEventListener("click", function () {
-        arrangeIcons(item.key);
+        item.run();
         closeMenu();
       });
       menu.appendChild(choice);
@@ -780,13 +819,71 @@
     openMenu = menu;
   }
 
-  desktop.addEventListener("contextmenu", function (event) {
-    // Only over the desktop itself and its icons — a right-click inside a
-    // window or the text log should still get the browser's own menu, which is
-    // where copy and paste live.
+  /** What a right-click on the desktop itself offers: how to lay icons out. */
+  function arrangeMenu() {
+    return ARRANGEMENTS.map(function (item) {
+      return {
+        label: item.label,
+        current: item.key === geometry.arrange && item.key !== "grid",
+        run: function () {
+          arrangeIcons(item.key);
+        },
+      };
+    });
+  }
+
+  /**
+   * What a right-click on a thing offers.
+   *
+   * Properties matters more than it looks: an object that answers its own
+   * double-click can open something that is not a window — or, if it decides
+   * there is nothing to show, nothing at all — and then there is no title bar
+   * to carry the properties control. This is the way in that always exists.
+   */
+  function objectMenu(dbref, name) {
+    return [
+      {
+        label: "Open",
+        run: function () {
+          send({ type: "open", dbref: dbref });
+        },
+      },
+      {
+        label: "Properties of " + name,
+        run: function () {
+          send({ type: "properties", dbref: dbref });
+        },
+      },
+    ];
+  }
+
+  // On the document rather than the desktop: a window is appended to the body,
+  // so an icon inside a folder would never reach a listener on the desktop.
+  document.addEventListener("contextmenu", function (event) {
+    if (openMenu) closeMenu();
+
+    // A thing, wherever it is being shown — in the room, on the shortcut bar,
+    // or inside a folder somebody has opened.
+    const thing = event.target.closest(
+      ".icon[data-dbref], .shortcut[data-dbref], .map-cell[data-dbref]"
+    );
+    if (thing) {
+      event.preventDefault();
+      showMenu(
+        event.clientX,
+        event.clientY,
+        objectMenu(Number(thing.dataset.dbref), thing.dataset.name || "it")
+      );
+      return;
+    }
+
+    // Inside a window or the text log, the browser's own menu is the right
+    // one: that is where copy and paste live.
     if (event.target.closest(".detail, #textwindow, #inputbar, #map")) return;
+    if (!event.target.closest("#desktop")) return;
+
     event.preventDefault();
-    showMenu(event.clientX, event.clientY);
+    showMenu(event.clientX, event.clientY, arrangeMenu());
   });
 
   addEventListener("pointerdown", function (event) {
@@ -1157,6 +1254,7 @@
       button.type = "button";
       button.className = "shortcut";
       button.dataset.dbref = entry.dbref;
+      button.dataset.name = entry.name;
       button.title = entry.name;
 
       // The same fallback the icon column uses. A shortcut with no picture
@@ -1764,11 +1862,12 @@
    * @param onMoved   told where it ended up, for panels whose position is
    *                  remembered on the character
    */
-  function dragBy(handle, panel, surfaces, onMoved) {
+  function dragBy(handle, panel, surfaces, onMoved, onGrab) {
     let from = null;
     handle.addEventListener("pointerdown", function (event) {
       if (event.target.closest("button, input, select, textarea, a, label")) return;
       if (surfaces && !event.target.matches(surfaces)) return;
+      if (onGrab) onGrab();
       // The resize handle lives in the bottom-right corner and is drawn by the
       // browser rather than by us, so it has to be kept out of the way here.
       const box = panel.getBoundingClientRect();

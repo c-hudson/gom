@@ -1446,3 +1446,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   somewhere anything could be.
 - 15.6: Verified live: `ENTER_OK` lets a stranger in, the room is told, `here`
   still reaches the container from inside it, and `leave` comes back out.
+- 15.7: **Right-clicking a thing offers its properties.** This is the way in
+  that always exists: an object that answers its own double-click can open
+  something that is not a window — or, deciding there is nothing to show,
+  nothing at all — and then there is no title bar to carry the properties
+  control. The Approval Gallery with an empty queue is exactly that case, and
+  until now it could not be inspected by any means.
+- 15.7: The listener moved to `document`. A window is appended to the body, so
+  an icon inside an open folder never reached a listener on the desktop.
+  Shortcuts and rooms on the map are offered the same menu, which is how a
+  room's settings can be reached without standing in it.
+- 15.7: **The map collapsed when dragged out of the grid.** The grid was what
+  gave it a size; outside it, its own contents decide, and they collapse to
+  almost nothing because the squares are fractions of a container that is no
+  longer there to be a fraction of. It now carries the size it had, measured
+  at the moment it is picked up — the last moment the grid is still deciding.
+- 15.7: A test of mine broke for the second time on formatting rather than
+  behaviour: it asserted `dragBy(mapPanel, mapPanel` and was tripped by that
+  call being wrapped across lines. It asserts what the drag *does* now.

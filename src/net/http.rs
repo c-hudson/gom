@@ -816,6 +816,33 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_a_thing_offers_its_properties() {
+        // The way in that always exists. An object that answers its own
+        // double-click can open something that is not a window — or, deciding
+        // there is nothing to show, nothing at all — and then there is no
+        // title bar to carry the properties control.
+        let js = asset("app.js");
+
+        assert!(js.contains("function objectMenu"), "a thing has no menu");
+        assert!(js.contains("\"Properties of \""), "the menu does not offer them");
+        assert!(
+            js.contains("type: \"properties\", dbref: dbref"),
+            "it does not ask for the properties window"
+        );
+        // Wherever a thing is being shown: in the room, on the bar, inside a
+        // folder somebody opened, or as a room on the map.
+        assert!(js.contains(".icon[data-dbref], .shortcut[data-dbref], .map-cell[data-dbref]"));
+        // On the document, because a window is appended to the body and an
+        // icon inside one would never reach a listener on the desktop.
+        assert!(
+            js.contains("document.addEventListener(\"contextmenu\""),
+            "the menu cannot be reached from inside a window"
+        );
+        // And the desktop's own menu is still the one about arranging.
+        assert!(js.contains("function arrangeMenu"));
+    }
+
+    #[test]
     fn icons_can_be_moved_and_arranged() {
         let js = asset("app.js");
         let css = asset("desktop.css");
@@ -838,14 +865,33 @@ mod tests {
     }
 
     #[test]
+    fn the_map_keeps_its_size_when_it_leaves_the_grid() {
+        // The grid was what gave it a size. Out there its own contents decide,
+        // and they collapse to almost nothing — the squares are fractions of a
+        // container that is no longer there to be a fraction of.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("geometry.mapSize"), "the map does not carry a size");
+        assert!(
+            js.contains("onGrab"),
+            "nothing measures it while the grid is still deciding"
+        );
+        assert!(css.contains("#map.floating .map-frame"));
+    }
+
+    #[test]
     fn every_window_on_the_desktop_can_be_moved() {
         // Not only the ones that float by default: the world window and the
         // map are windows too, and a desktop you cannot rearrange is a picture
         // of a desktop.
         let js = asset("app.js");
         let css = asset("desktop.css");
-        assert!(js.contains("dragBy(bar, textwindow"), "the world window is nailed down");
-        assert!(js.contains("dragBy(mapPanel, mapPanel"), "the map is nailed down");
+        // Asserted on what the drag does rather than how the call is written:
+        // reformatting that call is not the same as nailing the map down, and
+        // an earlier version of this test could not tell the two apart.
+        assert!(js.contains("geometry.textAt = at"), "the world window is nailed down");
+        assert!(js.contains("geometry.mapAt = at"), "the map is nailed down");
         // Once moved they leave the grid, and the row they came from closes up
         // rather than leaving a hole their size.
         assert!(css.contains("#textwindow.floating"));

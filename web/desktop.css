@@ -1379,3 +1379,16 @@ html, body {
 }
 
 .detail-button:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Out of the grid the map keeps the size the grid gave it, set in pixels by
+   the script. Its own contents would otherwise decide, and they collapse to
+   almost nothing — the squares are fractions of a container that is no longer
+   there to be a fraction of. */
+#map.floating .map-frame {
+  width: 100%;
+  height: 100%;
+}
+
+#map.floating .map-grid {
+  width: 100%;
+}
