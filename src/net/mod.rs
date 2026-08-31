@@ -760,7 +760,7 @@ impl Hub {
             // The same for everyone, and it changes rarely — but it is still
             // compared per session, so a browser that has just connected gets
             // it and everyone else does not.
-            self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world));
+            self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world, who));
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
         }
     }

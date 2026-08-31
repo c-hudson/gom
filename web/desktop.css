@@ -233,9 +233,14 @@ html, body {
   min-height: 2.2rem;
   display: flex;
   align-items: center;
+  /* Right justified, so the icons gather by the map and leave the room's own
+   * picture uninterrupted across the rest of the top. */
+  justify-content: flex-end;
   gap: 0.35rem;
   padding: 0.25rem 0.4rem;
   overflow-x: auto;
+  background: none;
+  border: none;
 }
 
 .shortcut {
@@ -346,7 +351,10 @@ html, body {
 }
 #inputbar  { grid-area: input; }
 
-#shortcuts, #map, #textwindow {
+/* The map and the text window are panels — things with edges, sitting on the
+ * desktop. The shortcut bar is not: it is an area where icons are put, and it
+ * should read as part of the room behind it rather than as another window. */
+#map, #textwindow {
   background: var(--panel);
   border: 1px solid var(--edge);
   border-radius: var(--radius);

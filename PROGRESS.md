@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 12.1 — Per-viewer shortcuts and `VISIBLE_TO`
+**NEXT:** step 12.3 — Admin and Approval Gallery, written in GOMTalk
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -117,8 +117,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 11.5 Fire `on double_click`
 
 ## Phase 12 — The Admin shortcut and the gallery
-- [ ] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
-- [ ] 12.2 The bar becomes a bare area
+- [x] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
+- [x] 12.2 The bar becomes a bare area
 - [ ] 12.3 Admin and Approval Gallery, written in GOMTalk
 
 ---
@@ -1122,3 +1122,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 11.5: That is the second time this phase that writing a new thing on top of an
   old one has shown the old one never worked. Worth remembering as an argument
   for building the demonstration rather than just the mechanism.
+- 12.1: `VISIBLE_TO` names a **command**, not a profile, so who sees a thing and
+  who may use it are the same question asked once. The Admin shortcut says
+  `@approve`. It is a rule rather than a special case — the same attribute would
+  hide a builders' toolbox from players, with nothing in `view.rs` needing to
+  know what either is for. Being in `ATTR_SPECS` it gets a settings editor and
+  a `help` entry for nothing.
+- 12.2: Shortcuts are now sorted **by name**, replacing creation order. Creation
+  order is the order things happened to be added in, which nobody chose and
+  nobody can predict; a bar you look at every day should put things where they
+  were yesterday. Ties break by dbref, because the views are hashed and an
+  order that wobbled between two objects sharing a name would resend the bar
+  endlessly.
+- 12.2: `#shortcuts` dropped out of the panel rule it shared with `#map` and
+  `#textwindow`, and gained `justify-content: flex-end`. The map and the text
+  window are panels — things with edges. The bar is an area where icons are
+  put, and should read as part of the room behind it.

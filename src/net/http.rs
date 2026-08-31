@@ -640,6 +640,24 @@ mod tests {
     }
 
     #[test]
+    fn the_shortcut_bar_is_an_area_and_not_a_window() {
+        // It holds icons; it is not a thing with edges sitting on the desktop.
+        let css = asset("desktop.css");
+        let panels = css
+            .lines()
+            .find(|line| line.contains("#map") && line.contains("#textwindow"))
+            .expect("the panel rule should still exist");
+        assert!(
+            !panels.contains("#shortcuts"),
+            "the shortcut bar is still drawn as a panel: {panels}"
+        );
+        assert!(
+            css.contains("justify-content: flex-end"),
+            "the shortcuts are not right justified"
+        );
+    }
+
+    #[test]
     fn the_desktop_lays_out_as_the_design_asks() {
         let css = asset("desktop.css");
         // Icons down the left spanning every row, shortcuts and map along the

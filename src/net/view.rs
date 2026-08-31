@@ -394,8 +394,13 @@ pub fn object_view(
 ///
 /// Kept in the master room, which is not a place: nobody walks into it, and
 /// what is in it is furniture for the whole world rather than for one room.
-/// The same for everyone, so it is worked out once rather than per viewer.
-pub fn shortcuts_view(world: &World) -> Vec<IconView> {
+///
+/// Not quite the same for everyone: an object carrying a `VISIBLE_TO` naming a
+/// command appears only for people allowed to run it. That is how the Admin
+/// shortcut is kept off everybody else's screen, and it is a rule rather than a
+/// special case — the same attribute would hide a builders' toolbox from
+/// players, with nothing in this file needing to know what either is for.
+pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
     let Some(master) = world.get(Dbref::MASTER) else {
         return Vec::new();
     };
@@ -404,6 +409,7 @@ pub fn shortcuts_view(world: &World) -> Vec<IconView> {
         .iter()
         .filter_map(|id| world.get(*id))
         .filter(|o| !o.has_flag("DARK"))
+        .filter(|o| visible_to(world, viewer, o))
         .map(|o| IconView {
             dbref: o.id.as_i64(),
             name: o.name.clone(),
@@ -415,15 +421,34 @@ pub fn shortcuts_view(world: &World) -> Vec<IconView> {
             connected: true,
         })
         .collect();
-    // In the order they were put there, which is the only order anyone chose.
-    shortcuts.sort_by_key(|s| s.dbref);
+    // By name. Creation order is the order they happened to be added in, which
+    // nobody chose and nobody can predict; a bar you look at every day should
+    // put things where they were yesterday. Ties break by dbref so the order is
+    // fixed — the views are compared by hash, and an order that wobbled between
+    // two objects sharing a name would resend the bar endlessly.
+    shortcuts.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.dbref.cmp(&b.dbref))
+    });
     shortcuts
 }
 
-pub fn shortcuts_event(world: &World) -> Value {
+/// May this person see this shortcut?
+///
+/// `VISIBLE_TO` names a command rather than a profile, so that who sees a thing
+/// and who may use it are the same question asked once. The Admin shortcut says
+/// `@approve`, which is exactly what moderating a picture needs.
+fn visible_to(world: &World, viewer: Dbref, object: &crate::db::object::Object) -> bool {
+    let needs = object.attr_value("VISIBLE_TO").unwrap_or_default().trim();
+    needs.is_empty() || crate::perm::may_run(world, viewer, needs)
+}
+
+pub fn shortcuts_event(world: &World, viewer: Dbref) -> Value {
     serde_json::json!({
         "type": "shortcuts",
-        "shortcuts": shortcuts_view(world),
+        "shortcuts": shortcuts_view(world, viewer),
     })
 }
 
@@ -830,7 +855,7 @@ mod tests {
     #[test]
     fn a_new_world_has_no_shortcuts() {
         let (w, _, _) = scene();
-        assert!(shortcuts_view(&w).is_empty());
+        assert!(shortcuts_view(&w, Dbref::GOD).is_empty());
     }
 
     #[test]
@@ -839,7 +864,7 @@ mod tests {
         let help = w.create(ObjType::Thing, "Help", Dbref::GOD).unwrap();
         w.move_to(help, Dbref::MASTER).unwrap();
 
-        let shortcuts = shortcuts_view(&w);
+        let shortcuts = shortcuts_view(&w, Dbref::GOD);
         assert_eq!(shortcuts.len(), 1);
         assert_eq!(shortcuts[0].name, "Help");
         assert_eq!(shortcuts[0].dbref, help.as_i64());
@@ -853,7 +878,7 @@ mod tests {
             let it = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
             w.move_to(it, Dbref::MASTER).unwrap();
         }
-        let shortcuts = shortcuts_view(&w);
+        let shortcuts = shortcuts_view(&w, Dbref::GOD);
         let names: Vec<&str> = shortcuts.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["Help", "Mail", "Settings"]);
     }
@@ -866,7 +891,7 @@ mod tests {
         let mut flags = w.get(hidden).unwrap().flags;
         flags.set("DARK").unwrap();
         w.set_flags(hidden, flags).unwrap();
-        assert!(shortcuts_view(&w).is_empty());
+        assert!(shortcuts_view(&w, Dbref::GOD).is_empty());
     }
 
     #[test]
@@ -876,7 +901,7 @@ mod tests {
         w.move_to(it, Dbref::MASTER).unwrap();
         w.set_attr(it, "PICTURE", "/assets/map.png", Dbref::GOD).unwrap();
 
-        let shortcuts = shortcuts_view(&w);
+        let shortcuts = shortcuts_view(&w, Dbref::GOD);
         assert_eq!(shortcuts[0].icon, "/assets/map.png");
         assert!(shortcuts[0].is_picture);
     }
@@ -884,7 +909,7 @@ mod tests {
     #[test]
     fn the_shortcuts_serialize_with_the_type_the_page_switches_on() {
         let (w, _, _) = scene();
-        let event = shortcuts_event(&w);
+        let event = shortcuts_event(&w, Dbref::GOD);
         assert_eq!(event["type"], "shortcuts");
         assert!(event["shortcuts"].is_array());
     }
@@ -1251,5 +1276,72 @@ mod tests {
         assert_eq!(event["type"], "window");
         assert!(event["attributes"].is_array());
         assert!(event["contents"].is_array());
+    }
+
+    #[test]
+    fn shortcuts_come_back_in_alphabetical_order() {
+        // Creation order is the order they happened to be added in, which
+        // nobody chose. A bar you look at every day should put things where
+        // they were yesterday.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        for name in ["Zebra", "apple", "Mango"] {
+            let id = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+            w.move_to(id, Dbref::MASTER).unwrap();
+        }
+        let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["apple", "Mango", "Zebra"]);
+    }
+
+    #[test]
+    fn a_shortcut_can_be_kept_to_the_people_who_can_use_it() {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, ada, &["player".into()]).unwrap();
+
+        let everyones = w.create(ObjType::Thing, "Notice Board", Dbref::GOD).unwrap();
+        w.move_to(everyones, Dbref::MASTER).unwrap();
+        let admins = w.create(ObjType::Thing, "Admin", Dbref::GOD).unwrap();
+        w.move_to(admins, Dbref::MASTER).unwrap();
+        w.set_attr(admins, "VISIBLE_TO", "@approve", Dbref::GOD)
+            .unwrap();
+
+        let for_god: Vec<String> = shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(for_god, ["Admin", "Notice Board"]);
+
+        let for_ada: Vec<String> = shortcuts_view(&w, ada)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            for_ada,
+            ["Notice Board"],
+            "a player should not be shown a shortcut they cannot use"
+        );
+    }
+
+    #[test]
+    fn an_empty_visible_to_hides_nothing() {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, ada, &["player".into()]).unwrap();
+
+        let board = w.create(ObjType::Thing, "Board", Dbref::GOD).unwrap();
+        w.move_to(board, Dbref::MASTER).unwrap();
+        w.set_attr(board, "VISIBLE_TO", "", Dbref::GOD).unwrap();
+
+        assert_eq!(shortcuts_view(&w, ada).len(), 1);
     }
 }
