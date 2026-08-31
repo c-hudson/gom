@@ -1,11 +1,9 @@
 # GOM build progress
 
-**NEXT:** step 13.5 — Choosing one: `@theme`, the hello list, a control on the page
+**NEXT:** nothing — the desktop is themed and the windows behave like windows.
 
-> **Phases 0–12 are the finished server.** Phase 13 restyles the desktop's
-> floating windows and adds five themes a character can choose between. The
-> mockups they were picked from are at
-> `~/.claude/plans/create-a-new-type-lexical-flute.md`.
+> **Phases 0–13 complete.** 1053 tests green, no clippy warnings on any target.
+> Five themes, chosen per character. See README.md.
 
 ## How to resume
 
@@ -127,7 +125,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 13.2 Window chrome: active state, minimise, resize, shadow
 - [x] 13.3 Shortcut icons the size of icons
 - [x] 13.4 The five themes
-- [ ] 13.5 Choosing one: `@theme`, the hello list, a control on the page
+- [x] 13.5 Choosing one: `@theme`, the hello list, a control on the page
 
 ---
 
@@ -1257,3 +1255,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   test like this passing vacuously would be worse than not having it, because
   a half-defined theme does not look broken in an obvious way. It looks wrong
   in one corner.
+- 13.5: The theme is its own attribute (`_THEME`), **not a key inside the
+  layout blob**. The layout is the page's own business and the server
+  deliberately does not read it; a theme is a choice from a list the server
+  keeps, which is a different kind of thing and does not belong in the same bag.
+- 13.5: `@theme` is a command, so a person at a terminal can set what their
+  browser will wear next time — and the page's picker sends that same command
+  rather than a message of its own. One path for the change however it was
+  asked for, which is the rule this server has followed since phase 3.
+- 13.5: The list of themes is sent in `hello`, beside the upload limits. A page
+  offering a theme the server does not have would be a bug nobody sees until
+  somebody picks the wrong entry.
+- 13.5: Guests can set a theme. How your own screen looks is nobody else's
+  business, and it was the one grant that needed no thought.
+- 13.5: **Windows drag by their whole surface now**, not only the title bar,
+  because that is what a hand expects when it grabs one. The element under the
+  pointer decides: the panel, its bar, or the padding of its body will move it;
+  a paragraph, a list item or a button will not — so text stays selectable and
+  everything clickable still is. The browser's own resize corner is kept out of
+  the way explicitly.
+- 13.5: `there_is_one_window_builder_rather_than_three` had to be repaired, as
+  the plan warned. It counted the bare string `detail-bar` and was tripped by a
+  CSS selector that merely *names* the bar — not a second window builder. It
+  counts where the class is assigned now, which is what it always meant.

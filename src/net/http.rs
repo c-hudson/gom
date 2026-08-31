@@ -723,6 +723,40 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_dragged_by_the_whole_of_itself() {
+        // Not only by its bar. Clicking and holding anywhere on a window that
+        // is not a control or a piece of text should move it, which is what a
+        // hand expects when it grabs one.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(
+            js.contains("dragBy(panel, panel)"),
+            "the window is still dragged only by its bar"
+        );
+        assert!(
+            js.contains("DRAG_SURFACES"),
+            "nothing decides which parts of a window drag it"
+        );
+        // Text stays selectable and controls stay clickable.
+        assert!(js.contains("button, input, select, textarea, a, label"));
+        assert!(css.contains(".detail-body > * { cursor: auto; }"));
+    }
+
+    #[test]
+    fn a_theme_is_chosen_by_the_character_and_offered_by_the_server() {
+        let js = asset("app.js");
+        let html = asset("index.html");
+        // The page offers what the server says exists, rather than a list of
+        // its own that could drift from it.
+        assert!(js.contains("message.themes"), "the page assumes what themes exist");
+        assert!(html.contains("id=\"theme-choice\""), "no way to pick one");
+        // And changing it goes through the command table, like every other
+        // change the page can ask for.
+        assert!(js.contains("\"@theme \""), "the picker does not use the command");
+        assert!(js.contains("document.documentElement.dataset.theme"));
+    }
+
+    #[test]
     fn a_window_can_be_rolled_up_and_resized() {
         let js = asset("app.js");
         let css = asset("desktop.css");
@@ -739,16 +773,17 @@ mod tests {
         // once, so this asserts the copies did not come back.
         let js = asset("app.js");
         assert!(js.contains("function makeWindow"));
-        assert_eq!(
-            js.matches("detail-bar").count(),
-            1,
-            "more than one place builds a title bar"
-        );
-        assert_eq!(
-            js.matches("detail-close").count(),
-            1,
-            "more than one place builds a close button"
-        );
+        // Counting where the class is *assigned*, not everywhere the name is
+        // mentioned. The earlier version counted the bare string and so was
+        // tripped by a CSS selector that merely names the bar — which is not a
+        // second window builder, and the difference is the whole point.
+        for (part, what) in [("detail-bar", "a title bar"), ("detail-close", "a close button")] {
+            assert_eq!(
+                js.matches(&format!("className = \"{part}\"")).count(),
+                1,
+                "more than one place builds {what}"
+            );
+        }
     }
 
     #[test]

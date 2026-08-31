@@ -457,6 +457,24 @@ pub fn shortcuts_event(world: &World, viewer: Dbref) -> Value {
     })
 }
 
+/// The themes a character may choose between.
+///
+/// One list, in one place. The page is told it when it connects rather than
+/// carrying its own copy, because a page offering a theme the server does not
+/// have — or missing one it does — is a bug nobody would see until somebody
+/// picked the wrong entry.
+pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
+
+/// The theme a character has chosen, or the default if they have not.
+pub fn theme_of(world: &World, who: Dbref) -> &'static str {
+    let saved = world.attr_value(who, "_THEME").unwrap_or_default().trim();
+    THEMES
+        .iter()
+        .find(|name| **name == saved)
+        .copied()
+        .unwrap_or(THEMES[0])
+}
+
 /// The most a saved desktop layout may take up.
 ///
 /// It is journalled like every other attribute, so a page that sent a megabyte
@@ -471,7 +489,15 @@ pub const MAX_PREFS: usize = 4096;
 pub fn prefs_event(world: &World, viewer: Dbref) -> Value {
     let saved = world.attr_value(viewer, "_UI").unwrap_or_default();
     let ui: Value = serde_json::from_str(saved).unwrap_or(Value::Null);
-    serde_json::json!({ "type": "prefs", "ui": ui })
+    // The theme travels beside the layout rather than inside it. The layout is
+    // the page's own business and the server does not read it; a theme is a
+    // choice from a list the server keeps, so it is not the same kind of thing
+    // and does not belong in the same bag.
+    serde_json::json!({
+        "type": "prefs",
+        "ui": ui,
+        "theme": theme_of(world, viewer),
+    })
 }
 
 /// Check a layout before it is kept.

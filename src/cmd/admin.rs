@@ -68,6 +68,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_find,
     },
     Command {
+        name: "@theme",
+        aliases: &[],
+        help: "@theme — the desktop themes on offer. @theme <name> to wear one.",
+        handler: cmd_theme,
+    },
+    Command {
         name: "@pending",
         aliases: &["@waiting"],
         help: "@pending — pictures waiting to be approved.",
@@ -496,6 +502,45 @@ fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         ctx.reply(line.clone());
     }
     ctx.reply(format!("{} thing(s).", found.len()));
+    Ok(())
+}
+
+/// Choose how the desktop looks.
+///
+/// A command rather than something only the browser can do, so a person at a
+/// terminal can set the theme their browser will use the next time they open
+/// one — and so there is one path for the change however it was asked for.
+fn cmd_theme(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let themes = crate::net::view::THEMES;
+    let wanted = args.trim().to_lowercase();
+    let wearing = crate::net::view::theme_of(ctx.world, ctx.actor);
+
+    if wanted.is_empty() {
+        ctx.reply("Desktop themes:");
+        for name in themes {
+            let mark = if *name == wearing { " (yours)" } else { "" };
+            ctx.reply(format!("  {name}{mark}"));
+        }
+        ctx.reply("@theme <name> to wear one.");
+        return Ok(());
+    }
+
+    if !themes.contains(&wanted.as_str()) {
+        return Err(fail(format!(
+            "There is no theme called \"{wanted}\". There is {}.",
+            themes.join(", ")
+        )));
+    }
+
+    ctx.world.set_attr_internal(ctx.actor, "_THEME", &wanted)?;
+    ctx.reply(format!(
+        "Your desktop is {wanted} now.{}",
+        if ctx.world.is_type(ctx.actor, ObjType::Player) {
+            " A browser will change as soon as it hears."
+        } else {
+            ""
+        }
+    ));
     Ok(())
 }
 

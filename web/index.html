@@ -21,8 +21,14 @@
          aria-orientation="vertical" tabindex="0"></div>
     <div id="textwindow-bar">
       <span id="textwindow-title">World</span>
-      <button id="textwindow-minimize" type="button" title="Minimize"
-              aria-label="Minimize the world window">–</button>
+      <span id="textwindow-tools">
+        <!-- Filled in from the themes the server says it has, so the page
+             cannot offer one that does not exist. -->
+        <select id="theme-choice" title="Desktop theme"
+                aria-label="Desktop theme"></select>
+        <button id="textwindow-minimize" type="button" title="Minimize"
+                aria-label="Minimize the world window">–</button>
+      </span>
     </div>
     <div id="output" role="log" aria-live="polite"></div>
   </section>

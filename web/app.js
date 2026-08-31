@@ -20,6 +20,7 @@
   const title = document.getElementById("textwindow-title");
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
+  const themeChoice = document.getElementById("theme-choice");
 
   let socket = null;
   let me = null;
@@ -65,7 +66,7 @@
   /** Fraction of the viewport the window may not exceed. */
   const MAX_HEIGHT_FRACTION = 0.85;
 
-  const geometry = { height: null, width: null, minimized: false };
+  const geometry = { height: null, width: null, minimized: false, theme: null };
 
   function loadGeometry() {
     let saved = null;
@@ -78,6 +79,7 @@
     if (!saved) return;
     if (typeof saved.height === "number") geometry.height = saved.height;
     if (typeof saved.width === "number") geometry.width = saved.width;
+    if (typeof saved.theme === "string") geometry.theme = saved.theme;
     geometry.minimized = !!saved.minimized;
   }
 
@@ -103,6 +105,46 @@
   }
 
   /** Apply a layout the server remembered for this character. */
+  /**
+   * Fill the theme control from what the server said it has.
+   *
+   * Rebuilt rather than patched, because the list arrives once and the choice
+   * can change at any time — including from a terminal, by somebody typing
+   * `@theme` on the other side of the world.
+   */
+  function drawThemeChoices() {
+    if (!themeChoice) return;
+    themeChoice.replaceChildren();
+    for (const name of themes) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      option.selected = name === (geometry.theme || themes[0]);
+      themeChoice.appendChild(option);
+    }
+    themeChoice.hidden = themes.length === 0;
+  }
+
+  if (themeChoice) {
+    // Through the command table, like every other change the page can ask for.
+    // One path for the change, whether it was chosen here or typed.
+    themeChoice.addEventListener("change", function () {
+      send({ type: "cmd", line: "@theme " + themeChoice.value });
+    });
+  }
+
+  function applyTheme(name) {
+    if (typeof name !== "string" || themes.indexOf(name) === -1) return;
+    geometry.theme = name;
+    applyGeometry();
+    try {
+      localStorage.setItem(STORE, JSON.stringify(geometry));
+    } catch (e) {
+      // Nothing to do.
+    }
+    drawThemeChoices();
+  }
+
   function applySavedPrefs(ui) {
     if (!ui || typeof ui !== "object") return;
     if (typeof ui.height === "number") geometry.height = ui.height;
@@ -119,6 +161,13 @@
 
   function applyGeometry() {
     const style = desktop.style;
+    // On the root rather than the desktop, so the splash screen and anything
+    // else outside the grid is wearing it too.
+    if (geometry.theme) {
+      document.documentElement.dataset.theme = geometry.theme;
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
     if (geometry.height !== null) {
       style.setProperty("--text-height", geometry.height + "px");
     }
@@ -292,6 +341,10 @@
       case "hello":
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
+        if (Array.isArray(message.themes) && message.themes.length) {
+          themes = message.themes;
+          drawThemeChoices();
+        }
         if (message.upload) {
           // Taken from the server rather than assumed, so the size this page
           // shrinks a picture to fit is the size the server will actually take.
@@ -317,6 +370,7 @@
         break;
       case "prefs":
         applySavedPrefs(message.ui);
+        applyTheme(message.theme);
         break;
       case "pong":
         break;
@@ -493,6 +547,9 @@
   // What an upload may be. The server says so on connecting; these are only
   // what to believe until it has, since a picture cannot be dropped before the
   // desktop has drawn anyway.
+  /** Filled in from the server on connecting; this is only what to draw until then. */
+  let themes = [];
+
   const limits = {
     maxBytes: 2 * 1024 * 1024,
     maxPixels: 24000000,
@@ -941,7 +998,7 @@
     windows.set(key, panel);
     raise(panel);
 
-    dragBy(bar, panel);
+    dragBy(panel, panel);
     panel.addEventListener("pointerdown", function () {
       raise(panel);
     });
@@ -1228,11 +1285,33 @@
   }
 
   /** Let a panel be dragged by its bar. */
+  /**
+   * Make a window draggable by its own surfaces.
+   *
+   * Not only the title bar: click and hold anywhere on the window that is not
+   * a control or a piece of text and it moves, which is what a hand expects
+   * when it grabs a window. The distinction is the element under the pointer —
+   * the panel, its bar, or the padding of its body will drag it, while a
+   * paragraph, a list item or a button will not, so text stays selectable and
+   * everything that can be clicked still can be.
+   */
+  const DRAG_SURFACES = ".detail, .detail-bar, .detail-title, .detail-controls, .detail-body";
+
   function dragBy(handle, panel) {
     let from = null;
     handle.addEventListener("pointerdown", function (event) {
-      if (event.target.closest("button")) return;
+      if (event.target.closest("button, input, select, textarea, a, label")) return;
+      if (!event.target.matches(DRAG_SURFACES)) return;
+      // The resize handle lives in the bottom-right corner and is drawn by the
+      // browser rather than by us, so it has to be kept out of the way here.
       const box = panel.getBoundingClientRect();
+      if (
+        event.clientX > box.right - 18 &&
+        event.clientY > box.bottom - 18
+      ) {
+        return;
+      }
+      event.preventDefault();
       from = { x: event.clientX - box.left, y: event.clientY - box.top };
       handle.setPointerCapture(event.pointerId);
     });

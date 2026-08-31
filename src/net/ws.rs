@@ -127,6 +127,9 @@ async fn run(
                 "max_pixels": config.web.max_upload_pixels,
                 "largest_edge": crate::media::LARGEST_EDGE,
             },
+            // So the page can offer exactly the themes that exist, rather than
+            // keeping a list of its own that could drift from this one.
+            "themes": crate::net::view::THEMES,
         })));
         h.announce_presence(who, "has connected.");
         h.show_surroundings(who);

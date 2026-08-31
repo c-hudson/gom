@@ -720,3 +720,52 @@ fn the_page_is_told_what_an_upload_may_be() {
         "the page needs the size the server keeps, as the floor for shrinking"
     );
 }
+
+#[test]
+fn a_theme_is_kept_on_the_character_and_follows_them_back() {
+    // Kept on the character rather than the browser, so it follows a player to
+    // another machine — which is the whole reason it is not just localStorage.
+    let server = Server::start("themes");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+
+    let hello = desktop.next_of("hello", Duration::from_secs(10));
+    let offered: Vec<&str> = hello["themes"]
+        .as_array()
+        .map(|t| t.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(offered, ["aqua", "paper", "xfce", "adwaita", "fluent"]);
+
+    let first = desktop.next_of("prefs", Duration::from_secs(10));
+    assert_eq!(first["theme"], "aqua", "the default is what a new character wears");
+
+    // Chosen the way the page's picker chooses it: through the command table.
+    desktop.command("@theme fluent");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut now = first.clone();
+    while now["theme"] != "fluent" && Instant::now() < deadline {
+        now = desktop.next_of("prefs", Duration::from_secs(5));
+    }
+    assert_eq!(now["theme"], "fluent", "the choice never came back");
+
+    // A fresh socket — a different browser, in effect — is told the same.
+    let mut elsewhere = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    elsewhere.next_of("hello", Duration::from_secs(10));
+    let carried = elsewhere.next_of("prefs", Duration::from_secs(10));
+    assert_eq!(
+        carried["theme"], "fluent",
+        "the theme did not follow the character to another browser"
+    );
+}
+
+#[test]
+fn a_theme_that_does_not_exist_is_refused() {
+    let server = Server::start("bad-theme");
+    let mut god = server.as_god();
+    let said = god.send("@theme chartreuse");
+    says(&said, "no theme called");
+    says(&said, "fluent");
+    // And the list is there for the asking.
+    let listed = god.send("@theme");
+    says(&listed, "aqua");
+    says(&listed, "(yours)");
+}

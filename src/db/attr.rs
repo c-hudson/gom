@@ -215,6 +215,14 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     // builder could write _PIC_STATE they could approve their own picture, and
     // the whole moderation queue would be decoration.
     AttrSpec {
+        name: "_THEME",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Which desktop theme this character sees. Changed with @theme.",
+    },
+    AttrSpec {
         name: "_TOOL",
         applies_to: applies::THING,
         kind: AttrKind::Line,
