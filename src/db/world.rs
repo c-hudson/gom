@@ -172,6 +172,27 @@ impl World {
     /// Unlike everything else in this file, this cannot be undone by winding
     /// the world backwards — which is the point. A moderator removing a
     /// picture has to mean it.
+    /// Every picture this world refers to.
+    ///
+    /// Found by looking at attribute values rather than at a list of known
+    /// picture attributes: anything shaped like a hash is treated as one. That
+    /// is deliberately loose. Copying a blob nothing wanted costs a file that
+    /// is skipped for not existing; *missing* one leaves a reconstructed world
+    /// pointing at a picture that is not there, which is the failure worth
+    /// avoiding. It also means this keeps working when more picture attributes
+    /// are added, without anyone having to remember to come back here.
+    #[allow(dead_code)]
+    pub fn referenced_blobs(&self) -> Vec<BlobHash> {
+        let mut found: Vec<BlobHash> = self
+            .iter()
+            .flat_map(|object| object.attrs.values())
+            .filter_map(|attr| BlobHash::parse(attr.value.trim()))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     #[allow(dead_code)]
     pub fn purge_blob(&mut self, hash: &BlobHash) -> Result<bool> {
         let Some(store) = self.blobs.as_ref() else {
@@ -1736,5 +1757,47 @@ mod tests {
             !world.blobs().unwrap().has(&hash),
             "a deleted picture came back when the world was wound back"
         );
+    }
+
+    #[test]
+    fn a_world_can_say_which_pictures_it_refers_to() {
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"hung on something".to_vec()).unwrap();
+        let orphan = world.put_blob(b"referred to by nothing".to_vec()).unwrap();
+
+        let lamp = world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        world
+            .set_attr(lamp, "PICTURE", hash.as_str(), Dbref::GOD)
+            .unwrap();
+
+        let referred = world.referenced_blobs();
+        assert!(referred.contains(&hash));
+        assert!(
+            !referred.contains(&orphan),
+            "a picture nothing points at is not referred to"
+        );
+    }
+
+    #[test]
+    fn ordinary_attribute_values_are_not_mistaken_for_pictures() {
+        let (_dir, mut world) = world_with_pictures();
+        let lamp = world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        world
+            .set_attr(lamp, "DESC", "A brass lamp, quite tall.", Dbref::GOD)
+            .unwrap();
+        assert!(world.referenced_blobs().is_empty());
+    }
+
+    #[test]
+    fn the_same_picture_on_two_objects_is_listed_once() {
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"shared".to_vec()).unwrap();
+        for name in ["Lamp", "Lantern"] {
+            let id = world.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+            world
+                .set_attr(id, "PICTURE", hash.as_str(), Dbref::GOD)
+                .unwrap();
+        }
+        assert_eq!(world.referenced_blobs(), vec![hash]);
     }
 }

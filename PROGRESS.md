@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 9.3 — `restore --out` copies the blobs it references
+**NEXT:** step 10.1 — Image pipeline: decode, re-encode, thumbnail, blur
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -99,7 +99,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 9 — Blobs
 - [x] 9.1 Content-addressed blob store
 - [x] 9.2 `PutBlob`/`PurgeBlob` in the journal, snapshot and standby
-- [ ] 9.3 `restore --out` copies the blobs it references
+- [x] 9.3 `restore --out` copies the blobs it references
 
 ## Phase 10 — Upload, derive, serve
 - [ ] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
@@ -919,3 +919,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   says so rather than pretending.
 - 9.2: Added the `base64` crate. Deliberated hand-rolling it; a wrong base64 is
   a corrupt picture, and it is not the kind of thing worth being clever about.
+- 9.3: `World::referenced_blobs` finds pictures by looking at attribute *values*
+  — anything shaped like a hash — rather than at a list of known picture
+  attributes. Deliberately loose: copying a blob nothing wanted costs a file
+  that is skipped for not existing, while missing one leaves a reconstructed
+  world pointing at a picture that is not there. It also keeps working when
+  phase 10 adds more picture attributes, with nobody having to remember to come
+  back here.
+- 9.3: Both halves are unit-tested, but the live proof — restore a world with a
+  real photograph in it and boot the copy — has to wait for phase 10, since
+  nothing can put a picture into a world yet.

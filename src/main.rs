@@ -379,6 +379,26 @@ fn run_restore(args: RestoreArgs) -> Result<()> {
     let dir = out.join("snapshot");
     let path = snapshot::write(&world, &dir)
         .with_context(|| format!("writing the reconstructed world to {}", dir.display()))?;
+
+    // The pictures travel too. A reconstructed world that pointed back at the
+    // live database's files would look complete right up until somebody moved
+    // it or the original was cleaned up.
+    let wanted = world.referenced_blobs();
+    let copied = crate::db::blob::Blobs::new(config.db.dir.join("blobs"))
+        .copy_into(&crate::db::blob::Blobs::new(out.join("blobs")), &wanted)
+        .context("copying the pictures this world uses")?;
+    if !wanted.is_empty() {
+        println!(
+            "Copied {copied} of {} picture(s) it refers to.{}",
+            wanted.len(),
+            if copied < wanted.len() {
+                " The rest were already there or have been deleted since."
+            } else {
+                ""
+            }
+        );
+    }
+
     println!(
         "\nWritten to {}.\nStart a server with db.dir = \"{}\" to use it.",
         path.display(),
