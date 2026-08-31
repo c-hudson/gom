@@ -12,7 +12,7 @@ crc32fast = "1.5.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 hyper = { version = "1.11.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["tokio", "server", "server-graceful", "service"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 rand = "0.10.2"
 rcgen = "0.14.10"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json", "charset", "http2"] }

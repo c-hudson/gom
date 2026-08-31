@@ -8,6 +8,7 @@ mod cmd;
 mod config;
 mod db;
 mod lang;
+mod media;
 mod net;
 mod perm;
 mod session;

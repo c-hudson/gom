@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 10.1 — Image pipeline: decode, re-encode, thumbnail, blur
+**NEXT:** step 10.2 — `POST /upload/:dbref`
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -102,7 +102,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 9.3 `restore --out` copies the blobs it references
 
 ## Phase 10 — Upload, derive, serve
-- [ ] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
+- [x] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
 - [ ] 10.2 `POST /upload/:dbref`
 - [ ] 10.3 Moderation state and the pending quota
 - [ ] 10.4 `GET /picture/:dbref` — the blur boundary
@@ -929,3 +929,25 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 9.3: Both halves are unit-tested, but the live proof — restore a world with a
   real photograph in it and boot the copy — has to wait for phase 10, since
   nothing can put a picture into a world yet.
+- 10.1: `src/media.rs`. Nothing is stored as it arrived. Every upload is decoded
+  to pixels and written out again, which strips EXIF and makes anything hidden
+  in the file inert — the bytes that leave were written from a pixel buffer
+  rather than copied. There is a test that appends a script tag to a PNG and
+  asserts it is not in any of the three outputs.
+- 10.1: The **pixel** cap is the one that protects the server, and it is checked
+  from the header before any pixels are allocated. A 10000×10000 PNG is a few
+  hundred KB on the wire and ~400 MB decoded, so a byte cap alone would let a
+  small upload exhaust memory.
+- 10.1: The blur is built by shrinking to 64px **first**, then blurring, then
+  smoothing back up to 256. Blurring a large image only hides detail —
+  sharpening recovers much of it — and the blurred version is the one strangers
+  are allowed to fetch, so the information has to be gone rather than obscured.
+- 10.1: Transparency is kept only when it is *used*: an alpha channel where
+  every pixel is opaque is dropped, because writing a photograph as PNG for an
+  unused channel costs several times what JPEG does. An icon with a real
+  cut-out keeps it. The blur is always opaque — leaking the shape of a cut-out
+  through its transparency would be a hole in the point of blurring it.
+- 10.1: The test fixtures are per-pixel gradients, which PNG cannot compress at
+  all, so scaling tests use deliberately generous byte limits. Fixtures were
+  also shrunk once written: 3000×2000 Lanczos resizes in a debug build cost 22
+  seconds of the suite for assertions that 1600×1200 makes just as well.
