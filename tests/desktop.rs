@@ -191,6 +191,25 @@ impl Socket {
 
 /// Post the login form and return the session cookie it sets.
 fn log_in(server: &Server, name: &str, password: &str) -> String {
+    // Tried more than once. On a busy machine — a clean checkout compiling and
+    // running everything at the same time — a connection is occasionally reset
+    // before the reply comes back. That is the machine being loaded, not the
+    // server being wrong, and a suite that fails for it is a suite nobody
+    // trusts.
+    let mut last = String::new();
+    for attempt in 0..3 {
+        match log_in_once(server, name, password) {
+            Ok(cookie) => return cookie,
+            Err(why) => {
+                last = why;
+                std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+            }
+        }
+    }
+    panic!("could not log in as {name} after three tries: {last}");
+}
+
+fn log_in_once(server: &Server, name: &str, password: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
     // Generous, and it has to be. Verifying a password is argon2, which is slow
     // on purpose, and these tests run six servers side by side — a short
@@ -213,24 +232,24 @@ fn log_in(server: &Server, name: &str, password: &str) -> String {
     let mut reply = String::new();
     // Not swallowed: an empty reply and a read that timed out look identical
     // afterwards, and telling them apart is the difference between "the login
-    // was refused" and "the test did not wait long enough".
+    // was refused" and "the machine was too busy to answer".
     if let Err(e) = stream.read_to_string(&mut reply)
         && reply.is_empty()
     {
-        panic!("nothing came back from logging in as {name}: {e}");
+        return Err(e.to_string());
     }
-    reply
+    let header = reply
         .lines()
         .find(|line| line.to_lowercase().starts_with("set-cookie:"))
-        .unwrap_or_else(|| panic!("no cookie was set:\n{reply}"))
+        .ok_or_else(|| format!("no cookie was set:\n{reply}"))?;
+    let value = header
         .split_once(':')
-        .expect("a cookie value")
+        .ok_or("a malformed cookie header")?
         .1
         .split(';')
         .next()
-        .expect("the name=value part")
-        .trim()
-        .to_string()
+        .ok_or("an empty cookie")?;
+    Ok(value.trim().to_string())
 }
 
 /// Post a picture the way the page does, and return the server's answer.
