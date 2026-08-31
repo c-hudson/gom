@@ -730,7 +730,7 @@ mod tests {
         let js = asset("app.js");
         let css = asset("desktop.css");
         assert!(
-            js.contains("dragBy(panel, panel)"),
+            js.contains("dragBy(panel, panel, DRAG_SURFACES"),
             "the window is still dragged only by its bar"
         );
         assert!(
@@ -740,6 +740,46 @@ mod tests {
         // Text stays selectable and controls stay clickable.
         assert!(js.contains("button, input, select, textarea, a, label"));
         assert!(css.contains(".detail-body > * { cursor: auto; }"));
+    }
+
+    #[test]
+    fn icons_can_be_moved_and_arranged() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("function dragIcon"), "icons cannot be picked up");
+        // Nothing moves until the pointer has actually travelled, or every
+        // icon on the desktop would become impossible to open.
+        assert!(js.contains("DRAG_THRESHOLD"), "a click would be taken for a drag");
+        assert!(css.contains(".icon.placed"), "a moved icon has nowhere to sit");
+
+        // All four ways of tidying them up, offered on a right-click.
+        assert!(js.contains("contextmenu"), "no menu");
+        for how in ["Sort alphabetically", "Sort by arrival time", "Snap to grid", "Default order"] {
+            assert!(js.contains(how), "the menu does not offer {how:?}");
+        }
+        assert!(css.contains(".menu-item"), "the menu is unstyled");
+        // A right-click inside a window should still get the browser's own
+        // menu, which is where copy and paste live.
+        assert!(js.contains(".detail, #textwindow, #inputbar, #map"));
+    }
+
+    #[test]
+    fn every_window_on_the_desktop_can_be_moved() {
+        // Not only the ones that float by default: the world window and the
+        // map are windows too, and a desktop you cannot rearrange is a picture
+        // of a desktop.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("dragBy(bar, textwindow"), "the world window is nailed down");
+        assert!(js.contains("dragBy(mapPanel, mapPanel"), "the map is nailed down");
+        // Once moved they leave the grid, and the row they came from closes up
+        // rather than leaving a hole their size.
+        assert!(css.contains("#textwindow.floating"));
+        assert!(css.contains("#map.floating"));
+        assert!(css.contains("#desktop.text-floating"));
+        // And where they were put is remembered on the character.
+        assert!(js.contains("geometry.textAt") && js.contains("geometry.mapAt"));
     }
 
     #[test]

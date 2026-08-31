@@ -1,9 +1,8 @@
 # GOM build progress
 
-**NEXT:** step 14.2 — Every window drags, the map and the world window included
+**NEXT:** nothing — the desktop can be rearranged.
 
-> **Phases 0–13 are the themed desktop.** Phase 14 makes the desktop
-> arrangeable: every window movable, icons movable, and a menu to tidy them.
+> **Phases 0–14 complete.** 1057 tests green, no clippy warnings on any target.
 
 ## How to resume
 
@@ -129,9 +128,9 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 14 — An arrangeable desktop
 - [x] 14.1 The theme moves onto the character's own settings
-- [ ] 14.2 Every window drags, the map and the world window included
-- [ ] 14.3 Icons can be moved, and remember where they were put
-- [ ] 14.4 A right-click menu to arrange them
+- [x] 14.2 Every window drags, the map and the world window included
+- [x] 14.3 Icons can be moved, and remember where they were put
+- [x] 14.4 A right-click menu to arrange them
 
 ---
 
@@ -1298,3 +1297,32 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 14.1: The theme list moved to `db::attr` beside the spec. It is the list the
   settings window offers, the list `@theme` accepts and the list the browser is
   told about, and three copies of it would eventually have been two.
+- 14.2: The world window and the map drag too, by their bars rather than by
+  their whole surface — one is full of text to select and the other of squares
+  to click. Once one leaves the grid its row collapses, or the desktop would
+  keep a hole exactly its size, and out there it carries its own width and
+  height because there is no row left to take them from.
+- 14.2: The input bar travels with the world window. Leaving it pinned to the
+  bottom of the screen while the window it belongs to sat elsewhere would split
+  one thing into two.
+- 14.2: Resizing from the top-left still grows up and left when floating, by
+  moving the corner the grip is holding rather than the one opposite it. In the
+  grid that happened for free.
+- 14.3: Icons are placed `fixed` rather than `absolute`, so one can be put
+  anywhere on the desktop instead of only inside the column it started in.
+- 14.3: **A drag does not begin until the pointer has travelled four pixels.**
+  Without that every icon on the desktop would become impossible to open, since
+  the click that opens one starts the same way as the drag that moves it.
+- 14.3: Only moved icons are remembered, capped at sixty — the whole layout is
+  journalled and capped at 4 KB, so it cannot be unbounded. Past the cap the
+  oldest placed icon returns to the column rather than the layout growing.
+- 14.4: Four arrangements on a right-click: alphabetically, by arrival, snap to
+  grid, and the default. Picking one clears the hand-placed positions, since
+  otherwise sorting would only reorder the icons nobody had moved.
+- 14.4: A right-click **inside** a window or the text log still gets the
+  browser's own menu, which is where copy and paste live.
+- 14.4: Sorting by arrival needed the icons to say when they arrived, and only
+  a character walking in was stamping one. Things fall back to when they were
+  made — better than the dawn of the world, and better than stamping every
+  `move_to`, since that primitive also runs when the world is rebuilt from its
+  log and would then record the time of the replay rather than of the move.

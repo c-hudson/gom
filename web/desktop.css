@@ -1174,3 +1174,80 @@ html, body {
 }
 [data-theme="fluent"] .detail-min:hover { background: rgba(0, 0, 0, 0.06); }
 [data-theme="fluent"] .detail-close:hover { background: #c42b1c; color: #fff; }
+
+/* ---- Windows that have been dragged out of the layout ----
+ *
+ * Every window here can be moved, the world window and the map included. Once
+ * one has been, it stops being a cell in the grid and becomes a thing lying on
+ * the desktop — and the row it came from collapses, or the desktop would keep
+ * a hole exactly its size. */
+#textwindow.floating,
+#map.floating,
+#inputbar.floating {
+  position: fixed;
+  z-index: 5;
+  justify-self: auto;
+  margin: 0;
+}
+
+#desktop.text-floating {
+  grid-template-rows: auto 1fr 0 0;
+}
+
+/* The bars say they can be grabbed. */
+#textwindow-bar { cursor: move; }
+#map { cursor: move; }
+.map-cell,
+.map-go { cursor: default; }
+.map-cell[data-dbref] { cursor: pointer; }
+
+/* ---- Icons that have been moved ----
+ *
+ * Fixed rather than absolute, so an icon can be put anywhere on the desktop
+ * instead of only inside the column it started in. */
+.icon.placed {
+  position: fixed;
+  width: auto;
+  z-index: 2;
+}
+
+.icon.dragging {
+  opacity: 0.75;
+  z-index: 30;
+  cursor: grabbing;
+}
+
+/* ---- The arrange menu ---- */
+
+.menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 12rem;
+  padding: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+  border: 1px solid var(--window-border);
+  border-radius: var(--window-radius);
+  box-shadow: var(--shadow-active);
+}
+
+.menu-item {
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  padding: 0.3rem 0.6rem;
+  background: none;
+  border: 0;
+  border-radius: calc(var(--window-radius) - 3px);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible { background: var(--surface-hover); }
+
+/* The one in force, marked so the menu answers "how are they sorted now?" as
+   well as offering to change it. */
+.menu-current { color: var(--accent); }
+.menu-current::after { content: " ✓"; }

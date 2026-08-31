@@ -102,7 +102,12 @@ Windows have a title bar, a minimise that rolls them up, a resize corner, and a
 front-window state so you can see which one you are typing at. They drag by
 their whole surface rather than only the bar: the panel, its bar and the
 padding of its body will move a window, while a paragraph, a list item or a
-button will not.
+button will not. The world window and the map move too, by their bars.
+
+Icons can be dragged anywhere on the desktop, and right-clicking the desktop
+offers four ways to tidy them — alphabetically, by arrival, snapped to a grid,
+or back to the default order. Where everything was left is kept on the
+character, so a desktop you arranged is the desktop you come back to.
 
 A theme is a copy of the token block at the top of `web/desktop.css` and
 nothing else, so adding a sixth is a block of colours rather than a change to
@@ -295,7 +300,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1053 of them. Most reach into a module directly, which is the right way to test a
+1057 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

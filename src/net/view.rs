@@ -44,6 +44,12 @@ pub struct IconView {
     /// where it was — so the desktop shows them dimmed rather than removing
     /// them. Always true for things, which are never awake or asleep.
     pub connected: bool,
+    /// When this arrived where it is, so the desktop can arrange icons by it.
+    ///
+    /// RFC 3339, which sorts correctly as text. Empty for anything that has
+    /// not moved since the world was made.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arrived: String,
 }
 
 /// One way out.
@@ -169,10 +175,24 @@ pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<Ro
 
 /// When someone arrived where they are now, for choosing which faces to show.
 fn arrived_at(world: &World, who: Dbref) -> String {
+    let stamped = world.attr_value(who, "_ARRIVED").unwrap_or_default();
+    if !stamped.is_empty() {
+        return stamped.to_string();
+    }
+    // Only a character walking in stamps an arrival. A thing was put here by
+    // somebody, and the nearest honest answer for when is when it was made —
+    // which is better than calling it the dawn of the world, and better than
+    // stamping every `move_to`, since that primitive also runs when the world
+    // is rebuilt from its log and would then record the time of the replay
+    // rather than the time of the move.
     world
-        .attr_value(who, "_ARRIVED")
+        .get(who)
+        .and_then(|o| {
+            o.created
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
         .unwrap_or_default()
-        .to_string()
 }
 
 pub fn room_view_with(
@@ -210,6 +230,7 @@ pub fn room_view_with(
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
+            arrived: arrived_at(world, o.id),
         })
         .collect();
 
@@ -356,6 +377,7 @@ pub fn object_view(
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
+            arrived: arrived_at(world, o.id),
         })
         .collect();
 
@@ -424,6 +446,7 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             is_self: false,
             is_picture: is_picture(o),
             connected: true,
+            arrived: arrived_at(world, o.id),
         })
         .collect();
     // By name. Creation order is the order they happened to be added in, which
@@ -1428,5 +1451,28 @@ mod tests {
             w.move_to(it, Dbref::MASTER).unwrap();
         }
         assert!(shortcuts_view(&w, Dbref::GOD).iter().all(|s| s.kind == "thing"));
+    }
+
+    #[test]
+    fn an_icon_says_when_it_arrived_so_the_desktop_can_sort_by_it() {
+        // The desktop offers to arrange icons by arrival, which it cannot do
+        // unless the icons say when they arrived.
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        let view = room_view(&w, &p, alice).expect("a room");
+        let lamp_icon = view
+            .contents
+            .iter()
+            .find(|i| i.name == "Lamp")
+            .expect("the lamp is in the room");
+        assert!(
+            !lamp_icon.arrived.is_empty(),
+            "an icon that has moved should say when"
+        );
+        // RFC 3339, which sorts correctly as text — which is the whole reason
+        // the desktop can order by it without parsing anything.
+        assert!(lamp_icon.arrived.contains('T'), "{}", lamp_icon.arrived);
     }
 }

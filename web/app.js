@@ -65,7 +65,34 @@
   /** Fraction of the viewport the window may not exceed. */
   const MAX_HEIGHT_FRACTION = 0.85;
 
-  const geometry = { height: null, width: null, minimized: false, theme: null };
+  const geometry = {
+    height: null,
+    width: null,
+    minimized: false,
+    theme: null,
+    // Where the world window and the map have been dragged to, if they have.
+    // Null means "wherever the layout puts you", which is where they start.
+    textAt: null,
+    mapAt: null,
+    /// How icons are laid out: "default", "name", "arrival" or "grid".
+    arrange: "default",
+    /// Where individual icons have been dragged to, by dbref. Only the ones
+    /// somebody has actually moved, so this stays small.
+    icons: {},
+  };
+
+  /** How many moved icons to remember. The whole layout is journalled and
+      capped at 4 KB, so this cannot be unbounded. */
+  const MAX_PLACED = 60;
+
+  function isPoint(value) {
+    return (
+      !!value &&
+      typeof value === "object" &&
+      typeof value.x === "number" &&
+      typeof value.y === "number"
+    );
+  }
 
   function loadGeometry() {
     let saved = null;
@@ -79,6 +106,10 @@
     if (typeof saved.height === "number") geometry.height = saved.height;
     if (typeof saved.width === "number") geometry.width = saved.width;
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
+    if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
+    if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
+    if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
+    if (saved.icons && typeof saved.icons === "object") geometry.icons = saved.icons;
     geometry.minimized = !!saved.minimized;
   }
 
@@ -120,6 +151,12 @@
     if (typeof ui.height === "number") geometry.height = ui.height;
     if (typeof ui.width === "number") geometry.width = ui.width;
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
+    if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
+    if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
+    if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
+    if (ui.icons && typeof ui.icons === "object") geometry.icons = ui.icons;
+    // The column is already on screen by the time these arrive.
+    if (lastContents) drawIcons(lastContents);
     applyGeometry();
     // Kept locally too, so the next visit from this browser starts right.
     try {
@@ -144,6 +181,31 @@
     if (geometry.width !== null) {
       style.setProperty("--text-width", geometry.width + "px");
     }
+    // Dragged out of the layout, or still in it. The row it came from is
+    // collapsed when it leaves, or the desktop would keep a hole its size.
+    place(textwindow, geometry.textAt);
+    place(mapPanel, geometry.mapAt);
+    desktop.classList.toggle("text-floating", !!geometry.textAt);
+
+    if (geometry.textAt) {
+      // Out of the grid there is no row to take a size from, so it carries its
+      // own. Minimised, it is only as tall as its bar.
+      textwindow.style.width = (geometry.width || 420) + "px";
+      textwindow.style.height = geometry.minimized
+        ? "auto"
+        : (geometry.height || 260) + "px";
+      // The input belongs to the world window and travels with it; leaving it
+      // pinned to the bottom of the screen would split one thing in two.
+      const box = textwindow.getBoundingClientRect();
+      place(form, { x: geometry.textAt.x, y: geometry.textAt.y + box.height });
+      form.style.width = box.width + "px";
+    } else {
+      textwindow.style.width = "";
+      textwindow.style.height = "";
+      place(form, null);
+      form.style.width = "";
+    }
+
     textwindow.classList.toggle("minimized", geometry.minimized);
     desktop.classList.toggle("text-minimized", geometry.minimized);
     minimize.textContent = geometry.minimized ? "+" : "–";
@@ -152,6 +214,19 @@
       "aria-label",
       (geometry.minimized ? "Restore" : "Minimize") + " the world window"
     );
+  }
+
+  /** Put a panel where it was dragged, or hand it back to the layout. */
+  function place(panel, at) {
+    if (at) {
+      panel.classList.add("floating");
+      panel.style.left = at.x + "px";
+      panel.style.top = at.y + "px";
+    } else {
+      panel.classList.remove("floating");
+      panel.style.left = "";
+      panel.style.top = "";
+    }
   }
 
   function setMinimized(value) {
@@ -171,6 +246,18 @@
     setMinimized(!geometry.minimized);
   });
 
+  // Every window on this desktop can be moved, not only the ones that float
+  // by default. The world window and the map are dragged by their bars — not
+  // by their whole surface, the way the floating windows are, because one is
+  // full of text to select and the other of squares to click.
+  dragBy(bar, textwindow, null, function (at) {
+    geometry.textAt = at;
+    applyGeometry();
+  });
+  dragBy(mapPanel, mapPanel, "#map, .map-title", function (at) {
+    geometry.mapAt = at;
+  });
+
   // ---- Resizing ----
   //
   // The window's bottom and right edges are pinned by the layout, so it grows
@@ -183,7 +270,14 @@
     if (geometry.minimized) return;
     event.preventDefault();
     const box = textwindow.getBoundingClientRect();
-    drag = { x: event.clientX, y: event.clientY, height: box.height, width: box.width };
+    drag = {
+      x: event.clientX,
+      y: event.clientY,
+      height: box.height,
+      width: box.width,
+      left: box.left,
+      top: box.top,
+    };
     grip.setPointerCapture(event.pointerId);
     desktop.classList.add("resizing");
   });
@@ -197,6 +291,14 @@
 
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
     geometry.width = Math.round(Math.max(MIN_WIDTH, width));
+    if (geometry.textAt) {
+      // Grow up and to the left, exactly as it does inside the grid, by moving
+      // the corner the grip is holding rather than the one opposite it.
+      geometry.textAt = {
+        x: Math.round(drag.left - (geometry.width - drag.width)),
+        y: Math.round(drag.top - (geometry.height - drag.height)),
+      };
+    }
     applyGeometry();
   });
 
@@ -437,9 +539,58 @@
     return trimmed ? Array.from(trimmed)[0].toUpperCase() : "?";
   }
 
+  /** The last set the server sent, so the column can be redrawn without it. */
+  let lastContents = null;
+
+  /**
+   * The order icons are laid out in when nobody has moved them.
+   *
+   * "default" is the order the server sent, which is by dbref — the order they
+   * came into existence. That is not an order anybody chose, which is why the
+   * others are on offer.
+   */
+  function arranged(contents) {
+    const list = contents.slice();
+    if (geometry.arrange === "name") {
+      list.sort(function (a, b) {
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+    } else if (geometry.arrange === "arrival") {
+      // Newest first, and anything that has never moved sorts last rather
+      // than pretending to have arrived at the dawn of the world.
+      list.sort(function (a, b) {
+        const at = a.arrived || "";
+        const bt = b.arrived || "";
+        if (at === bt) return a.dbref - b.dbref;
+        if (!at) return 1;
+        if (!bt) return -1;
+        return bt < at ? -1 : 1;
+      });
+    }
+    return list;
+  }
+
+  /** Lay the icons out in rows across the desktop, and remember where. */
+  function snapToGrid(contents) {
+    const step = 96;
+    const top = 90;
+    const left = 20;
+    const perColumn = Math.max(1, Math.floor((window.innerHeight - top - 140) / step));
+    const placed = {};
+    contents.forEach(function (entry, at) {
+      placed[entry.dbref] = {
+        x: left + Math.floor(at / perColumn) * step,
+        y: top + (at % perColumn) * step,
+      };
+    });
+    geometry.icons = placed;
+    saveGeometry();
+  }
+
   function drawIcons(contents) {
+    lastContents = contents;
     icons.replaceChildren();
-    for (const entry of contents) {
+    for (const entry of arranged(contents)) {
       icons.appendChild(makeIcon(entry));
     }
   }
@@ -476,8 +627,156 @@
     label.textContent = entry.name;
 
     cell.append(art, label);
+
+    const at = geometry.icons[entry.dbref];
+    if (at) {
+      // Fixed rather than absolute, so an icon can be put anywhere on the
+      // desktop instead of only inside the column it started in.
+      cell.classList.add("placed");
+      cell.style.left = at.x + "px";
+      cell.style.top = at.y + "px";
+    }
+    dragIcon(cell, entry.dbref);
     return cell;
   }
+
+  /**
+   * Let an icon be picked up and put down somewhere else.
+   *
+   * Nothing happens until the pointer has actually travelled, so a click still
+   * opens what it lands on and a double-click still works. Without that,
+   * every icon on the desktop would become impossible to open.
+   */
+  const DRAG_THRESHOLD = 4;
+
+  function dragIcon(cell, dbref) {
+    let from = null;
+    cell.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      const box = cell.getBoundingClientRect();
+      from = {
+        x: event.clientX,
+        y: event.clientY,
+        dx: event.clientX - box.left,
+        dy: event.clientY - box.top,
+        moving: false,
+      };
+      cell.setPointerCapture(event.pointerId);
+    });
+    cell.addEventListener("pointermove", function (event) {
+      if (!from) return;
+      if (!from.moving) {
+        const travelled =
+          Math.abs(event.clientX - from.x) + Math.abs(event.clientY - from.y);
+        if (travelled < DRAG_THRESHOLD) return;
+        from.moving = true;
+        cell.classList.add("placed", "dragging");
+      }
+      event.preventDefault();
+      cell.style.left = Math.max(0, event.clientX - from.dx) + "px";
+      cell.style.top = Math.max(0, event.clientY - from.dy) + "px";
+    });
+    const drop = function (event) {
+      if (!from) return;
+      const moved = from.moving;
+      from = null;
+      cell.classList.remove("dragging");
+      if (event.pointerId !== undefined && cell.hasPointerCapture(event.pointerId)) {
+        cell.releasePointerCapture(event.pointerId);
+      }
+      if (!moved) return;
+      const box = cell.getBoundingClientRect();
+      // Room for one more only if there is room; otherwise the oldest placed
+      // icon goes back to the column rather than the layout growing forever.
+      const keys = Object.keys(geometry.icons);
+      if (!geometry.icons[dbref] && keys.length >= MAX_PLACED) {
+        delete geometry.icons[keys[0]];
+      }
+      geometry.icons[dbref] = { x: Math.round(box.left), y: Math.round(box.top) };
+      saveGeometry();
+    };
+    cell.addEventListener("pointerup", drop);
+    cell.addEventListener("pointercancel", drop);
+  }
+
+  // ---- Arranging the icons ----
+  //
+  // A right-click menu, because that is where a desktop keeps this. If the
+  // browser will not give us the event we lose nothing: the icons still drag,
+  // and everything here can be reached by dragging them by hand.
+
+  const ARRANGEMENTS = [
+    { key: "name", label: "Sort alphabetically" },
+    { key: "arrival", label: "Sort by arrival time" },
+    { key: "grid", label: "Snap to grid" },
+    { key: "default", label: "Default order" },
+  ];
+
+  let openMenu = null;
+
+  function closeMenu() {
+    if (!openMenu) return;
+    openMenu.remove();
+    openMenu = null;
+  }
+
+  function arrangeIcons(how) {
+    if (how === "grid") {
+      // Positions of its own, so it stays put rather than reflowing.
+      if (lastContents) snapToGrid(arranged(lastContents));
+    } else {
+      geometry.arrange = how;
+      // Any icon somebody dragged is put back in the flow, or sorting would
+      // only reorder the ones that had not been moved.
+      geometry.icons = {};
+      saveGeometry();
+    }
+    if (lastContents) drawIcons(lastContents);
+  }
+
+  function showMenu(x, y) {
+    closeMenu();
+    const menu = document.createElement("div");
+    menu.className = "menu";
+    menu.setAttribute("role", "menu");
+    for (const item of ARRANGEMENTS) {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.className = "menu-item";
+      choice.setAttribute("role", "menuitem");
+      choice.textContent = item.label;
+      if (item.key === geometry.arrange && item.key !== "grid") {
+        choice.classList.add("menu-current");
+      }
+      choice.addEventListener("click", function () {
+        arrangeIcons(item.key);
+        closeMenu();
+      });
+      menu.appendChild(choice);
+    }
+    document.body.appendChild(menu);
+    // Nudged back on screen if it opened near an edge.
+    const box = menu.getBoundingClientRect();
+    menu.style.left = Math.min(x, window.innerWidth - box.width - 6) + "px";
+    menu.style.top = Math.min(y, window.innerHeight - box.height - 6) + "px";
+    openMenu = menu;
+  }
+
+  desktop.addEventListener("contextmenu", function (event) {
+    // Only over the desktop itself and its icons — a right-click inside a
+    // window or the text log should still get the browser's own menu, which is
+    // where copy and paste live.
+    if (event.target.closest(".detail, #textwindow, #inputbar, #map")) return;
+    event.preventDefault();
+    showMenu(event.clientX, event.clientY);
+  });
+
+  addEventListener("pointerdown", function (event) {
+    if (openMenu && !event.target.closest(".menu")) closeMenu();
+  });
+  addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeMenu();
+  });
 
   /** Double-clicking an object opens it, as on a desktop. */
   icons.addEventListener("dblclick", function (event) {
@@ -967,7 +1266,7 @@
     windows.set(key, panel);
     raise(panel);
 
-    dragBy(panel, panel);
+    dragBy(panel, panel, DRAG_SURFACES, null);
     panel.addEventListener("pointerdown", function () {
       raise(panel);
     });
@@ -1266,11 +1565,19 @@
    */
   const DRAG_SURFACES = ".detail, .detail-bar, .detail-title, .detail-controls, .detail-body";
 
-  function dragBy(handle, panel) {
+  /**
+   * @param handle    what is listened to
+   * @param panel     what moves
+   * @param surfaces  a selector the pointer's target must match, or null for
+   *                  "anything that is not a control"
+   * @param onMoved   told where it ended up, for panels whose position is
+   *                  remembered on the character
+   */
+  function dragBy(handle, panel, surfaces, onMoved) {
     let from = null;
     handle.addEventListener("pointerdown", function (event) {
       if (event.target.closest("button, input, select, textarea, a, label")) return;
-      if (!event.target.matches(DRAG_SURFACES)) return;
+      if (surfaces && !event.target.matches(surfaces)) return;
       // The resize handle lives in the bottom-right corner and is drawn by the
       // browser rather than by us, so it has to be kept out of the way here.
       const box = panel.getBoundingClientRect();
@@ -1289,8 +1596,10 @@
       // Kept on screen: a window dragged off the edge is a window lost.
       const x = Math.max(0, Math.min(event.clientX - from.x, window.innerWidth - 80));
       const y = Math.max(0, Math.min(event.clientY - from.y, window.innerHeight - 40));
+      panel.classList.add("floating");
       panel.style.left = x + "px";
       panel.style.top = y + "px";
+      if (onMoved) onMoved({ x: x, y: y });
     });
     const stop = function (event) {
       if (!from) return;
@@ -1298,6 +1607,7 @@
       if (event.pointerId !== undefined && handle.hasPointerCapture(event.pointerId)) {
         handle.releasePointerCapture(event.pointerId);
       }
+      if (onMoved) saveGeometry();
     };
     handle.addEventListener("pointerup", stop);
     handle.addEventListener("pointercancel", stop);
