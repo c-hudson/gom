@@ -1251,3 +1251,49 @@ html, body {
    well as offering to change it. */
 .menu-current { color: var(--accent); }
 .menu-current::after { content: " ✓"; }
+
+/* ---- The eight windows ----
+ *
+ * A folder, a gallery and a note. The other five are the settings table, a
+ * picture, a list and a script's own panel, all of which already had a shape. */
+
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 0.6rem;
+  align-items: start;
+}
+
+/* A gallery is the same shelf with the pictures given more room and the names
+   less, which is the whole difference between looking things up and looking
+   at them. */
+.shelf-gallery {
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+}
+
+.shelf-gallery .icon-art {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1;
+}
+
+.shelf-gallery .icon-label {
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+
+/* The icons in a window belong to the window, so they take its cursor rather
+   than the desktop's move cursor. */
+.shelf .icon { cursor: pointer; width: auto; }
+
+/* Something written down. Narrower than the window it sits in, because a line
+   of text much longer than this stops being readable. */
+.note-text {
+  margin: 0;
+  max-width: 46ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.detail-note .detail-body { padding: 0.9rem 1.1rem 1.1rem; }

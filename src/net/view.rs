@@ -144,6 +144,14 @@ pub struct ObjectView {
     /// A picture object shows this and nothing else.
     pub picture: String,
     pub is_picture: bool,
+    /// Which of the eight windows this is: the page draws from this rather
+    /// than working it out from the fields, so what it shows and what the
+    /// object says it is can never disagree.
+    pub view: &'static str,
+    /// What is written on it, for a note. Falls back to the description, so a
+    /// sign written before there was anywhere else to put the words still reads.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
     pub desc: String,
     pub attributes: Vec<AttributeView>,
     pub contents: Vec<IconView>,
@@ -402,6 +410,15 @@ pub fn object_view(
         size: icon_size(world, target),
         picture: object.attr_value("PICTURE").unwrap_or_default().to_string(),
         is_picture: is_picture(object),
+        view: view_of(world, target),
+        text: {
+            let written = object.attr_value("TEXT").unwrap_or_default().trim();
+            if written.is_empty() {
+                object.attr_value("DESC").unwrap_or_default().to_string()
+            } else {
+                written.to_string()
+            }
+        },
         desc: object.attr_value("DESC").unwrap_or_default().to_string(),
         attributes,
         contents,
@@ -562,6 +579,50 @@ fn describe_kind(
         Some(attr::AttrKind::Ref) => ("line", None, None, Vec::new()),
         Some(attr::AttrKind::Enum(options)) => ("choice", None, None, options.to_vec()),
     }
+}
+
+/// What opening this object shows.
+///
+/// `auto` is worked out from what the object has rather than from what anybody
+/// declared, which is what keeps every world made before this attribute existed
+/// behaving exactly as it did. It never resolves to `script`: whether a script
+/// answers a double-click is decided before a window is built at all, by
+/// [`wants_script`].
+pub fn view_of(world: &World, id: Dbref) -> &'static str {
+    let Some(object) = world.get(id) else {
+        return "properties";
+    };
+    let asked = object.attr_value("VIEW").unwrap_or_default().trim();
+    if let Some(named) = attr::VIEWS
+        .iter()
+        .find(|v| v.eq_ignore_ascii_case(asked))
+        .copied()
+        && named != "auto"
+    {
+        return named;
+    }
+
+    if is_picture(object) {
+        "picture"
+    } else if !object.contents.is_empty() {
+        "folder"
+    } else {
+        "properties"
+    }
+}
+
+/// Should a double-click be answered by the object's own script?
+///
+/// Only when it was left to work itself out, or asked for outright. An object
+/// told to be a folder shows a folder even if it has a handler — which is what
+/// makes a scripted object's settings reachable, and what makes `script` a
+/// choice rather than a thing that happens to you.
+pub fn wants_script(world: &World, id: Dbref) -> bool {
+    let Some(object) = world.get(id) else {
+        return false;
+    };
+    let asked = object.attr_value("VIEW").unwrap_or_default().trim();
+    asked.is_empty() || asked.eq_ignore_ascii_case("auto") || asked.eq_ignore_ascii_case("script")
 }
 
 /// Is this object a picture, which is shown instead of its stats?
@@ -1474,5 +1535,100 @@ mod tests {
         // RFC 3339, which sorts correctly as text — which is the whole reason
         // the desktop can order by it without parsing anything.
         assert!(lamp_icon.arrived.contains('T'), "{}", lamp_icon.arrived);
+    }
+
+    // ---- Which of the eight windows -----------------------------------------
+
+    #[test]
+    fn auto_leaves_every_world_already_built_exactly_as_it_was() {
+        // The whole reason `auto` is the default. Every object everywhere gets
+        // this attribute at its default the moment the spec exists, so a
+        // concrete default would have restyled every picture in every world.
+        let (mut w, _, _) = scene();
+
+        let portrait = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.set_attr(portrait, "PICTURE", "/assets/p.jpg", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, portrait), "picture");
+
+        let box_ = w.create(ObjType::Thing, "Box", Dbref::GOD).unwrap();
+        let coin = w.create(ObjType::Thing, "Coin", Dbref::GOD).unwrap();
+        w.move_to(coin, box_).unwrap();
+        assert_eq!(view_of(&w, box_), "folder");
+
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, rock), "properties");
+    }
+
+    #[test]
+    fn what_an_object_says_it_is_beats_what_it_looks_like() {
+        let (mut w, _, _) = scene();
+        let portrait = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.set_attr(portrait, "PICTURE", "/assets/p.jpg", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, portrait), "picture");
+
+        w.set_attr(portrait, "VIEW", "properties", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, portrait), "properties");
+        // Written however somebody felt like writing it.
+        w.set_attr(portrait, "VIEW", "  Note ", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, portrait), "note");
+    }
+
+    #[test]
+    fn auto_never_resolves_to_script() {
+        // Whether a script answers a double-click is decided before a window is
+        // built at all, so a window never has to say "script".
+        let (mut w, _, _) = scene();
+        let bell = w.create(ObjType::Thing, "Bell", Dbref::GOD).unwrap();
+        w.set_attr(bell, "SCRIPT", "on double_click
+  say \"ding\"
+end double_click", Dbref::GOD)
+            .unwrap();
+        assert_ne!(view_of(&w, bell), "script");
+        assert!(wants_script(&w, bell), "left to itself, it answers its own click");
+    }
+
+    #[test]
+    fn telling_an_object_what_to_be_takes_the_click_away_from_its_script() {
+        // This is what makes a scripted object's settings reachable, and what
+        // makes `script` a choice rather than a thing that happens to you.
+        let (mut w, _, _) = scene();
+        let bell = w.create(ObjType::Thing, "Bell", Dbref::GOD).unwrap();
+        w.set_attr(bell, "SCRIPT", "on double_click
+  say \"ding\"
+end double_click", Dbref::GOD)
+            .unwrap();
+
+        w.set_attr(bell, "VIEW", "folder", Dbref::GOD).unwrap();
+        assert!(!wants_script(&w, bell));
+
+        w.set_attr(bell, "VIEW", "script", Dbref::GOD).unwrap();
+        assert!(wants_script(&w, bell));
+    }
+
+    #[test]
+    fn a_note_reads_its_text_and_falls_back_to_its_description() {
+        // A sign written before there was anywhere else to put the words.
+        let (mut w, p, alice) = scene();
+        let sign = w.create(ObjType::Thing, "Sign", Dbref::GOD).unwrap();
+        w.move_to(sign, Dbref::LIMBO).unwrap();
+        w.set_attr(sign, "DESC", "Weathered oak.", Dbref::GOD).unwrap();
+
+        let v = object_view(&w, &p, alice, sign).unwrap();
+        assert_eq!(v.text, "Weathered oak.");
+
+        w.set_attr(sign, "TEXT", "No entry after dark.", Dbref::GOD).unwrap();
+        let v = object_view(&w, &p, alice, sign).unwrap();
+        assert_eq!(v.text, "No entry after dark.");
+    }
+
+    #[test]
+    fn the_window_carries_which_one_it_is() {
+        let (mut w, p, alice) = scene();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        assert_eq!(object_view(&w, &p, alice, rock).unwrap().view, "properties");
+
+        w.set_attr(rock, "VIEW", "gallery", Dbref::GOD).unwrap();
+        assert_eq!(object_view(&w, &p, alice, rock).unwrap().view, "gallery");
     }
 }

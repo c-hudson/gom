@@ -68,6 +68,23 @@ pub enum AttrKind {
 /// is told about — and three copies of it would eventually be two.
 pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
 
+/// What an object's window shows when it is opened.
+///
+/// `auto` is the default and has to be: every object in every world gets this
+/// attribute at its default the moment the spec is added, so any concrete
+/// default would make every picture in the world start showing its stats
+/// instead of its picture.
+pub const VIEWS: &[&str] = &[
+    "auto",
+    "properties",
+    "folder",
+    "list",
+    "picture",
+    "note",
+    "gallery",
+    "script",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct AttrSpec {
     /// Canonical (uppercase) name.
@@ -215,6 +232,24 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         internal: false,
         doc: "How this character's desktop looks. Yours to change, and nobody \
               else's business — pick it here or with @theme.",
+    },
+    AttrSpec {
+        name: "VIEW",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Enum(VIEWS),
+        default: "auto",
+        internal: false,
+        doc: "What opening this shows: a folder of what is inside, a picture, a \
+              list, a page of text, or its settings. Auto works it out.",
+    },
+    AttrSpec {
+        name: "TEXT",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Text,
+        default: "",
+        internal: false,
+        doc: "What is written on this, for something meant to be read — a \
+              sign, a book, a letter. Shown when the view is a note.",
     },
     AttrSpec {
         name: "VISIBLE_TO",

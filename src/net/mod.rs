@@ -717,6 +717,18 @@ impl Hub {
             }));
         }
 
+        // An object told to be a folder shows a folder even if it has a
+        // handler. Only one left to work itself out, or asked to be a script,
+        // answers its own double-click.
+        if !view::wants_script(&self.world, target) {
+            return view::object_event(&self.world, &self.presence, who, target).or_else(|| {
+                Some(serde_json::json!({
+                    "type": "error",
+                    "text": format!("You cannot look at {target}."),
+                }))
+            });
+        }
+
         self.world.set_actor(who);
         let fired = crate::lang::script::fire(
             &self.world,

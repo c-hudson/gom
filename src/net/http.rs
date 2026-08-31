@@ -704,6 +704,26 @@ mod tests {
     }
 
     #[test]
+    fn the_page_draws_whichever_window_the_object_says_it_is() {
+        // The object decides, not the page: `view` arrives already worked out,
+        // so what a thing shows and what it says it is cannot disagree.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(
+            js.contains("const kind = view.view"),
+            "the page still works out for itself what a window should be"
+        );
+        for kind in ["\"folder\"", "\"gallery\"", "\"list\"", "\"note\"", "\"picture\""] {
+            assert!(js.contains(kind), "the page cannot draw a {kind} window");
+        }
+        // Each reuses something the desktop already draws rather than a second
+        // way of drawing it.
+        assert!(js.contains("makeIcon(entry, { placeable: false })"));
+        assert!(css.contains(".shelf") && css.contains(".note-text"));
+    }
+
+    #[test]
     fn the_front_window_is_marked_as_the_front_window() {
         // The z-index alone was never enough. Nothing in the DOM said which
         // window was in front, so no theme could draw it differently, and a

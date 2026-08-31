@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 15.2 — `VIEW`, and the eight windows
+**NEXT:** step 15.3 — A properties control in every window’s title bar
 
 > **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
 > say what its window is, and lets you climb inside things.
@@ -135,7 +135,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 15 — Objects decide what their window is
 - [x] 15.1 `@teleport` moves you, and counts as arriving
-- [ ] 15.2 `VIEW`, and the eight windows
+- [x] 15.2 `VIEW`, and the eight windows
 - [ ] 15.3 A properties control in every window's title bar
 - [ ] 15.4 Admin becomes a folder
 - [ ] 15.5 Changing a password from your own window
@@ -1349,3 +1349,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   arriving when icons are sorted by arrival.
 - 15.1: Teleporting yourself now shows you the room, as walking does. Teleporting
   something else does not follow it there.
+- 15.2: `VIEW` is an `AttrKind::Enum`, so it arrives in the settings window as a
+  pull-down with no page change at all — the second attribute to use `Enum`
+  after `THEME`, and the reason that variant was worth having.
+- 15.2: **`auto` is the default and had to be.** `defaults_for` materialises
+  every applicable attribute at creation, so every object in every world gets
+  `VIEW` the moment the spec exists; any concrete default would have restyled
+  every picture in every world at once. There is a test that asserts `auto`
+  gives a picture object `picture`, a container `folder` and a bare thing
+  `properties` — that test is the whole safety net.
+- 15.2: `auto` **never** resolves to `script`. Whether a script answers a
+  double-click is settled before a window is built at all, by `wants_script` in
+  `Hub::double_clicked`. That is also what makes a scripted object's settings
+  reachable for the first time: telling it to be a folder takes the click away
+  from its handler without deleting it.
+- 15.2: Folder and gallery are the same shelf with the pictures given more room
+  and the names less, which is the whole difference between looking things up
+  and looking at them. Both reuse `makeIcon`, so a thing looks like itself
+  wherever it is being looked at.
+- 15.2: `makeIcon` gained a `placeable` option. An icon inside a window belongs
+  to that window: it must not take a position somebody dragged it to on the
+  desktop, and must not be draggable off it.
+- 15.2: A note reads `TEXT` and falls back to `DESC`, so a sign written before
+  there was anywhere else to put the words still reads.

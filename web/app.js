@@ -595,7 +595,14 @@
     }
   }
 
-  function makeIcon(entry) {
+  /**
+   * @param options.placeable  false for an icon inside a window, which belongs
+   *                           to that window rather than to the desktop — it
+   *                           must not take a position somebody dragged it to
+   *                           on the desktop, and must not be draggable off it.
+   */
+  function makeIcon(entry, options) {
+    const placeable = !options || options.placeable !== false;
     const cell = document.createElement("div");
     cell.className = "icon icon-" + entry.kind;
     if (entry.is_self) cell.classList.add("icon-self");
@@ -627,6 +634,14 @@
     label.textContent = entry.name;
 
     cell.append(art, label);
+
+    if (!placeable) {
+      // Inside a window: it opens where it sits and goes nowhere.
+      cell.addEventListener("dblclick", function () {
+        send({ type: "open", dbref: entry.dbref });
+      });
+      return cell;
+    }
 
     const at = geometry.icons[entry.dbref];
     if (at) {
@@ -1302,26 +1317,102 @@
     });
   }
 
+  /**
+   * Open an object, in whichever of the eight windows it says it is.
+   *
+   * The object decides, not the page: `view` arrives already worked out, so
+   * what a thing shows and what it says it is can never disagree. Every branch
+   * below reuses something the desktop already draws — an icon, a list, the
+   * settings table — rather than inventing a second way to draw it.
+   */
   function openWindow(view) {
+    const kind = view.view || "properties";
     const made = makeWindow({
       key: "object:" + view.dbref,
       title: view.name,
-      className: view.is_picture ? "detail-picture" : null,
+      className: kind === "picture" ? "detail-picture" : "detail-" + kind,
     });
     // Named here so a picture can be dropped on a window you already have open
     // rather than hunted for in the icon column again.
     made.panel.dataset.dbref = view.dbref;
     made.panel.dataset.name = view.name;
 
-    if (view.is_picture && view.picture) {
-      // A picture object is its picture. Nothing else belongs in the window.
-      const image = document.createElement("img");
-      image.src = view.picture;
-      image.alt = view.name;
-      made.body.appendChild(image);
-    } else {
-      made.body.appendChild(describe(view));
+    switch (kind) {
+      case "picture":
+        if (view.picture) {
+          // A picture object is its picture. Nothing else belongs in the window.
+          const image = document.createElement("img");
+          image.src = view.picture;
+          image.alt = view.name;
+          made.body.appendChild(image);
+        } else {
+          made.body.appendChild(describe(view));
+        }
+        break;
+
+      case "folder":
+      case "gallery":
+        made.body.appendChild(shelf(view, kind));
+        break;
+
+      case "list":
+        made.body.appendChild(nameList(view.contents || []));
+        break;
+
+      case "note":
+        made.body.appendChild(page(view));
+        break;
+
+      default:
+        made.body.appendChild(describe(view));
     }
+  }
+
+  /** Contents as icons, or as bigger pictures for a gallery. */
+  function shelf(view, kind) {
+    const wrap = document.createElement("div");
+    wrap.className = kind === "gallery" ? "shelf shelf-gallery" : "shelf";
+    const contents = view.contents || [];
+    if (!contents.length) {
+      const empty = document.createElement("p");
+      empty.className = "detail-what";
+      empty.textContent = "Empty.";
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    for (const entry of contents) {
+      // The same icon the room draws, so a thing looks like itself wherever it
+      // is being looked at.
+      wrap.appendChild(makeIcon(entry, { placeable: false }));
+    }
+    return wrap;
+  }
+
+  /** Contents as a column of names — denser, for something holding a lot. */
+  function nameList(contents) {
+    const list = document.createElement("ul");
+    list.className = "detail-list";
+    for (const entry of contents) {
+      const item = document.createElement("li");
+      item.textContent = entry.name + (entry.connected === false ? " (asleep)" : "");
+      item.dataset.dbref = entry.dbref;
+      item.addEventListener("dblclick", function () {
+        send({ type: "open", dbref: entry.dbref });
+      });
+      list.appendChild(item);
+    }
+    return list;
+  }
+
+  /** Something written down, read rather than inspected. */
+  function page(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "note";
+    const body = document.createElement("p");
+    body.className = "note-text";
+    body.textContent = view.text || "Nothing is written here.";
+    wrap.appendChild(body);
+    return wrap;
   }
 
   // ---- Panels ----
