@@ -557,6 +557,54 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_can_be_dropped_onto_something() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        // The browser navigates away to a dropped file unless both of these
+        // are stopped, which is the one mistake that makes drag and drop look
+        // completely broken.
+        for guard in ["dragover", "drop", "preventDefault"] {
+            assert!(js.contains(guard), "app.js never mentions {guard}");
+        }
+        // It posts to the upload route, and sends the session cookie with it.
+        assert!(js.contains("\"/upload/\""));
+        assert!(js.contains("same-origin"));
+        // A target under the pointer is shown as one.
+        assert!(js.contains("drop-target"));
+        assert!(css.contains(".drop-target"));
+    }
+
+    #[test]
+    fn the_page_does_not_decide_who_may_see_a_picture() {
+        // The blur is a different file the server chooses to send. If the page
+        // ever grew a CSS filter for this, anyone could remove it from the
+        // developer tools, so the absence is worth asserting rather than
+        // trusting to memory.
+        let css = asset("desktop.css");
+        let js = asset("app.js");
+
+        // `backdrop-filter: blur(...)` is the frosted glass behind the panels
+        // and has nothing to do with pictures, so it is the *element* filter
+        // that is being looked for here.
+        for text in [&css, &js] {
+            for (at, _) in text.match_indices("filter") {
+                let before = &text[..at];
+                if before.ends_with("backdrop-") {
+                    continue;
+                }
+                let rest = &text[at..];
+                assert!(
+                    !rest.starts_with("filter: blur") && !rest.starts_with("filter:blur"),
+                    "the page blurs a picture itself, which anyone could undo \
+                     from the developer tools: {}",
+                    &rest[..rest.len().min(40)]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_desktop_lays_out_as_the_design_asks() {
         let css = asset("desktop.css");
         // Icons down the left spanning every row, shortcuts and map along the

@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 10.6 — Drag and drop in the browser
+**NEXT:** step 11.1 — The `panel` protocol
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -107,7 +107,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 10.3 Moderation state and the pending quota
 - [x] 10.4 `GET /picture/:dbref` — the blur boundary
 - [x] 10.5 `@approve` and `@reject`
-- [ ] 10.6 Drag and drop in the browser
+- [x] 10.6 Drag and drop in the browser
 
 ## Phase 11 — Panels: windows a script can open
 - [ ] 11.1 The `panel` protocol
@@ -1027,3 +1027,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   3,417 bytes of blur), approved (Ada gets the 96,314-byte original), rejected
   (404, nothing left on disk, and the object still there with its owner and
   attributes).
+- 10.6: Listeners are delegated from `document` rather than attached per icon,
+  because the icon column is torn down and rebuilt whenever anything in the
+  room changes.
+- 10.6: An open object window is a drop target too, so a picture can be dropped
+  on something already on screen instead of hunted for in the column again.
+- 10.6: The page's own checks (is it an image, is it under 2 MB) are for speed
+  of feedback only. The server decodes the file and its answer is the one that
+  counts — the page is not a gate.
+- 10.6: **No browser here to test with** — headless Firefox still fails with
+  `RenderCompositorSWGL failed mapping default framebuffer` and there is no
+  xvfb, as recorded back in phase 3. So the page is checked the way this
+  codebase already checks page assets: structural assertions from Rust, plus a
+  bracket-balance pass. Real drag-and-drop needs a person with a mouse.
+- 10.6: Added a test asserting the page does **not** blur anything itself. A CSS
+  filter would be undone by anyone who opened the developer tools, so the
+  absence of one is a property worth holding onto rather than remembering.
+  (It has to skip `backdrop-filter: blur`, the frosted glass behind the panels,
+  which is unrelated and was the first thing the check caught.)

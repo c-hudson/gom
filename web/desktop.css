@@ -538,3 +538,26 @@ html, body {
 /* A picture object is its picture, and nothing else. */
 .detail-picture .detail-body { padding: 0; }
 .detail-picture img { display: block; width: 100%; height: auto; border-radius: 0 0 var(--radius) var(--radius); }
+
+/* ---- Dropping a picture onto something ----
+ *
+ * The outline has to read at a glance while a file is under the pointer, and
+ * it must not move anything: a target that grew or shifted as the pointer
+ * crossed it would slip out from under the drop.
+ */
+.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: 3px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: var(--radius);
+}
+
+.icon.drop-target .icon-art {
+  filter: brightness(1.15);
+}
+
+/* While the file is on its way. */
+.uploading {
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}

@@ -441,6 +441,7 @@
     // A character who has closed their window is still standing here.
     if (!entry.connected) cell.classList.add("icon-asleep");
     cell.dataset.dbref = entry.dbref;
+    cell.dataset.name = entry.name;
     cell.tabIndex = 0;
     cell.title = entry.connected ? entry.name : entry.name + " (asleep)";
 
@@ -490,6 +491,137 @@
     }
     send({ type: "open", dbref: Number(cell.dataset.dbref) });
   });
+
+  // ---- Dropping a picture onto something ----
+  //
+  // Drag a picture from the desktop onto an icon and it becomes that object's
+  // picture. Everything that decides whether it is allowed happens at the
+  // server; what happens here is only telling the person what became of it.
+  //
+  // The listeners are delegated from the containers rather than attached to
+  // each icon, because the icon column is torn down and rebuilt every time
+  // anything in the room changes.
+
+  const MAX_UPLOAD = 2 * 1024 * 1024;
+
+  /** Is the thing being dragged a file at all, rather than selected text? */
+  function draggingFiles(event) {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
+  }
+
+  /** The object underneath the pointer, if a picture can be dropped on it. */
+  function dropTargetAt(target) {
+    const cell = target.closest(".icon");
+    if (cell && !cell.dataset.crowd) return cell;
+    // An open window is a target too, so a picture can be dropped on something
+    // you are already looking at rather than hunted for in the column again.
+    const panel = target.closest(".detail");
+    if (panel && panel.dataset.dbref) return panel;
+    return null;
+  }
+
+  let hovered = null;
+
+  function highlight(element) {
+    if (hovered === element) return;
+    if (hovered) hovered.classList.remove("drop-target");
+    hovered = element;
+    if (hovered) hovered.classList.add("drop-target");
+  }
+
+  document.addEventListener("dragover", function (event) {
+    if (!draggingFiles(event)) return;
+    const target = dropTargetAt(event.target);
+    if (!target) {
+      highlight(null);
+      return;
+    }
+    // Without this the browser navigates away to the dropped file.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    highlight(target);
+  });
+
+  document.addEventListener("dragleave", function (event) {
+    // Only when the pointer has actually left the window, not merely crossed
+    // between an icon and its own label.
+    if (event.relatedTarget === null) highlight(null);
+  });
+
+  document.addEventListener("drop", function (event) {
+    if (!draggingFiles(event)) return;
+    const target = dropTargetAt(event.target);
+    highlight(null);
+    if (!target) return;
+    event.preventDefault();
+
+    const file = event.dataTransfer.files && event.dataTransfer.files[0];
+    if (!file) return;
+    if (event.dataTransfer.files.length > 1) {
+      write("One picture at a time. Sending the first.", "error");
+    }
+    sendPicture(file, Number(target.dataset.dbref), target);
+  });
+
+  /**
+   * Hand a file to the server.
+   *
+   * The checks here are for speed of feedback only — the server decodes the
+   * file and decides for itself, and its answer is the one that counts.
+   */
+  function sendPicture(file, dbref, target) {
+    if (!file.type.startsWith("image/")) {
+      write('"' + file.name + '" is not a picture.', "error");
+      return;
+    }
+    if (file.size > MAX_UPLOAD) {
+      write(
+        '"' + file.name + '" is too big to upload. Saving it smaller, or at a ' +
+          "lower quality, should bring it under 2 MB.",
+        "error"
+      );
+      return;
+    }
+
+    const name = target.dataset.name || "it";
+    write("Sending " + file.name + "…");
+    if (target.classList) target.classList.add("uploading");
+
+    fetch("/upload/" + dbref, {
+      method: "POST",
+      body: file,
+      credentials: "same-origin",
+      headers: { "Content-Type": file.type },
+    })
+      .then(function (response) {
+        return response.json().then(function (body) {
+          return { ok: response.ok, body: body };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          write(result.body.error || "That picture was refused.", "error");
+          return;
+        }
+        if (result.body.state === "pending") {
+          write(
+            "Your picture is on " + name + ", blurred until an administrator " +
+              "approves it."
+          );
+        } else {
+          write("Your picture is on " + name + ".");
+        }
+        // The room view is pushed by the server when the world changes, so
+        // there is nothing to redraw here.
+      })
+      .catch(function () {
+        write("That picture could not be sent.", "error");
+      })
+      .finally(function () {
+        if (target.classList) target.classList.remove("uploading");
+      });
+  }
 
   // ---- The map ----
   //
@@ -614,6 +746,10 @@
 
     const panel = document.createElement("section");
     panel.className = "detail";
+    // Named here so a picture can be dropped on a window you already have open
+    // rather than hunted for in the icon column again.
+    panel.dataset.dbref = view.dbref;
+    panel.dataset.name = view.name;
     if (view.is_picture) panel.classList.add("detail-picture");
     panel.style.zIndex = String(++topmost);
     // Staggered, so a second window does not land exactly on the first.
