@@ -261,6 +261,10 @@ async fn run() -> Result<()> {
 
     let mut world = World::new();
     boot_world(&mut world, &config)?;
+    // After booting, not inside it: a world loaded from disk gets a store from
+    // the loader, but a world created fresh has never been near one, and
+    // attaching here covers both rather than only the path that was tested.
+    world.attach_blobs(crate::db::blob::Blobs::new(config.blob_dir()));
 
     let hub: net::Shared = Arc::new(Mutex::new(Hub::with_map_radius(
         world,
@@ -385,7 +389,7 @@ fn run_restore(args: RestoreArgs) -> Result<()> {
     // live database's files would look complete right up until somebody moved
     // it or the original was cleaned up.
     let wanted = world.referenced_blobs();
-    let copied = crate::db::blob::Blobs::new(config.db.dir.join("blobs"))
+    let copied = crate::db::blob::Blobs::new(config.blob_dir())
         .copy_into(&crate::db::blob::Blobs::new(out.join("blobs")), &wanted)
         .context("copying the pictures this world uses")?;
     if !wanted.is_empty() {

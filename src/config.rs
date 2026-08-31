@@ -144,6 +144,13 @@ pub struct Web {
     /// and `assets/`.
     pub root: PathBuf,
     pub session_ttl_secs: u64,
+    /// The most an uploaded picture may weigh.
+    pub max_upload_bytes: usize,
+    /// The most pixels an uploaded picture may have.
+    ///
+    /// This is the limit that protects the server, not the one above: a picture
+    /// can be small on the wire and enormous once decoded.
+    pub max_upload_pixels: u64,
 }
 
 impl Default for Web {
@@ -151,6 +158,8 @@ impl Default for Web {
         Self {
             root: PathBuf::from("web"),
             session_ttl_secs: 86_400,
+            max_upload_bytes: 2 * 1024 * 1024,
+            max_upload_pixels: 24_000_000,
         }
     }
 }
@@ -166,6 +175,11 @@ pub struct World {
     pub default_home: i64,
     pub start_room: i64,
     /// Above this many players in a room, icons begin to consolidate.
+    /// How many pictures one person may have waiting for approval at once.
+    ///
+    /// Getting one approved, or having one removed, frees a place. Anyone who
+    /// may moderate has no limit.
+    pub pending_pictures_per_player: usize,
     pub icons_before_crowd: usize,
     /// How many least-idle players keep their own icon once consolidation kicks in.
     pub crowd_individual: usize,
@@ -181,6 +195,7 @@ impl Default for World {
             master_room: 0,
             default_home: 2,
             start_room: 2,
+            pending_pictures_per_player: 2,
             icons_before_crowd: 6,
             crowd_individual: 4,
             crowd_thumbnails: 4,
@@ -220,6 +235,19 @@ impl Config {
     #[allow(dead_code)]
     pub fn journal_dir(&self) -> PathBuf {
         self.db.dir.join("journal")
+    }
+
+    /// Directory holding picture bytes, named by their own hashes.
+    pub fn blob_dir(&self) -> PathBuf {
+        self.db.dir.join("blobs")
+    }
+
+    /// What the image pipeline is allowed to accept.
+    pub fn media_limits(&self) -> crate::media::Limits {
+        crate::media::Limits {
+            max_bytes: self.web.max_upload_bytes,
+            max_pixels: self.web.max_upload_pixels,
+        }
     }
 
     /// Reject values that would misbehave at runtime rather than failing later

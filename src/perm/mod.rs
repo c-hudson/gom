@@ -118,6 +118,21 @@ pub fn may_run(world: &World, actor: Dbref, command: &str) -> bool {
 ///
 /// The best of their profiles', since rights are a union.
 #[allow(dead_code)]
+/// May this person moderate uploaded pictures?
+///
+/// One question with one answer, asked in four places: who sees a picture that
+/// is waiting to be approved rather than its blur, who is exempt from the
+/// limit on how many may be waiting at once, who may approve or reject one,
+/// and who the Admin shortcut appears for.
+///
+/// Expressed as a command permission rather than as "holds the admin profile",
+/// because the profile system exists precisely so that who-may-do-what is
+/// configuration rather than code. God can hand `@approve` to another profile
+/// and every one of those four answers follows.
+pub fn may_moderate(world: &World, who: Dbref) -> bool {
+    may_run(world, who, "@approve")
+}
+
 pub fn priority(world: &World, actor: Dbref) -> u8 {
     if actor == Dbref::GOD {
         return 1;

@@ -174,7 +174,7 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     },
     AttrSpec {
         name: "PICTURE",
-        applies_to: applies::THING,
+        applies_to: applies::TANGIBLE,
         kind: AttrKind::Line,
         default: "",
         internal: false,
@@ -199,7 +199,76 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         doc: "GOMTalk that runs when things happen to this object. Set it with \
               @program.",
     },
+    AttrSpec {
+        name: "VISIBLE_TO",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: false,
+        doc: "Names a command. When set, this object appears as a shortcut only \
+              for people allowed to run that command. Empty means everyone sees \
+              it.",
+    },
     // ---- Reserved namespace: maintained by the server, refused to everyone ----
+    // The picture attributes below are why the reserved namespace exists. If a
+    // builder could write _PIC_STATE they could approve their own picture, and
+    // the whole moderation queue would be decoration.
+    AttrSpec {
+        name: "_PIC_FULL",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Stored full-size picture, by content hash.",
+    },
+    AttrSpec {
+        name: "_PIC_THUMB",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Stored thumbnail, by content hash.",
+    },
+    AttrSpec {
+        name: "_PIC_BLUR",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Stored blurred stand-in, shown until the picture is approved.",
+    },
+    AttrSpec {
+        name: "_PIC_STATE",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Whether the uploaded picture is pending or approved.",
+    },
+    AttrSpec {
+        name: "_PIC_TYPE",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Content type of the stored picture.",
+    },
+    AttrSpec {
+        name: "_PIC_BY",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Who uploaded the picture, so their pending count can be told.",
+    },
+    AttrSpec {
+        name: "_PIC_AT",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "When the picture was uploaded.",
+    },
     AttrSpec {
         name: "_PASSWORD",
         applies_to: applies::PLAYER,

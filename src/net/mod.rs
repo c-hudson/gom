@@ -3,6 +3,7 @@
 pub mod http;
 pub mod map;
 pub mod mux;
+pub mod upload;
 pub mod ws;
 pub mod telnet;
 pub mod tls;

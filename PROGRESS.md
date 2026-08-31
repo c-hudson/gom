@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 10.2 — `POST /upload/:dbref`
+**NEXT:** step 10.4 — `GET /picture/:dbref`, the blur boundary
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -103,8 +103,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 10 — Upload, derive, serve
 - [x] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
-- [ ] 10.2 `POST /upload/:dbref`
-- [ ] 10.3 Moderation state and the pending quota
+- [x] 10.2 `POST /upload/:dbref`
+- [x] 10.3 Moderation state and the pending quota
 - [ ] 10.4 `GET /picture/:dbref` — the blur boundary
 - [ ] 10.5 Drag and drop in the browser
 
@@ -951,3 +951,39 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   all, so scaling tests use deliberately generous byte limits. Fixtures were
   also shrunk once written: 3000×2000 Lanczos resizes in a debug build cost 22
   seconds of the suite for assertions that 1600×1200 makes just as well.
+- 10.2: `src/net/upload.rs`. All three checks — may they upload, do they control
+  the target, are they at their limit — happen **before** the picture is
+  decoded, since decoding is the expensive part and an upload that was never
+  going to be allowed should not pay for it.
+- 10.2: Decoding runs in `spawn_blocking`, off the world lock. That lock covers
+  the world, everyone's presence and everyone's output together, so holding it
+  while a photograph is resized would stop every player on the server for as
+  long as that took.
+- 10.2: The public attribute still holds a *URL* — `/picture/<dbref>` — exactly
+  as it did when pictures were paths to files the server already served. Every
+  part of the page that draws an icon, a background or a picture window keeps
+  working untouched.
+- 10.2: **A live test caught a real bug.** `boot_world` attaches a blob store on
+  the path that loads a saved world but not on the path that creates a fresh
+  one, so a brand-new server refused every upload with "this world has nowhere
+  to keep pictures". Attaching moved to the caller, where it covers both paths
+  rather than only the one that had been exercised.
+- 10.3: The quota is counted from the world — objects whose `_PIC_STATE` is
+  pending and whose `_PIC_BY` is the uploader — rather than kept as a tally.
+  Approving or removing one frees a place immediately, and there is no second
+  number to drift out of step with the first.
+- 10.3: Replacing the picture on something already waiting is allowed at the
+  limit, since it does not lengthen the queue.
+- 10.3: Moderation is one question in one place: `perm::may_moderate`, which is
+  the `@approve` command permission. It answers who sees an unapproved picture
+  unblurred, who is exempt from the quota, who may approve, and who the Admin
+  shortcut appears for. Expressed as a command rather than as "holds the admin
+  profile" so God can hand it to another profile without code changing.
+  Wizards deliberately do *not* have it: moderation was asked to be god and
+  admins.
+- 10.3: Uploading is kept from guests by leaving `@upload` off the guest
+  profile, not by naming guests anywhere in the code.
+- 10.3: Worth knowing for future tests: `bootstrap()` does **not** seed
+  profiles. The server calls `profile::seed` separately, so a permission test
+  that only bootstraps is quietly asking an empty profile table and every
+  answer comes back false.
