@@ -846,9 +846,14 @@ mod tests {
                 .find([')', ',', ' '])
                 .expect("an unclosed var()")];
             let name = name.to_string();
-            // Set by the page at runtime rather than by a theme: the text
-            // window's own size, and the map's width, which carries a fallback.
-            if matches!(name.as_str(), "--text-height" | "--text-width" | "--map-size") {
+            // Layout rather than appearance: how big a thing is does not
+            // change with the theme, so these are said once on `:root` and no
+            // theme restates them. The first two are also written by the page
+            // at runtime, as the world window is resized.
+            if matches!(
+                name.as_str(),
+                "--text-height" | "--text-width" | "--map-size" | "--map-width"
+            ) {
                 continue;
             }
             if !wanted.contains(&name) {
@@ -1046,19 +1051,39 @@ mod tests {
     }
 
     #[test]
-    fn the_map_keeps_its_size_when_it_leaves_the_grid() {
-        // The grid was what gave it a size. Out there its own contents decide,
-        // and they collapse to almost nothing — the squares are fractions of a
-        // container that is no longer there to be a fraction of.
+    fn the_map_is_one_size_in_the_grid_and_out_of_it() {
+        // Its size used to be decided in two places: the grid column gave it a
+        // width, and dragged out it fell back on its contents and collapsed.
+        // Measuring it on the way out was worse — a size taken once while it
+        // was already collapsed was then kept for ever, so the map came back a
+        // few pixels wide with a single square in it and looked like the map
+        // data had broken.
         let js = asset("app.js");
         let css = asset("desktop.css");
 
-        assert!(js.contains("geometry.mapSize"), "the map does not carry a size");
         assert!(
-            js.contains("onGrab"),
-            "nothing measures it while the grid is still deciding"
+            css.contains("--map-width:"),
+            "there is no one place that says how wide the map is"
         );
-        assert!(css.contains("#map.floating .map-frame"));
+        // Both the column and the floating panel take it from that one place.
+        let column = css
+            .split("grid-template-columns:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("the desktop has no columns");
+        assert!(column.contains("var(--map-width)"), "{column}");
+        let floating = css
+            .split("#map.floating {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a dragged map has no size of its own");
+        assert!(floating.contains("var(--map-width)"), "{floating}");
+
+        // And the page does not carry a measured one, which is the bug above.
+        assert!(
+            !js.contains("mapSize"),
+            "the page still measures the map instead of reading its size"
+        );
     }
 
     #[test]

@@ -146,6 +146,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
       way to make a character
 - [x] 16.2 The backdrop is actually visible
 - [x] 16.3 The properties control is only offered on what you control
+- [x] 16.4 The map is one size, in the grid and out of it
 
 ---
 
@@ -1519,6 +1520,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   line being extended. It reads the expression now. Said last time that a
   fourth would prompt a pass over the rest; that is worth doing before the next
   page change rather than after it.
+- 16.4: **15.7's map fix made things worse.** Measuring the map as it was
+  picked up sounded right — the last moment the grid is still deciding — but a
+  map that had already been dragged out under the *old* build came back with a
+  position and no size, collapsed again, and then the grab measured the
+  collapsed size and kept it for ever. The reported symptom was "the map no
+  longer shows the grid of rooms", because a panel a few pixels wide shows one
+  square and a direction button. The map data was never wrong, which is the
+  part worth remembering: a layout bug read exactly like a data bug.
+- 16.4: The size is now `--map-width` in the stylesheet, used by the desktop's
+  map column and by the dragged panel, so there is one number rather than two
+  ways of arriving at one. The height follows, since the squares are
+  `aspect-ratio: 1`. A stale measured size on an existing character is simply
+  no longer read, so a reload fixes it without anyone resetting anything.
+- 16.4: 240px rather than the old 200px maximum, as asked.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

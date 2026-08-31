@@ -74,9 +74,6 @@
     // Null means "wherever the layout puts you", which is where they start.
     textAt: null,
     mapAt: null,
-    /// The map's size while the grid still held it. Out of the grid there is
-    /// nothing to size it, so it is carried rather than recomputed.
-    mapSize: null,
     /// How icons are laid out: "default", "name", "arrival" or "grid".
     arrange: "default",
     /// Where individual icons have been dragged to, by dbref. Only the ones
@@ -87,15 +84,6 @@
   /** How many moved icons to remember. The whole layout is journalled and
       capped at 4 KB, so this cannot be unbounded. */
   const MAX_PLACED = 60;
-
-  function isSize(value) {
-    return (
-      !!value &&
-      typeof value === "object" &&
-      typeof value.w === "number" &&
-      typeof value.h === "number"
-    );
-  }
 
   function isPoint(value) {
     return (
@@ -120,7 +108,6 @@
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
-    if (isSize(saved.mapSize)) geometry.mapSize = saved.mapSize;
     if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
     if (saved.icons && typeof saved.icons === "object") geometry.icons = saved.icons;
     geometry.minimized = !!saved.minimized;
@@ -166,7 +153,6 @@
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
-    if (isSize(ui.mapSize) || ui.mapSize === null) geometry.mapSize = ui.mapSize;
     if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
     if (ui.icons && typeof ui.icons === "object") geometry.icons = ui.icons;
     // The column is already on screen by the time these arrive.
@@ -198,16 +184,11 @@
     // Dragged out of the layout, or still in it. The row it came from is
     // collapsed when it leaves, or the desktop would keep a hole its size.
     place(textwindow, geometry.textAt);
+    // The map's size is not carried here: `--map-width` in the stylesheet is
+    // the one place that says how big it is, in the grid and out of it. It
+    // used to be measured as the map was picked up, which meant a size taken
+    // once while it happened to be collapsed was then kept for ever.
     place(mapPanel, geometry.mapAt);
-    if (geometry.mapAt && geometry.mapSize) {
-      // The grid was what gave it a size; out here it carries its own, and
-      // keeps the one it had rather than collapsing onto its contents.
-      mapPanel.style.width = geometry.mapSize.w + "px";
-      mapPanel.style.height = geometry.mapSize.h + "px";
-    } else {
-      mapPanel.style.width = "";
-      mapPanel.style.height = "";
-    }
     desktop.classList.toggle("text-floating", !!geometry.textAt);
 
     if (geometry.textAt) {
@@ -277,22 +258,9 @@
     geometry.textAt = at;
     applyGeometry();
   });
-  dragBy(
-    mapPanel,
-    mapPanel,
-    "#map, .map-title",
-    function (at) {
-      geometry.mapAt = at;
-    },
-    function () {
-      // Taken at the moment it is picked up, which is the last moment the grid
-      // is still deciding how big it is.
-      if (!geometry.mapSize) {
-        const box = mapPanel.getBoundingClientRect();
-        geometry.mapSize = { w: Math.round(box.width), h: Math.round(box.height) };
-      }
-    }
-  );
+  dragBy(mapPanel, mapPanel, "#map, .map-title", function (at) {
+    geometry.mapAt = at;
+  });
 
   // ---- Resizing ----
   //
