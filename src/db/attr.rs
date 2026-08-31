@@ -160,8 +160,9 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         kind: AttrKind::Line,
         default: "",
         internal: false,
-        doc: "Image shown as this object's desktop icon. Empty picks a default \
-              icon for the object's type.",
+        doc: "Image shown as this object's desktop icon. Leave it empty and the \
+              first letter of the name is drawn instead. Drag a picture onto \
+              the icon to set it.",
     },
     AttrSpec {
         name: "ICON_SIZE",

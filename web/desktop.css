@@ -261,12 +261,30 @@ html, body {
 
 .shortcut:hover { border-color: var(--accent); color: var(--accent); }
 
+/* A shortcut always has art, even when it has no picture: the first letter of
+   its name, drawn the same way the icon column draws one. Without it a
+   pictureless shortcut is a bare word among framed icons, and the bar shifts
+   sideways the moment somebody gives one a picture. */
 .shortcut-art {
   width: 1.1rem;
   height: 1.1rem;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
   border-radius: 3px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
   background-size: cover;
   background-position: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-dim);
+}
+
+.shortcut-art.has-image {
+  color: transparent;
+  border-color: transparent;
 }
 #map {
   grid-area: map;

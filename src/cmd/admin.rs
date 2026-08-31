@@ -621,8 +621,12 @@ fn cmd_global(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // What kind of thing it is comes first: that is true whoever is asking,
     // and "you do not control Limbo" would be a confusing way to learn that a
     // room could never have been a shortcut anyway.
-    if ctx.world.is_type(id, ObjType::Room) || ctx.world.is_type(id, ObjType::Exit) {
-        return Err(fail("Only a thing or a character can be a shortcut."));
+    // Things only. A room or an exit could never have been furniture, and a
+    // person is not furniture either — the bar is for objects everyone shares,
+    // and somebody standing in the master room is still a person standing
+    // somewhere, not a button.
+    if !ctx.world.is_type(id, ObjType::Thing) {
+        return Err(fail("Only a thing can be a shortcut."));
     }
     if !crate::cmd::controls(ctx.world, ctx.actor, id) {
         let name = ctx.world.expect(id)?.name.clone();
@@ -916,7 +920,7 @@ mod tests {
     fn a_room_cannot_be_a_shortcut() {
         let (mut w, p, alice) = scene();
         let reply = said(&mut w, &p, alice, "@global here");
-        assert!(reply.contains("Only a thing or a character"), "{reply}");
+        assert!(reply.contains("Only a thing"), "{reply}");
     }
 
     #[test]

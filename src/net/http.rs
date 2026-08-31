@@ -640,6 +640,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_without_a_picture_still_gets_an_icon() {
+        // It used to get no art at all, which left it a bare word among framed
+        // icons and made the bar shift sideways the moment somebody gave one a
+        // picture. The icon column has always drawn the first letter instead;
+        // the bar now does the same.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        let bar = js
+            .split("function drawShortcuts")
+            .nth(1)
+            .expect("drawShortcuts should exist");
+        let bar = &bar[..bar.find("\n  }").unwrap_or(bar.len())];
+        assert!(
+            bar.contains("initial("),
+            "the shortcut bar has no fallback for a missing picture"
+        );
+        assert!(
+            css.contains(".shortcut-art.has-image"),
+            "the letter is not hidden once there is a picture"
+        );
+    }
+
+    #[test]
     fn the_shortcut_bar_is_an_area_and_not_a_window() {
         // It holds icons; it is not a thing with edges sitting on the desktop.
         let css = asset("desktop.css");

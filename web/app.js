@@ -690,12 +690,19 @@
       button.dataset.dbref = entry.dbref;
       button.title = entry.name;
 
+      // The same fallback the icon column uses. A shortcut with no picture
+      // used to get no art at all, which left it looking unfinished beside the
+      // others and made the bar jump about as pictures were added.
+      const art = document.createElement("span");
+      art.className = "shortcut-art";
       if (entry.icon) {
-        const art = document.createElement("span");
-        art.className = "shortcut-art";
         art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
-        button.appendChild(art);
+        art.classList.add("has-image");
+      } else {
+        art.textContent = initial(entry.name);
       }
+      button.appendChild(art);
+
       const label = document.createElement("span");
       label.textContent = entry.name;
       button.appendChild(label);

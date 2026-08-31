@@ -408,12 +408,17 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
         .contents
         .iter()
         .filter_map(|id| world.get(*id))
+        // Things only. The master room is a container for global objects, not
+        // a place, but nothing stops a person being sent there — and a player
+        // who wandered in would otherwise appear on everyone's bar, which is
+        // not what a shortcut is for.
+        .filter(|o| o.otype == ObjType::Thing)
         .filter(|o| !o.has_flag("DARK"))
         .filter(|o| visible_to(world, viewer, o))
         .map(|o| IconView {
             dbref: o.id.as_i64(),
             name: o.name.clone(),
-            kind: if o.otype == ObjType::Player { "player" } else { "thing" },
+            kind: "thing",
             icon: icon_for(o),
             size: icon_size(world, o.id),
             is_self: false,
@@ -1365,5 +1370,42 @@ mod tests {
         w.set_attr(board, "VISIBLE_TO", "", Dbref::GOD).unwrap();
 
         assert_eq!(shortcuts_view(&w, ada).len(), 1);
+    }
+
+    #[test]
+    fn a_person_standing_in_the_master_room_is_not_a_shortcut() {
+        // The master room is a container for global objects rather than a
+        // place, but nothing stops somebody being sent there — by @teleport,
+        // or by a room being destroyed underneath them. They are still a
+        // person standing somewhere, not a button on everyone's bar.
+        let (mut w, _, _) = scene();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        w.move_to(ada, Dbref::MASTER).unwrap();
+
+        let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"Ada".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn a_room_or_an_exit_in_the_master_room_is_not_a_shortcut_either() {
+        let (mut w, _, _) = scene();
+        // A room cannot be moved into another room, but an exit can end up
+        // anywhere, and neither is furniture.
+        let door = w.create(ObjType::Exit, "north", Dbref::GOD).unwrap();
+        w.move_to(door, Dbref::MASTER).unwrap();
+        assert!(bar(&w, Dbref::GOD).is_empty());
+    }
+
+    #[test]
+    fn everything_on_the_bar_is_a_thing() {
+        let (mut w, _, _) = scene();
+        for name in ["Help", "Mail"] {
+            let it = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+            w.move_to(it, Dbref::MASTER).unwrap();
+        }
+        assert!(shortcuts_view(&w, Dbref::GOD).iter().all(|s| s.kind == "thing"));
     }
 }
