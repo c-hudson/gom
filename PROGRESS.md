@@ -144,6 +144,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 16 — The front door
 - [x] 16.1 A login page with the world behind it, a way in as a guest, and a
       way to make a character
+- [x] 16.2 The backdrop is actually visible
 
 ---
 
@@ -1495,6 +1496,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   single check that mentions guests.
 - 16.1: `connect guest` works as well as `guest`, because that is what somebody
   who has used a MUD before will type. The banner offers both.
+- 16.2: **The backdrop was behind the page's own black.** `z-index: -1` is the
+  obvious thing to write for something meant to sit behind everything, and it
+  is wrong here: a negative z-index child paints below its *parent's*
+  background box, and `html, body` paint an opaque `--backdrop` across the
+  whole viewport. The picture had been served correctly the whole time — it
+  looked exactly like an image failing to load, which is the worst kind of bug
+  to have in a page nobody can render here. Asserted now rather than
+  remembered.
+- 16.2: A photograph is somebody else's picture and may be any brightness, so
+  the card sits on a light gradient and casts a shadow rather than trusting
+  whatever turns up behind it.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

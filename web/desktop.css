@@ -88,22 +88,41 @@ html, body {
  *
  * If /splash answers 404 — no background set, or one still waiting to be
  * approved — the image simply does not paint and the page keeps its plain
- * ground, so nothing here has to know whether the world has a picture yet. */
+ * ground, so nothing here has to know whether the world has a picture yet.
+ *
+ * Not `z-index: -1`, which is the obvious thing to write and is wrong: a
+ * negative z-index child paints below its parent's own background box, and
+ * `body` above paints an opaque `--backdrop` over the whole viewport. The
+ * picture was there the whole time with the page's black ground on top of it.
+ * At 0 it paints above that background and below the card, which follows it
+ * in the document and so wins the tie. */
 .splash-ground {
   position: fixed;
   inset: 0;
-  z-index: -1;
+  z-index: 0;
   background: var(--backdrop) url("/splash") center / cover no-repeat;
+}
+
+/* A photograph is somebody else's picture and may be any brightness at all, so
+ * the card is given a little dark to sit against rather than trusting whatever
+ * turns up behind it. Light enough that the picture is still the point. */
+.splash-ground::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(rgb(0 0 0 / 15%), rgb(0 0 0 / 40%));
 }
 
 .splash {
   position: relative;
+  z-index: 1;
   max-width: 22rem;
   margin: 12vh auto;
   padding: 2rem;
   background: var(--panel);
   border: 1px solid var(--edge);
   border-radius: var(--radius);
+  box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 45%);
   text-align: center;
 }
 

@@ -708,6 +708,41 @@ mod tests {
     }
 
     #[test]
+    fn the_login_backdrop_is_not_painted_over_by_the_page() {
+        // `html, body` paint an opaque `--backdrop` across the whole viewport,
+        // and a negative z-index child paints *below* its parent's background
+        // box — so `z-index: -1` on the ground put the picture behind the
+        // page's own black. It looked exactly like the picture failing to
+        // load, which is why this is asserted rather than remembered.
+        let css = asset("desktop.css");
+        let ground = css
+            .split(".splash-ground {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("desktop.css has no .splash-ground rule");
+        assert!(ground.contains("url(\"/splash\")"), "{ground}");
+        assert!(
+            !ground.contains("z-index: -"),
+            "the backdrop is behind the page's own background:\n{ground}"
+        );
+        // And the card is above the ground rather than tied with it.
+        let card = css
+            .split("\n.splash {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("desktop.css has no .splash rule");
+        assert!(card.contains("z-index"), "the login card has no place in the stack");
+    }
+
+    #[test]
+    fn the_login_page_names_its_three_doors_plainly() {
+        let page = asset("login.html");
+        for label in ["Connect", "Connect as Guest", "Create"] {
+            assert!(page.contains(label), "no button says {label}:\n{page}");
+        }
+    }
+
+    #[test]
     fn a_picture_can_be_dropped_onto_something() {
         let js = asset("app.js");
         let css = asset("desktop.css");
