@@ -32,8 +32,15 @@ use image::{DynamicImage, ImageFormat, ImageReader};
 const QUALITY: u8 = 82;
 
 /// Longest edge of the stored full-size picture, by what it is for.
-const BACKGROUND_EDGE: u32 = 1440;
-const PICTURE_EDGE: u32 = 1024;
+pub const BACKGROUND_EDGE: u32 = 1440;
+pub const PICTURE_EDGE: u32 = 1024;
+
+/// The largest a picture is ever kept at, whatever it is for.
+///
+/// Told to the page, which uses it as the floor when it shrinks something too
+/// large to send: there is no sense scaling below the size the server would
+/// have kept anyway, and no sense sending anything above it.
+pub const LARGEST_EDGE: u32 = BACKGROUND_EDGE;
 
 /// Longest edge of a thumbnail.
 const THUMB_EDGE: u32 = 200;
@@ -98,8 +105,9 @@ impl std::fmt::Display for MediaError {
         match self {
             MediaError::TooManyBytes { got, most } => write!(
                 f,
-                "That picture is {} and the most allowed is {}. Saving it at a \
-                 lower quality, or smaller, should bring it under.",
+                "That picture is {} and the most allowed is {}. A browser \
+                 scales a large picture down before sending it; from anything \
+                 else, save it smaller or at a lower quality first.",
                 bytes_in_words(*got),
                 bytes_in_words(*most)
             ),

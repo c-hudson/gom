@@ -59,11 +59,17 @@ pub async fn handler(
         return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
     };
     let host = crate::net::http::client_host(&headers);
-    upgrade.on_upgrade(move |socket| run(socket, state.hub, who, host))
+    upgrade.on_upgrade(move |socket| run(socket, state.hub, state.config, who, host))
 }
 
 /// Serve one browser for as long as it stays connected.
-async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
+async fn run(
+    socket: WebSocket,
+    hub: Shared,
+    config: std::sync::Arc<crate::config::Config>,
+    who: Dbref,
+    host: String,
+) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
 
@@ -107,10 +113,20 @@ async fn run(socket: WebSocket, hub: Shared, who: Dbref, host: String) {
         };
         let name = h.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
         // The page needs to know who it is before it can label anything.
+        //
+        // It is also told what an upload may be, so that it can shrink a large
+        // photograph to fit rather than refuse it. Sent rather than written
+        // into the page, because a limit the page believed and the server did
+        // not would show up as uploads failing for no visible reason.
         let _ = tx.send(Wire::Event(json!({
             "type": "hello",
             "dbref": who.as_i64(),
             "name": name,
+            "upload": {
+                "max_bytes": config.web.max_upload_bytes,
+                "max_pixels": config.web.max_upload_pixels,
+                "largest_edge": crate::media::LARGEST_EDGE,
+            },
         })));
         h.announce_presence(who, "has connected.");
         h.show_surroundings(who);

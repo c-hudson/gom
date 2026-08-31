@@ -105,8 +105,11 @@ only the hash. That is not a detail: the change log records the whole before and
 after value of every attribute write, so a photograph pasted into an attribute
 would be copied into the log twice on every edit, into every snapshot, and down
 the standby feed. A hash costs 64 bytes. Uploads are kept at 1024px (1440 for a
-room's background), with a 200px thumbnail, and 2 MB and 24 megapixels are the
-most that will be accepted.
+room's background), with a 200px thumbnail. The server accepts 2 MB and 24
+megapixels; a picture larger than that is **scaled down by the browser before
+it is sent** rather than refused, which costs nothing in the stored result
+since the server was going to scale it anyway. The page is told the limits when
+it connects, so it can never disagree with the server about them.
 
 ## Windows a script can open
 
@@ -259,7 +262,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1043 of them. Most reach into a module directly, which is the right way to test a
+1045 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

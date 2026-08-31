@@ -292,6 +292,13 @@
       case "hello":
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
+        if (message.upload) {
+          // Taken from the server rather than assumed, so the size this page
+          // shrinks a picture to fit is the size the server will actually take.
+          limits.maxBytes = message.upload.max_bytes;
+          limits.maxPixels = message.upload.max_pixels;
+          limits.largestEdge = message.upload.largest_edge;
+        }
         break;
       case "room":
         drawRoom(message);
@@ -483,7 +490,22 @@
   // each icon, because the icon column is torn down and rebuilt every time
   // anything in the room changes.
 
-  const MAX_UPLOAD = 2 * 1024 * 1024;
+  // What an upload may be. The server says so on connecting; these are only
+  // what to believe until it has, since a picture cannot be dropped before the
+  // desktop has drawn anyway.
+  const limits = {
+    maxBytes: 2 * 1024 * 1024,
+    maxPixels: 24000000,
+    largestEdge: 1440,
+  };
+
+  /** A size a person would recognise. */
+  function inWords(bytes) {
+    if (bytes >= 1024 * 1024) {
+      return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "") + " MB";
+    }
+    return Math.round(bytes / 1024) + " KB";
+  }
 
   /** Is the thing being dragged a file at all, rather than selected text? */
   function draggingFiles(event) {
@@ -546,6 +568,73 @@
   });
 
   /**
+   * Shrink a picture until it will fit, and say what that took.
+   *
+   * A photograph off a phone is several megabytes, and refusing it would be a
+   * poor answer when the server is going to scale it down to a thousand pixels
+   * anyway. So it is scaled here first. Nothing is lost that would have
+   * survived the upload: the floor is the largest size the server keeps, and
+   * quality is given up before size is.
+   *
+   * Resolves with the blob to send, or rejects if it cannot be read at all.
+   */
+  function shrinkToFit(file) {
+    const most = limits.maxBytes;
+
+    return createImageBitmap(file).then(function (bitmap) {
+      const longest = Math.max(bitmap.width, bitmap.height);
+      const pixels = bitmap.width * bitmap.height;
+
+      // Small enough on both counts: send exactly what was dropped, rather
+      // than re-encoding it for no reason.
+      if (file.size <= most && pixels <= limits.maxPixels) {
+        bitmap.close && bitmap.close();
+        return { blob: file, scaled: false };
+      }
+
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+
+      // Quality first, then size: a slightly softer picture at full size beats
+      // a crisp one that has been shrunk further than it needed to be.
+      const qualities = [0.82, 0.7, 0.6];
+      let edge = Math.min(longest, limits.largestEdge);
+      // …unless there are simply too many pixels, in which case the size has
+      // to come down whatever the quality.
+      if (pixels > limits.maxPixels) {
+        edge = Math.min(edge, Math.floor(longest * Math.sqrt(limits.maxPixels / pixels)));
+      }
+
+      function attempt(step) {
+        const scale = edge / Math.max(bitmap.width, bitmap.height);
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+        return new Promise(function (resolve) {
+          canvas.toBlob(resolve, "image/jpeg", qualities[step]);
+        }).then(function (blob) {
+          if (blob && blob.size <= most) {
+            bitmap.close && bitmap.close();
+            return { blob: blob, scaled: true, width: canvas.width };
+          }
+          if (step + 1 < qualities.length) return attempt(step + 1);
+          // Out of quality to give up, so give up size — but never below a
+          // point where the picture would be visibly poor.
+          if (edge > 320) {
+            edge = Math.max(320, Math.round(edge * 0.75));
+            return attempt(0);
+          }
+          bitmap.close && bitmap.close();
+          return { blob: blob, scaled: true, width: canvas.width, stubborn: true };
+        });
+      }
+
+      return attempt(0);
+    });
+  }
+
+  /**
    * Hand a file to the server.
    *
    * The checks here are for speed of feedback only — the server decodes the
@@ -556,25 +645,32 @@
       write('"' + file.name + '" is not a picture.', "error");
       return;
     }
-    if (file.size > MAX_UPLOAD) {
-      write(
-        '"' + file.name + '" is too big to upload. Saving it smaller, or at a ' +
-          "lower quality, should bring it under 2 MB.",
-        "error"
-      );
-      return;
-    }
 
     const name = target.dataset.name || "it";
     write("Sending " + file.name + "…");
     if (target.classList) target.classList.add("uploading");
 
-    fetch("/upload/" + dbref, {
-      method: "POST",
-      body: file,
-      credentials: "same-origin",
-      headers: { "Content-Type": file.type },
-    })
+    shrinkToFit(file)
+      .catch(function () {
+        // Unreadable here — a format the browser does not know, say. Send it
+        // as it came and let the server have its own opinion.
+        return { blob: file, scaled: false };
+      })
+      .then(function (made) {
+        if (made.scaled) {
+          write(
+            '"' + file.name + '" was larger than ' + inWords(limits.maxBytes) +
+              ", so it was scaled down to " + made.width + " pixels wide " +
+              "before sending."
+          );
+        }
+        return fetch("/upload/" + dbref, {
+          method: "POST",
+          body: made.blob,
+          credentials: "same-origin",
+          headers: { "Content-Type": made.scaled ? "image/jpeg" : file.type },
+        });
+      })
       .then(function (response) {
         return response.json().then(function (body) {
           return { ok: response.ok, body: body };

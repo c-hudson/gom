@@ -702,3 +702,21 @@ fn a_room_can_be_opened_from_the_map_and_given_a_background() {
     );
     assert_ne!(here, gallery);
 }
+
+#[test]
+fn the_page_is_told_what_an_upload_may_be() {
+    // The page shrinks a large picture to fit rather than refusing it, so it
+    // has to know what "fit" means. A limit it believed and the server did not
+    // would show up as uploads failing for no visible reason.
+    let server = Server::start("upload-limits");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let hello = desktop.next_of("hello", Duration::from_secs(10));
+
+    let upload = &hello["upload"];
+    assert_eq!(upload["max_bytes"], 2 * 1024 * 1024);
+    assert_eq!(upload["max_pixels"], 24_000_000);
+    assert_eq!(
+        upload["largest_edge"], 1440,
+        "the page needs the size the server keeps, as the floor for shrinking"
+    );
+}

@@ -557,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_too_large_to_send_is_scaled_rather_than_refused() {
+        // A photograph off a phone is several megabytes, and refusing it would
+        // be a poor answer when the server is going to scale it down to a
+        // thousand pixels anyway.
+        let js = asset("app.js");
+        assert!(js.contains("function shrinkToFit"), "nothing shrinks a picture");
+        assert!(js.contains("canvas.toBlob"), "nothing re-encodes it");
+        assert!(
+            js.contains("was scaled down to"),
+            "the person is not told it happened"
+        );
+        // The old refusal is gone rather than merely unreachable.
+        assert!(
+            !js.contains("is too big to upload"),
+            "the page still refuses a large picture somewhere"
+        );
+        // And the limits come from the server rather than being written in.
+        assert!(js.contains("message.upload"), "the page assumes the limits");
+    }
+
+    #[test]
     fn a_picture_can_be_dropped_onto_something() {
         let js = asset("app.js");
         let css = asset("desktop.css");
