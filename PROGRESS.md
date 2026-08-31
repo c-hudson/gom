@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 10.4 — `GET /picture/:dbref`, the blur boundary
+**NEXT:** step 10.5 — `@approve` and `@reject`
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -105,8 +105,9 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 10.1 Image pipeline: decode, re-encode, thumbnail, blur
 - [x] 10.2 `POST /upload/:dbref`
 - [x] 10.3 Moderation state and the pending quota
-- [ ] 10.4 `GET /picture/:dbref` — the blur boundary
-- [ ] 10.5 Drag and drop in the browser
+- [x] 10.4 `GET /picture/:dbref` — the blur boundary
+- [ ] 10.5 `@approve` and `@reject`
+- [ ] 10.6 Drag and drop in the browser
 
 ## Phase 11 — Panels: windows a script can open
 - [ ] 11.1 The `panel` protocol
@@ -987,3 +988,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   profiles. The server calls `profile::seed` separately, so a permission test
   that only bootstraps is quietly asking an empty profile table and every
   answer comes back false.
+- 10.4: `src/net/upload.rs` became `src/net/pictures.rs`, covering pictures
+  coming in and going out. Both turn on the same reserved attributes, and a
+  rule about who may see a picture is not much use written down in one file and
+  enforced in another.
+- 10.4: `served_to` is the entire moderation rule, in one function. Everything
+  else about pictures — the gallery, the icons, the buttons — is arrangement
+  around it.
+- 10.4: A pending picture's **thumbnail** is blurred as well. A clear thumbnail
+  would show exactly what the blur is there to hide, and the gallery grid is
+  made of thumbnails.
+- 10.4: The ETag is the hash of what is actually sent, so a viewer holding a
+  cached blur gets a fresh copy the moment approval changes what they are
+  entitled to, without anything having to remember to invalidate anything.
+  `private` caching, because the answer depends on who asked.
+- 10.4: Fetching a picture needs a session. An unapproved picture should not be
+  reachable by anyone who merely guessed the address.
+- 10.4: Verified live with two people fetching the same URL: the uploader got
+  3,417 bytes of blur from both the full and thumbnail paths; God got the
+  96,314-byte picture and the real 6,006-byte thumbnail.

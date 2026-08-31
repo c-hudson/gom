@@ -122,10 +122,12 @@ pub fn router(state: AppState) -> Router {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
+        .route("/picture/{dbref}", get(crate::net::pictures::picture))
+        .route("/picture/{dbref}/thumb", get(crate::net::pictures::thumbnail))
         .route(
             "/upload/{dbref}",
-            post(crate::net::upload::upload)
-                .layer(crate::net::upload::body_limit(&state.config)),
+            post(crate::net::pictures::upload)
+                .layer(crate::net::pictures::body_limit(&state.config)),
         )
         .fallback(static_file)
         .with_state(state)
