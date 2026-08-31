@@ -192,8 +192,11 @@ impl Socket {
 /// Post the login form and return the session cookie it sets.
 fn log_in(server: &Server, name: &str, password: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    // Generous, and it has to be. Verifying a password is argon2, which is slow
+    // on purpose, and these tests run six servers side by side — a short
+    // timeout here is a flaky suite that blames the server for the harness.
     stream
-        .set_read_timeout(Some(Duration::from_millis(400)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("setting a read timeout");
     let body = format!("name={name}&password={password}");
     write!(
@@ -208,7 +211,14 @@ fn log_in(server: &Server, name: &str, password: &str) -> String {
     stream.flush().expect("flushing");
 
     let mut reply = String::new();
-    let _ = stream.read_to_string(&mut reply);
+    // Not swallowed: an empty reply and a read that timed out look identical
+    // afterwards, and telling them apart is the difference between "the login
+    // was refused" and "the test did not wait long enough".
+    if let Err(e) = stream.read_to_string(&mut reply)
+        && reply.is_empty()
+    {
+        panic!("nothing came back from logging in as {name}: {e}");
+    }
     reply
         .lines()
         .find(|line| line.to_lowercase().starts_with("set-cookie:"))

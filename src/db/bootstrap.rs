@@ -101,7 +101,7 @@ pub fn bootstrap(
     world.set_home(god, limbo).expect("God exists");
     world.move_to(god, limbo).expect("God and Limbo exist");
 
-    make_admin_shortcut(world, god, master);
+    seed_admin_tools(world);
 
     let generated = match god_password {
         Some(p) => {
@@ -120,7 +120,19 @@ pub fn bootstrap(
     })
 }
 
-/// The Admin shortcut, and the Approval Gallery inside it.
+/// Marks the objects this file creates, so they can be recognised again.
+///
+/// A name would not do: somebody may rename the Admin shortcut, and finding it
+/// gone the next morning and making a second one would be worse than useless.
+pub const TOOL_ATTR: &str = "_TOOL";
+
+/// Give a world the Admin shortcut and the Approval Gallery if it has not got
+/// them, and say how many were added.
+///
+/// Run on **every** start, not only when a world is created — the same as
+/// `profile::seed`, and for the same reason: a world made before these existed
+/// should gain them rather than quietly lacking them. That is not a hypothetical
+/// case. It is what happens to every world made before this was written.
 ///
 /// These are written in GOMTalk rather than built into the server, which is the
 /// point of the panel mechanism: if the only window a script could open were
@@ -131,12 +143,49 @@ pub fn bootstrap(
 /// `VISIBLE_TO` keeps it off everyone else's shortcut bar. It names `@approve`
 /// rather than a profile, so seeing it and being able to use it are the same
 /// question.
-fn make_admin_shortcut(world: &mut World, god: Dbref, master: Dbref) {
-    let admin = match world.create(ObjType::Thing, "Admin", god) {
-        Ok(id) => id,
-        Err(_) => return,
+pub fn seed_admin_tools(world: &mut World) -> usize {
+    let god = Dbref::GOD;
+    let master = Dbref::MASTER;
+    if !world.exists(god) || !world.exists(master) {
+        return 0;
+    }
+
+    let existing = |world: &World, tool: &str| -> Option<Dbref> {
+        world
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == tool)
+            .map(|o| o.id)
     };
-    world.move_to(admin, master).expect("the master room exists");
+
+    let mut added = 0;
+    let admin = match existing(world, "admin") {
+        Some(id) => id,
+        None => {
+            let Ok(id) = world.create(ObjType::Thing, "Admin", god) else {
+                return added;
+            };
+            added += 1;
+            world.move_to(id, master).expect("the master room exists");
+            let _ = world.set_attr_internal(id, TOOL_ATTR, "admin");
+            write_admin(world, id);
+            id
+        }
+    };
+
+    if existing(world, "gallery").is_none()
+        && let Ok(gallery) = world.create(ObjType::Thing, "Approval Gallery", god)
+    {
+        added += 1;
+        // Inside the Admin object, which is where its double-click list looks.
+        world.move_to(gallery, admin).expect("the Admin object exists");
+        let _ = world.set_attr_internal(gallery, TOOL_ATTR, "gallery");
+        write_gallery(world, gallery);
+    }
+
+    added
+}
+
+fn write_admin(world: &mut World, admin: Dbref) {
     let _ = world.set_attr_internal(admin, "VISIBLE_TO", "@approve");
     let _ = world.set_attr_internal(
         admin,
@@ -163,11 +212,9 @@ end panel_open
 ",
     );
 
-    let gallery = match world.create(ObjType::Thing, "Approval Gallery", god) {
-        Ok(id) => id,
-        Err(_) => return,
-    };
-    world.move_to(gallery, admin).expect("the Admin object exists");
+}
+
+fn write_gallery(world: &mut World, gallery: Dbref) {
     let _ = world.set_attr_internal(
         gallery,
         "DESC",
@@ -406,5 +453,73 @@ mod tests {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
         let _ = bootstrap(&mut w, Some("opensesame"));
+    }
+
+    #[test]
+    fn a_world_made_before_the_admin_tools_existed_gains_them() {
+        // Not hypothetical: it is what happens to every world created before
+        // they were written, which is why this is seeded on every start rather
+        // than only when a world is made.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+
+        // Take them away, as an older world would never have had them.
+        let tools: Vec<Dbref> = w
+            .iter()
+            .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
+            .map(|o| o.id)
+            .collect();
+        assert_eq!(tools.len(), 2);
+        for id in tools {
+            w.destroy(id).unwrap();
+        }
+        assert!(w.iter().all(|o| o.name != "Admin"));
+
+        assert_eq!(seed_admin_tools(&mut w), 2, "both should come back");
+        assert!(w.iter().any(|o| o.name == "Admin"));
+        assert!(w.iter().any(|o| o.name == "Approval Gallery"));
+    }
+
+    #[test]
+    fn seeding_a_world_that_already_has_them_adds_nothing() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let before = w.len();
+        for _ in 0..3 {
+            assert_eq!(seed_admin_tools(&mut w), 0);
+        }
+        assert_eq!(w.len(), before, "starting the server should not breed them");
+    }
+
+    #[test]
+    fn renaming_the_admin_shortcut_does_not_get_you_a_second_one() {
+        // The marker is an attribute rather than the name, so somebody who
+        // calls it "Tools" does not find a fresh "Admin" beside it tomorrow.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let admin = w.iter().find(|o| o.name == "Admin").unwrap().id;
+        w.set_name(admin, "Tools".to_string()).unwrap();
+
+        assert_eq!(seed_admin_tools(&mut w), 0);
+        assert!(
+            w.iter().all(|o| o.name != "Admin"),
+            "a second Admin was made beside the renamed one"
+        );
+    }
+
+    #[test]
+    fn the_gallery_alone_comes_back_if_only_it_is_missing() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let gallery = w.iter().find(|o| o.name == "Approval Gallery").unwrap().id;
+        w.destroy(gallery).unwrap();
+
+        assert_eq!(seed_admin_tools(&mut w), 1);
+        let restored = w.iter().find(|o| o.name == "Approval Gallery").unwrap();
+        let admin = w.iter().find(|o| o.name == "Admin").unwrap();
+        assert_eq!(
+            restored.location, admin.id,
+            "it should go back inside the Admin object"
+        );
     }
 }

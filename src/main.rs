@@ -599,6 +599,12 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         if added > 0 {
             tracing::info!(added, "added profiles this world did not have");
         }
+        // The same for the Admin shortcut and its gallery, and for the same
+        // reason: every world made before they existed is missing them.
+        let tools = bootstrap::seed_admin_tools(world);
+        if tools > 0 {
+            tracing::info!(added = tools, "added admin tools this world did not have");
+        }
         return Ok(());
     }
 

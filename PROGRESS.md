@@ -2,7 +2,7 @@
 
 **NEXT:** nothing — pictures, moderation and panels are done.
 
-> **Phases 0–12 complete.** 1033 tests green, no clippy warnings on any target.
+> **Phases 0–12 complete.** 1037 tests green, no clippy warnings on any target.
 > Phases 0–8 are the server; 9–12 added picture uploads, the moderation queue,
 > and windows a script can open. See README.md.
 
@@ -1167,3 +1167,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   that counted the world had to be told. They were updated to say what they are
   actually about — "the Admin shortcut is there from the start" — rather than
   having their numbers bumped.
+- 12.4: **The admin tools were not reaching worlds that already existed.**
+  `make_admin_shortcut` ran inside `bootstrap()`, which only fires for a brand
+  new world — so every world made before phase 12, including the live one in
+  `data/`, would never have seen the Admin shortcut. Now `seed_admin_tools`
+  runs on **every** start, exactly as `profile::seed` already did and for the
+  word-for-word same reason. Verified on a copy of the live database: "added
+  admin tools this world did not have, added=2".
+- 12.4: They are recognised by a `_TOOL` marker attribute rather than by name,
+  so somebody who renames the Admin shortcut does not find a fresh one beside
+  it the next morning.
+- 12.4: **Fixed a flaky test suite**, which showed up as one desktop run in
+  three failing with "no cookie was set". The cause was in the harness, not the
+  server: `log_in` allowed 400ms to read the reply, but verifying a password is
+  argon2 — slow on purpose — and six test servers run side by side. The error
+  was also being swallowed with `let _ =`, so a timeout and a genuine refusal
+  looked identical afterwards. Timeouts raised to 30s across `desktop` and
+  `one_port`, and the read error is now reported. Six consecutive green runs.

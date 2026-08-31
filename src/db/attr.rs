@@ -214,6 +214,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     // builder could write _PIC_STATE they could approve their own picture, and
     // the whole moderation queue would be decoration.
     AttrSpec {
+        name: "_TOOL",
+        applies_to: applies::THING,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Marks an object the server keeps up to date, such as the Admin \
+              shortcut. Survives renaming, so it is not made twice.",
+    },
+    AttrSpec {
         name: "_PIC_FULL",
         applies_to: applies::TANGIBLE,
         kind: AttrKind::Line,

@@ -17,6 +17,11 @@ use harness::{Options, Server, says};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 /// Send a raw request and read the reply until the far end falls quiet.
+///
+/// The read timeouts around here are generous on purpose: verifying a password
+/// is argon2, which is slow by design, and several of these suites run servers
+/// side by side. A short timeout would make the suite flaky and blame the
+/// server for it.
 fn exchange<S: Read + Write>(stream: &mut S, request: &str) -> String {
     stream.write_all(request.as_bytes()).expect("writing");
     stream.flush().expect("flushing");
@@ -61,7 +66,7 @@ fn tls_connect(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection,
     let connection = rustls::ClientConnection::new(config, name).expect("starting the handshake");
     let socket = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
     socket
-        .set_read_timeout(Some(Duration::from_millis(400)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("setting a read timeout");
     rustls::StreamOwned::new(connection, socket)
 }
@@ -83,7 +88,7 @@ fn one_port_serves_all_four_protocols() {
 
     // 2. Plain HTTP, on that same port.
     let mut http = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
-    http.set_read_timeout(Some(Duration::from_millis(400)))
+    http.set_read_timeout(Some(Duration::from_secs(30)))
         .expect("setting a read timeout");
     let page = exchange(&mut http, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     says(&page, "200 OK");
@@ -152,7 +157,7 @@ fn the_web_refuses_a_wrong_password_and_accepts_a_right_one() {
 
     let mut refused = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
     refused
-        .set_read_timeout(Some(Duration::from_millis(400)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("setting a read timeout");
     let body = "name=God&password=wrong";
     let reply = exchange(
@@ -170,7 +175,7 @@ fn the_web_refuses_a_wrong_password_and_accepts_a_right_one() {
 
     let mut accepted = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
     accepted
-        .set_read_timeout(Some(Duration::from_millis(400)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("setting a read timeout");
     let body = format!("name=God&password={}", harness::GOD_PASSWORD);
     let reply = exchange(
