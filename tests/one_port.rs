@@ -1,0 +1,191 @@
+//! The single most distinctive claim in the design: telnet, telnet over TLS,
+//! HTTP and HTTPS all arrive on one port and are told apart by the server.
+//!
+//! Unit tests cover the classifier's decisions on byte patterns. Only a test
+//! like this one covers the whole path — accept, peek, replay the peeked bytes
+//! to whichever handler wins, and, for TLS, do it a second time inside the
+//! finished handshake.
+
+mod harness;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+use harness::{Options, Server, says};
+use tokio_rustls::rustls::{self, pki_types::ServerName};
+
+/// Send a raw request and read the reply until the far end falls quiet.
+fn exchange<S: Read + Write>(stream: &mut S, request: &str) -> String {
+    stream.write_all(request.as_bytes()).expect("writing");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                reply.extend_from_slice(&buffer[..n]);
+                // The login page is small and arrives in one go; once headers
+                // and a body are in hand there is nothing more to wait for.
+                if reply.windows(4).any(|w| w == b"\r\n\r\n") && reply.len() > 200 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// Trust exactly the certificate this server generated for itself.
+///
+/// Turning verification off would have been shorter, but then the test would
+/// pass against a server presenting anything at all. This way it also proves
+/// the certificate the server made is the one it serves.
+fn tls_client(server: &Server) -> rustls::ClientConfig {
+    let pem = std::fs::read(server.data_dir.join("cert.pem")).expect("reading the server's cert");
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
+        roots.add(cert.expect("a certificate in cert.pem")).expect("trusting it");
+    }
+    rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+fn tls_connect(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let config = Arc::new(tls_client(server));
+    let name = ServerName::try_from("localhost").expect("a valid server name");
+    let connection = rustls::ClientConnection::new(config, name).expect("starting the handshake");
+    let socket = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    socket
+        .set_read_timeout(Some(Duration::from_millis(400)))
+        .expect("setting a read timeout");
+    rustls::StreamOwned::new(connection, socket)
+}
+
+#[test]
+fn one_port_serves_all_four_protocols() {
+    let server = Server::start_with(
+        "one-port",
+        Options {
+            tls: true,
+            ..Options::default()
+        },
+    );
+
+    // 1. Plain telnet. The client says nothing, so the only evidence the
+    //    server has is silence — and silence has to mean a person.
+    let mut telnet = server.telnet();
+    says(&telnet.banner(), "Test GOM");
+
+    // 2. Plain HTTP, on that same port.
+    let mut http = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    http.set_read_timeout(Some(Duration::from_millis(400)))
+        .expect("setting a read timeout");
+    let page = exchange(&mut http, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    says(&page, "200 OK");
+    says(&page, "<form");
+    says(&page, "password");
+
+    // 3. HTTPS: the handshake succeeds against the server's own certificate,
+    //    and what is inside is then recognised as HTTP.
+    let mut https = tls_connect(&server);
+    let secure_page = exchange(
+        &mut https,
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    says(&secure_page, "200 OK");
+    says(&secure_page, "<form");
+
+    // 4. Telnet inside TLS: the same silence, classified a second time after
+    //    the handshake, gets the same banner.
+    let mut secure_telnet = tls_connect(&server);
+    secure_telnet.write_all(b"").expect("opening the connection");
+    let mut banner = Vec::new();
+    let mut buffer = [0u8; 4096];
+    for _ in 0..12 {
+        match secure_telnet.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                banner.extend_from_slice(&buffer[..n]);
+                if !banner.is_empty() {
+                    break;
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    let banner = String::from_utf8_lossy(&banner).into_owned();
+    says(&banner, "Test GOM");
+    says(&banner, "connect");
+
+    // And the encrypted terminal is a working session, not just a banner.
+    write!(
+        secure_telnet,
+        "connect God {}\r\n",
+        harness::GOD_PASSWORD
+    )
+    .expect("writing");
+    secure_telnet.flush().expect("flushing");
+    let mut arrival = Vec::new();
+    for _ in 0..12 {
+        match secure_telnet.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                arrival.extend_from_slice(&buffer[..n]);
+                if !arrival.is_empty() {
+                    break;
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    says(&String::from_utf8_lossy(&arrival), "Limbo");
+}
+
+#[test]
+fn the_web_refuses_a_wrong_password_and_accepts_a_right_one() {
+    let server = Server::start("web-login");
+
+    let mut refused = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    refused
+        .set_read_timeout(Some(Duration::from_millis(400)))
+        .expect("setting a read timeout");
+    let body = "name=God&password=wrong";
+    let reply = exchange(
+        &mut refused,
+        &format!(
+            "POST /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    );
+    says(&reply, "401");
+    harness::does_not_say(&reply, "Set-Cookie");
+
+    let mut accepted = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    accepted
+        .set_read_timeout(Some(Duration::from_millis(400)))
+        .expect("setting a read timeout");
+    let body = format!("name=God&password={}", harness::GOD_PASSWORD);
+    let reply = exchange(
+        &mut accepted,
+        &format!(
+            "POST /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    );
+    says(&reply, "303");
+    says(&reply, "Set-Cookie");
+    // The cookie is not reachable from script, and is not sent across sites.
+    says(&reply, "HttpOnly");
+    says(&reply, "SameSite=Strict");
+}

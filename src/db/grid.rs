@@ -698,7 +698,7 @@ mod tests {
         // Regression: the master room used to sit at (0,0,0) and block this.
         let mut w = world();
         for dir in Direction::ALL {
-            dig(&mut w, Dbref::LIMBO, dir, &format!("{dir} room"), Dbref::GOD)
+            dig(&mut w, Dbref::LIMBO, dir, format!("{dir} room"), Dbref::GOD)
                 .unwrap_or_else(|e| panic!("could not dig {dir} from the origin: {e}"));
         }
         assert_eq!(neighbours(&w, Dbref::LIMBO).len(), 4);

@@ -74,10 +74,10 @@ impl Value {
             Value::Boolean(b) => *b,
             Value::Number(n) => *n != 0.0,
             Value::Object(d) => d.is_valid(),
-            Value::Text(t) => match t.trim().to_lowercase().as_str() {
-                "" | "no" | "false" | "0" => false,
-                _ => true,
-            },
+            Value::Text(t) => !matches!(
+                t.trim().to_lowercase().as_str(),
+                "" | "no" | "false" | "0"
+            ),
         }
     }
 

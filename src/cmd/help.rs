@@ -104,7 +104,7 @@ fn wrap(names: &[&str]) -> String {
         line.push_str(name);
         line.push_str("  ");
     }
-    if line.trim().len() > 0 {
+    if !line.trim().is_empty() {
         lines.push(line);
     }
     lines.join("\n")

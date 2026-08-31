@@ -67,6 +67,10 @@ impl Output {
     /// Expanded here rather than carried as a "to this room" message so that
     /// the recipient list is fixed at the moment the thing happened. Someone
     /// who walks in while a command is still running did not hear it.
+    //
+    // `to_` here means addressed to, not converted to — `Output::to` above sets
+    // that convention for this type — so the naming lint does not apply.
+    #[allow(clippy::wrong_self_convention)]
     pub fn to_room(
         &mut self,
         world: &World,

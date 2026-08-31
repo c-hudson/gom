@@ -138,7 +138,6 @@ pub fn latest(dir: &Path) -> Option<(PathBuf, Manifest)> {
         .max_by_key(|(_, manifest)| manifest.lsn)
 }
 
-#[allow(dead_code)]
 /// The most recent dump taken at or before a moment.
 ///
 /// Winding the world back to last Tuesday must not start from a dump taken on

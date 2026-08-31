@@ -1,0 +1,322 @@
+//! The graphical side, driven the way a browser drives it: log in over HTTP,
+//! upgrade to a WebSocket, and read the events a desktop would render.
+//!
+//! Manual checks 2 and 4 from the plan. The room view has plenty of unit tests,
+//! but they all build a world in memory and call the view function directly.
+//! Nothing until now has shown that a real browser's cookie gets it a real
+//! socket carrying real events.
+
+mod harness;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use harness::{Server, says};
+use serde_json::Value;
+
+/// The example key from RFC 6455. The reply's accept hash is not checked here —
+/// that is the browser's job, and this test is exercising the server.
+const WS_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+
+/// Just enough of a WebSocket client to read what the desktop would be sent.
+struct Socket {
+    stream: TcpStream,
+    /// Bytes read past the end of the handshake, which are already frames.
+    spare: Vec<u8>,
+}
+
+impl Socket {
+    /// Log in the way the login page does, then upgrade with the cookie it set.
+    fn open(server: &Server, name: &str, password: &str) -> Self {
+        let cookie = log_in(server, name, password);
+
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+        stream
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("setting a read timeout");
+        write!(
+            stream,
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {WS_KEY}\r\nCookie: {cookie}\r\n\r\n"
+        )
+        .expect("sending the upgrade request");
+        stream.flush().expect("flushing");
+
+        // Read exactly up to the end of the headers; anything after is a frame.
+        let mut buffer = Vec::new();
+        let mut byte = [0u8; 1];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match stream.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    buffer.push(byte[0]);
+                    if buffer.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        let head = String::from_utf8_lossy(&buffer).into_owned();
+        assert!(
+            head.contains("101"),
+            "the server would not upgrade the connection:\n{head}"
+        );
+
+        Self {
+            stream,
+            spare: Vec::new(),
+        }
+    }
+
+    fn fill(&mut self, wanted: usize, deadline: Instant) -> bool {
+        let mut buffer = [0u8; 8192];
+        while self.spare.len() < wanted {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            match self.stream.read(&mut buffer) {
+                Ok(0) => return false,
+                Ok(n) => self.spare.extend_from_slice(&buffer[..n]),
+                Err(_) => continue,
+            }
+        }
+        true
+    }
+
+    /// The next text frame, decoded as JSON. Control frames are skipped.
+    fn next(&mut self, patience: Duration) -> Option<Value> {
+        let deadline = Instant::now() + patience;
+        loop {
+            if !self.fill(2, deadline) {
+                return None;
+            }
+            let opcode = self.spare[0] & 0x0f;
+            let short = (self.spare[1] & 0x7f) as usize;
+            let (length, header) = match short {
+                126 => {
+                    if !self.fill(4, deadline) {
+                        return None;
+                    }
+                    (
+                        u16::from_be_bytes([self.spare[2], self.spare[3]]) as usize,
+                        4,
+                    )
+                }
+                127 => {
+                    if !self.fill(10, deadline) {
+                        return None;
+                    }
+                    let mut n = [0u8; 8];
+                    n.copy_from_slice(&self.spare[2..10]);
+                    (u64::from_be_bytes(n) as usize, 10)
+                }
+                n => (n, 2),
+            };
+            if !self.fill(header + length, deadline) {
+                return None;
+            }
+            let payload: Vec<u8> = self.spare[header..header + length].to_vec();
+            self.spare.drain(..header + length);
+            match opcode {
+                1 => {
+                    if let Ok(value) = serde_json::from_slice::<Value>(&payload) {
+                        return Some(value);
+                    }
+                }
+                8 => return None, // closed
+                _ => continue,    // ping, pong, binary: not the desktop's business
+            }
+        }
+    }
+
+    /// The next `room` event naming a particular room.
+    ///
+    /// A single command can produce several room events in a row — digging an
+    /// exit changes the room you are standing in before you walk through it —
+    /// so waiting for the first one would be waiting for the wrong one.
+    fn room_named(&mut self, name: &str, patience: Duration) -> Value {
+        let deadline = Instant::now() + patience;
+        let mut last = Value::Null;
+        while Instant::now() < deadline {
+            let room = self.next_of("room", Duration::from_secs(3));
+            if room["name"].as_str() == Some(name) {
+                return room;
+            }
+            last = room;
+        }
+        panic!("never arrived in {name:?}; the last room seen was {last}");
+    }
+
+    /// The next event of a given type, ignoring whatever else arrives first.
+    fn next_of(&mut self, kind: &str, patience: Duration) -> Value {
+        let deadline = Instant::now() + patience;
+        while Instant::now() < deadline {
+            let Some(event) = self.next(Duration::from_millis(600)) else {
+                continue;
+            };
+            if event.get("type").and_then(Value::as_str) == Some(kind) {
+                return event;
+            }
+        }
+        panic!("no {kind:?} event arrived");
+    }
+
+    fn command(&mut self, line: &str) {
+        let body = serde_json::json!({ "type": "cmd", "line": line }).to_string();
+        let payload = body.as_bytes();
+        let mut frame = vec![0x81u8];
+        // A client frame must be masked, so the mask is not optional even here.
+        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+        if payload.len() < 126 {
+            frame.push(0x80 | payload.len() as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.stream.write_all(&frame).expect("sending a frame");
+        self.stream.flush().expect("flushing");
+    }
+}
+
+/// Post the login form and return the session cookie it sets.
+fn log_in(server: &Server, name: &str, password: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(400)))
+        .expect("setting a read timeout");
+    let body = format!("name={name}&password={password}");
+    write!(
+        stream,
+        "POST /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .expect("posting the login form");
+    stream.flush().expect("flushing");
+
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    reply
+        .lines()
+        .find(|line| line.to_lowercase().starts_with("set-cookie:"))
+        .unwrap_or_else(|| panic!("no cookie was set:\n{reply}"))
+        .split_once(':')
+        .expect("a cookie value")
+        .1
+        .split(';')
+        .next()
+        .expect("the name=value part")
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn a_browser_gets_a_desktop_and_can_drive_it() {
+    let server = Server::start("desktop");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+
+    // The first thing a desktop is sent is the room it is standing in.
+    let room = desktop.next_of("room", Duration::from_secs(10));
+    says(room["name"].as_str().unwrap_or_default(), "Limbo");
+    assert!(
+        !room["background"].as_str().unwrap_or_default().is_empty(),
+        "the room arrived without a background picture: {room}"
+    );
+
+    // A command typed into the desktop goes through the same dispatcher as
+    // telnet, and the resulting move comes back as a new room.
+    desktop.command("@dig Gallery = north");
+    desktop.command("north");
+    let arrived = desktop.room_named("Gallery", Duration::from_secs(10));
+
+    // The exit home is on the map edge as a direction, not merely as a name.
+    let exits = arrived["exits"].as_array().cloned().unwrap_or_default();
+    assert!(
+        exits.iter().any(|e| e["dir"] == "south"),
+        "the way back was not offered as a direction: {arrived}"
+    );
+}
+
+#[test]
+fn a_crowded_room_folds_the_latecomers_into_one_icon() {
+    let server = Server::start("crowd");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    // Eight other people, all arriving in Limbo where God is standing. Held in
+    // a vector so none of them disconnects before the count is taken.
+    let mut crowd = Vec::new();
+    for name in [
+        "Ada", "Bram", "Cleo", "Dara", "Emil", "Fenn", "Gus", "Hana",
+    ] {
+        let mut person = server.telnet();
+        person.banner();
+        person.send(&format!("create {name} swordfish99"));
+        crowd.push(person);
+    }
+
+    // Wait for a view that has all nine people in it. Each arrival pushes a
+    // new view, so sampling the first one that has a crowd in it would be
+    // measuring the room half-full.
+    let people = |room: &Value| {
+        let individual = room["contents"]
+            .as_array()
+            .map(|c| c.iter().filter(|o| o["kind"] == "player").count())
+            .unwrap_or(0);
+        let folded = room["crowd"]["count"].as_u64().unwrap_or(0) as usize;
+        (individual, folded)
+    };
+    desktop.command("look");
+    let mut room = desktop.next_of("room", Duration::from_secs(10));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while people(&room).0 + people(&room).1 < 9 && Instant::now() < deadline {
+        desktop.command("look");
+        room = desktop.next_of("room", Duration::from_secs(5));
+    }
+
+    let folded = room["crowd"].clone();
+    assert!(
+        !folded.is_null(),
+        "nine people in a room and nobody was folded together: {room}"
+    );
+
+    let (individual, folded_count) = people(&room);
+    assert_eq!(
+        individual + folded_count,
+        9,
+        "people went missing between the icons and the crowd: {room}"
+    );
+    // Four of the others keep their own icons. The viewer always keeps theirs
+    // as well — being folded into a crowd you are looking at from the outside
+    // would be a strange thing to see — which is why this is five and not four.
+    assert_eq!(individual, 5, "expected four others plus yourself: {room}");
+    assert!(
+        room["contents"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|o| o["is_self"] == true)),
+        "the viewer was folded into the crowd: {room}"
+    );
+
+    // The crowd icon carries four faces: the most recent arrivals within it.
+    let faces = folded["faces"].as_array().cloned().unwrap_or_default();
+    assert_eq!(faces.len(), 4, "the crowd icon should show four faces: {room}");
+    let members: Vec<&str> = folded["members"]
+        .as_array()
+        .map(|m| m.iter().filter_map(|o| o["name"].as_str()).collect())
+        .unwrap_or_default();
+    for face in &faces {
+        let name = face["name"].as_str().unwrap_or_default();
+        assert!(
+            members.contains(&name),
+            "{name} is on the crowd icon but not in the crowd: {room}"
+        );
+    }
+}

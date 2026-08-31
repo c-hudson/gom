@@ -99,53 +99,6 @@ struct Credit {
     page: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn markup_is_stripped() {
-        assert_eq!(strip_markup("<a href=\"x\">Rembrandt</a>"), "Rembrandt");
-        assert_eq!(strip_markup("  spaced   out  "), "spaced out");
-    }
-
-    #[test]
-    fn a_doubled_name_is_collapsed() {
-        // Commons wraps a name in a link and repeats it as bare text.
-        assert_eq!(strip_markup("Unknown authorUnknown author"), "Unknown author");
-        // But a genuine repetition of different halves is left alone.
-        assert_eq!(strip_markup("Anton von Werner"), "Anton von Werner");
-        assert_eq!(strip_markup("abab"), "ab");
-    }
-
-    #[test]
-    fn a_wikidata_qualifier_is_cut_off_a_date() {
-        assert_eq!(
-            strip_markup("1830sdate QS:P571,+1830-00-00T00:00:00Z/8"),
-            "1830s"
-        );
-        assert_eq!(strip_markup("ca. 1811"), "ca. 1811");
-    }
-
-    #[test]
-    fn urls_are_encoded_for_the_api() {
-        assert_eq!(
-            urlencode("File:A B.jpg"),
-            "File%3AA%20B.jpg"
-        );
-    }
-
-    #[test]
-    fn every_slot_has_a_distinct_slug() {
-        let mut seen = std::collections::HashSet::new();
-        for slot in SLOTS {
-            assert!(seen.insert(slot.slug), "{} appears twice", slot.slug);
-            assert!(!slot.suits.is_empty());
-        }
-        assert_eq!(SLOTS.len(), 5);
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let force = std::env::args().any(|a| a == "--force");
@@ -339,7 +292,7 @@ fn trim_qualifier(text: &str) -> String {
 /// Collapse a value that is the same text twice over.
 fn undouble(text: &str) -> String {
     let trimmed = text.trim();
-    if trimmed.len() % 2 == 0 && !trimmed.is_empty() {
+    if trimmed.len().is_multiple_of(2) && !trimmed.is_empty() {
         let (first, second) = trimmed.split_at(trimmed.len() / 2);
         if first == second {
             return first.trim().to_string();
@@ -389,4 +342,51 @@ fn write_credits(dir: &Path, credits: &[Credit]) -> std::io::Result<()> {
         ));
     }
     std::fs::write(dir.join("CREDITS.md"), out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_is_stripped() {
+        assert_eq!(strip_markup("<a href=\"x\">Rembrandt</a>"), "Rembrandt");
+        assert_eq!(strip_markup("  spaced   out  "), "spaced out");
+    }
+
+    #[test]
+    fn a_doubled_name_is_collapsed() {
+        // Commons wraps a name in a link and repeats it as bare text.
+        assert_eq!(strip_markup("Unknown authorUnknown author"), "Unknown author");
+        // But a genuine repetition of different halves is left alone.
+        assert_eq!(strip_markup("Anton von Werner"), "Anton von Werner");
+        assert_eq!(strip_markup("abab"), "ab");
+    }
+
+    #[test]
+    fn a_wikidata_qualifier_is_cut_off_a_date() {
+        assert_eq!(
+            strip_markup("1830sdate QS:P571,+1830-00-00T00:00:00Z/8"),
+            "1830s"
+        );
+        assert_eq!(strip_markup("ca. 1811"), "ca. 1811");
+    }
+
+    #[test]
+    fn urls_are_encoded_for_the_api() {
+        assert_eq!(
+            urlencode("File:A B.jpg"),
+            "File%3AA%20B.jpg"
+        );
+    }
+
+    #[test]
+    fn every_slot_has_a_distinct_slug() {
+        let mut seen = std::collections::HashSet::new();
+        for slot in SLOTS {
+            assert!(seen.insert(slot.slug), "{} appears twice", slot.slug);
+            assert!(!slot.suits.is_empty());
+        }
+        assert_eq!(SLOTS.len(), 5);
+    }
 }

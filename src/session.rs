@@ -209,7 +209,7 @@ mod tests {
         let pre_login = p.reserve_id();
         let real = p.connect(ALICE, "host");
         assert_ne!(pre_login, real);
-        assert_eq!(p.count(), 0 + 1);
+        assert_eq!(p.count(), 1);
         // The reserved id names no session.
         assert!(p.sessions_for(ALICE).iter().all(|s| s.id != pre_login));
     }

@@ -1,8 +1,12 @@
 # GOM build progress
 
-**NEXT:** step 8.4 — Test broadening and README
+**NEXT:** nothing — the build is complete.
 
-> **Phases 1–7 complete, and 8.1–8.3.** 908 tests green. One step left.
+> **All eight phases done.** 926 tests green (913 unit, 13 end-to-end), no
+> clippy warnings on any target. See README.md for what it is and how to run it.
+> The one thing still worth fixing is written down in the Notes and in the
+> README: an `@boot`ed player does not reliably see the notice before their
+> socket closes.
 
 ## How to resume
 
@@ -92,7 +96,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 8.1 Help system from `AttrSpec` docs and the command table
 - [x] 8.2 Remaining TinyMUSH-alike commands
 - [x] 8.3 Standby replication feed
-- [ ] 8.4 Test broadening and README
+- [x] 8.4 Test broadening and README
 
 ---
 
@@ -822,3 +826,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   standby followed within seconds, a server booted from the copy found God in
   the Observatory carrying the telescope — and deleting one change file made the
   standby stop with "change file 2 is missing: the sequence jumps from 1 to 3".
+- 8.4: Added `tests/`, which drives the real binary over real sockets instead of
+  linking against its modules. The unit tests are the right way to test a rule;
+  they are the wrong way to test "one port serves four protocols", because that
+  is a claim about the assembled program. `tests/harness/` starts a server on a
+  free port with its own scratch directory and stops it on drop.
+- 8.4: The five suites are the plan's manual checks, made automatic: `playing`
+  (1 and 3), `one_port` and `desktop` (2 and 4), `persistence` (5), `sandbox`
+  (6). Nothing in the plan's verification list is now left to be done by hand.
+- 8.4: `desktop` speaks WebSocket directly — handshake, masked client frames,
+  frame parsing — rather than pulling in a client library for four calls.
+- 8.4: The crowd test found that the *viewer* always keeps their own icon, so
+  nine people in a room means five icons and a crowd of four, not four and five.
+  That is right — being folded into a crowd you are looking at from outside
+  would be a strange thing to see — and it is now asserted rather than assumed.
+- 8.4: Two of these tests were wrong before the code was. The crash test asserted
+  that an unflushed change survives a power cut, which is not the promise; the
+  rewind test asserted absence with `contains`, and "You see no Kettle" contains
+  "Kettle". Both were tightened to say what the design actually claims.
+- 8.4: A long debugging detour turned out to be two objects sharing a name — I
+  was editing one and triggering the other. The tests now give every scripted
+  object its own name for that reason.
+- 8.4: `cargo clippy --all-targets` was never clean; plain `cargo check` does not
+  see test code. Fixed all fourteen. One was overruled with a reason:
+  `Output::to_room` keeps its name, since `to_` there means addressed to and not
+  converted to, which `Output::to` beside it already establishes.

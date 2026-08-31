@@ -367,7 +367,6 @@ impl Compiler {
 mod tests {
     use super::*;
     use super::super::bytecode::disassemble;
-    use super::super::parser::parse;
 
     /// Compile a script written outside any handler, and disassemble it.
     fn asm(source: &str) -> String {

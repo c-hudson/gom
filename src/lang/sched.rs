@@ -522,15 +522,17 @@ mod tests {
         spawn(&mut sched, 8, 1, "repeat\n say \"patient\"\nend repeat");
 
         let mut host = Recorder::default();
-        for _ in 0..5 {
+        let ticks = 5;
+        for _ in 0..ticks {
             sched.tick(&mut host);
         }
 
         assert!(!host.from(Dbref(8)).is_empty(), "the second script never ran");
         // Each spends one statement of its first tick entering the loop, and
-        // its whole budget on every tick after that.
-        assert_eq!(host.from(Dbref(8)).len(), 10 * 5 - 1);
-        assert_eq!(host.from(Dbref(7)).len(), 1 * 5 - 1);
+        // its whole budget on every tick after that. Priority 1 is allowed ten
+        // statements a tick; priority 10, one.
+        assert_eq!(host.from(Dbref(8)).len(), 10 * ticks - 1);
+        assert_eq!(host.from(Dbref(7)).len(), ticks - 1);
     }
 
     #[test]

@@ -335,10 +335,8 @@ pub fn is_builtin(name: &str) -> bool {
 pub fn seed(world: &mut World) -> usize {
     let mut added = 0;
     for profile in builtin() {
-        if get(world, &profile.name).is_none() {
-            if put(world, &profile).is_ok() {
-                added += 1;
-            }
+        if get(world, &profile.name).is_none() && put(world, &profile).is_ok() {
+            added += 1;
         }
     }
     added
