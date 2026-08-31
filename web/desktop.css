@@ -293,9 +293,8 @@ html, body {
 }
 #shortcuts {
   grid-area: shortcuts;
-  min-height: 2.2rem;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   /* Right justified, so the icons gather by the map and leave the room's own
    * picture uninterrupted across the rest of the top. */
   justify-content: flex-end;
@@ -306,43 +305,63 @@ html, body {
   border: none;
 }
 
+/* A shortcut is an icon, drawn the way an icon in the room is drawn: the
+   picture above, the name beneath. It used to be a little chip with a favicon
+   in it, which made the one kind of thing on this desktop that is furniture
+   for everybody look like the least important thing on it. */
 .shortcut {
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.25rem;
   flex: 0 0 auto;
-  padding: 0.2rem 0.55rem;
-  background: var(--surface);
-  border: 1px solid var(--edge);
+  padding: 0.2rem;
+  background: none;
+  border: 1px solid transparent;
   border-radius: 4px;
   color: var(--ink);
   font: inherit;
-  font-size: 0.78rem;
   cursor: pointer;
-  white-space: nowrap;
+  max-width: 7rem;
 }
 
-.shortcut:hover { border-color: var(--accent); color: var(--accent); }
+/* The label carries its own colour now, so the hover has to reach it. */
+.shortcut:hover { border-color: var(--accent); }
+.shortcut:hover .shortcut-label { color: var(--accent); }
+.shortcut:focus-visible { border-color: var(--accent); }
 
 /* A shortcut always has art, even when it has no picture: the first letter of
    its name, drawn the same way the icon column draws one. Without it a
    pictureless shortcut is a bare word among framed icons, and the bar shifts
    sideways the moment somebody gives one a picture. */
 .shortcut-art {
-  width: 1.1rem;
-  height: 1.1rem;
+  /* Overridden per object by the script; this is the size when nothing says
+     otherwise, and it matches an icon in the room. */
+  width: 64px;
+  height: 64px;
+  max-width: 100%;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  border-radius: 3px;
+  border-radius: var(--radius);
   border: 1px solid var(--edge);
   background: var(--panel);
   background-size: cover;
   background-position: center;
-  font-size: 0.7rem;
+  font-size: 1.6rem;
   font-weight: 600;
   line-height: 1;
   color: var(--ink-dim);
+}
+
+.shortcut-label {
+  max-width: 100%;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  text-align: center;
+  color: var(--ink);
+  text-shadow: 0 1px 3px var(--halo);
+  overflow-wrap: anywhere;
 }
 
 .shortcut-art.has-image {

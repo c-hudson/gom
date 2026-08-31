@@ -690,6 +690,31 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_is_drawn_at_the_size_of_an_icon() {
+        // It used to be a chip with a 16px favicon in it, which made the one
+        // kind of thing on this desktop that is furniture for everybody look
+        // like the least important thing on it.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        // The server has always sent a size for shortcuts; the bar threw it
+        // away. It is read now, and capped so that one object cannot push the
+        // rest of the desktop off the screen.
+        assert!(
+            js.contains("Math.min(entry.size || 64, 96)"),
+            "the bar still ignores what size the object asked to be"
+        );
+
+        let art = css
+            .split(".shortcut-art {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect(".shortcut-art should exist");
+        assert!(art.contains("width: 64px"), "a shortcut icon is not icon-sized: {art}");
+        assert!(css.contains(".shortcut-label"), "the name is not drawn beneath it");
+    }
+
+    #[test]
     fn a_shortcut_without_a_picture_still_gets_an_icon() {
         // It used to get no art at all, which left it a bare word among framed
         // icons and made the bar shift sideways the moment somebody gave one a

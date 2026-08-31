@@ -818,6 +818,14 @@
       // others and made the bar jump about as pictures were added.
       const art = document.createElement("span");
       art.className = "shortcut-art";
+      // An owner-set size, honoured here as it is in the room — the server has
+      // always sent it for shortcuts and the bar simply threw it away. Capped,
+      // though: ICON_SIZE goes to 512, the bar sizes itself to its contents,
+      // and it takes that height from the gap the room shows through. One
+      // object should not be able to push the text window off the screen.
+      const size = Math.min(entry.size || 64, 96);
+      art.style.width = size + "px";
+      art.style.height = size + "px";
       if (entry.icon) {
         art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
         art.classList.add("has-image");
@@ -827,6 +835,7 @@
       button.appendChild(art);
 
       const label = document.createElement("span");
+      label.className = "shortcut-label";
       label.textContent = entry.name;
       button.appendChild(label);
       shortcutBar.appendChild(button);

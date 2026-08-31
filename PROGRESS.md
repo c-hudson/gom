@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 13.3 — Shortcut icons the size of icons
+**NEXT:** step 13.4 — The five themes
 
 > **Phases 0–12 are the finished server.** Phase 13 restyles the desktop's
 > floating windows and adds five themes a character can choose between. The
@@ -125,7 +125,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 13 — Windows that look like windows, and five themes
 - [x] 13.1 Every colour becomes a token
 - [x] 13.2 Window chrome: active state, minimise, resize, shadow
-- [ ] 13.3 Shortcut icons the size of icons
+- [x] 13.3 Shortcut icons the size of icons
 - [ ] 13.4 The five themes
 - [ ] 13.5 Choosing one: `@theme`, the hello list, a control on the page
 
@@ -1227,3 +1227,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   three, and neither should need its own copy of the builder.
 - 13.2: `#map` and `#textwindow` got the window shadow. Only floating windows
   had one, so those two sat *in* the desktop rather than on it.
+- 13.3: A shortcut is now drawn the way an icon in the room is drawn — picture
+  above, name beneath, 64px. It was a chip with a 16px favicon in it, which
+  made the one kind of thing on this desktop that is furniture for *everybody*
+  look like the least important thing on it.
+- 13.3: The server has always sent `size` for shortcuts and the bar threw it
+  away, so honouring `ICON_SIZE` was one line. **Capped at 96** though:
+  `ICON_SIZE` goes to 512, the bar sizes itself to its contents, and it takes
+  that height out of the gap the room shows through — one object should not be
+  able to push the text window off the screen. The same object still draws at
+  512 in the room.
+- 13.3: `min-height: 2.2rem` on the bar became dead and went.
+- 13.3: The hover had to be moved onto the label. It used to recolour the whole
+  chip by inheritance, and the label carries its own colour now.
