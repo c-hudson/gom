@@ -642,6 +642,35 @@ mod tests {
     }
 
     #[test]
+    fn the_front_window_is_marked_as_the_front_window() {
+        // The z-index alone was never enough. Nothing in the DOM said which
+        // window was in front, so no theme could draw it differently, and a
+        // desktop where every window looks equally alive does not look like a
+        // desktop.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("function raise"), "nothing brings a window forward");
+        assert!(
+            js.contains("window-active"),
+            "the front window is not marked in the DOM"
+        );
+        assert!(
+            css.contains(".detail.window-active"),
+            "the stylesheet cannot tell the front window from the rest"
+        );
+    }
+
+    #[test]
+    fn a_window_can_be_rolled_up_and_resized() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("detail-min"), "no minimise on a window");
+        assert!(js.contains("collapsed"), "nothing rolls a window up");
+        assert!(css.contains(".detail.collapsed .detail-body"), "rolling up hides nothing");
+        assert!(css.contains("resize: both"), "windows still cannot be resized");
+    }
+
+    #[test]
     fn there_is_one_window_builder_rather_than_three() {
         // Object details, the crowd list and a script's panel were three copies
         // of the same forty lines. A change to window chrome should be made

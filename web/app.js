@@ -886,7 +886,32 @@
     const bar = document.createElement("div");
     bar.className = "detail-bar";
     const title = document.createElement("span");
+    title.className = "detail-title";
     title.textContent = options.title;
+
+    // The controls sit in a group of their own so a theme can put them where
+    // its operating system puts them — after the title, or before it.
+    const controls = document.createElement("span");
+    controls.className = "detail-controls";
+
+    // Rolls the window up to its bar, the way a windowshade does. Not the same
+    // as closing: what you were looking at is still there when you come back.
+    const roll = document.createElement("button");
+    roll.type = "button";
+    roll.className = "detail-min";
+    roll.title = "Minimise";
+    roll.setAttribute("aria-label", "Minimise " + options.title);
+    roll.textContent = "–";
+    roll.addEventListener("click", function () {
+      const rolled = panel.classList.toggle("collapsed");
+      roll.textContent = rolled ? "+" : "–";
+      roll.title = rolled ? "Restore" : "Minimise";
+      roll.setAttribute(
+        "aria-label",
+        (rolled ? "Restore " : "Minimise ") + options.title
+      );
+    });
+
     const close = document.createElement("button");
     close.type = "button";
     close.className = "detail-close";
@@ -897,19 +922,19 @@
       closeWindow(key);
       if (options.onClose) options.onClose();
     });
-    bar.append(title, close);
+    controls.append(roll, close);
+    bar.append(title, controls);
 
     const body = document.createElement("div");
     body.className = "detail-body";
     panel.append(bar, body);
     document.body.appendChild(panel);
     windows.set(key, panel);
+    raise(panel);
 
     dragBy(bar, panel);
-    // Every window comes to the front when touched, which the crowd list used
-    // to be left out of.
     panel.addEventListener("pointerdown", function () {
-      panel.style.zIndex = String(++topmost);
+      raise(panel);
     });
 
     return { panel: panel, body: body, key: key };
@@ -919,6 +944,28 @@
     const panel = windows.get(key);
     if (panel) panel.remove();
     windows.delete(key);
+    // Whatever is on top now should look like it.
+    let front = null;
+    windows.forEach(function (other) {
+      if (!front || Number(other.style.zIndex) > Number(front.style.zIndex)) {
+        front = other;
+      }
+    });
+    if (front) raise(front);
+  }
+
+  /**
+   * Bring a window to the front, and say so in the DOM.
+   *
+   * The z-index alone was never enough: nothing said which window was in
+   * front, so no theme could draw it differently, and a desktop where every
+   * window looks equally alive does not look like a desktop.
+   */
+  function raise(panel) {
+    panel.style.zIndex = String(++topmost);
+    windows.forEach(function (other) {
+      other.classList.toggle("window-active", other === panel);
+    });
   }
 
   function openWindow(view) {

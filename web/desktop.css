@@ -58,13 +58,24 @@
   --window-bg: var(--panel-solid);
   --window-border: var(--edge);
   --window-radius: 6px;
+  --window-border-active: var(--edge);
   --titlebar-bg: transparent;
+  --titlebar-bg-active: transparent;
+  --titlebar-edge: var(--edge);
   --titlebar-ink: var(--ink-dim);
-  --titlebar-ink-active: var(--ink-dim);
+  --titlebar-ink-active: var(--ink);
   --titlebar-weight: 400;
   --titlebar-transform: uppercase;
-  --titlebar-align: flex-start;
+  --titlebar-tracking: 0.06em;
+  --titlebar-pad: 0.3rem 0.5rem;
+  --titlebar-align: space-between;
+  /* Whether the title stretches (controls pushed to the end) or hugs its text
+     (controls beside it, the bar centring both). */
+  --titlebar-grow: 1;
+  /* Which side the controls sit on. 0 keeps them after the title. */
+  --controls-order: 0;
   --control-ink: var(--ink-dim);
+  --control-ink-active: var(--ink);
 
   --radius: 6px;
   --gap: 10px;
@@ -454,6 +465,7 @@ html, body {
   border: 1px solid var(--edge);
   border-radius: var(--radius);
   backdrop-filter: blur(3px);
+  box-shadow: var(--shadow);
 }
 
 /* Drag to resize. Sized generously enough to be grabbed without care, and
@@ -547,41 +559,95 @@ html, body {
 .detail {
   position: fixed;
   min-width: 240px;
-  max-width: min(420px, 90vw);
-  max-height: 70vh;
+  /* Roomier than it was, because these can now be resized and a ceiling you
+     hit immediately is not much of a resize. */
+  max-width: min(720px, 92vw);
+  max-height: 85vh;
   display: flex;
   flex-direction: column;
-  background: var(--panel-solid);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius);
+  /* Children clip to the corner radius. This is also what lets a picture fill
+     the window without hand-rounding its own bottom corners. */
+  overflow: hidden;
+  resize: both;
+  background: var(--window-bg);
+  border: 1px solid var(--window-border);
+  border-radius: var(--window-radius);
   box-shadow: var(--shadow);
 }
+
+/* The window in front. Nothing used to say which one that was, so every window
+   looked equally alive — the plainest way in which this did not look like a
+   desktop. Each theme decides what "in front" looks like. */
+.detail.window-active {
+  border-color: var(--window-border-active);
+  box-shadow: var(--shadow-active);
+}
+
+/* Rolled up to its bar. */
+.detail.collapsed {
+  resize: none;
+  max-height: none;
+}
+.detail.collapsed .detail-body { display: none; }
 
 .detail-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: var(--titlebar-align);
   gap: 0.5rem;
-  padding: 0.3rem 0.5rem;
-  border-bottom: 1px solid var(--edge);
+  padding: var(--titlebar-pad);
+  background: var(--titlebar-bg);
+  border-bottom: 1px solid var(--titlebar-edge);
   font-size: 0.8rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
+  font-weight: var(--titlebar-weight);
+  letter-spacing: var(--titlebar-tracking);
+  text-transform: var(--titlebar-transform);
+  color: var(--titlebar-ink);
   cursor: move;
   touch-action: none;
+  /* Above the body, so a theme that tints the bar is not painted over by it. */
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
 }
 
+.window-active .detail-bar {
+  background: var(--titlebar-bg-active);
+  color: var(--titlebar-ink-active);
+}
+
+.detail-title {
+  flex: var(--titlebar-grow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex: 0 0 auto;
+  order: var(--controls-order);
+}
+
+.detail-min,
 .detail-close {
   background: none;
   border: 0;
-  color: var(--ink-dim);
+  color: var(--control-ink);
   font-size: 1.1rem;
   line-height: 1;
   padding: 0 0.2rem;
   cursor: pointer;
+  font-family: inherit;
 }
 
+.window-active .detail-min,
+.window-active .detail-close { color: var(--control-ink-active); }
+
+.detail-min { font-size: 0.95rem; }
+.detail-min:hover { color: var(--ink); }
 .detail-close:hover { color: var(--error); }
 
 .detail-body {
@@ -640,7 +706,7 @@ html, body {
 
 /* A picture object is its picture, and nothing else. */
 .detail-picture .detail-body { padding: 0; }
-.detail-picture img { display: block; width: 100%; height: auto; border-radius: 0 0 var(--radius) var(--radius); }
+.detail-picture img { display: block; width: 100%; height: auto; }
 
 /* ---- Dropping a picture onto something ----
  *

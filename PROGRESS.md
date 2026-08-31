@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 13.2 — Window chrome that looks like a window
+**NEXT:** step 13.3 — Shortcut icons the size of icons
 
 > **Phases 0–12 are the finished server.** Phase 13 restyles the desktop's
 > floating windows and adds five themes a character can choose between. The
@@ -124,7 +124,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 13 — Windows that look like windows, and five themes
 - [x] 13.1 Every colour becomes a token
-- [ ] 13.2 Window chrome: active state, minimise, resize, shadow
+- [x] 13.2 Window chrome: active state, minimise, resize, shadow
 - [ ] 13.3 Shortcut icons the size of icons
 - [ ] 13.4 The five themes
 - [ ] 13.5 Choosing one: `@theme`, the hello list, a control on the page
@@ -1210,3 +1210,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 13.1: Input backgrounds got their own `--field` rather than reusing the page
   ground: whether a field sits forward of the surface or behind it is a
   decision a theme should get to make.
+- 13.2: **Nothing said which window was in front.** `makeWindow` bumped the
+  z-index and stopped there, so the DOM carried no trace of it and no
+  stylesheet could draw the front window differently — the plainest way in
+  which this did not look like a desktop. `raise()` now sets `window-active`
+  and clears it from the rest, and closing the front window promotes whatever
+  is under it.
+- 13.2: Windows gained a minimise that rolls them up to their bar, and
+  `resize: both`. They could not be resized at all before. The maximum size
+  went up with it, since a ceiling you hit immediately is not much of a resize.
+- 13.2: `overflow: hidden` means children clip to the corner radius, which
+  deleted the hand-rounded bottom corners on a picture window — that rule
+  existed only because the parent did not clip.
+- 13.2: The title and the controls are separate elements now, and which side
+  the controls sit on is a token. GNOME puts one control where Windows puts
+  three, and neither should need its own copy of the builder.
+- 13.2: `#map` and `#textwindow` got the window shadow. Only floating windows
+  had one, so those two sat *in* the desktop rather than on it.
