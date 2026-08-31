@@ -106,6 +106,7 @@ pub fn load(data_dir: &Path) -> Result<(World, Loaded)> {
 pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(World, Loaded)> {
     let snapshot_dir = data_dir.join("snapshot");
     let journal_dir = data_dir.join("journal");
+    let blobs = crate::db::blob::Blobs::new(data_dir.join("blobs"));
 
     // Start from the newest snapshot at or before the target: winding back to
     // last Tuesday must not begin from a dump taken on Wednesday.
@@ -121,7 +122,7 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
         && chosen.is_none()
         && let Some((path, manifest)) = snapshot::earliest_after(&snapshot_dir, moment)
     {
-        return wind_back(&journal_dir, &path, &manifest, moment);
+        return wind_back(&journal_dir, &path, &manifest, moment, blobs);
     }
 
     let (mut world, snapshot_name, from_lsn) = match chosen {
@@ -134,6 +135,11 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
         // from nothing — the bootstrap is itself recorded.
         None => (World::new(), None, 0),
     };
+
+    // Attached before anything is replayed, not after: a change log carrying a
+    // picture has to have somewhere to put it as it goes past. This is what
+    // makes a standby end up holding the pictures and not just their names.
+    world.attach_blobs(blobs);
 
     let files: Vec<JournalFile> = journal::read_chain(&journal_dir, from_lsn)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -187,9 +193,11 @@ fn wind_back(
     dump: &Path,
     manifest: &snapshot::Manifest,
     moment: OffsetDateTime,
+    blobs: crate::db::blob::Blobs,
 ) -> Result<(World, Loaded)> {
     let (mut world, header) =
         snapshot::read(dump).with_context(|| format!("loading {}", dump.display()))?;
+    world.attach_blobs(blobs);
 
     let files = journal::read_chain(journal_dir, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
 

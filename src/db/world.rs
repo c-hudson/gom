@@ -19,6 +19,7 @@ use std::fmt;
 use time::OffsetDateTime;
 
 use super::attr::{self, AttrError};
+use super::blob::{BlobHash, Blobs};
 use super::change::{ChangeRecord, Lsn, Op};
 use super::object::{Attr, AttrFlags, Dbref, FlagSet, ObjType, Object, canon_attr_name};
 
@@ -37,6 +38,11 @@ pub enum WorldError {
     /// Only exits lead anywhere.
     NotAnExit(Dbref),
     Attr(AttrError),
+    /// Picture bytes could not be kept: no store is attached, or the disk
+    /// refused. Carries the reason, because "it did not work" is no use to
+    /// whoever is holding the picture.
+    #[allow(dead_code)]
+    Pictures(String),
 }
 
 impl fmt::Display for WorldError {
@@ -51,6 +57,7 @@ impl fmt::Display for WorldError {
             WorldError::NameTaken(n) => write!(f, "The name \"{n}\" is already taken."),
             WorldError::NotAnExit(d) => write!(f, "{d} is not an exit."),
             WorldError::Attr(e) => write!(f, "{e}"),
+            WorldError::Pictures(why) => write!(f, "{why}"),
         }
     }
 }
@@ -87,6 +94,14 @@ pub struct World {
     /// how the world is rebuilt *from* the log, and recording them would write
     /// the same history down a second time.
     recording: bool,
+
+    /// Where picture bytes are kept.
+    ///
+    /// Not part of the saved world — it is a directory on disk, and which
+    /// directory depends on how the server was started. A world built purely in
+    /// memory, as most tests are, has none; blob changes are still recorded
+    /// there, so the log is right, but there is nowhere to put the bytes.
+    blobs: Option<Blobs>,
 }
 
 /// Written out rather than derived, because `Dbref` deliberately has no
@@ -103,6 +118,7 @@ impl Default for World {
             next_lsn: 1,
             actor: Dbref::NOTHING,
             recording: true,
+            blobs: None,
         }
     }
 }
@@ -110,6 +126,64 @@ impl Default for World {
 impl World {
     pub fn new() -> Self {
         World::default()
+    }
+
+    // ---- Picture bytes -----------------------------------------------------
+
+    /// Point this world at a store for picture bytes.
+    ///
+    /// Done once at startup, and again by the standby and the restore tool, so
+    /// that replaying a change log materialises the pictures as well as the
+    /// objects that refer to them. A standby holding a world full of hashes it
+    /// could not resolve would look ready and serve nothing.
+    pub fn attach_blobs(&mut self, blobs: Blobs) {
+        self.blobs = Some(blobs);
+    }
+
+    // Read by the upload endpoint and the picture route in phase 10.
+    #[allow(dead_code)]
+    pub fn blobs(&self) -> Option<&Blobs> {
+        self.blobs.as_ref()
+    }
+
+    /// Store picture bytes and record their arrival.
+    ///
+    /// The bytes go into the log once, here. Everything afterwards refers to
+    /// them by hash.
+    #[allow(dead_code)]
+    pub fn put_blob(&mut self, bytes: Vec<u8>) -> Result<BlobHash> {
+        let Some(store) = self.blobs.as_ref() else {
+            return Err(WorldError::Pictures(
+                "This world has nowhere to keep pictures.".into(),
+            ));
+        };
+        let hash = store
+            .put(&bytes)
+            .map_err(|e| WorldError::Pictures(e.to_string()))?;
+        self.record(Op::PutBlob {
+            hash: hash.clone(),
+            bytes,
+        });
+        Ok(hash)
+    }
+
+    /// Destroy picture bytes, and record that too.
+    ///
+    /// Unlike everything else in this file, this cannot be undone by winding
+    /// the world backwards — which is the point. A moderator removing a
+    /// picture has to mean it.
+    #[allow(dead_code)]
+    pub fn purge_blob(&mut self, hash: &BlobHash) -> Result<bool> {
+        let Some(store) = self.blobs.as_ref() else {
+            return Err(WorldError::Pictures(
+                "This world has nowhere to keep pictures.".into(),
+            ));
+        };
+        let removed = store
+            .purge(hash)
+            .map_err(|e| WorldError::Pictures(e.to_string()))?;
+        self.record(Op::PurgeBlob { hash: hash.clone() });
+        Ok(removed)
     }
 
     // ---- The change log ----------------------------------------------------
@@ -230,13 +304,40 @@ impl World {
             Op::SetFlags { id, after, .. } => {
                 let _ = w.set_flags(*id, *after);
             }
+            Op::PutBlob { hash, bytes } => {
+                // Replaying into a world with no store would silently drop the
+                // picture and leave every object that refers to it pointing at
+                // nothing, so it is said out loud rather than ignored.
+                match w.blobs.as_ref() {
+                    Some(store) => {
+                        if let Err(e) = store.put_as(hash, bytes) {
+                            tracing::error!(%hash, error = %e, "could not store a picture from the change log");
+                        }
+                    }
+                    None => tracing::warn!(
+                        %hash,
+                        "a change log holds a picture but this world has nowhere to keep it"
+                    ),
+                }
+            }
+            Op::PurgeBlob { hash } => {
+                if let Some(store) = w.blobs.as_ref()
+                    && let Err(e) = store.purge(hash)
+                {
+                    tracing::error!(%hash, error = %e, "could not destroy a picture the change log says to");
+                }
+            }
         });
     }
 
-    /// Undo a recorded change.
+    /// Undo a recorded change, if it is the sort of change that can be undone.
+    ///
+    /// Picture bytes are not: see [`Op::inverse`].
     #[allow(dead_code)]
     pub fn revert(&mut self, op: &Op) {
-        self.apply(&op.inverse());
+        if let Some(undo) = op.inverse() {
+            self.apply(&undo);
+        }
     }
 
     /// Add a change to the log.
@@ -1494,5 +1595,146 @@ mod tests {
         w.move_to(b, hall).unwrap();
         w.move_to(a, hall).unwrap();
         assert_eq!(w.get(hall).unwrap().contents, vec![a, b, c]);
+    }
+
+    // ---- Picture bytes -----------------------------------------------------
+
+    use crate::db::blob::scratch;
+
+    /// A world with somewhere to keep pictures.
+    fn world_with_pictures() -> (scratch::Dir, World) {
+        let dir = scratch::Dir::new();
+        let mut world = World::new();
+        world.attach_blobs(dir.blobs());
+        (dir, world)
+    }
+
+    #[test]
+    fn a_picture_is_stored_and_its_arrival_recorded() {
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"a photograph".to_vec()).unwrap();
+
+        assert_eq!(
+            world.blobs().unwrap().get(&hash).unwrap().as_deref(),
+            Some(&b"a photograph"[..])
+        );
+        let recorded = world.take_pending();
+        assert_eq!(recorded.len(), 1);
+        assert!(matches!(&recorded[0].op, Op::PutBlob { hash: h, .. } if *h == hash));
+    }
+
+    #[test]
+    fn a_world_with_nowhere_to_keep_pictures_says_so() {
+        let mut world = World::new();
+        let refused = world.put_blob(b"nowhere to go".to_vec()).unwrap_err();
+        assert!(refused.to_string().contains("nowhere to keep"), "{refused}");
+    }
+
+    #[test]
+    fn the_bytes_travel_once_however_often_the_picture_is_used() {
+        // This is the whole reason pictures are kept by hash. Hanging one on
+        // five objects costs five sixty-four character attribute writes, not
+        // five copies of the photograph.
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(vec![9u8; 5_000]).unwrap();
+        let lamp = world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        for _ in 0..5 {
+            world
+                .set_attr(lamp, "PICTURE", hash.as_str(), Dbref::GOD)
+                .unwrap();
+            world.clear_attr(lamp, "PICTURE").unwrap();
+        }
+
+        let carried: usize = world
+            .take_pending()
+            .iter()
+            .filter_map(|r| match &r.op {
+                Op::PutBlob { bytes, .. } => Some(bytes.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(carried, 5_000, "the picture should be in the log exactly once");
+    }
+
+    #[test]
+    fn replaying_a_change_log_brings_the_pictures_with_it() {
+        // The standby case: a second world, its own store, fed only the log.
+        let (_dir, mut primary) = world_with_pictures();
+        let hash = primary.put_blob(b"a photograph".to_vec()).unwrap();
+        let changes = primary.take_pending();
+
+        let (_other_dir, mut standby) = world_with_pictures();
+        assert!(!standby.blobs().unwrap().has(&hash));
+        for record in &changes {
+            standby.apply(&record.op);
+        }
+        assert_eq!(
+            standby.blobs().unwrap().get(&hash).unwrap().as_deref(),
+            Some(&b"a photograph"[..]),
+            "a standby should end up holding the picture, not just its name"
+        );
+    }
+
+    #[test]
+    fn a_picture_arriving_twice_is_stored_once_and_is_safe_to_replay() {
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"same picture".to_vec()).unwrap();
+        let changes = world.take_pending();
+        for _ in 0..3 {
+            for record in &changes {
+                world.apply(&record.op);
+            }
+        }
+        assert_eq!(world.blobs().unwrap().list().unwrap(), vec![hash]);
+    }
+
+    #[test]
+    fn purging_a_picture_destroys_the_bytes() {
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"regrettable".to_vec()).unwrap();
+        world.take_pending();
+
+        assert!(world.purge_blob(&hash).unwrap());
+        assert!(!world.blobs().unwrap().has(&hash));
+
+        let recorded = world.take_pending();
+        assert_eq!(recorded.len(), 1);
+        assert!(matches!(&recorded[0].op, Op::PurgeBlob { hash: h } if *h == hash));
+    }
+
+    #[test]
+    fn winding_back_past_a_picture_arriving_does_not_delete_it() {
+        // A later moment may still be using those bytes.
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"still wanted".to_vec()).unwrap();
+        let changes = world.take_pending();
+
+        for record in changes.iter().rev() {
+            world.revert(&record.op);
+        }
+        assert!(
+            world.blobs().unwrap().has(&hash),
+            "winding back should not have destroyed the picture"
+        );
+    }
+
+    #[test]
+    fn winding_back_past_a_deletion_does_not_bring_the_picture_back() {
+        // The one that matters. A moderator removing a picture has to mean it,
+        // and an operator winding the world back an hour must not quietly undo
+        // the removal — which is exactly what a symmetrical inverse would do.
+        let (_dir, mut world) = world_with_pictures();
+        let hash = world.put_blob(b"rejected".to_vec()).unwrap();
+        world.purge_blob(&hash).unwrap();
+        let changes = world.take_pending();
+        assert_eq!(changes.len(), 2);
+
+        for record in changes.iter().rev() {
+            world.revert(&record.op);
+        }
+        assert!(
+            !world.blobs().unwrap().has(&hash),
+            "a deleted picture came back when the world was wound back"
+        );
     }
 }

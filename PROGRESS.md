@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 9.2 — Blobs in the journal and the standby feed
+**NEXT:** step 9.3 — `restore --out` copies the blobs it references
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -98,7 +98,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 9 — Blobs
 - [x] 9.1 Content-addressed blob store
-- [ ] 9.2 `PutBlob`/`PurgeBlob` in the journal, snapshot and standby
+- [x] 9.2 `PutBlob`/`PurgeBlob` in the journal, snapshot and standby
 - [ ] 9.3 `restore --out` copies the blobs it references
 
 ## Phase 10 — Upload, derive, serve
@@ -896,3 +896,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 9.1: `purge` really deletes, and phase 9.2 will make it survive a rewind. A
   rejection that left the bytes on disk, fetchable by anyone who knew the hash,
   would not be a rejection.
+- 9.2: `Op::PutBlob` carries the bytes; every later change that involves the
+  picture is an ordinary attribute write carrying a 64-character hash. A test
+  hangs one picture on an object five times and asserts the log holds the bytes
+  exactly once.
+- 9.2: Bytes go into the log as base64, not as a JSON array of numbers — four
+  characters a byte against one and a third, which on a photograph is the
+  difference between an 800 KB change file and a 270 KB one.
+- 9.2: **`Op::inverse` now returns `Option<Op>`.** Picture changes cannot be
+  undone, and saying so in the type beat inventing a do-nothing variant.
+  Winding back past a picture arriving must not delete bytes a later moment
+  still uses; winding back past a moderator's deletion must not resurrect it.
+  A symmetrical inverse would have got the second one exactly wrong, so it has
+  a test of its own.
+- 9.2: The store is attached in `restore::load_until` **before** replay, not
+  after. That single line is what makes a standby end up holding the pictures
+  rather than a world full of hashes it cannot resolve.
+- 9.2: `World` gained a `blobs` field that is not part of the saved world — it
+  is a directory, and which directory depends on how the server was started.
+  Worlds built purely in memory have none; blob changes are still recorded, so
+  the log stays right, but there is nowhere to put the bytes and `put_blob`
+  says so rather than pretending.
+- 9.2: Added the `base64` crate. Deliberated hand-rolling it; a wrong base64 is
+  a corrupt picture, and it is not the kind of thing worth being clever about.

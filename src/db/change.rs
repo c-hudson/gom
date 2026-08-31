@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use super::blob::BlobHash;
 use super::object::{Attr, Dbref, FlagSet, Object};
 
 /// A log sequence number: a strictly increasing id for one change.
@@ -67,6 +68,40 @@ pub enum Op {
     SetHome { id: Dbref, before: Dbref, after: Dbref },
     SetDestination { id: Dbref, before: Dbref, after: Dbref },
     SetFlags { id: Dbref, before: FlagSet, after: FlagSet },
+    /// Picture bytes arriving in the world.
+    ///
+    /// The bytes travel exactly once, when the picture is first stored. Every
+    /// later change that involves it — hanging it on an object, approving it,
+    /// moving it — is an ordinary attribute write carrying a sixty-four
+    /// character hash. This is the whole reason pictures are content-addressed
+    /// rather than kept in attributes.
+    PutBlob {
+        hash: BlobHash,
+        #[serde(with = "as_base64")]
+        bytes: Vec<u8>,
+    },
+    /// Picture bytes leaving the world for good, because a moderator said so.
+    PurgeBlob { hash: BlobHash },
+}
+
+/// Bytes as base64 rather than as a JSON array of numbers.
+///
+/// `[104,101,108,108,111]` costs about four characters per byte; base64 costs
+/// about one and a third. On a change file carrying a photograph that is the
+/// difference between roughly 800 KB and roughly 270 KB.
+mod as_base64 {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD.decode(&text).map_err(serde::de::Error::custom)
+    }
 }
 
 /// Read by the journal writer in 4.2 and the restore tool in 4.5.
@@ -84,6 +119,9 @@ impl Op {
             | Op::SetHome { id, .. }
             | Op::SetDestination { id, .. }
             | Op::SetFlags { id, .. } => *id,
+            // A blob belongs to no object in particular. The same picture may
+            // hang on several, or on none at all once it has been taken down.
+            Op::PutBlob { .. } | Op::PurgeBlob { .. } => Dbref::NOTHING,
         }
     }
 
@@ -103,6 +141,10 @@ impl Op {
             Op::SetHome { id, after, .. } => format!("home {id} = {after}"),
             Op::SetDestination { id, after, .. } => format!("link {id} -> {after}"),
             Op::SetFlags { id, after, .. } => format!("flags {id} = {after}"),
+            Op::PutBlob { hash, bytes } => {
+                format!("store picture {:.8}… ({} bytes)", hash.as_str(), bytes.len())
+            }
+            Op::PurgeBlob { hash } => format!("destroy picture {:.8}…", hash.as_str()),
         }
     }
 
@@ -120,17 +162,28 @@ impl Op {
             | Op::SetHome { before, after, .. }
             | Op::SetDestination { before, after, .. } => before == after,
             Op::SetFlags { before, after, .. } => before == after,
-            Op::Create { .. } | Op::Destroy { .. } => false,
+            Op::Create { .. }
+            | Op::Destroy { .. }
+            | Op::PutBlob { .. }
+            | Op::PurgeBlob { .. } => false,
         }
     }
 
-    /// The change that undoes this one.
+    /// The change that undoes this one, when there is one.
     ///
     /// Reverting is expressed as another `Op` rather than as a separate code
     /// path, so forward replay and backward rewind run through exactly the same
     /// application logic and cannot disagree about what a change means.
-    pub fn inverse(&self) -> Op {
-        match self {
+    ///
+    /// `None` says a change cannot be taken back, and the only changes like
+    /// that are the ones about picture bytes. Winding the world back past the
+    /// arrival of a picture must not delete the bytes, because a later moment
+    /// may still be using them; winding back past a moderator's deletion must
+    /// not bring the picture back, because that would undo the deletion. Both
+    /// come out as "there is nothing to do here", which is why this is an
+    /// `Option` rather than a quiet lie in either direction.
+    pub fn inverse(&self) -> Option<Op> {
+        Some(match self {
             Op::Create { id, object } => Op::Destroy {
                 id: *id,
                 object: object.clone(),
@@ -185,13 +238,15 @@ impl Op {
                 before: *after,
                 after: *before,
             },
-        }
+            Op::PutBlob { .. } | Op::PurgeBlob { .. } => return None,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::blob::BlobHash;
     use crate::db::object::ObjType;
 
     fn thing() -> Box<Object> {
@@ -219,6 +274,54 @@ mod tests {
     }
 
     #[test]
+    fn picture_bytes_travel_as_base64_rather_than_as_a_list_of_numbers() {
+        // A JSON array of numbers costs about four characters a byte. This is
+        // the difference between a change file of roughly 800 KB and one of
+        // roughly 270 KB when somebody uploads a photograph.
+        let bytes = vec![0u8, 1, 2, 250, 251, 252];
+        let op = Op::PutBlob {
+            hash: BlobHash::of(&bytes),
+            bytes: bytes.clone(),
+        };
+        let encoded = serde_json::to_string(&op).unwrap();
+        assert!(encoded.contains("\"AAEC+vv8\""), "{encoded}");
+        assert!(!encoded.contains('['), "the bytes were written as a list: {encoded}");
+
+        let back: Op = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(back, op);
+    }
+
+    #[test]
+    fn a_change_about_pictures_cannot_be_undone() {
+        // Winding back past a picture arriving must not delete the bytes: a
+        // later moment may still be using them. Winding back past a moderator
+        // deleting one must not bring it back, or the deletion would come
+        // undone. Both are "nothing to do".
+        let bytes = b"a picture".to_vec();
+        let hash = BlobHash::of(&bytes);
+        assert_eq!(Op::PutBlob { hash: hash.clone(), bytes }.inverse(), None);
+        assert_eq!(Op::PurgeBlob { hash }.inverse(), None);
+    }
+
+    #[test]
+    fn a_change_about_pictures_is_never_dismissed_as_doing_nothing() {
+        let bytes = b"a picture".to_vec();
+        let hash = BlobHash::of(&bytes);
+        assert!(!Op::PutBlob { hash: hash.clone(), bytes }.is_noop());
+        assert!(!Op::PurgeBlob { hash }.is_noop());
+    }
+
+    #[test]
+    fn a_change_about_pictures_describes_itself_without_printing_the_picture() {
+        let bytes = vec![7u8; 40_000];
+        let hash = BlobHash::of(&bytes);
+        let said = Op::PutBlob { hash: hash.clone(), bytes }.describe();
+        assert!(said.contains("40000 bytes"), "{said}");
+        assert!(said.len() < 80, "a log line should not carry the picture: {said}");
+        assert!(Op::PurgeBlob { hash }.describe().contains("destroy picture"));
+    }
+
+    #[test]
     fn inverting_twice_returns_the_original() {
         // This is what lets a rewind be replayed forward again.
         let ops = [
@@ -234,15 +337,19 @@ mod tests {
             },
         ];
         for op in &ops {
-            assert_eq!(&op.inverse().inverse(), op, "{op:?}");
+            let back = op.inverse().and_then(|o| o.inverse());
+            assert_eq!(back.as_ref(), Some(op), "{op:?}");
         }
     }
 
     #[test]
     fn creating_and_destroying_invert_each_other() {
         let create = Op::Create { id: Dbref(7), object: thing() };
-        assert!(matches!(create.inverse(), Op::Destroy { .. }));
-        assert!(matches!(create.inverse().inverse(), Op::Create { .. }));
+        assert!(matches!(create.inverse(), Some(Op::Destroy { .. })));
+        assert!(matches!(
+            create.inverse().and_then(|o| o.inverse()),
+            Some(Op::Create { .. })
+        ));
     }
 
     #[test]
@@ -254,7 +361,7 @@ mod tests {
             after: Some(Attr::new("mossy", Dbref::GOD)),
         };
         // Undoing a first-time set removes the attribute again.
-        match op.inverse() {
+        match op.inverse().expect("an attribute change can be undone") {
             Op::SetAttr { before, after, .. } => {
                 assert_eq!(before, Some(Attr::new("mossy", Dbref::GOD)));
                 assert_eq!(after, None);
