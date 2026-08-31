@@ -77,6 +77,39 @@ validates what is set, generates the settings window in the desktop, and answers
 player's text window was last dragged to — live in a reserved `_` namespace that
 nobody may write to, God included.
 
+## How it looks
+
+Five themes ship, and every character picks one for themselves:
+
+| | |
+|---|---|
+| **aqua** | glass over the room, traffic lights, the default |
+| **paper** | light, hairline borders, quiet |
+| **xfce** | Greybird — compact grey, tight padding, fits more on screen |
+| **adwaita** | GNOME — a headerbar, twelve-pixel corners, one round close button |
+| **fluent** | Windows 11 — mica, a deeper title bar, controls filling the corner |
+
+```
+@theme            # what is on offer, and what you are wearing
+@theme fluent     # wear one
+```
+
+There is a picker in the world window's bar too, and it sends that same
+command — one path for the change however it was asked for. The choice is kept
+on the character rather than the browser, so it follows you to another machine.
+
+Windows have a title bar, a minimise that rolls them up, a resize corner, and a
+front-window state so you can see which one you are typing at. They drag by
+their whole surface rather than only the bar: the panel, its bar and the
+padding of its body will move a window, while a paragraph, a list item or a
+button will not.
+
+A theme is a copy of the token block at the top of `web/desktop.css` and
+nothing else, so adding a sixth is a block of colours rather than a change to
+any rule. A test reads the stylesheet and fails if any theme has left a token
+out, because a half-defined theme does not look broken in an obvious way — it
+looks wrong in one corner.
+
 ## Pictures
 
 Drag an image from your desktop onto an icon in the browser and it becomes that
@@ -262,7 +295,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1045 of them. Most reach into a module directly, which is the right way to test a
+1053 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
