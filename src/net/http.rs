@@ -704,6 +704,33 @@ mod tests {
     }
 
     #[test]
+    fn a_window_showing_something_else_offers_a_way_to_its_properties() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("detail-props"), "no way back to what a thing is");
+        // Its own message, not `open` — that fires the object's double_click
+        // handler first, so on a scripted object it would re-run the very
+        // script this is meant to see past.
+        assert!(
+            js.contains("type: \"properties\""),
+            "the control goes through the path that re-runs the script"
+        );
+        assert!(
+            js.contains("properties: kind === \"properties\" ? null : view.dbref"),
+            "a properties window offers a button to itself"
+        );
+        // The three themes that have an opinion about where controls go each
+        // say where this one goes; without that it looks wrong in at least two.
+        for theme in ["aqua", "fluent", "adwaita"] {
+            assert!(
+                css.contains(&format!("[data-theme=\"{theme}\"] .detail-props")),
+                "{theme} has no place for the properties control"
+            );
+        }
+    }
+
+    #[test]
     fn the_page_draws_whichever_window_the_object_says_it_is() {
         // The object decides, not the page: `view` arrives already worked out,
         // so what a thing shows and what it says it is cannot disagree.

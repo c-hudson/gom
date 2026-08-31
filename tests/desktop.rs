@@ -769,3 +769,90 @@ fn a_theme_that_does_not_exist_is_refused() {
     says(&listed, "aqua");
     says(&listed, "(yours)");
 }
+
+#[test]
+fn a_scripted_object_can_still_be_asked_what_it_is() {
+    // Impossible before: an object with a double_click handler answered every
+    // open with its own panel, so its settings could not be reached from the
+    // desktop at all.
+    let server = Server::start("properties");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    desktop.command("@create Bell");
+    desktop.command("drop Bell");
+    for line in [
+        "on double_click",
+        "  new panel \"Ding\"",
+        "  show panel to the actor",
+        "end double_click",
+    ] {
+        desktop.command(&format!("@program Bell = {line}"));
+    }
+
+    desktop.command("look");
+    let room = desktop.next_of("room", Duration::from_secs(10));
+    let bell = room["contents"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|o| o["name"] == "Bell")
+                .and_then(|o| o["dbref"].as_i64())
+        })
+        .expect("the Bell should be in the room");
+
+    // Opening it still runs its script, as it always did.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": bell }));
+    let panel = desktop.next_of("panel", Duration::from_secs(10));
+    assert_eq!(panel["title"], "Ding");
+
+    // Asking for its properties gets past the script.
+    desktop.send_raw(serde_json::json!({ "type": "properties", "dbref": bell }));
+    let window = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(window["name"], "Bell");
+    assert_eq!(window["view"], "properties");
+    assert!(
+        window["attributes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["name"] == "VIEW")),
+        "the settings should be there, VIEW among them: {window}"
+    );
+}
+
+#[test]
+fn telling_an_object_to_be_a_folder_takes_the_click_from_its_script() {
+    let server = Server::start("view-wins");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    desktop.command("@create Chest");
+    desktop.command("drop Chest");
+    for line in [
+        "on double_click",
+        "  new panel \"Ding\"",
+        "  show panel to the actor",
+        "end double_click",
+    ] {
+        desktop.command(&format!("@program Chest = {line}"));
+    }
+
+    desktop.command("look");
+    let room = desktop.next_of("room", Duration::from_secs(10));
+    let chest = room["contents"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|o| o["name"] == "Chest")
+                .and_then(|o| o["dbref"].as_i64())
+        })
+        .expect("the Chest should be in the room");
+
+    desktop.command(&format!("@set #{chest}/VIEW=folder"));
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": chest }));
+
+    let window = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(
+        window["view"], "folder",
+        "the script answered a click it had been told not to: {window}"
+    );
+}

@@ -1243,6 +1243,22 @@
     const controls = document.createElement("span");
     controls.className = "detail-controls";
 
+    // A way back to what a thing actually is, for a window that is showing
+    // something else — a picture, a folder, a page. Not offered on a window
+    // that is already the properties, where it would do nothing.
+    if (options.properties) {
+      const props = document.createElement("button");
+      props.type = "button";
+      props.className = "detail-props";
+      props.title = "Properties";
+      props.setAttribute("aria-label", "Properties of " + options.title);
+      props.textContent = "\u2699";
+      props.addEventListener("click", function () {
+        send({ type: "properties", dbref: options.properties });
+      });
+      controls.appendChild(props);
+    }
+
     // Rolls the window up to its bar, the way a windowshade does. Not the same
     // as closing: what you were looking at is still there when you come back.
     const roll = document.createElement("button");
@@ -1331,6 +1347,7 @@
       key: "object:" + view.dbref,
       title: view.name,
       className: kind === "picture" ? "detail-picture" : "detail-" + kind,
+      properties: kind === "properties" ? null : view.dbref,
     });
     // Named here so a picture can be dropped on a window you already have open
     // rather than hunted for in the icon column again.

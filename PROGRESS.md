@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 15.3 — A properties control in every window’s title bar
+**NEXT:** step 15.4 — Admin becomes a folder
 
 > **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
 > say what its window is, and lets you climb inside things.
@@ -136,7 +136,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 15 — Objects decide what their window is
 - [x] 15.1 `@teleport` moves you, and counts as arriving
 - [x] 15.2 `VIEW`, and the eight windows
-- [ ] 15.3 A properties control in every window's title bar
+- [x] 15.3 A properties control in every window's title bar
 - [ ] 15.4 Admin becomes a folder
 - [ ] 15.5 Changing a password from your own window
 - [ ] 15.6 `enter` and `leave`
@@ -1372,3 +1372,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   desktop, and must not be draggable off it.
 - 15.2: A note reads `TEXT` and falls back to `DESC`, so a sign written before
   there was anywhere else to put the words still reads.
+- 15.3: The control sends `{type:"properties"}`, **not** `{type:"open"}`. `open`
+  runs `Hub::double_clicked`, which fires the object's own handler first — so on
+  a scripted object the button would have re-run the very script it exists to
+  see past. It is now possible to reach a scripted object's settings from the
+  desktop for the first time; before this there was no way at all.
+- 15.3: Built inside `makeWindow` and opt-in, so the crowd list and script
+  panels do not sprout one, and so
+  `there_is_one_window_builder_rather_than_three` still holds.
+- 15.3: Three of the five themes needed to be told where it goes. Aqua's
+  controls are traffic lights, so this sits *after* them rather than pretending
+  to be a fourth; Fluent's fill the corner, so this keeps its own size; Adwaita
+  hides the minimise but not this, because it is not a window control, it is a
+  way of getting somewhere.
+- 15.3: **The token test earned its keep.** I reached for `--w-dim` writing the
+  aqua rule — a token name from the mockup page, which this stylesheet has
+  never had — and the test named it immediately instead of leaving one control
+  the wrong colour in one theme.

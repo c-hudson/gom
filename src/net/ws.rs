@@ -41,6 +41,12 @@ pub enum ClientMessage {
     PanelOpen { id: String, item: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
+    /// The properties control on a window's title bar.
+    ///
+    /// Deliberately not `Open`: that fires the object's own `double_click`
+    /// handler first, so on a scripted object it would re-run the very script
+    /// this is meant to see past. This builds the window and touches nothing.
+    Properties { dbref: i64 },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
     /// Keep-alive from the page.
@@ -237,6 +243,17 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
             // picture should not throw away the list you were working through.
             h.panel_answer(who, &id, "panel_open", &[crate::lang::value::Value::text(item)], false)
                 .map(|why| json!({ "type": "error", "text": why }))
+        }
+        ClientMessage::Properties { dbref } => {
+            let h = hub.lock().ok()?;
+            let target = Dbref::new(dbref);
+            match crate::net::view::object_event(&h.world, &h.presence, who, target) {
+                Some(window) => Some(window),
+                None => Some(json!({
+                    "type": "error",
+                    "text": format!("You cannot look at #{dbref}."),
+                })),
+            }
         }
         ClientMessage::Prefs { ui } => {
             let encoded = match crate::net::view::check_prefs(&ui) {

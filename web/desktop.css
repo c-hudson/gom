@@ -1297,3 +1297,55 @@ html, body {
 }
 
 .detail-note .detail-body { padding: 0.9rem 1.1rem 1.1rem; }
+
+/* The properties control: a way back to what a thing actually is, from a
+   window that is showing something else. Drawn like the other controls, and
+   given a place in each theme that has an opinion about where controls go. */
+.detail-props {
+  background: none;
+  border: 0;
+  color: var(--control-ink);
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0 0.2rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.window-active .detail-props { color: var(--control-ink-active); }
+.detail-props:hover { color: var(--accent); }
+
+/* Aqua's controls are three coloured lights on the left; this is not one of
+   them, so it sits after them rather than pretending to be a fourth. */
+[data-theme="aqua"] .detail-props,
+:root:not([data-theme]) .detail-props {
+  order: 1;
+  margin-left: 0.35rem;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+}
+
+/* Fluent's controls fill the corner; this one is a toolbar button rather than
+   a window control, so it keeps its own size and stops short of the edge. */
+[data-theme="fluent"] .detail-props {
+  width: auto;
+  align-self: center;
+  padding: 0 0.45rem;
+}
+
+/* Xfce keeps everything tight. */
+[data-theme="xfce"] .detail-props { font-size: 0.78rem; }
+
+/* Adwaita hides the minimise but not this: it is not a window control, it is
+   a way of getting somewhere. */
+[data-theme="adwaita"] .detail-props {
+  width: 1.55rem;
+  height: 1.55rem;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.09);
+  margin-right: 0.3rem;
+}
