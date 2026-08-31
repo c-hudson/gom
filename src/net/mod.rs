@@ -106,6 +106,15 @@ pub struct Hub {
     /// made or destroyed with one rule, instead of every command having to
     /// remember to announce what it changed.
     last_view: HashMap<(u64, &'static str), u64>,
+    /// Panels being built by scripts, one per object.
+    ///
+    /// Held here rather than on the host because a host is made fresh every
+    /// tick and describing a window takes more statements than a script gets
+    /// in one.
+    panel_drafts: HashMap<Dbref, crate::net::panel::Draft>,
+    /// Panels currently on somebody's screen, by the name they answer to.
+    open_panels: HashMap<String, crate::net::panel::Open>,
+    next_panel: u64,
 }
 
 /// Why a login did not succeed.
@@ -167,6 +176,9 @@ impl Hub {
             senders: HashMap::new(),
             closers: HashMap::new(),
             last_view: HashMap::new(),
+            panel_drafts: HashMap::new(),
+            open_panels: HashMap::new(),
+            next_panel: 1,
         }
     }
 
@@ -209,7 +221,6 @@ impl Hub {
     }
 
     /// Send structured state to one connection. Telnet connections drop it.
-    #[allow(dead_code)]
     pub fn send_event(&self, session_id: u64, event: serde_json::Value) {
         if let Some(tx) = self.senders.get(&session_id) {
             let _ = tx.send(Wire::Event(event));
@@ -553,8 +564,9 @@ impl Hub {
         }
 
         let out = {
-            let mut host =
-                WorldHost::new(&mut self.world, &self.presence).with_tally(&mut self.spoken);
+            let mut host = WorldHost::new(&mut self.world, &self.presence)
+                .with_tally(&mut self.spoken)
+                .with_drafts(&mut self.panel_drafts);
             if let Some(fetcher) = self.fetcher.as_mut() {
                 host = host.with_fetcher(fetcher);
             }
@@ -562,12 +574,122 @@ impl Hub {
             for (pid, why) in &report.failures {
                 tracing::info!(pid, why, "a script stopped");
             }
-            crate::lang::host::into_output(host)
+            crate::lang::host::into_parts(host)
         };
+        let (out, shown) = out;
+        for panel in shown {
+            self.open_panel(panel);
+        }
         if !out.is_empty() {
             self.deliver(&out);
             self.push_views();
         }
+    }
+
+    /// Put a script's finished panel on somebody's screen.
+    ///
+    /// The name it answers to is made here, because the hub is what will have
+    /// to recognise it coming back. Panels are not views: two identical ones
+    /// opened in a row are two windows, so this does not go through the
+    /// hash-and-skip path that rooms and maps use.
+    fn open_panel(&mut self, shown: crate::lang::host::Shown) {
+        let id = format!("p{}", self.next_panel);
+        self.next_panel += 1;
+
+        let panel = shown.draft.finish(id.clone());
+        let event = match serde_json::to_value(&panel) {
+            Ok(event) => event,
+            Err(e) => {
+                tracing::error!(error = %e, "a panel could not be sent");
+                return;
+            }
+        };
+
+        let sessions: Vec<u64> = self
+            .presence
+            .sessions_for(shown.viewer)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        if sessions.is_empty() {
+            // Nobody is looking. Not worth remembering, since no answer can
+            // ever come back for it.
+            return;
+        }
+        for session in sessions {
+            self.send_event(session, event.clone());
+        }
+        self.open_panels.insert(
+            id,
+            crate::net::panel::Open {
+                owner: shown.owner,
+                viewer: shown.viewer,
+            },
+        );
+        self.forget_stale_panels();
+    }
+
+    /// Answer a button pressed, or an item opened, on a panel.
+    ///
+    /// Returns a message for the person if something is wrong with the answer.
+    /// The check that matters is that the answer came from the person the panel
+    /// was shown to: the name is not a secret, and without this anyone could
+    /// press somebody else's buttons by guessing one.
+    pub fn panel_answer(
+        &mut self,
+        who: Dbref,
+        id: &str,
+        event: &str,
+        arguments: &[Value],
+        closes: bool,
+    ) -> Option<String> {
+        let Some(open) = self.open_panels.get(id) else {
+            return Some("That window is no longer open.".into());
+        };
+        if open.viewer != who {
+            return Some("That window is not yours.".into());
+        }
+        let owner = open.owner;
+        if closes {
+            self.open_panels.remove(id);
+        }
+
+        self.world.set_actor(who);
+        let fired = crate::lang::script::fire(
+            &self.world,
+            &mut self.scripts,
+            &mut self.scheduler,
+            owner,
+            event,
+            arguments,
+        );
+        match fired {
+            crate::lang::script::Fired::Broken(why) => {
+                tracing::info!(%owner, event, why, "a script will not compile");
+                Some("That window's script has a mistake in it.".into())
+            }
+            crate::lang::script::Fired::TooBusy => {
+                Some("That window is busy. Try again in a moment.".into())
+            }
+            _ => None,
+        }
+    }
+
+    /// A panel the person backed out of. Nothing is told; it simply goes.
+    pub fn panel_closed(&mut self, id: &str, who: Dbref) {
+        if self.open_panels.get(id).is_some_and(|o| o.viewer == who) {
+            self.open_panels.remove(id);
+        }
+    }
+
+    /// Forget panels belonging to people who are no longer connected.
+    ///
+    /// Otherwise a long-lived server accumulates one entry per window ever
+    /// opened. Cheap because it only runs when a new panel is opened.
+    fn forget_stale_panels(&mut self) {
+        let presence = &self.presence;
+        self.open_panels
+            .retain(|_, open| !presence.sessions_for(open.viewer).is_empty());
     }
 
     /// Send every connected player their room, if it has changed since last time.

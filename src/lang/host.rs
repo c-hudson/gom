@@ -11,9 +11,10 @@
 use std::time::Duration;
 
 use crate::cmd::Output;
-use crate::db::object::{Dbref, canon_attr_name};
+use crate::db::object::{Dbref, ObjType, canon_attr_name};
 use crate::db::world::World;
 use crate::lang::net::{self, Fetcher, Method, Request, RequestId};
+use crate::net::panel::{Button, Draft, Item, Layout, Select};
 use crate::lang::value::Value;
 use crate::lang::vm::Host;
 use crate::perm;
@@ -45,6 +46,24 @@ pub struct WorldHost<'a> {
     /// Where outside requests go. Absent when the world has no way out, in
     /// which case asking for one is refused rather than silently ignored.
     fetcher: Option<&'a mut Fetcher>,
+    /// Panels being built, one per object, kept across ticks.
+    ///
+    /// A script gets a handful of statements per tick and a panel takes
+    /// several to describe, so a half-built one has to survive the gap. Like
+    /// the flood tally, it is held by the hub because a host is built fresh
+    /// every tick.
+    drafts: Option<&'a mut std::collections::HashMap<Dbref, Draft>>,
+    /// Panels finished this tick, waiting for the hub to name and deliver them.
+    shown: Vec<Shown>,
+}
+
+/// A panel a script has asked to be put in front of somebody.
+#[derive(Debug, Clone)]
+pub struct Shown {
+    /// The object whose script built it, and which will hear the answer.
+    pub owner: Dbref,
+    pub viewer: Dbref,
+    pub draft: Draft,
 }
 
 impl<'a> WorldHost<'a> {
@@ -58,6 +77,8 @@ impl<'a> WorldHost<'a> {
             actor: Dbref::NOTHING,
             pause: None,
             spoken: None,
+            drafts: None,
+            shown: Vec::new(),
             request: None,
             fetcher: None,
         }
@@ -69,6 +90,15 @@ impl<'a> WorldHost<'a> {
         tally: &'a mut std::collections::HashMap<Dbref, usize>,
     ) -> Self {
         self.spoken = Some(tally);
+        self
+    }
+
+    /// Where half-built panels live between ticks.
+    pub fn with_drafts(
+        mut self,
+        drafts: &'a mut std::collections::HashMap<Dbref, Draft>,
+    ) -> Self {
+        self.drafts = Some(drafts);
         self
     }
 
@@ -146,6 +176,119 @@ impl<'a> WorldHost<'a> {
             .filter(|v| !matches!(v, Value::Nothing))
             .cloned()
             .collect()
+    }
+
+
+    // ---- Building a panel --------------------------------------------------
+
+    /// Start a new panel, discarding anything half-built.
+    ///
+    /// Discarding rather than refusing: a script that failed partway through
+    /// last time would otherwise be stuck forever, unable to start again.
+    fn draft_start(&mut self, title: String) -> Result<(), String> {
+        let me = self.me;
+        let drafts = self
+            .drafts
+            .as_mut()
+            .ok_or("this world cannot open windows")?;
+        drafts.insert(me, Draft::new(title));
+        Ok(())
+    }
+
+    fn draft_mut(&mut self) -> Result<&mut Draft, String> {
+        let me = self.me;
+        self.drafts
+            .as_mut()
+            .ok_or("this world cannot open windows")?
+            .get_mut(&me)
+            .ok_or_else(|| {
+                "there is no panel being built here — say `new panel \"Something\"` first"
+                    .to_string()
+            })
+    }
+
+    /// One row of a panel, from either an object or plain text.
+    fn item_from(&mut self, args: &[Value]) -> Result<Item, String> {
+        if let Some(object) = args.first().and_then(|v| self.resolve(v))
+            && let Some(found) = self.world.get(object)
+        {
+            // An object brings its own name and, if it has one, its picture.
+            let has_picture = !found
+                .attr_value("_PIC_STATE")
+                .unwrap_or_default()
+                .is_empty();
+            return Ok(Item {
+                key: object.to_string(),
+                label: if args.len() > 1 {
+                    Self::text_of(args, 1)
+                } else {
+                    found.name.clone()
+                },
+                image: if has_picture {
+                    format!("/picture/{}/thumb", object.as_i64())
+                } else {
+                    String::new()
+                },
+                sub: Self::text_of(args, 2),
+            });
+        }
+
+        let key = Self::text_of(args, 0);
+        if key.trim().is_empty() {
+            return Err("add something to the panel: add #42, or add \"key\" \"Label\"".into());
+        }
+        let label = match args.get(1) {
+            Some(_) => Self::text_of(args, 1),
+            None => key.clone(),
+        };
+        Ok(Item {
+            key,
+            label,
+            image: String::new(),
+            sub: Self::text_of(args, 2),
+        })
+    }
+
+    /// Put the finished panel in front of somebody.
+    ///
+    /// Not just anybody: a script may open a window on whoever set off the
+    /// event it is handling, or on its own owner. Otherwise any object in the
+    /// world could throw windows at strangers, and a desktop nobody asked for
+    /// is somewhere between a nuisance and an attack. God's own objects are
+    /// unrestricted, as they are for reaching outside.
+    fn show_panel(&mut self, viewer: Dbref) -> Result<(), String> {
+        if !self.world.is_type(viewer, ObjType::Player) {
+            return Err("only a person can be shown a window".into());
+        }
+        let allowed =
+            viewer == self.actor || viewer == self.owner || self.owner == Dbref::GOD;
+        if !allowed {
+            let name = self
+                .world
+                .get(viewer)
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| viewer.to_string());
+            return Err(format!(
+                "this script may not open a window on {name}. A script may show \
+                 a panel to whoever set it off, or to its own owner."
+            ));
+        }
+
+        let me = self.me;
+        let draft = self
+            .drafts
+            .as_mut()
+            .ok_or("this world cannot open windows")?
+            .remove(&me)
+            .ok_or_else(|| {
+                "there is no panel to show — say `new panel \"Something\"` first".to_string()
+            })?;
+        self.shown.push(Shown {
+            owner: me,
+            viewer,
+            draft,
+        });
+        Ok(())
     }
 
     /// Refuse anything the owner would not be allowed to do by hand.
@@ -344,6 +487,70 @@ impl Host for WorldHost<'_> {
                 self.reach_socket(&target, line)
             }
 
+            // ---- Windows ----
+            //
+            // A panel is built a statement at a time and sent when it is
+            // ready. Words like "panel" and "to" in `new panel "Gallery"` and
+            // `show panel to the actor` are read and dropped as filler, the
+            // same way `wait 2 seconds` drops "seconds" — which is why each of
+            // these verbs takes its real arguments as text or objects.
+            "new" => {
+                let title = Self::text_of(args, 0);
+                if title.trim().is_empty() {
+                    return Err("a panel needs a title: new panel \"Something\"".into());
+                }
+                self.draft_start(title)?;
+                Ok(Value::Nothing)
+            }
+            "arrange" => {
+                let word = Self::text_of(args, 0);
+                let layout = Layout::parse(&word).ok_or_else(|| {
+                    format!("I do not know how to arrange a panel as \"{word}\". \
+                             Try \"thumbnails\" or \"list\".")
+                })?;
+                self.draft_mut()?.layout = layout;
+                Ok(Value::Nothing)
+            }
+            "choose" => {
+                let word = Self::text_of(args, 0);
+                let select = Select::parse(&word).ok_or_else(|| {
+                    format!("I do not know how many \"{word}\" is. \
+                             Try \"one\", \"many\" or \"none\".")
+                })?;
+                self.draft_mut()?.select = select;
+                Ok(Value::Nothing)
+            }
+            "add" => {
+                let item = self.item_from(args)?;
+                self.draft_mut()?.add_item(item)?;
+                Ok(Value::Nothing)
+            }
+            "button" | "danger" => {
+                let key = Self::text_of(args, 0);
+                if key.trim().is_empty() {
+                    return Err("a button needs a name: button \"approve\" \"Approve\"".into());
+                }
+                let label = match args.get(1) {
+                    Some(_) => Self::text_of(args, 1),
+                    None => key.clone(),
+                };
+                let danger = verb == "danger";
+                self.draft_mut()?.add_button(Button {
+                    key,
+                    label,
+                    danger,
+                    cancel: false,
+                })?;
+                Ok(Value::Nothing)
+            }
+            "show" => {
+                let Some(viewer) = args.first().and_then(|v| self.resolve(v)) else {
+                    return Err("show a panel to somebody: show panel to the actor".into());
+                };
+                self.show_panel(viewer)?;
+                Ok(Value::Nothing)
+            }
+
             other => Err(format!("I do not know how to \"{other}\"")),
         }
     }
@@ -504,6 +711,11 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
     host.out
 }
 
+/// Everything a tick produced: what was said, and what windows were opened.
+pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>) {
+    (host.out, host.shown)
+}
+
 /// How much one object's scripts may say before they are stopped.
 ///
 /// Counted across ticks, not within one. The statement budget already bounds
@@ -535,7 +747,7 @@ pub const FUNCTIONS: &[&str] = &[
 mod tests {
     use super::*;
     use crate::db::bootstrap::bootstrap;
-    use crate::db::object::ObjType;
+
     use crate::lang::ast::HandlerKind;
     use crate::lang::compiler::build;
     use crate::lang::sched::Scheduler;
@@ -597,6 +809,39 @@ mod tests {
                 Outcome::Waiting(_) => continue,
                 // These tests give the host no way out, so a script that got
                 // this far would wait for an answer that can never come.
+                Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
+                Outcome::Failed(e) => return Err(e.message),
+            }
+        }
+    }
+
+    /// Like `run`, but keeps the panels a script asked to open, and the drafts
+    /// it left half-built — which is what a hub would hold between ticks.
+    fn run_with_panels(
+        scene: &mut Scene,
+        drafts: &mut std::collections::HashMap<Dbref, Draft>,
+        source: &str,
+    ) -> Result<Vec<Shown>, String> {
+        let program = Arc::new(build(source).expect("should compile"));
+        let mut vm = Vm::start(
+            program,
+            HandlerKind::On,
+            "",
+            &[],
+            Scheduler::limits_for(1),
+        )
+        .expect("nameless handler");
+
+        let (lamp, alice) = (scene.lamp, scene.alice);
+        let mut host =
+            WorldHost::new(&mut scene.world, &scene.presence).with_drafts(drafts);
+        host.set_actor(alice);
+        host.enter(lamp, alice);
+
+        loop {
+            match vm.run(&mut host) {
+                Outcome::Finished(_) => return Ok(into_parts(host).1),
+                Outcome::Paused | Outcome::Waiting(_) => continue,
                 Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
                 Outcome::Failed(e) => return Err(e.message),
             }
@@ -1100,5 +1345,211 @@ say it"#).unwrap(),
         let mut s = scene();
         let err = run(&mut s, "frobnicate the actor").unwrap_err();
         assert!(err.contains("do not know how to"), "{err}");
+    }
+
+    // ---- Windows a script opens --------------------------------------------
+
+    #[test]
+    fn a_script_can_build_a_window_and_show_it() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Approval Gallery"
+            arrange "thumbnails"
+            choose "many"
+            button "approve" "Approve"
+            danger "reject" "Reject"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(shown.len(), 1);
+        let panel = shown[0].draft.clone().finish("g1");
+        assert_eq!(panel.title, "Approval Gallery");
+        assert_eq!(panel.layout, Layout::Thumbnails);
+        assert_eq!(panel.select, Select::Many);
+        assert_eq!(shown[0].viewer, s.alice);
+        assert_eq!(shown[0].owner, s.lamp);
+
+        let labels: Vec<&str> = panel.buttons.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(labels, ["Approve", "Reject", "Cancel"]);
+        assert!(panel.buttons[1].danger, "a danger button should say so");
+    }
+
+    #[test]
+    fn a_half_built_panel_survives_between_ticks() {
+        // The reason drafts are held outside the host: a script gets a handful
+        // of statements a tick, and describing a window takes more than that.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+
+        run_with_panels(&mut s, &mut drafts, r#"new panel "Slowly""#).unwrap();
+        assert_eq!(drafts.len(), 1, "the draft should have outlived the tick");
+
+        run_with_panels(&mut s, &mut drafts, r#"button "ok" "OK""#).unwrap();
+        let shown = run_with_panels(&mut s, &mut drafts, "show panel to the actor").unwrap();
+
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].draft.title, "Slowly");
+        assert!(drafts.is_empty(), "showing it should clear the draft away");
+    }
+
+    #[test]
+    fn adding_an_object_takes_its_name_and_its_picture() {
+        let mut s = scene();
+        let lamp = s.lamp;
+        s.world
+            .set_attr_internal(lamp, "_PIC_STATE", "approved")
+            .unwrap();
+        let mut drafts = std::collections::HashMap::new();
+
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!(
+                r#"
+                new panel "Things"
+                add #{}
+                show panel to the actor
+                "#,
+                lamp.as_i64()
+            ),
+        )
+        .unwrap();
+
+        let items = &shown[0].draft.items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Brass Lamp");
+        assert_eq!(items[0].key, lamp.to_string());
+        assert_eq!(items[0].image, format!("/picture/{}/thumb", lamp.as_i64()));
+    }
+
+    #[test]
+    fn an_object_with_no_picture_gets_no_picture() {
+        let mut s = scene();
+        let lamp = s.lamp;
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!(
+                "new panel \"Things\"\nadd #{}\nshow panel to the actor",
+                lamp.as_i64()
+            ),
+        )
+        .unwrap();
+        assert!(shown[0].draft.items[0].image.is_empty());
+    }
+
+    #[test]
+    fn a_panel_can_hold_things_that_are_not_objects_at_all() {
+        // The mechanism is general: a script may list whatever it likes.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Colours"
+            add "red" "Red" "like a postbox"
+            add "blue" "Blue"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+
+        let items = &shown[0].draft.items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, "red");
+        assert_eq!(items[0].sub, "like a postbox");
+        assert_eq!(items[1].label, "Blue");
+    }
+
+    #[test]
+    fn building_on_nothing_says_what_to_do_about_it() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let refused = run_with_panels(&mut s, &mut drafts, r#"button "ok" "OK""#).unwrap_err();
+        assert!(refused.contains("new panel"), "{refused}");
+    }
+
+    #[test]
+    fn a_word_that_is_not_a_layout_is_refused_with_the_ones_that_are() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let refused = run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"Odd\"\narrange \"sideways\"",
+        )
+        .unwrap_err();
+        assert!(refused.contains("thumbnails"), "{refused}");
+    }
+
+    #[test]
+    fn starting_again_throws_away_what_was_half_built() {
+        // A script that failed partway through would otherwise be stuck for
+        // good, unable to begin a second time.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"First\"\nadd \"a\" \"A\"",
+        )
+        .unwrap();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"Second\"\nshow panel to the actor",
+        )
+        .unwrap();
+        assert_eq!(shown[0].draft.title, "Second");
+        assert!(shown[0].draft.items.is_empty());
+    }
+
+    #[test]
+    fn a_script_may_not_throw_a_window_at_a_stranger() {
+        // Otherwise any object in the world could put windows on any desktop,
+        // which is somewhere between a nuisance and an attack.
+        let mut s = scene();
+        let bystander = s
+            .world
+            .create(ObjType::Player, "Bystander", Dbref::GOD)
+            .unwrap();
+        s.world.move_to(bystander, Dbref::LIMBO).unwrap();
+        let mut drafts = std::collections::HashMap::new();
+
+        let refused = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!(
+                "new panel \"Unasked\"\nshow panel to #{}",
+                bystander.as_i64()
+            ),
+        )
+        .unwrap_err();
+        assert!(refused.contains("may not open a window"), "{refused}");
+    }
+
+    #[test]
+    fn a_window_can_only_be_shown_to_a_person() {
+        let mut s = scene();
+        let lamp = s.lamp;
+        let mut drafts = std::collections::HashMap::new();
+        let refused = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!(
+                "new panel \"At a lamp\"\nshow panel to #{}",
+                lamp.as_i64()
+            ),
+        )
+        .unwrap_err();
+        assert!(refused.contains("only a person"), "{refused}");
     }
 }

@@ -195,13 +195,37 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
                 })),
             }
         }
-        // Answered for real in step 11.3, once the hub knows which panels are
-        // open and what opened them. Parsed here already so the shape is
-        // settled before anything is built on it.
-        ClientMessage::PanelAction { .. } | ClientMessage::PanelOpen { .. } => Some(json!({
-            "type": "error",
-            "text": "That window is not listening yet.",
-        })),
+        ClientMessage::PanelAction {
+            id,
+            button,
+            selection,
+        } => {
+            // Cancel is the way out of every panel and never reaches a script:
+            // backing out of a window should not be an event anyone has to
+            // remember to handle.
+            let mut h = hub.lock().ok()?;
+            if button == crate::net::panel::CANCEL {
+                h.panel_closed(&id, who);
+                return None;
+            }
+            // The selection arrives as space-separated text rather than as a
+            // list, because GOMTalk has no list — but it does have `words` and
+            // `word`, which is how it reads every other collection.
+            let picked = selection.join(" ");
+            let arguments = [
+                crate::lang::value::Value::text(button),
+                crate::lang::value::Value::text(picked),
+            ];
+            h.panel_answer(who, &id, "panel_action", &arguments, true)
+                .map(|why| json!({ "type": "error", "text": why }))
+        }
+        ClientMessage::PanelOpen { id, item } => {
+            let mut h = hub.lock().ok()?;
+            // Opening an item leaves the panel where it is: looking at one
+            // picture should not throw away the list you were working through.
+            h.panel_answer(who, &id, "panel_open", &[crate::lang::value::Value::text(item)], false)
+                .map(|why| json!({ "type": "error", "text": why }))
+        }
         ClientMessage::Prefs { ui } => {
             let encoded = match crate::net::view::check_prefs(&ui) {
                 Ok(encoded) => encoded,

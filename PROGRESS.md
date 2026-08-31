@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 11.2 — GOMTalk panel verbs
+**NEXT:** step 11.4 — A reusable window factory in the page
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -111,8 +111,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 11 — Panels: windows a script can open
 - [x] 11.1 The `panel` protocol
-- [ ] 11.2 GOMTalk panel verbs
-- [ ] 11.3 Delivery and action routing
+- [x] 11.2 GOMTalk panel verbs
+- [x] 11.3 Delivery and action routing
 - [ ] 11.4 A reusable window factory in the page
 - [ ] 11.5 Fire `on double_click`
 
@@ -1065,3 +1065,33 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 11.1: The client messages are parsed now but answered with "that window is
   not listening yet" until 11.3, so the shape is settled before anything is
   built on it.
+- 11.2: The vocabulary is `new`, `arrange`, `choose`, `add`, `button`, `danger`,
+  `show`. **Every verb is one word and every argument is a string or an
+  object**, because `meaningful()` drops `Value::Nothing` — so in `new panel
+  "Gallery"` the word `panel` is filler that never reaches the verb, exactly as
+  `seconds` is in `wait 2 seconds`. A two-word verb like `add picture` was tried
+  first and cannot work: the second word is an unset variable and is gone
+  before `perform` sees it.
+- 11.2: `add <object>` takes the object's name and, if it has one, its
+  thumbnail. One `add` rather than separate item and picture verbs — whether a
+  picture shows is what `arrange` is for.
+- 11.2: A script may show a panel to **whoever set it off, or to its own
+  owner**; God's objects are unrestricted, as with reaching outside. Otherwise
+  any object in the world could throw windows onto any desktop.
+- 11.2: `new` throws away a half-built panel rather than refusing. A script
+  that failed partway through last time would otherwise be stuck for good.
+- 11.3: The selection comes back as **space-separated text**, not a list —
+  GOMTalk has no list type, but it has `words` and `word`, which is how it
+  reads every other collection. So no new value type was needed anywhere.
+- 11.3: A panel event binds to handler parameters: `on panel_action button
+  selection`. Parameters live with the process, which is what they have to do —
+  a panel answered on one tick is handled across several.
+- 11.3: `Cancel` never reaches a script. Backing out of a window should not be
+  an event somebody has to remember to handle.
+- 11.3: Opening an item leaves the panel where it is; pressing a button closes
+  it. Looking at one picture should not throw away the list you were working
+  through.
+- 11.3: Panels are **not** views: they do not go through `push_if_changed`, so
+  opening the same window twice gives two windows rather than silence. Stale
+  entries are dropped when their viewer disconnects, on the next open.
+- 11.3: `Hub::send_event` was dead code from phase 7. This is what it was for.

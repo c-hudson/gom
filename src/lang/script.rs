@@ -167,6 +167,8 @@ pub const EVENTS: &[&str] = &[
     "leave",
     "say_heard",
     "double_click",
+    "panel_action",
+    "panel_open",
     "connect",
     "disconnect",
 ];
