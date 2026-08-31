@@ -147,6 +147,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 16.2 The backdrop is actually visible
 - [x] 16.3 The properties control is only offered on what you control
 - [x] 16.4 The map is one size, in the grid and out of it
+- [x] 16.5 A Logout shortcut, and `quit` for everyone
 
 ---
 
@@ -1534,6 +1535,33 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `aspect-ratio: 1`. A stale measured size on an existing character is simply
   no longer read, so a reload fixes it without anyone resetting anything.
 - 16.4: 240px rather than the old 200px maximum, as asked.
+- 16.5: **`quit` was not a command.** The telnet loop spotted the word before
+  the dispatcher ever saw it, so a browser had no way to leave at all — exactly
+  the drift one command table exists to prevent. It is a command now, the
+  telnet stage says nothing special about it, and it is on all four profiles'
+  lists because a character nobody can get out of is not a character.
+- 16.5: **Closing the socket is not logging out.** The cookie is what gets a
+  browser a socket, and a page whose socket closes asks for another one at
+  once — so a logout that left the cookie valid put somebody straight back on
+  the desktop they had just left. `log_out_completely` does both halves, and
+  `@boot` goes through it too, where the same hole was open.
+- 16.5: Found while wiring this: `deliver` routes through `presence`, and the
+  boot ran *before* it. `@boot`'s "You have been disconnected." and every
+  goodbye were being sent to a character with no sessions left, so nobody ever
+  read them. Said first, then closed.
+- 16.5: The page is told `goodbye` before anything closes. Without it a browser
+  cannot tell being logged out from the server going away, and its reconnection
+  loop would sit there retrying against a cookie that no longer works.
+- 16.5: The shortcut is a three-line GOMTalk script rather than something the
+  server knows about — a fair demonstration that the mechanism is worth having.
+  `logout` with nothing after it means whoever clicked; a script may not
+  disconnect anybody else unless its owner could `@boot` them, or a Logout
+  object left lying about by God would be a way to turn anyone out of the world
+  by getting them to click on it.
+- 16.5: Twelve tests broke on the new object, all saying the same thing: the
+  world has one more thing in it and every desktop has a Logout. The view
+  tests' `bar` helper filtered the furniture *by name*, so seeding one more
+  shortcut broke five tests that were not about it; it filters on `_TOOL` now.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

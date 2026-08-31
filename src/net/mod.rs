@@ -460,6 +460,28 @@ impl Hub {
         let _ = self.world.set_attr_internal(who, "_LOGIN_HISTORY", kept);
     }
 
+    /// Turn a character out of the world and out of every browser holding a
+    /// cookie for them.
+    ///
+    /// `disconnect_everyone` closes the sockets; on its own that is not
+    /// logging out, because the cookie that got the browser its socket is
+    /// still good and the page asks for another one as soon as the first
+    /// closes. Both halves belong together wherever somebody is really leaving.
+    pub fn log_out_completely(&mut self, who: Dbref) -> usize {
+        // Told before anything is closed. Without this the page cannot tell
+        // being logged out from the server going away, and its reconnection
+        // loop would sit there retrying against a cookie that no longer works.
+        // Telnet connections drop events, so this reaches only browsers.
+        for session in self.presence.sessions_for(who) {
+            self.send_event(session.id, serde_json::json!({ "type": "goodbye" }));
+        }
+        let forgotten = self.web.forget_all_for(who);
+        if forgotten > 0 {
+            tracing::info!(player = %who, sessions = forgotten, "web sessions ended");
+        }
+        self.disconnect_everyone(who)
+    }
+
     /// Close every connection a character has.
     ///
     /// Each connection is *asked* to close and then does the ordinary leaving,
@@ -582,13 +604,17 @@ impl Hub {
         if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
         }
-        if let Some(booted) = kill.1 {
-            // Everything the command said has already gone out just above,
-            // which matters here: the person being turned out must hear why
-            // before their connection closes.
-            self.disconnect_everyone(booted);
-        }
+        // Said before anyone is turned out, and that order is the whole point:
+        // `deliver` routes through `presence`, so a message sent after the
+        // sessions are gone reaches nobody. `@boot`'s "You have been
+        // disconnected." and `quit`'s "Goodbye." were both going nowhere.
         self.deliver(&out);
+        if let Some(booted) = kill.1 {
+            // Completely: closing the socket while the cookie is still good
+            // puts a browser straight back where it was, since a page whose
+            // socket closes asks for another one.
+            self.log_out_completely(booted);
+        }
 
         // Whatever the command did, the room may now want to answer it.
         if let Some((exit, to)) = moved {
@@ -679,9 +705,14 @@ impl Hub {
             }
             crate::lang::host::into_parts(host)
         };
-        let (out, shown, sent) = out;
+        let (out, shown, sent, booted) = out;
         for panel in shown {
             self.open_panel(panel);
+        }
+        // Anyone a script showed the door. After the panels, so a script that
+        // says goodbye and then logs somebody out has its goodbye delivered.
+        for who in booted {
+            self.log_out_completely(who);
         }
         // One script asking another object to answer something. Fired after the
         // tick rather than during it, so a chain of these is spread across
@@ -1318,10 +1349,12 @@ where
                 }
             }
             Stage::Playing { who, .. } => {
-                if trimmed.eq_ignore_ascii_case("quit") {
-                    let _ = tx.send(Wire::Text("Goodbye.".to_string()));
-                    break;
-                }
+                // `quit` is a command like any other now, so this stage has
+                // nothing special to say about it: the dispatcher answers it,
+                // the hub closes the connection, and the `closed` arm above
+                // breaks this loop. A word that worked at a terminal and not
+                // in a browser was exactly the drift one command table exists
+                // to prevent.
                 let mut h = hub.lock().expect("hub lock");
                 h.run_command(*who, &line);
             }
@@ -1668,9 +1701,9 @@ mod tests {
     fn a_failed_attempt_against_a_stranger_records_nothing() {
         let mut h = hub();
         h.record_failed_login("Nobody", "10.0.0.1");
-        // The three founding objects plus the two admin tools; nothing was
-        // made for a name that does not exist.
-        assert_eq!(h.world.len(), 5);
+        // The three founding objects plus the three seeded shortcuts; nothing
+        // was made for a name that does not exist.
+        assert_eq!(h.world.len(), 6);
     }
 
     #[test]
@@ -3226,7 +3259,7 @@ mod tests {
                 .filter_map(|s| s["name"].as_str().map(str::to_string))
                 .collect()
         };
-        assert_eq!(names(bars.last().unwrap()), ["Admin"]);
+        assert_eq!(names(bars.last().unwrap()), ["Admin", "Logout"]);
 
         ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
         ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
@@ -3238,7 +3271,7 @@ mod tests {
             .iter()
             .filter_map(|s| s["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["Admin", "Help"], "{shortcuts:?}");
+        assert_eq!(names, vec!["Admin", "Help", "Logout"], "{shortcuts:?}");
 
         // It is furniture for the whole world, so walking away does not lose it.
         ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;

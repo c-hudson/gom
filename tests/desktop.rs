@@ -923,3 +923,98 @@ fn you_are_still_inside_it_when_you_come_back() {
     let here = again.send("look");
     says(&here, "Cart");
 }
+
+/// One GET, headers and all, with a cookie.
+fn fetch_with_cookie(server: &Server, cookie: &str, path: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("setting a read timeout");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {cookie}\r\n\r\n"
+    )
+    .expect("sending the request");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+#[test]
+fn the_logout_shortcut_ends_the_session_rather_than_only_the_socket() {
+    // Closing the socket is not logging out. The cookie is what gets a browser
+    // a socket, and a page whose socket closes asks for another one at once —
+    // so a logout that left the cookie alone would put somebody straight back
+    // on the desktop they had just left.
+    let server = Server::start("logout");
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+
+    // A second browser, logged in before any of this. It is here to show that
+    // logging out ends every session the character has and not just the one
+    // that pressed the button.
+    let other = log_in(&server, "Ada", "swordfish99");
+    let before = fetch_with_cookie(&server, &other, "/");
+    assert!(before.contains("200"), "the cookie was not good to begin with");
+
+    let mut desktop = Socket::open(&server, "Ada", "swordfish99");
+    desktop.next_of("room", Duration::from_secs(10));
+
+    // Everybody has a Logout, which is the point of it: a way out only some
+    // people can see is not one.
+    let bar = desktop.next_of("shortcuts", Duration::from_secs(10));
+    let logout = bar["shortcuts"]
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["name"] == "Logout"))
+        .and_then(|s| s["dbref"].as_i64())
+        .unwrap_or_else(|| panic!("no Logout on the shortcut bar: {bar}"));
+
+    // The same message an icon sends when it is double-clicked.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": logout }));
+
+    // Told, before anything closes: without this the page cannot tell being
+    // logged out from the server going away, and would sit there reconnecting.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut said_goodbye = false;
+    while !said_goodbye && Instant::now() < deadline {
+        match desktop.next(Duration::from_secs(2)) {
+            Some(event) => said_goodbye = event["type"] == "goodbye",
+            None => continue,
+        }
+    }
+    assert!(said_goodbye, "the page was never told it was being logged out");
+
+    // And the other browser's cookie is dead too, so a reload lands on the
+    // login page rather than back on the desktop.
+    let after = fetch_with_cookie(&server, &other, "/");
+    assert!(
+        after.contains("action=\"/login\""),
+        "the session outlived the logout:\n{}",
+        after.lines().take(20).collect::<Vec<_>>().join("\n")
+    );
+
+    server.stop();
+}
+
+#[test]
+fn quit_is_one_command_rather_than_a_word_telnet_knows_about() {
+    // It used to be spotted by the telnet loop, so a browser could not use it:
+    // one command table exists precisely so a word does not work in one client
+    // and not the other.
+    let server = Server::start("quit");
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    let bye = ada.send("quit");
+    assert!(bye.contains("Goodbye"), "quit said nothing: {bye}");
+
+    // God is still there to say she has gone, which is how we know the world
+    // was told rather than the socket merely dropping.
+    let mut god = server.as_god();
+    let who = god.send("who");
+    assert!(!who.contains("Ada"), "Ada is still connected:\n{who}");
+    server.stop();
+}

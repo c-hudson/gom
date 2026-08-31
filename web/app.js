@@ -23,6 +23,10 @@
 
   let socket = null;
   let me = null;
+  /** Set when the server says we are leaving, so the close that follows is
+      understood as a logout rather than a connection to be retried. */
+  let goodbye = false;
+
   /** Backoff between reconnection attempts, in milliseconds. */
   let retryIn = 500;
   const RETRY_CEILING = 15000;
@@ -386,6 +390,12 @@
 
     socket.addEventListener("close", function () {
       input.disabled = true;
+      // Logged out rather than cut off. The cookie is already gone, so there
+      // is nothing to reconnect to: the login page is where this ends.
+      if (goodbye) {
+        location.href = "/";
+        return;
+      }
       write("Connection lost. Reconnecting…", "system");
       // Backing off keeps a server that is down from being hammered by every
       // tab someone left open.
@@ -413,6 +423,12 @@
         break;
       case "error":
         write(message.text, "error");
+        break;
+      case "goodbye":
+        // The close that follows is a logout, not a connection to be retried.
+        // Remembered rather than acted on here, so whatever the server said on
+        // the way out is written before the page goes anywhere.
+        goodbye = true;
         break;
       case "hello":
         me = { dbref: message.dbref, name: message.name };

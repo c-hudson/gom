@@ -65,7 +65,25 @@ pub static COMMANDS: &[Command] = &[
         help: "home — return to your home.",
         handler: cmd_home,
     },
+    Command {
+        name: "quit",
+        aliases: &[],
+        help: "quit — leave the world.",
+        handler: cmd_quit,
+    },
 ];
+
+/// Leave the world.
+///
+/// A command rather than something the telnet loop spots, so that a browser
+/// can do it too — there is one command table, and a word that worked in a
+/// terminal and not in a browser would be exactly the drift this server is
+/// built to avoid. `ctx.boot` is the hub's cue, the same one `@boot` uses.
+fn cmd_quit(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
+    ctx.reply("Goodbye.");
+    ctx.boot = Some(ctx.actor);
+    Ok(())
+}
 
 /// Leave in a cardinal direction.
 fn go_direction(ctx: &mut Ctx<'_>, dir: Direction) -> CmdResult {

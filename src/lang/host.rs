@@ -61,6 +61,12 @@ pub struct WorldHost<'a> {
     /// scheduler, which the host does not have and should not, or a script
     /// could set off a chain of them inside a single statement.
     sent: Vec<Sent>,
+    /// Characters a script has asked to be disconnected.
+    ///
+    /// Collected for the same reason as the two above: connections belong to
+    /// the session layer, which a host cannot reach and should not. Draining
+    /// this is the hub's job, exactly as it is for `@boot`.
+    booted: Vec<Dbref>,
 }
 
 /// One script asking another object to answer an event.
@@ -94,6 +100,7 @@ impl<'a> WorldHost<'a> {
             drafts: None,
             shown: Vec::new(),
             sent: Vec::new(),
+            booted: Vec::new(),
             request: None,
             fetcher: None,
         }
@@ -565,6 +572,35 @@ impl Host for WorldHost<'_> {
                 Ok(Value::Nothing)
             }
 
+            // ---- Leaving ----
+            //
+            // What the `quit` command does, so a shortcut on the desktop and a
+            // word typed at a terminal go through one piece of code.
+            //
+            // Only ever the person who set the script off, unless whoever owns
+            // it may `@boot`. A script runs as its owner, so without that rule
+            // a Logout shortcut left lying about by God would be a way to turn
+            // anybody out of the world by getting them to click on it.
+            "disconnect" | "logout" => {
+                let target = match args.first().and_then(|v| self.resolve(v)) {
+                    Some(target) => target,
+                    // `logout` with nothing after it means whoever clicked.
+                    None => self.actor,
+                };
+                if target != self.actor && !perm::may_run(self.world, self.owner, "@boot") {
+                    return Err(
+                        "this script may only disconnect whoever set it off".into()
+                    );
+                }
+                if target == Dbref::NOTHING {
+                    return Err("there is nobody here to disconnect".into());
+                }
+                if !self.booted.contains(&target) {
+                    self.booted.push(target);
+                }
+                Ok(Value::Nothing)
+            }
+
             // ---- Windows ----
             //
             // A panel is built a statement at a time and sent when it is
@@ -822,10 +858,10 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
     host.out
 }
 
-/// Everything a tick produced: what was said, what windows were opened, and
-/// what one object asked another to do.
-pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>, Vec<Sent>) {
-    (host.out, host.shown, host.sent)
+/// Everything a tick produced: what was said, what windows were opened, what
+/// one object asked another to do, and who was shown the door.
+pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>, Vec<Sent>, Vec<Dbref>) {
+    (host.out, host.shown, host.sent, host.booted)
 }
 
 /// How many other things one script may set off in a single turn.

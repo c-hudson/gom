@@ -184,6 +184,15 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     };
 
+    if existing(world, "logout").is_none()
+        && let Ok(logout) = world.create(ObjType::Thing, "Logout", god)
+    {
+        added += 1;
+        world.move_to(logout, master).expect("the master room exists");
+        let _ = world.set_attr_internal(logout, TOOL_ATTR, "logout");
+        write_logout(world, logout);
+    }
+
     if existing(world, "gallery").is_none()
         && let Ok(gallery) = world.create(ObjType::Thing, "Approval Gallery", god)
     {
@@ -246,6 +255,34 @@ fn upgrade_admin(world: &mut World, admin: Dbref) -> bool {
     true
 }
 
+/// The Logout shortcut.
+///
+/// No `VISIBLE_TO`, unlike Admin: everybody needs a way out, and a way out that
+/// only some people can see is not one.
+///
+/// A script rather than something the server knows about, for the reason the
+/// whole panel mechanism exists — and it is three lines, which is a fair
+/// demonstration that the mechanism is worth having. `logout` with nothing
+/// after it means whoever clicked, and a script may not disconnect anybody
+/// else unless its owner could `@boot` them.
+fn write_logout(world: &mut World, logout: Dbref) {
+    let _ = world.set_attr_internal(
+        logout,
+        "DESC",
+        "Double-click to leave the world. You will be asked to connect again.",
+    );
+    let _ = world.set_attr_internal(
+        logout,
+        "SCRIPT",
+        "\
+on double_click
+  tell the actor \"Goodbye.\"
+  logout the actor
+end double_click
+",
+    );
+}
+
 fn write_gallery(world: &mut World, gallery: Dbref) {
     let _ = world.set_attr_internal(
         gallery,
@@ -306,14 +343,19 @@ mod tests {
 
     #[test]
     fn a_fresh_world_has_the_three_founding_objects_and_the_admin_tools() {
-        // #0 #1 #2 are the world; #3 and #4 are the Admin shortcut and the
-        // Approval Gallery inside it. Those two are ordinary objects written
-        // in GOMTalk, not part of the machinery — God can rename, reprogram or
-        // destroy them like anything else.
+        // #0 #1 #2 are the world; the rest are the seeded shortcuts — Admin,
+        // Logout, and the Approval Gallery inside Admin. Those are ordinary
+        // objects written in GOMTalk, not part of the machinery: God can
+        // rename, reprogram or destroy them like anything else.
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
-        assert_eq!(w.len(), 5);
-        assert_eq!(w.high_water(), 5);
+        let seeded = w
+            .iter()
+            .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
+            .count();
+        assert_eq!(seeded, 3, "Admin, Logout and the Approval Gallery");
+        assert_eq!(w.len(), 3 + seeded);
+        assert_eq!(w.high_water(), 3 + seeded);
     }
 
     #[test]
@@ -504,9 +546,9 @@ mod tests {
         for id in [Dbref::MASTER, Dbref::GOD, Dbref::LIMBO] {
             assert!(w.destroy(id).is_err(), "{id} was destructible");
         }
-        // Five, not three: the Admin shortcut and its gallery are ordinary
-        // objects and are not protected — only the world itself is.
-        assert_eq!(w.len(), 5);
+        // The seeded shortcuts are ordinary objects and are not protected —
+        // only the world itself is.
+        assert_eq!(w.len(), 6);
     }
 
     #[test]
@@ -540,14 +582,15 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .map(|o| o.id)
             .collect();
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), 3, "Admin, Logout and the Approval Gallery");
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 2, "both should come back");
+        assert_eq!(seed_admin_tools(&mut w), 3, "all three should come back");
         assert!(w.iter().any(|o| o.name == "Admin"));
+        assert!(w.iter().any(|o| o.name == "Logout"));
         assert!(w.iter().any(|o| o.name == "Approval Gallery"));
     }
 

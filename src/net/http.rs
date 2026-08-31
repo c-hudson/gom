@@ -78,6 +78,18 @@ impl WebSessions {
         self.by_token.remove(token);
     }
 
+    /// Forget every session a character has, whatever browser holds it.
+    ///
+    /// Closing the socket is not logging out. A cookie is what gets a browser
+    /// a *new* socket, so a character turned out of the world with the cookie
+    /// still valid is back on their desktop the moment the page reloads —
+    /// which is what a browser does the instant its socket closes.
+    pub fn forget_all_for(&mut self, who: Dbref) -> usize {
+        let before = self.by_token.len();
+        self.by_token.retain(|_, session| session.who != who);
+        before - self.by_token.len()
+    }
+
     /// Forget expired sessions. Called on the snapshot timer from step 4.3.
     #[allow(dead_code)]
     pub fn sweep(&mut self, ttl: Duration) {

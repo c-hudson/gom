@@ -984,25 +984,35 @@ mod tests {
 
     // ---- The shortcuts bar ----
 
-    /// The names on the bar, leaving out the Admin shortcut every world is
-    /// born with. Most of these tests are about a shortcut somebody made, not
-    /// about the furniture that came with the room.
+    /// The names on the bar, leaving out the shortcuts every world is born
+    /// with. Most of these tests are about a shortcut somebody made, not about
+    /// the furniture that came with the room.
+    ///
+    /// Filtered by `_TOOL` rather than by name: naming them here meant that
+    /// seeding one more — Logout — broke five tests that were not about it.
     fn bar(world: &World, viewer: Dbref) -> Vec<String> {
         shortcuts_view(world, viewer)
             .into_iter()
+            .filter(|s| {
+                world
+                    .attr_value(Dbref::new(s.dbref), crate::db::bootstrap::TOOL_ATTR)
+                    .unwrap_or_default()
+                    .is_empty()
+            })
             .map(|s| s.name)
-            .filter(|name| name != "Admin")
             .collect()
     }
 
     #[test]
-    fn a_new_world_has_only_the_admin_shortcut() {
+    fn a_new_world_comes_with_the_shortcuts_it_seeds() {
         let (w, _, _) = scene();
         let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
             .into_iter()
             .map(|s| s.name)
             .collect();
-        assert_eq!(names, ["Admin"]);
+        // Admin, which only a moderator sees, and Logout, which everybody
+        // does — a way out that some people could not see would not be one.
+        assert_eq!(names, ["Admin", "Logout"]);
     }
 
     #[test]
@@ -1473,12 +1483,10 @@ mod tests {
         assert!(for_god.contains(&"Admin".to_string()), "{for_god:?}");
         assert!(for_god.contains(&"Notice Board".to_string()), "{for_god:?}");
 
-        let for_ada: Vec<String> = shortcuts_view(&w, ada)
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
+        // Through `bar`, which leaves out the shortcuts every world is seeded
+        // with: this is about the two made just above, not the furniture.
         assert_eq!(
-            for_ada,
+            bar(&w, ada),
             ["Notice Board"],
             "a player should be shown only what they can use"
         );
@@ -1496,7 +1504,7 @@ mod tests {
         w.move_to(board, Dbref::MASTER).unwrap();
         w.set_attr(board, "VISIBLE_TO", "", Dbref::GOD).unwrap();
 
-        assert_eq!(shortcuts_view(&w, ada).len(), 1);
+        assert_eq!(bar(&w, ada), ["Board"]);
     }
 
     #[test]

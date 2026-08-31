@@ -192,7 +192,7 @@ pub fn builtin() -> Vec<Profile> {
             description: "May change anything that is not God's.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
@@ -212,7 +212,7 @@ pub fn builtin() -> Vec<Profile> {
             description: "May build, and change what they own.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
@@ -229,7 +229,7 @@ pub fn builtin() -> Vec<Profile> {
             description: "An ordinary character.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@create", "@name", "@describe",
                 "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize",
                 // A player may already make things; refusing to let them give
@@ -248,7 +248,7 @@ pub fn builtin() -> Vec<Profile> {
             description: "May talk and move about, and nothing else.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out",
+                "move", "home", "enter", "in", "leave", "out", "quit",
                 "say", "pose", "emote", "semipose", "who", "wh",
                 "inventory", "i", "inv",
                 // How your own desktop looks is nobody else's business.
