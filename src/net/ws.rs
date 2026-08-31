@@ -27,6 +27,18 @@ use crate::net::{Shared, Wire};
 pub enum ClientMessage {
     /// A line typed into the input box, handled exactly as telnet would.
     Cmd { line: String },
+    /// A button pressed on a panel a script opened, with whatever was picked.
+    // Read in 11.3, once the hub knows which panels are open.
+    #[allow(dead_code)]
+    PanelAction {
+        id: String,
+        button: String,
+        #[serde(default)]
+        selection: Vec<String>,
+    },
+    /// An item on a panel double-clicked.
+    #[allow(dead_code)]
+    PanelOpen { id: String, item: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
     /// The desktop's layout, to be remembered on the character.
@@ -183,6 +195,13 @@ fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
                 })),
             }
         }
+        // Answered for real in step 11.3, once the hub knows which panels are
+        // open and what opened them. Parsed here already so the shape is
+        // settled before anything is built on it.
+        ClientMessage::PanelAction { .. } | ClientMessage::PanelOpen { .. } => Some(json!({
+            "type": "error",
+            "text": "That window is not listening yet.",
+        })),
         ClientMessage::Prefs { ui } => {
             let encoded = match crate::net::view::check_prefs(&ui) {
                 Ok(encoded) => encoded,

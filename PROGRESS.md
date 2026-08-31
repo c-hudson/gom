@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 11.1 — The `panel` protocol
+**NEXT:** step 11.2 — GOMTalk panel verbs
 
 > **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
 > uploads, moderation, and windows a script can open. The plan is at
@@ -110,7 +110,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 10.6 Drag and drop in the browser
 
 ## Phase 11 — Panels: windows a script can open
-- [ ] 11.1 The `panel` protocol
+- [x] 11.1 The `panel` protocol
 - [ ] 11.2 GOMTalk panel verbs
 - [ ] 11.3 Delivery and action routing
 - [ ] 11.4 A reusable window factory in the page
@@ -1045,3 +1045,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   absence of one is a property worth holding onto rather than remembering.
   (It has to skip `backdrop-filter: blur`, the frosted glass behind the panels,
   which is unrelated and was the first thing the check caught.)
+- 11.1: `src/net/panel.rs`. A panel is *described*, not drawn: title, items,
+  buttons, and how many may be picked. The page decides what that looks like;
+  the script decides what is in it. Same shape as the settings window, which is
+  already generated from the attribute registry — this is that idea one level
+  up.
+- 11.1: **Every panel gets a Cancel whether or not the script asked**, added in
+  `finish()`. A window somebody cannot back out of is a trap, and leaving it to
+  whoever wrote the script means someone eventually forgets.
+- 11.1: The default is a list nobody can pick from. A script that says nothing
+  gets something to read rather than something quietly accepting input it never
+  asked for.
+- 11.1: `Open` records both the object that opened a panel and the person it
+  was shown to. The id is not a secret, so without the second field anyone
+  could press somebody else's buttons by guessing one.
+- 11.1: Empty `image`/`sub` fields are left off the wire. A list of five hundred
+  names would otherwise carry five hundred empty strings through the hash-and-
+  push path on every change.
+- 11.1: The client messages are parsed now but answered with "that window is
+  not listening yet" until 11.3, so the shape is settled before anything is
+  built on it.
