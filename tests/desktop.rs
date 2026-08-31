@@ -210,7 +210,8 @@ fn log_in(server: &Server, name: &str, password: &str) -> String {
 }
 
 fn log_in_once(server: &Server, name: &str, password: &str) -> Result<String, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", server.port)).map_err(|e| e.to_string())?;
     // Generous, and it has to be. Verifying a password is argon2, which is slow
     // on purpose, and these tests run six servers side by side — a short
     // timeout here is a flaky suite that blames the server for the harness.

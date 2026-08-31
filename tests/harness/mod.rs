@@ -11,7 +11,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -61,16 +61,56 @@ impl Drop for Scratch {
     }
 }
 
-/// Ask the operating system for a port nobody is using.
+/// Wait for the server to say which port it actually bound.
 ///
-/// There is an unavoidable gap between letting go of the port here and the
-/// server binding it, but the kernel hands out ports round-robin rather than
-/// reusing the one just released, so in practice the gap is not contended.
-fn free_port() -> u16 {
-    let probe = TcpListener::bind(("127.0.0.1", 0)).expect("binding a probe socket");
-    let port = probe.local_addr().expect("probe address").port();
-    drop(probe);
-    port
+/// It is told to bind port 0 and report back, rather than being handed a port
+/// found by binding and releasing one here. That older way had a gap between
+/// the release and the server's bind, and with a dozen suites starting servers
+/// at once the gap is contended: two would be handed the same port, one would
+/// fail to bind and exit, and the other's tests would fail later with a
+/// connection refused that had nothing to do with them.
+fn bound_port(log: &Path, deadline: Instant) -> Option<u16> {
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(log) {
+            let plain = without_colour(&text);
+            if let Some(port) = plain
+                .lines()
+                .find(|line| line.contains("listening"))
+                .and_then(|line| line.split("addr=").nth(1))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|addr| addr.rsplit(':').next())
+                .and_then(|port| port.parse().ok())
+            {
+                return Some(port);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    None
+}
+
+/// The log with its colour escapes taken out.
+///
+/// The server writes `addr` and `=` in different colours, so the two are not
+/// next to each other in the bytes even though they are on the screen — which
+/// is exactly the sort of thing that makes a log a poor thing to parse, and
+/// why this is the only place that does it.
+fn without_colour(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        // An escape runs to the letter that ends it.
+        for c in chars.by_ref() {
+            if c.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// How a test server should be set up before it starts.
@@ -116,7 +156,8 @@ impl Server {
         };
         fs::create_dir_all(&data_dir).expect("creating the data directory");
 
-        let port = free_port();
+        // 0 means "any free port"; the server says which it got.
+        let port = 0;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let config = data_dir.join("gom.toml");
         fs::write(
@@ -163,6 +204,14 @@ impl Server {
             .stderr(Stdio::from(errors))
             .spawn()
             .expect("starting gom");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let port = bound_port(&log, deadline).unwrap_or_else(|| {
+            panic!(
+                "the server never said which port it bound\n--- server log ---\n{}",
+                fs::read_to_string(&log).unwrap_or_default()
+            )
+        });
 
         let server = Self {
             child: Some(child),

@@ -29,6 +29,8 @@ pub struct Server {
     /// Address to bind. Defaults to all interfaces.
     pub bind: IpAddr,
     /// The one port that serves every protocol.
+    ///
+    /// 0 asks the machine for any free one; the server says which it got.
     pub port: u16,
     /// Shown on the login banner and splash screen.
     pub name: String,
@@ -253,7 +255,9 @@ impl Config {
     /// Reject values that would misbehave at runtime rather than failing later
     /// in a harder-to-diagnose place.
     pub fn validate(&self) -> Result<()> {
-        anyhow::ensure!(self.server.port != 0, "server.port must not be 0");
+        // Port 0 is allowed: it asks the machine for any free port, and the
+        // server says which one it got as it starts listening. It used to be
+        // refused, from before there was anything to report the answer.
         anyhow::ensure!(
             self.server.protocol_detect_ms > 0,
             "server.protocol_detect_ms must be > 0, or telnet connections would be \

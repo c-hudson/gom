@@ -878,6 +878,9 @@ pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
+    // What was actually bound, which is not what was asked for when the config
+    // says port 0 — and port 0 is how you ask the machine to pick a free one.
+    let addr = listener.local_addr().unwrap_or(addr);
     // Built once at startup: a certificate problem should stop the server now,
     // not surprise the first person who tries to connect over TLS.
     let acceptor = if config.tls.enabled {
