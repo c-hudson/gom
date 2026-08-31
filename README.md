@@ -182,7 +182,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-926 of them. Most reach into a module directly, which is the right way to test a
+927 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
@@ -192,7 +192,7 @@ assembled program, not about any function in it.
 |---|---|
 | `playing` | telnet: connect, dig, walk, and two people talking in one room |
 | `one_port` | all four protocols on a single port, and the login cookie |
-| `desktop` | a real WebSocket: room events, and nine people folding into a crowd icon |
+| `desktop` | a real WebSocket: room events, the fog-of-war map, and nine people folding into a crowd icon |
 | `persistence` | a polite shutdown, a power cut, and winding the world back |
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
 

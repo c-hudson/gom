@@ -2,7 +2,7 @@
 
 **NEXT:** nothing — the build is complete.
 
-> **All eight phases done.** 926 tests green (913 unit, 13 end-to-end), no
+> **All eight phases done.** 927 tests green (913 unit, 14 end-to-end), no
 > clippy warnings on any target. See README.md for what it is and how to run it.
 > The one thing still worth fixing is written down in the Notes and in the
 > README: an `@boot`ed player does not reliably see the notice before their
@@ -56,7 +56,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 3.4 WebSocket protocol + `app.js` skeleton
 - [x] 3.5 Desktop CSS grid; resizable, minimizable, non-closable text window
 - [x] 3.6 Icon column + `room` payload
-- [ ] 3.7 Map panel — BFS, fog of war, edge direction buttons
+- [x] 3.7 Map panel — BFS, fog of war, edge direction buttons
 - [x] 3.8 `fetch-art` binary, 5 vendored backgrounds, `CREDITS.md`
 
 > Vertical slice complete after 3.8 — server usable by both telnet and browser.
@@ -851,3 +851,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   see test code. Fixed all fourteen. One was overruled with a reason:
   `Output::to_room` keeps its name, since `to_` there means addressed to and not
   converted to, which `Output::to` beside it already establishes.
+- 8.4: Step 3.7's box was never ticked, though the map was built back in phase 3
+  — the same stale-edit slip recorded above. Ticked now, and rather than take
+  the box's word for it the desktop suite grew a test that walks a player around
+  and asserts the fog: a room you dug but never entered stays off your map.

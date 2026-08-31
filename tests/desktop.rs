@@ -246,6 +246,61 @@ fn a_browser_gets_a_desktop_and_can_drive_it() {
 }
 
 #[test]
+fn the_map_shows_only_where_you_have_been() {
+    let server = Server::start("map");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    // Two rooms north of Limbo, dug from here without ever walking into them.
+    desktop.command("@dig Gallery = north");
+    desktop.command("north");
+    desktop.room_named("Gallery", Duration::from_secs(10));
+    desktop.command("@dig Attic = north");
+
+    let map = desktop.next_of("map", Duration::from_secs(10));
+    let cells = map["cells"].as_array().cloned().unwrap_or_default();
+    let named: Vec<&str> = cells
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+
+    assert!(
+        named.contains(&"Gallery"),
+        "the room underfoot is missing from the map: {map}"
+    );
+    assert!(
+        named.contains(&"Limbo"),
+        "a room already walked through was forgotten: {map}"
+    );
+    // Digging a room is not the same as having been in it.
+    assert!(
+        !named.contains(&"Attic"),
+        "the map gave away a room nobody has entered: {map}"
+    );
+
+    // Exactly one cell is the one you are standing on.
+    let here: Vec<&str> = cells
+        .iter()
+        .filter(|c| c["here"] == true)
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(here, vec!["Gallery"], "the map lost track of you: {map}");
+
+    // Walking into the Attic reveals it, and not before.
+    desktop.command("north");
+    desktop.room_named("Attic", Duration::from_secs(10));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut revealed = false;
+    while !revealed && Instant::now() < deadline {
+        let map = desktop.next_of("map", Duration::from_secs(5));
+        revealed = map["cells"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|cell| cell["name"] == "Attic"));
+    }
+    assert!(revealed, "the Attic stayed hidden after walking into it");
+}
+
+#[test]
 fn a_crowded_room_folds_the_latecomers_into_one_icon() {
     let server = Server::start("crowd");
     let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
