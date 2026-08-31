@@ -289,8 +289,33 @@ html, body {
 #map {
   grid-area: map;
   display: grid;
-  place-items: center;
+  /* The label sits above the map rather than beside it, so the square stays
+     square however narrow the column gets. */
+  grid-template-rows: auto 1fr;
+  justify-items: center;
+  align-content: start;
+  gap: 0.25rem;
   padding: 0.4rem;
+}
+
+.map-title {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  user-select: none;
+}
+
+/* A room you have been to can be opened, so it should look like something you
+   can point at. */
+.map-cell[data-dbref] {
+  cursor: pointer;
+}
+
+.map-cell[data-dbref]:hover,
+.map-cell[data-dbref]:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 /* The grid, with room for a direction button on each side. */

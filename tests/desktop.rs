@@ -649,3 +649,56 @@ fn a_moderator_works_through_the_gallery_and_a_picture_becomes_visible() {
         blurred.len()
     );
 }
+
+#[test]
+fn a_room_can_be_opened_from_the_map_and_given_a_background() {
+    // Double-clicking a room on the map opens its window; that window is a
+    // drop target, which is how a room gets a background picture.
+    let server = Server::start("map-open");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let limbo = desktop.next_of("room", Duration::from_secs(10));
+    let here = limbo["dbref"].as_i64().expect("a room to stand in");
+
+    // Walk somewhere and back, so the map knows two rooms.
+    desktop.command("@dig Gallery = north");
+    desktop.command("north");
+    desktop.room_named("Gallery", Duration::from_secs(10));
+    desktop.command("south");
+    desktop.room_named("Limbo", Duration::from_secs(10));
+
+    let map = desktop.next_of("map", Duration::from_secs(10));
+    let cells = map["cells"].as_array().cloned().unwrap_or_default();
+    let gallery = cells
+        .iter()
+        .find(|c| c["name"] == "Gallery")
+        .and_then(|c| c["dbref"].as_i64())
+        .expect("the Gallery should be on the map");
+    assert!(
+        cells.iter().all(|c| c["dbref"].is_i64()),
+        "every room on the map should say which room it is: {map}"
+    );
+
+    // Opening a room from the map is the same message an icon sends.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": gallery }));
+    let window = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(window["name"], "Gallery");
+    assert_eq!(window["what"], "room");
+
+    // And a picture dropped on that window becomes the room's background.
+    let picture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/backgrounds/campfire.jpg"),
+    )
+    .expect("the shipped art");
+    let reply = post_picture(&server, "God", harness::GOD_PASSWORD, gallery, &picture);
+    says(&reply, "\"ok\":true");
+
+    desktop.command("north");
+    let arrived = desktop.room_named("Gallery", Duration::from_secs(10));
+    assert_eq!(
+        arrived["background"],
+        format!("/picture/{gallery}"),
+        "the room should be wearing the picture that was dropped on it"
+    );
+    assert_ne!(here, gallery);
+}

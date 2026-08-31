@@ -664,6 +664,27 @@ mod tests {
     }
 
     #[test]
+    fn the_map_says_it_is_a_map_and_its_rooms_can_be_opened() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        // A grid of squares is only obviously a map once you know it is one.
+        assert!(js.contains("\"Map\""), "the map panel is unlabelled");
+        assert!(css.contains(".map-title"));
+
+        // A room you have walked to can be opened from the map, which is also
+        // how it gets a background: the window is a drop target like any other.
+        assert!(
+            js.contains("square.dataset.dbref"),
+            "map squares do not carry which room they are"
+        );
+        assert!(
+            css.contains(".map-cell[data-dbref]"),
+            "a room that can be opened does not look like one"
+        );
+    }
+
+    #[test]
     fn the_shortcut_bar_is_an_area_and_not_a_window() {
         // It holds icons; it is not a thing with edges sitting on the desktop.
         let css = asset("desktop.css");

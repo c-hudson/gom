@@ -80,7 +80,8 @@ nobody may write to, God included.
 ## Pictures
 
 Drag an image from your desktop onto an icon in the browser and it becomes that
-object's picture. Nothing is stored as it arrived: every upload is decoded to
+object's picture. Double-click a room on the map and drop one on the window that
+opens, and it becomes that room's background. Nothing is stored as it arrived: every upload is decoded to
 pixels and written out again, which strips EXIF — including where a photograph
 was taken — and makes anything hidden in the file inert.
 
@@ -258,7 +259,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1037 of them. Most reach into a module directly, which is the right way to test a
+1043 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

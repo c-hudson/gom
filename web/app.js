@@ -620,6 +620,13 @@
   function drawMap(view) {
     mapPanel.replaceChildren();
 
+    // Said in words as well as drawn. A grid of squares is only obviously a map
+    // once you already know it is one.
+    const heading = document.createElement("div");
+    heading.className = "map-title";
+    heading.textContent = "Map";
+    mapPanel.appendChild(heading);
+
     const frame = document.createElement("div");
     frame.className = "map-frame";
 
@@ -657,6 +664,9 @@
           square.classList.add("map-unknown");
         } else {
           square.title = cell.name;
+          square.dataset.dbref = cell.dbref;
+          square.dataset.name = cell.name;
+          square.tabIndex = 0;
           if (cell.here) square.classList.add("map-here");
           for (const dir of cell.exits) {
             square.classList.add("map-link-" + dir);
@@ -674,6 +684,23 @@
     const button = event.target.closest(".map-go");
     if (!button) return;
     send({ type: "cmd", line: button.dataset.dir });
+  });
+
+  // Double-clicking a room on the map opens it, the same way double-clicking
+  // anything else does. That is also how a room gets a background picture:
+  // the window that opens is a drop target like any other.
+  mapPanel.addEventListener("dblclick", function (event) {
+    const square = event.target.closest(".map-cell");
+    if (!square || !square.dataset.dbref) return;
+    send({ type: "open", dbref: Number(square.dataset.dbref) });
+  });
+
+  mapPanel.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const square = event.target.closest(".map-cell");
+    if (!square || !square.dataset.dbref) return;
+    event.preventDefault();
+    send({ type: "open", dbref: Number(square.dataset.dbref) });
   });
 
   // ---- The shortcut bar ----
