@@ -584,25 +584,23 @@ fn a_moderator_works_through_the_gallery_and_a_picture_becomes_visible() {
         })
         .expect("the Admin shortcut should be on God's bar");
 
+    // Admin is a folder, so it answers with a window showing what is inside.
     desktop.send_raw(serde_json::json!({ "type": "open", "dbref": admin }));
-    let listing = desktop.next_of("panel", Duration::from_secs(10));
-    assert_eq!(listing["layout"], "list");
-    let gallery = listing["items"]
+    let listing = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(listing["view"], "folder");
+    let gallery = listing["contents"]
         .as_array()
         .and_then(|items| {
             items
                 .iter()
-                .find(|i| i["label"] == "Approval Gallery")
-                .and_then(|i| i["key"].as_str().map(str::to_string))
+                .find(|i| i["name"] == "Approval Gallery")
+                .and_then(|i| i["dbref"].as_i64())
         })
-        .expect("the Approval Gallery should be listed inside Admin");
+        .expect("the Approval Gallery should be inside Admin");
 
-    // Opening it from that list runs its script, which builds the thumbnails.
-    desktop.send_raw(serde_json::json!({
-        "type": "panel_open",
-        "id": listing["id"],
-        "item": gallery,
-    }));
+    // The Gallery keeps its script, so opening it the ordinary way builds the
+    // thumbnails — the mechanism demonstrated by the object that needs it.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": gallery }));
     let queue = desktop.next_of("panel", Duration::from_secs(10));
     assert_eq!(queue["title"], "Approval Gallery");
     assert_eq!(queue["layout"], "thumbnails");

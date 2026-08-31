@@ -159,7 +159,15 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 
     let mut added = 0;
     let admin = match existing(world, "admin") {
-        Some(id) => id,
+        Some(id) => {
+            // Made by an older server, when this was a script rather than a
+            // folder. `seed_admin_tools` runs on every start precisely so that
+            // a world can catch up with the one it is running on.
+            if upgrade_admin(world, id) {
+                tracing::info!("the Admin shortcut is a folder now, not a script");
+            }
+            id
+        }
         None => {
             let Ok(id) = world.create(ObjType::Thing, "Admin", god) else {
                 return added;
@@ -185,17 +193,12 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
     added
 }
 
-fn write_admin(world: &mut World, admin: Dbref) {
-    let _ = world.set_attr_internal(admin, "VISIBLE_TO", "@approve");
-    let _ = world.set_attr_internal(
-        admin,
-        "DESC",
-        "Tools for looking after the world. Double-click to see what is inside.",
-    );
-    let _ = world.set_attr_internal(
-        admin,
-        "SCRIPT",
-        "\
+/// The script Admin used to carry, before `VIEW = folder` did the same thing.
+///
+/// Kept so an existing world can be upgraded without trampling somebody who
+/// has deliberately rewritten it: what we wrote, we may replace; what anyone
+/// else wrote is theirs.
+const OLD_ADMIN_SCRIPT: &str = "\
 on double_click
   new panel \"Admin\"
   arrange \"list\"
@@ -209,9 +212,34 @@ end double_click
 on panel_open what
   send \"double_click\" to what
 end panel_open
-",
-    );
+";
 
+fn write_admin(world: &mut World, admin: Dbref) {
+    let _ = world.set_attr_internal(admin, "VISIBLE_TO", "@approve");
+    let _ = world.set_attr_internal(
+        admin,
+        "DESC",
+        "Tools for looking after the world. Double-click to see what is inside.",
+    );
+    // A folder, rather than a script that hand-rolls one. What it used to do —
+    // list what is inside and open whatever was chosen — is what a folder is.
+    let _ = world.set_attr_internal(admin, "VIEW", "folder");
+    let _ = world.set_attr_internal(admin, "SCRIPT", "");
+}
+
+/// Bring an Admin object made by an older server up to date.
+///
+/// Only what this server wrote is replaced. Somebody who has given the Admin
+/// object a script of their own keeps it — an upgrade that quietly deleted
+/// somebody's work would be worse than one that never ran.
+fn upgrade_admin(world: &mut World, admin: Dbref) -> bool {
+    let script = world.attr_value(admin, "SCRIPT").unwrap_or_default();
+    if script.trim() != OLD_ADMIN_SCRIPT.trim() {
+        return false;
+    }
+    let _ = world.set_attr_internal(admin, "VIEW", "folder");
+    let _ = world.set_attr_internal(admin, "SCRIPT", "");
+    true
 }
 
 fn write_gallery(world: &mut World, gallery: Dbref) {
@@ -285,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn the_admin_tools_are_scripts_rather_than_features() {
+    fn the_admin_tools_are_ordinary_objects_rather_than_features() {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
 
@@ -306,22 +334,61 @@ mod tests {
             .expect("an Approval Gallery");
         assert_eq!(gallery.location, admin.id, "it lives inside the Admin object");
 
-        // Both are driven by their own scripts, and both compile.
-        for object in [admin.id, gallery.id] {
-            let source = w
-                .attr_value(object, "SCRIPT")
-                .unwrap_or_default()
-                .to_string();
-            assert!(!source.is_empty(), "{object} has no script");
-            let program = crate::lang::compiler::build(&source)
-                .unwrap_or_else(|e| panic!("{object}'s script does not compile: {e}"));
-            assert!(
-                program
-                    .handler(crate::lang::ast::HandlerKind::On, "double_click")
-                    .is_some(),
-                "{object} does not answer a double-click"
-            );
-        }
+        // Admin is a folder — the plainest description of a thing whose whole
+        // job is to hold other things. It used to be a script that listed its
+        // own contents, which is a folder written out longhand.
+        assert_eq!(admin.attr_value("VIEW"), Some("folder"));
+        assert_eq!(
+            admin.attr_value("SCRIPT").unwrap_or_default(),
+            "",
+            "the folder script should be gone, not merely unused"
+        );
+
+        // The Gallery keeps its script: thumbnails with multi-select and
+        // Approve and Delete is exactly the bespoke thing panels are for, so
+        // the mechanism is still demonstrated by an object that needs it.
+        let source = w.attr_value(gallery.id, "SCRIPT").unwrap_or_default().to_string();
+        assert!(!source.is_empty(), "the gallery has no script");
+        let program = crate::lang::compiler::build(&source)
+            .unwrap_or_else(|e| panic!("the gallery's script does not compile: {e}"));
+        assert!(
+            program
+                .handler(crate::lang::ast::HandlerKind::On, "double_click")
+                .is_some(),
+            "the gallery does not answer a double-click"
+        );
+    }
+
+    #[test]
+    fn an_admin_made_by_an_older_server_becomes_a_folder() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let admin = w.iter().find(|o| o.name == "Admin").unwrap().id;
+
+        // Put it back the way an older server left it.
+        w.set_attr_internal(admin, "SCRIPT", OLD_ADMIN_SCRIPT).unwrap();
+        w.set_attr_internal(admin, "VIEW", "auto").unwrap();
+
+        assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
+        assert_eq!(w.attr_value(admin, "VIEW"), Some("folder"));
+        assert_eq!(w.attr_value(admin, "SCRIPT"), Some(""));
+    }
+
+    #[test]
+    fn an_admin_somebody_has_rewritten_is_left_alone() {
+        // An upgrade that quietly deleted somebody's work would be worse than
+        // one that never ran.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let admin = w.iter().find(|o| o.name == "Admin").unwrap().id;
+
+        let mine = "on double_click\n  say \"mine\"\nend double_click";
+        w.set_attr_internal(admin, "SCRIPT", mine).unwrap();
+        w.set_attr_internal(admin, "VIEW", "auto").unwrap();
+
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(admin, "SCRIPT"), Some(mine));
+        assert_eq!(w.attr_value(admin, "VIEW"), Some("auto"));
     }
 
     #[test]

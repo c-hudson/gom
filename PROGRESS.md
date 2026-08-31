@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 15.4 — Admin becomes a folder
+**NEXT:** step 15.5 — Changing a password from your own window
 
 > **Phases 0–14 are the arrangeable themed desktop.** Phase 15 lets an object
 > say what its window is, and lets you climb inside things.
@@ -137,7 +137,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 15.1 `@teleport` moves you, and counts as arriving
 - [x] 15.2 `VIEW`, and the eight windows
 - [x] 15.3 A properties control in every window's title bar
-- [ ] 15.4 Admin becomes a folder
+- [x] 15.4 Admin becomes a folder
 - [ ] 15.5 Changing a password from your own window
 - [ ] 15.6 `enter` and `leave`
 
@@ -1389,3 +1389,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   aqua rule — a token name from the mockup page, which this stylesheet has
   never had — and the test named it immediately instead of leaving one control
   the wrong colour in one theme.
+- 15.4: Admin's script listed its own contents and opened whatever was chosen,
+  which is a folder written out longhand. `VIEW = folder` is that, so the
+  script is gone rather than merely unused.
+- 15.4: The Approval Gallery keeps its script. Thumbnails with multi-select and
+  Approve and Delete is exactly the bespoke thing panels are for, so the
+  mechanism is still demonstrated — by the object that needs it rather than by
+  one that did not.
+- 15.4: **An existing world is upgraded, but only where this server wrote it.**
+  `upgrade_admin` replaces the script only if it still matches the one we shipped
+  verbatim; somebody who has rewritten their Admin keeps what they wrote. An
+  upgrade that quietly deleted somebody's work would be worse than one that
+  never ran, and both halves of that have a test.
+- 15.4: The end-to-end walkthrough changed shape, as expected: Admin answers
+  with a `window` now rather than a `panel`, and the Gallery inside it opens the
+  ordinary way instead of through `panel_open`.
