@@ -1,10 +1,11 @@
 # GOM build progress
 
-**NEXT:** nothing — pictures, moderation and panels are done.
+**NEXT:** step 13.2 — Window chrome that looks like a window
 
-> **Phases 0–12 complete.** 1037 tests green, no clippy warnings on any target.
-> Phases 0–8 are the server; 9–12 added picture uploads, the moderation queue,
-> and windows a script can open. See README.md.
+> **Phases 0–12 are the finished server.** Phase 13 restyles the desktop's
+> floating windows and adds five themes a character can choose between. The
+> mockups they were picked from are at
+> `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## How to resume
 
@@ -120,6 +121,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
 - [x] 12.2 The bar becomes a bare area
 - [x] 12.3 Admin and Approval Gallery, written in GOMTalk
+
+## Phase 13 — Windows that look like windows, and five themes
+- [x] 13.1 Every colour becomes a token
+- [ ] 13.2 Window chrome: active state, minimise, resize, shadow
+- [ ] 13.3 Shortcut icons the size of icons
+- [ ] 13.4 The five themes
+- [ ] 13.5 Choosing one: `@theme`, the hello list, a control on the page
 
 ---
 
@@ -1184,3 +1192,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   was also being swallowed with `let _ =`, so a timeout and a genuine refusal
   looked identical afterwards. Timeouts raised to 30s across `desktop` and
   `one_port`, and the read error is now reported. Six consecutive green runs.
+- 13.1: Twenty-one colours were written directly into rules rather than coming
+  from a token — the page backdrop, four weights of the same white tint, eight
+  copies of the accent at 75%, the on-accent ink, the text halo, the one window
+  shadow, the danger pair. A theme that redefined only the eleven tokens that
+  existed would have left all of those behind and looked broken rather than
+  themed.
+- 13.1: Thirty-six tokens now, and **no colour literal anywhere else in the
+  sheet**. The four tint weights are four tokens rather than one, because they
+  are genuinely used at four strengths and collapsing them would have moved
+  pixels — and this step was meant to move none.
+- 13.1: `--shadow` holds a whole `box-shadow` value rather than a colour, because
+  the themes differ here in kind and not merely in hue: one wants a soft cloud,
+  one a hard offset square, one none at all.
+- 13.1: `color-scheme` is now `var(--scheme)`, so a light theme can have light
+  scrollbars and form controls. It was hard-wired to `dark`.
+- 13.1: Input backgrounds got their own `--field` rather than reusing the page
+  ground: whether a field sits forward of the surface or behind it is a
+  decision a theme should get to make.

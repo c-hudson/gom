@@ -5,15 +5,67 @@
  * asked for in the design — icons down the left, shortcuts along the top,
  * the map at the top right, the text window in the middle, input beneath. */
 
+/* Every colour in this sheet comes from here.
+ *
+ * That is not tidiness for its own sake: a theme is nothing but a second copy
+ * of this block, so a colour written anywhere else is a colour a theme cannot
+ * reach, and one hardcoded value is enough to make a theme look broken rather
+ * than themed. If you are adding a rule below and reach for a literal, add a
+ * token instead — and give every theme a value for it. There is a test that
+ * checks none of them has forgotten one.
+ *
+ * The values here are Aqua, which is the default. */
 :root {
-  color-scheme: dark;
+  --scheme: dark;
+  color-scheme: var(--scheme);
+
   --ink: #e8e6e1;
   --ink-dim: #9a958c;
+  --backdrop: #0b0b0e;
   --panel: rgba(18, 18, 22, 0.82);
   --panel-solid: #14141a;
   --edge: rgba(232, 230, 225, 0.16);
   --accent: #c9a227;
+  --on-accent: #1a1608;
   --error: #e2725b;
+  --danger: #c0392b;
+  --danger-ink: #e07a6c;
+  /* Where something is typed. Its own token rather than the page's ground,
+     because a theme may want a field to sit forward of the surface or behind
+     it, and those are different decisions. */
+  --field: #0b0b0e;
+
+  /* Tints laid over whatever is behind them, for hover states and small
+     surfaces. Four weights rather than one, because they are used at four
+     strengths and collapsing them would move pixels. */
+  --surface: rgba(232, 230, 225, 0.06);
+  --surface-hover: rgba(232, 230, 225, 0.08);
+  --surface-strong: rgba(232, 230, 225, 0.12);
+  --map-cell: rgba(232, 230, 225, 0.14);
+
+  /* The accent at two weights, for the map's exit strokes and a player's ring. */
+  --accent-soft: var(--accent-soft);
+  --accent-faint: rgba(201, 162, 39, 0.5);
+
+  /* What a label is outlined against so it stays readable over any picture. */
+  --halo: #000;
+
+  /* Window chrome. A whole box-shadow is a token because themes differ in kind
+     here, not merely in colour: one wants a soft cloud, another a hard offset
+     square, another none at all. */
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --shadow-active: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --window-bg: var(--panel-solid);
+  --window-border: var(--edge);
+  --window-radius: 6px;
+  --titlebar-bg: transparent;
+  --titlebar-ink: var(--ink-dim);
+  --titlebar-ink-active: var(--ink-dim);
+  --titlebar-weight: 400;
+  --titlebar-transform: uppercase;
+  --titlebar-align: flex-start;
+  --control-ink: var(--ink-dim);
+
   --radius: 6px;
   --gap: 10px;
 
@@ -29,7 +81,7 @@
 html, body {
   height: 100%;
   margin: 0;
-  background: #0b0b0e;
+  background: var(--backdrop);
   color: var(--ink);
   font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -72,7 +124,7 @@ html, body {
   width: 100%;
   margin-top: 0.3rem;
   padding: 0.55rem 0.6rem;
-  background: #0b0b0e;
+  background: var(--field);
   border: 1px solid var(--edge);
   border-radius: 4px;
   color: var(--ink);
@@ -88,7 +140,7 @@ html, body {
   background: var(--accent);
   border: 0;
   border-radius: 4px;
-  color: #1a1608;
+  color: var(--on-accent);
   font: inherit;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -146,7 +198,7 @@ html, body {
   outline-offset: 2px;
 }
 
-.icon:hover  { background: rgba(232, 230, 225, 0.08); }
+.icon:hover  { background: var(--surface-hover); }
 .icon:focus-visible { outline: 2px solid var(--accent); }
 
 /* The art is sized by the object's owner; the label is not, so a long name
@@ -165,7 +217,7 @@ html, body {
   font-size: 1.6rem;
   font-weight: 600;
   color: var(--ink-dim);
-  text-shadow: 0 1px 2px #000;
+  text-shadow: 0 1px 2px var(--halo);
 }
 
 .icon-art.has-image { color: transparent; border-color: transparent; }
@@ -173,7 +225,7 @@ html, body {
 /* People are round, things are square: the shape says which is which before
    you have read the name. */
 .icon-player .icon-art { border-radius: 50%; }
-.icon-player .icon-art { border-color: rgba(201, 162, 39, 0.5); }
+.icon-player .icon-art { border-color: var(--accent-faint); }
 .icon-picture .icon-art { border-style: double; border-width: 3px; }
 
 /* The one icon that stands for everyone a crowded room did not show
@@ -193,7 +245,7 @@ html, body {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: rgba(232, 230, 225, 0.12);
+  background: var(--surface-strong);
   background-size: cover;
   background-position: center;
   font-size: 0.7rem;
@@ -207,7 +259,7 @@ html, body {
   padding: 0 0.25rem;
   border-radius: 8px;
   background: var(--accent);
-  color: #1a1608;
+  color: var(--on-accent);
   font-size: 0.62rem;
   font-weight: 700;
 }
@@ -225,7 +277,7 @@ html, body {
   line-height: 1.2;
   text-align: center;
   color: var(--ink);
-  text-shadow: 0 1px 3px #000;
+  text-shadow: 0 1px 3px var(--halo);
   overflow-wrap: anywhere;
 }
 #shortcuts {
@@ -249,7 +301,7 @@ html, body {
   gap: 0.35rem;
   flex: 0 0 auto;
   padding: 0.2rem 0.55rem;
-  background: rgba(232, 230, 225, 0.06);
+  background: var(--surface);
   border: 1px solid var(--edge);
   border-radius: 4px;
   color: var(--ink);
@@ -338,7 +390,7 @@ html, body {
 .map-cell {
   position: relative;
   border-radius: 2px;
-  background: rgba(232, 230, 225, 0.14);
+  background: var(--map-cell);
 }
 
 /* A room never entered is simply absent, not greyed out. */
@@ -353,13 +405,13 @@ html, body {
 .map-cell[class*="map-link-"]::before,
 .map-cell[class*="map-link-"]::after { content: none; }
 
-.map-link-north { box-shadow: inset 0 2px 0 rgba(201, 162, 39, 0.75); }
-.map-link-south { box-shadow: inset 0 -2px 0 rgba(201, 162, 39, 0.75); }
-.map-link-east  { box-shadow: inset -2px 0 0 rgba(201, 162, 39, 0.75); }
-.map-link-west  { box-shadow: inset 2px 0 0 rgba(201, 162, 39, 0.75); }
+.map-link-north { box-shadow: inset 0 2px 0 var(--accent-soft); }
+.map-link-south { box-shadow: inset 0 -2px 0 var(--accent-soft); }
+.map-link-east  { box-shadow: inset -2px 0 0 var(--accent-soft); }
+.map-link-west  { box-shadow: inset 2px 0 0 var(--accent-soft); }
 
-.map-link-north.map-link-south { box-shadow: inset 0 2px 0 rgba(201,162,39,.75), inset 0 -2px 0 rgba(201,162,39,.75); }
-.map-link-east.map-link-west   { box-shadow: inset -2px 0 0 rgba(201,162,39,.75), inset 2px 0 0 rgba(201,162,39,.75); }
+.map-link-north.map-link-south { box-shadow: inset 0 2px 0 var(--accent-soft), inset 0 -2px 0 var(--accent-soft); }
+.map-link-east.map-link-west   { box-shadow: inset -2px 0 0 var(--accent-soft), inset 2px 0 0 var(--accent-soft); }
 
 /* Direction buttons, outside the grid on the side they point to. */
 .map-go {
@@ -502,7 +554,7 @@ html, body {
   background: var(--panel-solid);
   border: 1px solid var(--edge);
   border-radius: var(--radius);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow);
 }
 
 .detail-bar {
@@ -575,7 +627,7 @@ html, body {
 .detail-edit {
   width: 100%;
   padding: 0.15rem 0.3rem;
-  background: #0b0b0e;
+  background: var(--field);
   border: 1px solid var(--edge);
   border-radius: 3px;
   color: var(--ink);
@@ -713,8 +765,8 @@ html, body {
 }
 
 .panel-danger {
-  border-color: color-mix(in srgb, #c0392b 60%, var(--edge));
-  color: #e07a6c;
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--edge));
+  color: var(--danger-ink);
 }
 
 .panel-cancel {
