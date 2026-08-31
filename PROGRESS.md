@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** step 13.4 — The five themes
+**NEXT:** step 13.5 — Choosing one: `@theme`, the hello list, a control on the page
 
 > **Phases 0–12 are the finished server.** Phase 13 restyles the desktop's
 > floating windows and adds five themes a character can choose between. The
@@ -126,7 +126,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 13.1 Every colour becomes a token
 - [x] 13.2 Window chrome: active state, minimise, resize, shadow
 - [x] 13.3 Shortcut icons the size of icons
-- [ ] 13.4 The five themes
+- [x] 13.4 The five themes
 - [ ] 13.5 Choosing one: `@theme`, the hello list, a control on the page
 
 ---
@@ -1240,3 +1240,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 13.3: `min-height: 2.2rem` on the bar became dead and went.
 - 13.3: The hover had to be moved onto the label. It used to recolour the whole
   chip by inheritance, and the label carries its own colour now.
+- 13.4: Five themes — **aqua, paper, xfce, adwaita, fluent** — each a complete
+  copy of the token block plus a short rule block for what a colour cannot
+  describe: Aqua's traffic lights and glass, Fluent's corner-filling controls
+  and red close, Adwaita's single round button, Xfce's tight padding.
+- 13.4: **Aqua is the default**, so `:root` now holds its values. The look this
+  server had until now was Slate, which was not among the five chosen, and Aqua
+  is the closest of them to it — a dark, translucent desktop — so existing
+  players see the smallest change.
+- 13.4: Adwaita hides the minimise rather than inventing one. GNOME gives a
+  window no minimise, and a theme that added one would be dressing up rather
+  than choosing. The bar can still be double-clicked.
+- 13.4: `every_theme_defines_every_token_the_sheet_asks_for` reads the
+  stylesheet, collects every `var(--x)` it uses, and fails if any theme has
+  left one out. **Checked by taking a token away and watching it fail** — a
+  test like this passing vacuously would be worse than not having it, because
+  a half-defined theme does not look broken in an obvious way. It looks wrong
+  in one corner.

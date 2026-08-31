@@ -641,6 +641,68 @@ mod tests {
         assert!(css.contains(".panel-item.chosen"));
     }
 
+    /// The themes this server ships, and the tokens each one has to define.
+    ///
+    /// Kept beside the test rather than imported, because the point is to catch
+    /// the stylesheet and the server disagreeing about what exists.
+    const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
+
+    /// The declarations inside one theme's token block.
+    ///
+    /// A theme block's selector ends at `]` — `[data-theme="paper"] .detail` is
+    /// a rule about a theme, not the theme itself, and must not be mistaken for
+    /// one.
+    fn theme_tokens(css: &str, theme: &str) -> Vec<String> {
+        let needle = format!("[data-theme=\"{theme}\"] {{");
+        let at = css
+            .find(&needle)
+            .unwrap_or_else(|| panic!("no token block for the {theme} theme"));
+        let body = &css[at + needle.len()..];
+        let body = &body[..body.find('}').expect("an unclosed theme block")];
+        body.lines()
+            .filter_map(|line| line.trim().strip_prefix("--"))
+            .filter_map(|rest| rest.split(':').next())
+            .map(|name| format!("--{}", name.trim()))
+            .collect()
+    }
+
+    #[test]
+    fn every_theme_defines_every_token_the_sheet_asks_for() {
+        // This is the test that stops a theme being half applied. A theme that
+        // has forgotten a token does not look broken in an obvious way — it
+        // looks wrong in one corner, on one control, which is exactly the sort
+        // of thing nobody notices until somebody reports it.
+        let css = asset("desktop.css");
+
+        let mut wanted: Vec<String> = Vec::new();
+        for (at, _) in css.match_indices("var(--") {
+            let rest = &css[at + 4..];
+            let name = &rest[..rest
+                .find([')', ',', ' '])
+                .expect("an unclosed var()")];
+            let name = name.to_string();
+            // Set by the page at runtime rather than by a theme: the text
+            // window's own size, and the map's width, which carries a fallback.
+            if matches!(name.as_str(), "--text-height" | "--text-width" | "--map-size") {
+                continue;
+            }
+            if !wanted.contains(&name) {
+                wanted.push(name);
+            }
+        }
+        assert!(wanted.len() > 25, "only found {} tokens — did the sheet change shape?", wanted.len());
+
+        for theme in THEMES {
+            let has = theme_tokens(&css, theme);
+            let missing: Vec<&String> = wanted.iter().filter(|w| !has.contains(w)).collect();
+            assert!(
+                missing.is_empty(),
+                "the {theme} theme never says what {missing:?} should be, \
+                 so those parts of the desktop keep another theme's colours"
+            );
+        }
+    }
+
     #[test]
     fn the_front_window_is_marked_as_the_front_window() {
         // The z-index alone was never enough. Nothing in the DOM said which
