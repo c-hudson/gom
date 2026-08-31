@@ -1,10 +1,10 @@
 # GOM build progress
 
-**NEXT:** step 12.3 — Admin and Approval Gallery, written in GOMTalk
+**NEXT:** nothing — pictures, moderation and panels are done.
 
-> **Phases 0–8 are the finished server** (927 tests). Phases 9–12 add picture
-> uploads, moderation, and windows a script can open. The plan is at
-> `~/.claude/plans/create-a-new-type-lexical-flute.md`.
+> **Phases 0–12 complete.** 1033 tests green, no clippy warnings on any target.
+> Phases 0–8 are the server; 9–12 added picture uploads, the moderation queue,
+> and windows a script can open. See README.md.
 
 ## How to resume
 
@@ -119,7 +119,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 12 — The Admin shortcut and the gallery
 - [x] 12.1 Per-viewer shortcuts and `VISIBLE_TO`
 - [x] 12.2 The bar becomes a bare area
-- [ ] 12.3 Admin and Approval Gallery, written in GOMTalk
+- [x] 12.3 Admin and Approval Gallery, written in GOMTalk
 
 ---
 
@@ -1138,3 +1138,32 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `#textwindow`, and gained `justify-content: flex-end`. The map and the text
   window are panels — things with edges. The bar is an area where icons are
   put, and should read as part of the room behind it.
+- 12.3: The Admin shortcut and the Approval Gallery are created at bootstrap as
+  **two ordinary objects with GOMTalk scripts**. That was the point of the whole
+  panel mechanism: if the only window a script could open were this one, it
+  would not be a mechanism. Both could have been typed in by a player with the
+  right permissions.
+- 12.3: Added `things(<object>)` and `pending()`, which hand back space-separated
+  dbrefs to be read with `words` and `word` — the idiom the language already
+  had, and the reason it still needs no list type. `pending()` refuses a script
+  whose owner could not moderate by hand.
+- 12.3: Added `approve` and `reject` verbs that call the same code as the
+  commands, so a button in the gallery and a moderator at a terminal go through
+  one piece of code rather than two that have to agree.
+- 12.3: Added `send "double_click" to <object>` — one script asking another to
+  answer something. Collected during the tick and fired after it, like panels,
+  so a chain cannot run away inside a single statement. The event name has to be
+  quoted, for the same reason every other panel verb takes strings.
+- 12.3: `resolve` now understands a bare `#5` as that object wherever it is.
+  Without it a script could only reach what was under its nose, which is no use
+  to a moderation queue: the things in it are all somewhere else and it was
+  handed their numbers.
+- 12.3: **A second actor bug, found the same way as the first.** `script::fire`
+  was *guessing* the actor from the first argument, which happens to be right
+  for `arrive` and is wrong for a panel event, where the first argument is the
+  button. So the gallery failed with "show a panel to somebody". `fire` and
+  `fire_in_room` now take the actor explicitly. Guessing was the bug both times.
+- 12.3: Bootstrap now makes five objects rather than three, so several tests
+  that counted the world had to be told. They were updated to say what they are
+  actually about — "the Admin shortcut is there from the start" — rather than
+  having their numbers bumped.

@@ -498,10 +498,10 @@ impl Hub {
         // Whatever the command did, the room may now want to answer it.
         if let Some((exit, to)) = moved {
             let _ = exit;
-            self.announce_event(from, &[who], "leave", &[Value::Object(who)]);
-            self.announce_event(to, &[who], "arrive", &[Value::Object(who)]);
+            self.announce_event(from, who, &[who], "leave", &[Value::Object(who)]);
+            self.announce_event(to, who, &[who], "arrive", &[Value::Object(who)]);
         } else if spoke {
-            self.announce_event(from, &[who], "say_heard", &[Value::Object(who)]);
+            self.announce_event(from, who, &[who], "say_heard", &[Value::Object(who)]);
         }
 
         self.push_views();
@@ -512,7 +512,14 @@ impl Hub {
     /// Failures are logged rather than shown: a broken script is the builder's
     /// problem, and telling everyone standing nearby would make one mistake
     /// everybody's business.
-    pub fn announce_event(&mut self, room: Dbref, except: &[Dbref], event: &str, args: &[Value]) {
+    pub fn announce_event(
+        &mut self,
+        room: Dbref,
+        actor: Dbref,
+        except: &[Dbref],
+        event: &str,
+        args: &[Value],
+    ) {
         if !room.is_valid() {
             return;
         }
@@ -521,6 +528,7 @@ impl Hub {
             &mut self.scripts,
             &mut self.scheduler,
             room,
+            actor,
             except,
             event,
             args,
@@ -576,9 +584,26 @@ impl Hub {
             }
             crate::lang::host::into_parts(host)
         };
-        let (out, shown) = out;
+        let (out, shown, sent) = out;
         for panel in shown {
             self.open_panel(panel);
+        }
+        // One script asking another object to answer something. Fired after the
+        // tick rather than during it, so a chain of these is spread across
+        // ticks like anything else and cannot run away inside one statement.
+        for ask in sent {
+            let fired = crate::lang::script::fire(
+                &self.world,
+                &mut self.scripts,
+                &mut self.scheduler,
+                ask.to,
+                ask.actor,
+                &ask.event,
+                &[Value::Object(ask.actor)],
+            );
+            if let crate::lang::script::Fired::Broken(why) = fired {
+                tracing::info!(to = %ask.to, event = ask.event, why, "a script will not compile");
+            }
         }
         if !out.is_empty() {
             self.deliver(&out);
@@ -660,6 +685,7 @@ impl Hub {
             &mut self.scripts,
             &mut self.scheduler,
             owner,
+            who,
             event,
             arguments,
         );
@@ -697,6 +723,7 @@ impl Hub {
             &mut self.scripts,
             &mut self.scheduler,
             target,
+            who,
             "double_click",
             &[Value::Object(who)],
         );
@@ -1300,7 +1327,9 @@ mod tests {
     fn a_failed_attempt_against_a_stranger_records_nothing() {
         let mut h = hub();
         h.record_failed_login("Nobody", "10.0.0.1");
-        assert_eq!(h.world.len(), 3);
+        // The three founding objects plus the two admin tools; nothing was
+        // made for a name that does not exist.
+        assert_eq!(h.world.len(), 5);
     }
 
     #[test]
@@ -2846,12 +2875,17 @@ mod tests {
         let cookie = web_login(addr, "God", "opensesame").await.unwrap();
         let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
 
-        // Nothing on the bar to begin with.
+        // The Admin shortcut is there from the start, for God at least.
         let bars = ws.drain_of_type("shortcuts").await;
-        assert_eq!(
-            bars.last().unwrap()["shortcuts"].as_array().unwrap().len(),
-            0
-        );
+        let names = |bar: &serde_json::Value| -> Vec<String> {
+            bar["shortcuts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["name"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert_eq!(names(bars.last().unwrap()), ["Admin"]);
 
         ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
         ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
@@ -2863,7 +2897,7 @@ mod tests {
             .iter()
             .filter_map(|s| s["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["Help"], "{shortcuts:?}");
+        assert_eq!(names, vec!["Admin", "Help"], "{shortcuts:?}");
 
         // It is furniture for the whole world, so walking away does not lose it.
         ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;
@@ -2887,9 +2921,18 @@ mod tests {
             .await;
         ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
         let bars = ws.drain_of_type("shortcuts").await;
-        let dbref = bars.last().unwrap()["shortcuts"][0]["dbref"]
-            .as_i64()
-            .unwrap();
+        // By name, not by position: the bar is alphabetical and Admin sorts
+        // first, and opening Admin runs its script rather than showing a
+        // window.
+        let dbref = bars
+            .last()
+            .unwrap()["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "Help")
+            .and_then(|s| s["dbref"].as_i64())
+            .expect("the Help shortcut");
 
         ws.send(&format!(r#"{{"type":"open","dbref":{dbref}}}"#)).await;
         let windows = ws.drain_of_type("window").await;

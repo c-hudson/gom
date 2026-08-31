@@ -852,10 +852,25 @@ mod tests {
 
     // ---- The shortcuts bar ----
 
+    /// The names on the bar, leaving out the Admin shortcut every world is
+    /// born with. Most of these tests are about a shortcut somebody made, not
+    /// about the furniture that came with the room.
+    fn bar(world: &World, viewer: Dbref) -> Vec<String> {
+        shortcuts_view(world, viewer)
+            .into_iter()
+            .map(|s| s.name)
+            .filter(|name| name != "Admin")
+            .collect()
+    }
+
     #[test]
-    fn a_new_world_has_no_shortcuts() {
+    fn a_new_world_has_only_the_admin_shortcut() {
         let (w, _, _) = scene();
-        assert!(shortcuts_view(&w, Dbref::GOD).is_empty());
+        let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["Admin"]);
     }
 
     #[test]
@@ -864,23 +879,25 @@ mod tests {
         let help = w.create(ObjType::Thing, "Help", Dbref::GOD).unwrap();
         w.move_to(help, Dbref::MASTER).unwrap();
 
+        assert_eq!(bar(&w, Dbref::GOD), ["Help"]);
         let shortcuts = shortcuts_view(&w, Dbref::GOD);
-        assert_eq!(shortcuts.len(), 1);
-        assert_eq!(shortcuts[0].name, "Help");
-        assert_eq!(shortcuts[0].dbref, help.as_i64());
+        let found = shortcuts
+            .iter()
+            .find(|s| s.name == "Help")
+            .expect("the Help shortcut");
+        assert_eq!(found.dbref, help.as_i64());
     }
 
     #[test]
-    fn shortcuts_keep_the_order_they_were_put_there_in() {
-        // The only order anyone chose.
+    fn several_shortcuts_come_back_in_a_settled_order() {
+        // Alphabetical. Creation order is the order they happened to be added
+        // in, which nobody chose and nobody can predict.
         let (mut w, _, _) = scene();
         for name in ["Help", "Mail", "Settings"] {
             let it = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
             w.move_to(it, Dbref::MASTER).unwrap();
         }
-        let shortcuts = shortcuts_view(&w, Dbref::GOD);
-        let names: Vec<&str> = shortcuts.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["Help", "Mail", "Settings"]);
+        assert_eq!(bar(&w, Dbref::GOD), ["Help", "Mail", "Settings"]);
     }
 
     #[test]
@@ -891,7 +908,11 @@ mod tests {
         let mut flags = w.get(hidden).unwrap().flags;
         flags.set("DARK").unwrap();
         w.set_flags(hidden, flags).unwrap();
-        assert!(shortcuts_view(&w, Dbref::GOD).is_empty());
+        let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"Secret".to_string()), "{names:?}");
     }
 
     #[test]
@@ -902,8 +923,12 @@ mod tests {
         w.set_attr(it, "PICTURE", "/assets/map.png", Dbref::GOD).unwrap();
 
         let shortcuts = shortcuts_view(&w, Dbref::GOD);
-        assert_eq!(shortcuts[0].icon, "/assets/map.png");
-        assert!(shortcuts[0].is_picture);
+        let map = shortcuts
+            .iter()
+            .find(|s| s.name == "Map")
+            .expect("the Map shortcut");
+        assert_eq!(map.icon, "/assets/map.png");
+        assert!(map.is_picture);
     }
 
     #[test]
@@ -1290,11 +1315,7 @@ mod tests {
             let id = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
             w.move_to(id, Dbref::MASTER).unwrap();
         }
-        let names: Vec<String> = shortcuts_view(&w, Dbref::GOD)
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(names, ["apple", "Mango", "Zebra"]);
+        assert_eq!(bar(&w, Dbref::GOD), ["apple", "Mango", "Zebra"]);
     }
 
     #[test]
@@ -1317,7 +1338,8 @@ mod tests {
             .into_iter()
             .map(|s| s.name)
             .collect();
-        assert_eq!(for_god, ["Admin", "Notice Board"]);
+        assert!(for_god.contains(&"Admin".to_string()), "{for_god:?}");
+        assert!(for_god.contains(&"Notice Board".to_string()), "{for_god:?}");
 
         let for_ada: Vec<String> = shortcuts_view(&w, ada)
             .into_iter()
@@ -1326,7 +1348,7 @@ mod tests {
         assert_eq!(
             for_ada,
             ["Notice Board"],
-            "a player should not be shown a shortcut they cannot use"
+            "a player should be shown only what they can use"
         );
     }
 

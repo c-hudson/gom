@@ -223,6 +223,49 @@ fn log_in(server: &Server, name: &str, password: &str) -> String {
         .to_string()
 }
 
+/// Post a picture the way the page does, and return the server's answer.
+fn post_picture(server: &Server, name: &str, password: &str, dbref: i64, bytes: &[u8]) -> String {
+    let cookie = log_in(server, name, password);
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("setting a read timeout");
+    write!(
+        stream,
+        "POST /upload/{dbref} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Cookie: {cookie}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+        bytes.len()
+    )
+    .expect("sending the upload headers");
+    stream.write_all(bytes).expect("sending the picture");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// The body of a GET, as bytes.
+fn fetch_bytes(server: &Server, cookie: &str, path: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("setting a read timeout");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {cookie}\r\n\r\n"
+    )
+    .expect("sending the request");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    // Split the headers off; what follows is the picture.
+    reply
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| reply[at + 4..].to_vec())
+        .unwrap_or_default()
+}
+
 #[test]
 fn a_browser_gets_a_desktop_and_can_drive_it() {
     let server = Server::start("desktop");
@@ -484,4 +527,115 @@ fn an_object_with_no_script_still_opens_the_ordinary_window() {
     desktop.send_raw(serde_json::json!({ "type": "open", "dbref": me }));
     let window = desktop.next_of("window", Duration::from_secs(10));
     says(window["name"].as_str().unwrap_or_default(), "Limbo");
+}
+
+#[test]
+fn a_moderator_works_through_the_gallery_and_a_picture_becomes_visible() {
+    // The whole feature, end to end, through the two objects a fresh world is
+    // born with — both of which are GOMTalk scripts rather than anything the
+    // server knows about.
+    let server = Server::start("gallery");
+
+    // Ada makes something and drops a picture on it.
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send("create Ada swordfish99");
+    let made = ada.send("@create Portrait");
+    let dbref: i64 = made
+        .split('#')
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("a dbref for the Portrait");
+
+    let picture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/backgrounds/campfire.jpg"),
+    )
+    .expect("the shipped art");
+    let uploaded = post_picture(&server, "Ada", "swordfish99", dbref, &picture);
+    assert!(uploaded.contains("\"state\":\"pending\""), "{uploaded}");
+
+    // While it waits, Ada is served the blur.
+    let ada_web = log_in(&server, "Ada", "swordfish99");
+    let blurred = fetch_bytes(&server, &ada_web, &format!("/picture/{dbref}"));
+
+    // God opens the Admin shortcut. It is a script, so what comes back is a
+    // panel it built, not the stats window.
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+    let bar = desktop.next_of("shortcuts", Duration::from_secs(10));
+    let admin = bar["shortcuts"]
+        .as_array()
+        .and_then(|s| {
+            s.iter()
+                .find(|i| i["name"] == "Admin")
+                .and_then(|i| i["dbref"].as_i64())
+        })
+        .expect("the Admin shortcut should be on God's bar");
+
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": admin }));
+    let listing = desktop.next_of("panel", Duration::from_secs(10));
+    assert_eq!(listing["layout"], "list");
+    let gallery = listing["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|i| i["label"] == "Approval Gallery")
+                .and_then(|i| i["key"].as_str().map(str::to_string))
+        })
+        .expect("the Approval Gallery should be listed inside Admin");
+
+    // Opening it from that list runs its script, which builds the thumbnails.
+    desktop.send_raw(serde_json::json!({
+        "type": "panel_open",
+        "id": listing["id"],
+        "item": gallery,
+    }));
+    let queue = desktop.next_of("panel", Duration::from_secs(10));
+    assert_eq!(queue["title"], "Approval Gallery");
+    assert_eq!(queue["layout"], "thumbnails");
+    assert_eq!(queue["select"], "many");
+
+    let waiting = queue["items"].as_array().cloned().unwrap_or_default();
+    assert_eq!(waiting.len(), 1, "one picture should be waiting: {queue}");
+    assert_eq!(waiting[0]["label"], "Portrait");
+    assert_eq!(
+        waiting[0]["image"],
+        format!("/picture/{dbref}/thumb"),
+        "the gallery should show thumbnails"
+    );
+
+    let buttons: Vec<&str> = queue["buttons"]
+        .as_array()
+        .map(|b| b.iter().filter_map(|x| x["label"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(buttons, ["Approve", "Delete", "Cancel"]);
+
+    // Approve it.
+    desktop.send_raw(serde_json::json!({
+        "type": "panel_action",
+        "id": queue["id"],
+        "button": "approve",
+        "selection": [waiting[0]["key"].as_str().unwrap_or_default()],
+    }));
+
+    // And now Ada is served the picture itself rather than the blur.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut sharp = blurred.clone();
+    while sharp == blurred && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(300));
+        sharp = fetch_bytes(&server, &ada_web, &format!("/picture/{dbref}"));
+    }
+    assert_ne!(
+        sharp, blurred,
+        "approving in the gallery did not change what Ada is served"
+    );
+    assert!(
+        sharp.len() > blurred.len() * 4,
+        "the approved picture should be far larger than the blur: {} against {}",
+        sharp.len(),
+        blurred.len()
+    );
 }

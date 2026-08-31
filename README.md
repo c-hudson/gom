@@ -77,6 +77,76 @@ validates what is set, generates the settings window in the desktop, and answers
 player's text window was last dragged to — live in a reserved `_` namespace that
 nobody may write to, God included.
 
+## Pictures
+
+Drag an image from your desktop onto an icon in the browser and it becomes that
+object's picture. Nothing is stored as it arrived: every upload is decoded to
+pixels and written out again, which strips EXIF — including where a photograph
+was taken — and makes anything hidden in the file inert.
+
+A picture somebody uploads is **blurred until an administrator approves it**,
+and the blur is a different, smaller file with the detail genuinely thrown away
+rather than a filter the page applies. Anyone can undo a filter with the
+developer tools; nobody can sharpen back detail that was never sent.
+
+Everyone except guests may upload. A person may have **two pictures waiting for
+approval at a time**; getting one approved, or having one removed, frees a
+place. Administrators have no limit.
+
+```
+@pending              # what is waiting
+@approve <object>     # let everyone see it
+@reject <object>      # destroy it — the object stays, the picture goes
+```
+
+The bytes live in the database, keyed by their own SHA-256, with objects holding
+only the hash. That is not a detail: the change log records the whole before and
+after value of every attribute write, so a photograph pasted into an attribute
+would be copied into the log twice on every edit, into every snapshot, and down
+the standby feed. A hash costs 64 bytes. Uploads are kept at 1024px (1440 for a
+room's background), with a 200px thumbnail, and 2 MB and 24 megapixels are the
+most that will be accepted.
+
+## Windows a script can open
+
+A script can put a window in front of somebody and ask them a question:
+
+```
+on double_click
+  new panel "Approval Gallery"
+  arrange "thumbnails"
+  choose "many"
+  put pending() into waiting
+  repeat with i = 1 to words(waiting)
+    add word(i, waiting)
+  end repeat
+  button "approve" "Approve"
+  danger "reject" "Delete"
+  show panel to the actor
+end double_click
+
+on panel_action pressed picked
+  repeat with i = 1 to words(picked)
+    approve word(i, picked)
+  end repeat
+end panel_action
+```
+
+The server says what is in a window; the page decides what that looks like.
+Neither knows anything about the other's business — which is why the Approval
+Gallery is a script rather than a feature. It and the `Admin` shortcut that
+holds it are two ordinary objects a fresh world is born with, and God can read,
+change or throw them away like anything else.
+
+Every panel gets a Cancel whether or not the script asked for one, because a
+window somebody cannot back out of is a trap. A script may open a window on
+whoever set it off, or on its own owner — otherwise any object in the world
+could throw windows at strangers.
+
+The `Admin` shortcut carries `VISIBLE_TO = @approve`, so it appears only on the
+bars of people who can act on it. That is a general rule rather than a special
+case: the same attribute would hide a builders' toolbox from players.
+
 ## GOMTalk
 
 Objects can be programmed in a language meant to be readable by people who do
@@ -96,6 +166,9 @@ on double_click
   end if
 end double_click
 ```
+
+Scripts can also open windows (above), reach the network on a leash, and ask
+another object to do something with `send "double_click" to the gallery`.
 
 `@program Lamp = on arrive` adds a line; `@program Lamp` shows the script;
 `@check Lamp` says whether it makes sense. There are no `/switches` anywhere,
@@ -175,6 +248,9 @@ would be worse than none, because it would look ready.
 | `world.icons_before_crowd` | 6 | above this, icons consolidate |
 | `world.crowd_individual` | 4 | least-idle players who keep their own icon |
 | `world.map_radius` | 3 | the map is a 7×7 square |
+| `world.pending_pictures_per_player` | 2 | pictures one person may have waiting |
+| `web.max_upload_bytes` | 2 MB | the most an upload may weigh |
+| `web.max_upload_pixels` | 24,000,000 | the limit that actually protects the server |
 
 ## Tests
 
@@ -182,7 +258,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-927 of them. Most reach into a module directly, which is the right way to test a
+1033 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
@@ -196,6 +272,11 @@ assembled program, not about any function in it.
 | `persistence` | a polite shutdown, a power cut, and winding the world back |
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
 
+`desktop` also covers the whole picture story end to end: a real upload over
+HTTP, a stranger being served the blur while an administrator is served the
+photograph, and a moderator working through the Approval Gallery until the
+uploader can finally see their own picture.
+
 Set `GOM_KEEP_TEST_DIRS=1` to keep the scratch directories and read the server's
 own log after a failure.
 
@@ -208,10 +289,21 @@ Five public-domain and CC0 paintings and photographs ship in
 obligation, but knowing where a thing came from is worth more than the licence
 requires.
 
-## Known rough edge
+## Known rough edges
 
-A player who is `@boot`ed does not reliably see "You have been disconnected."
-before their socket closes. They are disconnected, and everyone else in the room
-is told correctly; it is the departing notice itself that can lose the race with
-the close. This is a flush-ordering problem and is written down here rather than
-papered over.
+**A booted player may not see why.** Someone who is `@boot`ed does not reliably
+see "You have been disconnected." before their socket closes. They are
+disconnected, and everyone else in the room is told correctly; it is the
+departing notice itself that can lose the race with the close. A flush-ordering
+problem, written down rather than papered over.
+
+**Drag and drop has never been tried in a browser.** There is no working
+headless browser on the machine this was built on, so the page is checked by
+structural assertions from the test suite and everything below the page is
+checked end to end over real sockets. Dropping a file on an icon needs a person
+with a mouse.
+
+**Nothing tidies up unreferenced pictures.** Replacing an object's picture
+leaves the old one on disk. Rejecting a picture deletes it properly, and
+identical pictures are stored once however many objects wear them, so this
+grows slowly — but there is no `vacuum` yet.

@@ -867,7 +867,12 @@ mod tests {
         let reply = said(&mut w, &p, alice, "@global Beacon");
         assert!(reply.contains("everyone's shortcut bar"), "{reply}");
         assert_eq!(w.get(lamp).unwrap().location, Dbref::MASTER);
-        assert_eq!(crate::net::view::shortcuts_view(&w, Dbref::GOD).len(), 1);
+        // The Admin shortcut is there from the start, so this is one more.
+        let names: Vec<String> = crate::net::view::shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(names.contains(&"Beacon".to_string()), "{names:?}");
     }
 
     #[test]
@@ -882,7 +887,11 @@ mod tests {
         assert!(reply.contains("no longer a shortcut"), "{reply}");
         // Back home rather than left adrift: the master room is nowhere.
         assert_eq!(w.get(lamp).unwrap().location, Dbref::LIMBO);
-        assert!(crate::net::view::shortcuts_view(&w, Dbref::GOD).is_empty());
+        let names: Vec<String> = crate::net::view::shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"Beacon".to_string()), "{names:?}");
     }
 
     #[test]
@@ -896,7 +905,11 @@ mod tests {
             said(&mut w, &p, alice, "@global Idol"),
             "You do not control Idol."
         );
-        assert!(crate::net::view::shortcuts_view(&w, Dbref::GOD).is_empty());
+        let names: Vec<String> = crate::net::view::shortcuts_view(&w, Dbref::GOD)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"Idol".to_string()), "{names:?}");
     }
 
     #[test]

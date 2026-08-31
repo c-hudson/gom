@@ -104,6 +104,7 @@ pub fn fire(
     scripts: &mut Scripts,
     scheduler: &mut Scheduler,
     object: Dbref,
+    actor: Dbref,
     event: &str,
     arguments: &[Value],
 ) -> Fired {
@@ -130,16 +131,6 @@ pub fn fire(
         return Fired::Nothing;
     };
 
-    // The actor rides with the process. Events are fired with the person who
-    // caused them as the first argument, which is also what binds to a
-    // handler's first parameter when it declares one.
-    let actor = arguments
-        .first()
-        .and_then(|v| match v {
-            Value::Object(d) => Some(*d),
-            _ => None,
-        })
-        .unwrap_or(Dbref::NOTHING);
     match scheduler.spawn(object, owner, actor, event, priority, vm) {
         Ok(pid) => Fired::Started(pid),
         Err(SpawnError::TooManyQueued { .. }) => Fired::TooBusy,
@@ -151,11 +142,18 @@ pub fn fire(
 ///
 /// `except` keeps an event from being offered back to whoever caused it, which
 /// is what stops a talking object from hearing itself and answering forever.
+// Eight, and clippy would prefer seven. The three at the front are the world
+// and the two things that run scripts in it, which travel together everywhere
+// in this module; the rest are genuinely separate facts about one event.
+// Bundling them would hide which is which at the call site, and getting the
+// actor wrong is precisely the mistake that cost an afternoon here already.
+#[allow(clippy::too_many_arguments)]
 pub fn fire_in_room(
     world: &World,
     scripts: &mut Scripts,
     scheduler: &mut Scheduler,
     room: Dbref,
+    actor: Dbref,
     except: &[Dbref],
     event: &str,
     arguments: &[Value],
@@ -166,7 +164,7 @@ pub fn fire_in_room(
     targets
         .into_iter()
         .filter(|id| !except.contains(id))
-        .map(|id| (id, fire(world, scripts, scheduler, id, event, arguments)))
+        .map(|id| (id, fire(world, scripts, scheduler, id, actor, event, arguments)))
         .filter(|(_, outcome)| *outcome != Fired::Nothing)
         .collect()
 }
@@ -211,7 +209,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::Nothing
         );
         assert!(sched.is_empty());
@@ -224,7 +222,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::Nothing
         );
     }
@@ -237,7 +235,7 @@ mod tests {
         let mut sched = Scheduler::default();
 
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::Started(_)
         ));
         assert_eq!(sched.len(), 1);
@@ -250,7 +248,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::Started(_)
         ));
     }
@@ -262,7 +260,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
 
-        match fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]) {
+        match fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]) {
             Fired::Broken(e) => assert!(e.contains("into"), "{e}"),
             other => panic!("{other:?}"),
         }
@@ -317,7 +315,7 @@ mod tests {
 
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
-        let Fired::Started(pid) = fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[])
+        let Fired::Started(pid) = fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[])
         else {
             panic!("it should have started");
         };
@@ -337,6 +335,7 @@ mod tests {
                 &mut scripts,
                 &mut sched,
                 lamp,
+                alice,
                 "arrive",
                 &[Value::Object(alice)]
             ),
@@ -355,11 +354,11 @@ mod tests {
         });
 
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::Started(_)
         ));
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
             Fired::TooBusy
         );
     }
@@ -379,6 +378,7 @@ mod tests {
             &mut scripts,
             &mut sched,
             Dbref::LIMBO,
+            Dbref::NOTHING,
             &[],
             "say_heard",
             &[],
@@ -400,6 +400,7 @@ mod tests {
             &mut scripts,
             &mut sched,
             Dbref::LIMBO,
+            Dbref::NOTHING,
             &[lamp],
             "say_heard",
             &[],
@@ -423,6 +424,7 @@ mod tests {
             &mut scripts,
             &mut sched,
             Dbref::LIMBO,
+            Dbref::NOTHING,
             &[],
             "arrive",
             &[],

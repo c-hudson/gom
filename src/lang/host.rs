@@ -55,6 +55,20 @@ pub struct WorldHost<'a> {
     drafts: Option<&'a mut std::collections::HashMap<Dbref, Draft>>,
     /// Panels finished this tick, waiting for the hub to name and deliver them.
     shown: Vec<Shown>,
+    /// Events one script has asked another object to answer.
+    ///
+    /// Collected rather than fired on the spot: starting a script needs the
+    /// scheduler, which the host does not have and should not, or a script
+    /// could set off a chain of them inside a single statement.
+    sent: Vec<Sent>,
+}
+
+/// One script asking another object to answer an event.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    pub to: Dbref,
+    pub event: String,
+    pub actor: Dbref,
 }
 
 /// A panel a script has asked to be put in front of somebody.
@@ -79,6 +93,7 @@ impl<'a> WorldHost<'a> {
             spoken: None,
             drafts: None,
             shown: Vec::new(),
+            sent: Vec::new(),
             request: None,
             fetcher: None,
         }
@@ -130,6 +145,15 @@ impl<'a> WorldHost<'a> {
             "here" => return Some(self.where_am_i()),
             "actor" => return Some(self.actor),
             _ => {}
+        }
+        // A dbref means that object wherever it is. Without this a script could
+        // only reach what is under its nose, which is no use to something like
+        // a moderation queue: the things in it are all somewhere else, and it
+        // was handed their numbers rather than their names.
+        if let Ok(dbref) = name.parse::<Dbref>()
+            && self.world.exists(dbref)
+        {
+            return Some(dbref);
         }
         // Nearby first, then any player anywhere, which is how a script would
         // reasonably expect a name to be found.
@@ -488,6 +512,59 @@ impl Host for WorldHost<'_> {
                 self.reach_socket(&target, line)
             }
 
+            // ---- Asking something else to do something ----
+            //
+            // `send "double_click" to the gallery`. The event name is quoted
+            // because a bare word would be read as a variable and dropped
+            // before it got here.
+            "send" => {
+                let event = Self::text_of(args, 0);
+                if event.trim().is_empty() {
+                    return Err(
+                        "send what? Try: send \"double_click\" to the gallery".into()
+                    );
+                }
+                let Some(to) = args.get(1).and_then(|v| self.resolve(v)) else {
+                    return Err(format!("send \"{event}\" to what?"));
+                };
+                if !self.may(to, perm::Access::Read) {
+                    return Err("this script may not reach that".into());
+                }
+                if self.sent.len() >= MAX_SENT {
+                    return Err(format!(
+                        "a script may set off {MAX_SENT} other things in one turn"
+                    ));
+                }
+                self.sent.push(Sent {
+                    to,
+                    event: event.trim().to_lowercase(),
+                    actor: self.actor,
+                });
+                Ok(Value::Nothing)
+            }
+
+            // ---- Moderating pictures ----
+            //
+            // The same work the `@approve` and `@reject` commands do, so a
+            // button in a gallery and a moderator at a terminal go through one
+            // piece of code rather than two that have to agree.
+            "approve" | "reject" => {
+                if !perm::may_moderate(self.world, self.owner) {
+                    return Err("this script is not allowed to moderate pictures".into());
+                }
+                let Some(target) = args.first().and_then(|v| self.resolve(v)) else {
+                    return Err(format!("{verb} what?"));
+                };
+                if verb == "approve" {
+                    self.world
+                        .set_attr_internal(target, "_PIC_STATE", "approved")
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    crate::net::pictures::remove(self.world, target)?;
+                }
+                Ok(Value::Nothing)
+            }
+
             // ---- Windows ----
             //
             // A panel is built a statement at a time and sent when it is
@@ -684,6 +761,39 @@ impl Host for WorldHost<'_> {
                 })
             }
             "here" => Ok(Value::Object(self.where_am_i())),
+            // Lists come back as space-separated dbrefs, to be read with
+            // `words` and `word` — the same way the language reads every other
+            // collection, and the reason it needs no list type.
+            "things" => {
+                let inside = args.first().and_then(|v| self.resolve(v));
+                Ok(match inside.and_then(|w| self.world.get(w)) {
+                    Some(object) => Value::text(
+                        object
+                            .contents
+                            .iter()
+                            .map(|id| id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    None => Value::Nothing,
+                })
+            }
+            "pending" => {
+                // Only for scripts whose owner could moderate by hand. A queue
+                // is a list of things people have not agreed to show yet.
+                if !perm::may_moderate(self.world, self.owner) {
+                    return Some(Err(
+                        "this script is not allowed to see what is waiting to be approved".into(),
+                    ));
+                }
+                Ok(Value::text(
+                    crate::net::pictures::waiting(self.world)
+                        .iter()
+                        .map(|id| id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ))
+            }
             "random" => {
                 // `random(6)` gives 1 to 6, the way dice are counted.
                 let sides = args.first().and_then(Value::as_number).unwrap_or(0.0);
@@ -712,10 +822,17 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
     host.out
 }
 
-/// Everything a tick produced: what was said, and what windows were opened.
-pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>) {
-    (host.out, host.shown)
+/// Everything a tick produced: what was said, what windows were opened, and
+/// what one object asked another to do.
+pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>, Vec<Sent>) {
+    (host.out, host.shown, host.sent)
 }
+
+/// How many other things one script may set off in a single turn.
+///
+/// Not a deep guard — the scheduler's own per-object queue limit is what stops
+/// a runaway — but it keeps one statement from spawning a hundred.
+pub const MAX_SENT: usize = 16;
 
 /// How much one object's scripts may say before they are stopped.
 ///
@@ -741,7 +858,7 @@ pub const VERBS: &[&str] = &[
 /// The functions a script may call, for `help`.
 pub const FUNCTIONS: &[&str] = &[
     "length", "upper", "lower", "trim", "name", "number", "words", "word", "contents",
-    "here", "random",
+    "here", "random", "things", "pending",
 ];
 
 #[cfg(test)]

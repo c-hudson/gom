@@ -101,6 +101,8 @@ pub fn bootstrap(
     world.set_home(god, limbo).expect("God exists");
     world.move_to(god, limbo).expect("God and Limbo exist");
 
+    make_admin_shortcut(world, god, master);
+
     let generated = match god_password {
         Some(p) => {
             password::set_password(world, god, p)?;
@@ -118,16 +120,161 @@ pub fn bootstrap(
     })
 }
 
+/// The Admin shortcut, and the Approval Gallery inside it.
+///
+/// These are written in GOMTalk rather than built into the server, which is the
+/// point of the panel mechanism: if the only window a script could open were
+/// this one, it would not be a mechanism, it would be a gallery with a coat of
+/// paint. Everything below could have been typed in by a player with the right
+/// permissions, and can be read, changed or thrown away the same way.
+///
+/// `VISIBLE_TO` keeps it off everyone else's shortcut bar. It names `@approve`
+/// rather than a profile, so seeing it and being able to use it are the same
+/// question.
+fn make_admin_shortcut(world: &mut World, god: Dbref, master: Dbref) {
+    let admin = match world.create(ObjType::Thing, "Admin", god) {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    world.move_to(admin, master).expect("the master room exists");
+    let _ = world.set_attr_internal(admin, "VISIBLE_TO", "@approve");
+    let _ = world.set_attr_internal(
+        admin,
+        "DESC",
+        "Tools for looking after the world. Double-click to see what is inside.",
+    );
+    let _ = world.set_attr_internal(
+        admin,
+        "SCRIPT",
+        "\
+on double_click
+  new panel \"Admin\"
+  arrange \"list\"
+  put things(me) into inside
+  repeat with i = 1 to words(inside)
+    add word(i, inside)
+  end repeat
+  show panel to the actor
+end double_click
+
+on panel_open what
+  send \"double_click\" to what
+end panel_open
+",
+    );
+
+    let gallery = match world.create(ObjType::Thing, "Approval Gallery", god) {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    world.move_to(gallery, admin).expect("the Admin object exists");
+    let _ = world.set_attr_internal(
+        gallery,
+        "DESC",
+        "Pictures people have uploaded, waiting to be looked at.",
+    );
+    let _ = world.set_attr_internal(
+        gallery,
+        "SCRIPT",
+        "\
+on double_click
+  put pending() into waiting
+  if words(waiting) is 0 then
+    tell the actor \"Nothing is waiting to be approved.\"
+    exit double_click
+  end if
+  new panel \"Approval Gallery\"
+  arrange \"thumbnails\"
+  choose \"many\"
+  repeat with i = 1 to words(waiting)
+    add word(i, waiting)
+  end repeat
+  button \"approve\" \"Approve\"
+  danger \"reject\" \"Delete\"
+  show panel to the actor
+end double_click
+
+on panel_action pressed picked
+  put 0 into done
+  repeat with i = 1 to words(picked)
+    if pressed is \"approve\" then
+      approve word(i, picked)
+    else
+      reject word(i, picked)
+    end if
+    put done + 1 into done
+  end repeat
+  if done is 0 then
+    tell the actor \"Nothing was picked.\"
+  else
+    tell the actor done && \"picture(s)\" && pressed && \"d.\"
+  end if
+end panel_action
+
+on panel_open what
+  new panel \"A closer look\"
+  arrange \"thumbnails\"
+  add what
+  show panel to the actor
+end panel_open
+",
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_fresh_world_has_exactly_three_objects() {
+    fn a_fresh_world_has_the_three_founding_objects_and_the_admin_tools() {
+        // #0 #1 #2 are the world; #3 and #4 are the Admin shortcut and the
+        // Approval Gallery inside it. Those two are ordinary objects written
+        // in GOMTalk, not part of the machinery — God can rename, reprogram or
+        // destroy them like anything else.
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
-        assert_eq!(w.len(), 3);
-        assert_eq!(w.high_water(), 3);
+        assert_eq!(w.len(), 5);
+        assert_eq!(w.high_water(), 5);
+    }
+
+    #[test]
+    fn the_admin_tools_are_scripts_rather_than_features() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+
+        let admin = w
+            .iter()
+            .find(|o| o.name == "Admin")
+            .expect("an Admin shortcut");
+        assert_eq!(admin.location, Dbref::MASTER, "it should be a shortcut");
+        assert_eq!(
+            admin.attr_value("VISIBLE_TO"),
+            Some("@approve"),
+            "it should be hidden from people who cannot use it"
+        );
+
+        let gallery = w
+            .iter()
+            .find(|o| o.name == "Approval Gallery")
+            .expect("an Approval Gallery");
+        assert_eq!(gallery.location, admin.id, "it lives inside the Admin object");
+
+        // Both are driven by their own scripts, and both compile.
+        for object in [admin.id, gallery.id] {
+            let source = w
+                .attr_value(object, "SCRIPT")
+                .unwrap_or_default()
+                .to_string();
+            assert!(!source.is_empty(), "{object} has no script");
+            let program = crate::lang::compiler::build(&source)
+                .unwrap_or_else(|e| panic!("{object}'s script does not compile: {e}"));
+            assert!(
+                program
+                    .handler(crate::lang::ast::HandlerKind::On, "double_click")
+                    .is_some(),
+                "{object} does not answer a double-click"
+            );
+        }
     }
 
     #[test]
@@ -239,7 +386,9 @@ mod tests {
         for id in [Dbref::MASTER, Dbref::GOD, Dbref::LIMBO] {
             assert!(w.destroy(id).is_err(), "{id} was destructible");
         }
-        assert_eq!(w.len(), 3);
+        // Five, not three: the Admin shortcut and its gallery are ordinary
+        // objects and are not protected — only the world itself is.
+        assert_eq!(w.len(), 5);
     }
 
     #[test]
