@@ -1596,6 +1596,9 @@ html, body {
 
 .menu {
   position: fixed;
+  /* A floor, not the answer: the real one is set when the menu is shown, from
+     the same counter the windows use. A number here could only ever be a guess
+     about how many windows somebody had opened. */
   z-index: 40;
   min-width: 12rem;
   padding: 0.25rem;

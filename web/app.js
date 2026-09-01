@@ -796,6 +796,15 @@
       });
       menu.appendChild(choice);
     }
+    // Above everything, and taken from the same counter the windows use
+    // rather than guessed at in the stylesheet. A fixed number worked until
+    // twenty windows had been opened or raised — after which right-clicking
+    // an icon *inside* a window put the menu behind it, which is exactly the
+    // case the menu was extended to cover.
+    //
+    // Nothing can climb over it while it is open: a menu closes on the next
+    // click anywhere, and raising a window takes a click.
+    menu.style.zIndex = String(++topmost);
     document.body.appendChild(menu);
     // Nudged back on screen if it opened near an edge.
     const box = menu.getBoundingClientRect();

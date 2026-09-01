@@ -177,6 +177,9 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 19.10 A sleeper leaves the room, but not the world
 - [x] 19.12 `go home`
 
+## Phase 22 — Desktop repairs
+- [x] 22.1 A menu opens above the windows, however many there have been
+
 ## Phase 21 — The picture editor asks which picture
 - [x] 21.1 Saving puts the window away
 - [x] 21.2 The framing numbers leave the settings table; a link replaces them
@@ -2153,6 +2156,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 21.4: The editor hiding its controls is a courtesy, not a boundary: the page
   is somebody else's computer. A test sends the change anyway, from somebody
   who does not own the object, and watches the world refuse it.
+- 22.1: The right-click menu had a fixed `z-index: 40`, and the window counter
+  starts at 20 and climbs on every window opened *or raised*. So after twenty
+  of either, the menu opened behind the windows — and right-clicking an icon
+  inside an open folder is exactly the case the menu was extended to cover in
+  15.7. It takes the next height from the same counter the windows use, which
+  is the only number that can be right. Nothing can climb over it while it is
+  open: a menu closes on the next click, and raising a window takes one.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

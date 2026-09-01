@@ -1058,6 +1058,25 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_opens_above_the_windows_however_many_there_have_been() {
+        // It had a fixed z-index, which worked until twenty windows had been
+        // opened or raised — the counter starts at twenty and climbs past it.
+        // After that, right-clicking an icon inside a window put the menu
+        // behind that window, which is the case the menu was extended to
+        // cover in the first place.
+        let js = asset("app.js");
+        let show = js
+            .split("function showMenu(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no menu");
+        assert!(
+            show.contains("++topmost"),
+            "the menu still guesses at a height: {show:.400}"
+        );
+    }
+
+    #[test]
     fn a_window_may_be_given_more_than_one_class() {
         // `classList.add` throws on a string containing a space, and an
         // exception here takes the whole window with it — which is exactly
