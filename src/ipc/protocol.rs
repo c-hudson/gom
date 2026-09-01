@@ -40,6 +40,15 @@ pub struct Hello {
     pub version: u32,
     /// Which half is speaking, for the log.
     pub who: String,
+    /// The build this half is running: a version and a short digest of the
+    /// binary it was started from.
+    ///
+    /// Reported so that `@restart` can say something worth believing. "The
+    /// world is restarting" is a promise; "the world is back, running a
+    /// different binary from the one before" is an observation, and only the
+    /// second tells you whether the thing you built is the thing now running.
+    #[serde(default)]
+    pub build: String,
 }
 
 impl Hello {
@@ -47,6 +56,7 @@ impl Hello {
         Hello {
             version: VERSION,
             who: "gate".to_string(),
+            build: crate::exe::running_build(),
         }
     }
 
@@ -54,6 +64,7 @@ impl Hello {
         Hello {
             version: VERSION,
             who: "world".to_string(),
+            build: crate::exe::running_build(),
         }
     }
 
@@ -222,7 +233,15 @@ pub enum ToGate {
     ReloadCertificates { who: Dbref },
     /// Going down on purpose, so the gate spawns a new one rather than
     /// treating the closed socket as a crash.
-    GoingDown { reason: String },
+    ///
+    /// Carries whoever asked, because they are the one who will want to be
+    /// told it worked — and the answer can only come from the *next* world,
+    /// which will never have heard of them. The gate remembers across the gap.
+    GoingDown {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<Dbref>,
+    },
 }
 
 /// A message split into the part that is described and the part that is bulk.
@@ -428,6 +447,7 @@ mod tests {
         let old = Hello {
             version: VERSION + 1,
             who: "world".to_string(),
+            build: String::new(),
         };
         let refused = old.check().unwrap_err();
         assert!(refused.contains(&VERSION.to_string()), "{refused}");

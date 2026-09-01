@@ -59,6 +59,15 @@ pub struct Gate {
     /// Held here so that `@reload` — a command, run in the world — can reach
     /// the half that actually has the certificate.
     certificates: Mutex<Option<Arc<crate::net::tls::Certificates>>>,
+    /// Whoever asked for the last restart, and the build the world they asked
+    /// it of was running.
+    ///
+    /// The only thing that survives a world being replaced on their behalf.
+    /// The new world has never heard of them, and cannot say whether anything
+    /// changed — it has nothing to compare against. The gate saw both.
+    restarting: Mutex<Option<(Dbref, String)>>,
+    /// The build the world currently attached is running.
+    world_build: Mutex<String>,
     /// Who is holding a login cookie.
     ///
     /// Here rather than in the world because a cookie is what gets a browser
@@ -92,6 +101,45 @@ impl Gate {
         )
     }
 
+    /// Note the build a world greeted with, and report a finished restart to
+    /// whoever asked for one.
+    ///
+    /// The comparison is the point. "The world is back" is worth little on its
+    /// own; "the world is back and it is a different binary" is the thing
+    /// somebody typing `@restart` after a build actually wants to know — and
+    /// "it is the same binary" is worth even more, because it means they
+    /// forgot to build and would otherwise be looking for their change in a
+    /// server that never had it.
+    pub fn world_greeted(&self, build: &str) {
+        if let Ok(mut held) = self.world_build.lock() {
+            *held = build.to_string();
+        }
+        let asked = match self.restarting.lock() {
+            Ok(mut held) => held.take(),
+            Err(_) => None,
+        };
+        let Some((who, before)) = asked else { return };
+
+        let said = if before.is_empty() || before == build {
+            format!(
+                "The world is back, running {build} — the same build as before, \
+                 so nothing new was loaded."
+            )
+        } else {
+            format!("The world is back, running {build} (was {before}).")
+        };
+        let told = match self.connections.lock() {
+            Ok(connections) => self.say_to(&connections, who, &said),
+            Err(_) => 0,
+        };
+        tracing::info!(%who, build, was = %before, told, "restart finished");
+    }
+
+    /// The build the attached world is running, for the next comparison.
+    pub fn world_build(&self) -> String {
+        self.world_build.lock().map(|b| b.clone()).unwrap_or_default()
+    }
+
     /// Give the gate the certificate it is serving.
     pub fn holds_certificates(&self, certificates: Arc<crate::net::tls::Certificates>) {
         if let Ok(mut held) = self.certificates.lock() {
@@ -112,10 +160,14 @@ impl Gate {
     }
 
     /// Say one line to every connection a character holds.
-    fn say_to(&self, connections: &HashMap<u64, Connection>, who: Dbref, text: &str) {
+    fn say_to(&self, connections: &HashMap<u64, Connection>, who: Dbref, text: &str) -> usize {
+        let mut told = 0;
         for connection in connections.values().filter(|c| c.who == Some(who)) {
-            let _ = connection.out.send(Wire::Text(text.to_string()));
+            if connection.out.send(Wire::Text(text.to_string())).is_ok() {
+                told += 1;
+            }
         }
+        told
     }
 
     /// The cookie store, for the routes that mint and check them.
@@ -218,6 +270,20 @@ impl Gate {
                 // was said on the way out is still queued on it, and dropping
                 // it here would throw away the very message telling somebody
                 // why they are being turned out.
+            }
+            ToGate::Hello(hello) => {
+                // The lock is let go first: reporting takes it again, and this
+                // arm is inside it.
+                let build = hello.build.clone();
+                drop(connections);
+                self.world_greeted(&build);
+            }
+            ToGate::GoingDown { who, .. } => {
+                // Remembered across the gap: the world that answers will never
+                // have heard of them, and has nothing to compare against.
+                if let (Some(who), Ok(mut held)) = (who, self.restarting.lock()) {
+                    *held = Some((who, self.world_build()));
+                }
             }
             ToGate::Identified { session, who } => {
                 // The world has said who is on a connection. Remembered for

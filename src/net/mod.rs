@@ -116,7 +116,7 @@ pub struct Hub {
     /// A flag rather than an action: the process is ended by whoever is
     /// watching for this, once the command's output has gone out and the lock
     /// has been let go.
-    restart_wanted: bool,
+    restart_wanted: Option<Dbref>,
     /// Where each connection came from.
     ///
     /// Remembered when it opens rather than carried on every line: the gate
@@ -212,7 +212,7 @@ impl Hub {
             gate: None,
             stages: HashMap::new(),
             hosts: HashMap::new(),
-            restart_wanted: false,
+            restart_wanted: None,
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -262,11 +262,36 @@ impl Hub {
     /// have just arrived would turn a restart into a storm of greetings for
     /// arrivals nobody made.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn rejoined(&mut self, session: u64, who: Dbref, host: &str) {
+    pub fn rejoined(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        host: &str,
+        client: crate::ipc::protocol::Client,
+        config: &Config,
+    ) {
         self.attach(session);
         self.hosts.insert(session, host.to_string());
         self.presence.connect_with_id(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
+
+        // Everything this connection is looking at came from a world that no
+        // longer exists, and this one has never sent it anything. Without this
+        // the page keeps the last thing it was told — people who were
+        // connected to the old world stay on screen, doing nothing, for ever.
+        //
+        // A screen redrawn from the new world, not a page reloaded: the assets
+        // are served by the gate and the gate is not what was replaced, so
+        // there is nothing new to fetch and nothing to be gained by throwing
+        // away scrollback and scroll position to fetch it.
+        if client == crate::ipc::protocol::Client::Browser {
+            // The page is told who it is again. It knew, but the limits and
+            // the list of themes came with it, and this world may not be the
+            // same build as the one that sent them.
+            self.say_hello(session, who, config);
+        }
+        self.invalidate_view(session);
+        self.push_views();
     }
 
     /// A browser has arrived, with a cookie the gate has already checked.
@@ -279,6 +304,18 @@ impl Hub {
         self.log_in_as(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
 
+        self.say_hello(session, who, config);
+        self.announce_arrival(who);
+        self.show_surroundings(who);
+        // A brand new connection has seen nothing, so any memory of an older
+        // session that happened to reuse this id must not suppress the first
+        // room it is sent.
+        self.invalidate_view(session);
+        self.push_views();
+    }
+
+    /// Tell a browser who it is, and what this build will accept.
+    fn say_hello(&self, session: u64, who: Dbref, config: &Config) {
         let name = self.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
         // The page needs to know who it is before it can label anything.
         //
@@ -305,13 +342,6 @@ impl Hub {
                 "password_min": crate::db::password::MIN_LENGTH,
             })),
         });
-        self.announce_arrival(who);
-        self.show_surroundings(who);
-        // A brand new connection has seen nothing, so any memory of an older
-        // session that happened to reuse this id must not suppress the first
-        // room it is sent.
-        self.invalidate_view(session);
-        self.push_views();
     }
 
     /// A frame from a browser.
@@ -559,16 +589,16 @@ impl Hub {
     /// world half is asked to stop — by whoever is watching, because ending
     /// the process from inside a command would leave the journal half written
     /// and the world lock held.
-    fn begin_restart(&mut self) {
+    fn begin_restart(&mut self, asked_by: Dbref) {
         for who in self.presence.connected() {
             self.send_text(who, "The world is being replaced. One moment.");
         }
-        tracing::info!("@restart: the world is going down to be replaced");
-        self.restart_wanted = true;
+        tracing::info!(%asked_by, "@restart: the world is going down to be replaced");
+        self.restart_wanted = Some(asked_by);
     }
 
     /// Whether somebody has asked for this world to be replaced.
-    pub fn restart_wanted(&self) -> bool {
+    pub fn restart_wanted(&self) -> Option<Dbref> {
         self.restart_wanted
     }
 
@@ -1053,7 +1083,7 @@ impl Hub {
             self.log_out_completely(booted);
         }
         if kill.2 {
-            self.begin_restart();
+            self.begin_restart(who);
         }
         if kill.3 {
             // Only a message. The certificate is not in this process, and the
@@ -3375,7 +3405,13 @@ mod tests {
         h.input(1, "connect God opensesame");
         let _ = lines(&mut rx);
 
-        h.rejoined(2, alice, "10.0.0.2");
+        h.rejoined(
+            2,
+            alice,
+            "10.0.0.2",
+            crate::ipc::protocol::Client::Telnet,
+            &Config::default(),
+        );
         assert!(h.presence.is_connected(alice));
         let said = lines(&mut rx).join("\n");
         assert!(

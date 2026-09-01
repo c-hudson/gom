@@ -1958,6 +1958,31 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   room" is about what is listed; making it about what can be named would break
   handing things to somebody who has stepped away, which is not what was asked
   for.
+- 19.11: "The world is restarting" is a promise; "the world is back, running
+  this" is an observation. `@restart` now says what is running and what it is
+  about to load *before* it goes, and the gate tells whoever asked once the new
+  world has greeted it — the answer can only come from the world that replaced
+  theirs, which has never heard of them, so the gate remembers across the gap.
+- 19.11: It says "the same build as before, so nothing new was loaded" when the
+  binary has not changed. That is the more useful of the two messages: it means
+  you forgot to build, and would otherwise be hunting for your change in a
+  server that never had it.
+- 19.11: **The build stamp is a time, not a digest, and the first attempt was
+  wrong.** Digesting a 170 MB debug binary cost a second and a half of every
+  start; sampling its ends instead was cheap and *broken* — a real one-word
+  change to this server left the length and both ends identical, so it would
+  have reported "the same build" for a binary that had genuinely changed. A
+  modification time is cheap, correct, and answers the actual question better:
+  somebody who has just built is asking "is this the thing I made a minute
+  ago?", which a timestamp answers and two hex strings do not.
+- 19.11: **A reconnected page was never redrawn.** `rejoined` attached the
+  session and told it nothing, so a browser kept whatever the *old* world last
+  sent — including people who were connected to it and are not connected to
+  this one. It is sent a fresh `hello` and a full push now.
+- 19.11: No page reload, and none is needed: the page's own assets are served
+  by the **gate**, and the gate is not what `@restart` replaces. Reloading
+  would throw away scrollback, scroll position and open windows to fetch files
+  that are known not to have changed.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

@@ -53,6 +53,76 @@ pub fn path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("gom"))
 }
 
+/// What this process is actually running, and what it would run next.
+///
+/// Two different files, and telling them apart is the whole point of reporting
+/// them: after a rebuild the running process holds an inode that has been
+/// unlinked, while the *path* now names the new binary. `/proc/self/exe` still
+/// opens the deleted inode, which is how a process can fingerprint itself
+/// after it has been replaced on disk.
+///
+/// Short — eight hex digits. This is for a person reading a line in a terminal
+/// and asking "is that a different number from the one before", not for
+/// verifying a download.
+pub fn running_build() -> String {
+    // Worked out once. It cannot change — the file this process is running is
+    // fixed for the life of the process, even after the path is unlinked — and
+    // a debug binary is tens of megabytes, which is not something to digest
+    // again every time two halves say hello.
+    static RUNNING: OnceLock<String> = OnceLock::new();
+    RUNNING
+        .get_or_init(|| {
+            #[cfg(unix)]
+            let running = std::path::PathBuf::from("/proc/self/exe");
+            #[cfg(not(unix))]
+            let running = path();
+            fingerprint(&running)
+        })
+        .clone()
+}
+
+/// The binary a restart would load: the file at the remembered path, now.
+///
+/// Deliberately *not* cached. The whole question it answers is whether that
+/// file has changed since last time somebody looked.
+pub fn on_disk_build() -> String {
+    fingerprint(&path())
+}
+
+/// `<version> built <when>`, or a plain marker when the file cannot be read —
+/// which is not worth failing a restart over.
+///
+/// The file's modification time, not a digest of its contents. Two reasons,
+/// and the second is the important one.
+///
+/// A debug binary here is a hundred and seventy megabytes, and digesting it
+/// cost a second and a half of every start. Sampling the ends instead was
+/// cheap and *wrong*: a real one-word change to this server left the length
+/// and both ends identical, so a sampled digest would have reported "the same
+/// build" for a binary that had genuinely changed — which is the one answer
+/// this must never give.
+///
+/// And a time is simply better at the job. Somebody who has just run `cargo
+/// build` and typed `@restart` is asking "is this the thing I made a minute
+/// ago?", and a timestamp answers that directly, where two hex strings only
+/// let them check that something is different from something else.
+fn fingerprint(path: &Path) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let built = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|when| {
+            let stamp = time::OffsetDateTime::from(when);
+            stamp
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_else(|_| "at an unknown time".to_string())
+        });
+    match built {
+        Some(built) => format!("{version} built {built}"),
+        None => format!("{version}, build time unknown"),
+    }
+}
+
 /// Strip the marker Linux adds to the path of a file that has been unlinked.
 ///
 /// Done on the string rather than by checking whether the file exists: a path
@@ -94,6 +164,45 @@ mod tests {
         // A directory that happens to contain the words is not a deleted file.
         let odd = Path::new("/srv/gom (deleted)/bin/gom");
         assert_eq!(clean(odd), odd.to_path_buf());
+    }
+
+    #[test]
+    fn a_build_is_a_version_and_when_it_was_made() {
+        let build = running_build();
+        assert!(build.starts_with(env!("CARGO_PKG_VERSION")), "{build}");
+        assert!(build.contains("built"), "{build}");
+    }
+
+    #[test]
+    fn the_same_file_reports_the_same_build() {
+        // The whole use of it: two readings either match, and nothing new was
+        // loaded, or they do not, and something was.
+        assert_eq!(running_build(), running_build());
+    }
+
+    #[test]
+    fn a_rebuilt_file_reports_a_different_build() {
+        // The answer this must never get wrong. A digest of the file's ends
+        // did get it wrong — a real change to this server left the length and
+        // both ends identical — which is why it is a time and not a digest.
+        let dir = std::env::temp_dir().join(format!("gom-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("gom");
+        std::fs::write(&binary, b"one").unwrap();
+        let before = fingerprint(&binary);
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&binary, b"two").unwrap();
+        assert_ne!(before, fingerprint(&binary), "a rebuild went unnoticed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_binary_does_not_fail_the_answer() {
+        // Reported rather than thrown: a restart is not worth refusing over a
+        // number that is only there to be looked at.
+        let missing = fingerprint(Path::new("/nowhere/at/all/gom"));
+        assert!(missing.contains("unknown"), "{missing}");
     }
 
     #[test]

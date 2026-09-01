@@ -50,7 +50,9 @@ impl WorldEars for Service {
                 }
                 (Client::Telnet, _) => hub.opened(session, &host, &self.config.server.name),
             },
-            SessionEvent::Rejoined { host, who, .. } => hub.rejoined(session, who, &host),
+            SessionEvent::Rejoined { client, host, who } => {
+                hub.rejoined(session, who, &host, client, &self.config)
+            }
             SessionEvent::Input { line } => {
                 if !hub.input(session, &line) {
                     // The world has decided this connection is over — `quit`
@@ -227,17 +229,21 @@ pub async fn serve_gate(
 async fn watch_for_restart(hub: Shared, to_gate: tokio::sync::mpsc::UnboundedSender<ToGate>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let wanted = hub.lock().is_ok_and(|hub| hub.restart_wanted());
-        if !wanted {
+        let Some(asked_by) = hub.lock().ok().and_then(|hub| hub.restart_wanted()) else {
             continue;
-        }
+        };
 
         // Said before anything closes, so the gate knows this is a handover
         // and not a crash. It backs off after a crash and does not after a
         // restart, and getting that wrong would make every restart slower than
         // it needs to be.
+        //
+        // Whoever asked goes with it, because the answer can only come from
+        // the world that replaces this one — and that world will never have
+        // heard of them.
         let _ = to_gate.send(ToGate::GoingDown {
             reason: "@restart".to_string(),
+            who: Some(asked_by),
         });
         // A moment for the frame to reach the socket. The alternative is to
         // thread an acknowledgement all the way back, for a wait of a

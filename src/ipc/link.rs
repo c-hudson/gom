@@ -242,7 +242,10 @@ where
                 Ok(()) => {
                     greeted = true;
                     link.set_present(true);
-                    tracing::info!("the world is here");
+                    tracing::info!(build = %hello.build, "the world is here");
+                    // Handed on rather than kept: the gate is what remembers
+                    // across a restart, and what has something to compare to.
+                    ears.heard(ToGate::Hello(hello));
                 }
                 Err(why) => {
                     tracing::error!(why, "refusing to talk to this world");
@@ -250,9 +253,13 @@ where
                 }
             },
             ToGate::Answer { id, reply } => link.answer(id, reply),
-            ToGate::GoingDown { reason } => {
+            ToGate::GoingDown { reason, who } => {
                 tracing::info!(reason, "the world is going down on purpose");
                 deliberate = true;
+                // Whoever asked, and what this world was, handed to the gate
+                // to give to the next one — which will never have heard of
+                // either.
+                ears.heard(ToGate::GoingDown { reason, who });
             }
             other => {
                 if !greeted {
@@ -481,6 +488,7 @@ mod tests {
         let wrong = ToGate::Hello(Hello {
             version: super::super::protocol::VERSION + 1,
             who: "world".into(),
+            build: String::new(),
         });
         frame::write(&mut writer, &wrong.encode().unwrap())
             .await
@@ -508,6 +516,7 @@ mod tests {
             ToGate::Hello(Hello::world()),
             ToGate::GoingDown {
                 reason: "@restart".into(),
+                who: None,
             },
         ] {
             frame::write(&mut writer, &message.encode().unwrap())
@@ -564,10 +573,13 @@ mod tests {
         drop(reader);
         let _ = gate.await.unwrap();
 
+        // Three: the two above, and the world's `Hello` — which is handed on
+        // as well, because the gate is the half that remembers across a
+        // restart and so the half with something to compare a build against.
         assert_eq!(
             deaf.count.load(Ordering::Relaxed),
-            2,
-            "the gate was not given both frames"
+            3,
+            "the gate was not given every frame"
         );
     }
 }

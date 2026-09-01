@@ -326,8 +326,9 @@ code and a process can, so the sockets live in the half that is never replaced:
 @restart
 ```
 
-God only. It re-reads the TLS certificate, runs the binary now on disk with
-`--check` first, and refuses if that fails — a broken deploy is turned down while there is still a world to
+God only. It says what is running and what it is about to load, re-reads the
+TLS certificate, runs the binary now on disk with `--check` first, and refuses
+if that fails — a broken deploy is turned down while there is still a world to
 turn it down, rather than discovered as a world that does not come back. Then
 the world saves, exits, and the gate starts the new one and reintroduces
 everybody who was connected.
@@ -338,6 +339,10 @@ everybody who was connected.
 | login cookies | panels half built, windows that were open |
 | who is connected, and as whom | |
 | the world, via journal and snapshot | |
+
+When the new world is up, whoever asked is told — with the build that is now
+running and the one that was, or that they are the same and nothing new was
+loaded, which usually means the binary was never rebuilt.
 
 Desktops redraw, which hides most of the second column. Telnet users see a line
 saying the world is being replaced and then their next command working.
@@ -415,7 +420,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1221 of them. Most reach into a module directly, which is the right way to test a
+1226 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

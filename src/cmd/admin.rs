@@ -560,10 +560,21 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         )));
     }
 
-    // Everybody is told, but by the hub: telling *everybody* needs to know who
-    // is connected, which is presence, which a command does not reach around
-    // to. Recorded here, announced there.
-    ctx.reply("Saving, and starting the new binary.");
+    // What is running, and what is about to be. Said now rather than only
+    // afterwards, because the two together are what tell somebody whether the
+    // thing they just built is the thing about to be loaded — and if they are
+    // the same, they can stop and go and build it.
+    let running = crate::exe::running_build();
+    let loading = crate::exe::on_disk_build();
+    if running == loading {
+        ctx.reply(format!(
+            "Running {running}, and the binary on disk is the same one. \
+             Restarting anyway, but nothing new will be loaded."
+        ));
+    } else {
+        ctx.reply(format!("Running {running}; loading {loading}."));
+    }
+    ctx.reply("Saving. You will be told when the new world is up.");
     ctx.restart = true;
     Ok(())
 }

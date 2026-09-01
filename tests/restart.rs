@@ -65,16 +65,19 @@ fn wait_for_world(server: &Server, telnet: &mut Telnet, wanted: &str) -> String 
     // A save, a process exit, a spawn, a world boot and a handshake. Polling
     // rather than sleeping a fixed time: the number that is long enough on this
     // machine is not the number that is long enough on a loaded one.
+    // Everything read along the way, not only the last of it: a caller may be
+    // looking for something the world said while this was polling, and each
+    // `look` consumes whatever had arrived.
     let deadline = Instant::now() + Duration::from_secs(45);
-    let mut last = String::new();
+    let mut seen = String::new();
     while Instant::now() < deadline {
-        last = telnet.send_slow("look");
-        if last.contains(wanted) {
-            return last;
+        seen.push_str(&telnet.send_slow("look"));
+        if seen.contains(wanted) {
+            return seen;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    panic!("the world never came back; last saw:\n{last}");
+    panic!("the world never came back; saw:\n{seen}");
 }
 
 #[test]
@@ -337,5 +340,64 @@ fn an_old_worlds_player_gains_the_commands_the_server_has_added() {
     // not prune back to the shipped list.
     assert!(after.contains("look") && after.contains("say"), "{after}");
 
+    server.stop();
+}
+
+
+#[test]
+fn a_restart_says_when_it_has_finished_and_what_it_loaded() {
+    // "The world is restarting" is a promise; "the world is back, running
+    // this" is an observation, and only the second tells somebody whether the
+    // thing they built is the thing now running. The answer can only come from
+    // the world that replaced the one they asked — which has never heard of
+    // them — so the gate remembers across the gap.
+    let server = Server::start("restart-feedback");
+    let mut god = server.as_god();
+
+    // Everything from the command onwards. `send_slow` reads for ten seconds
+    // and a restart takes about one, so the answer usually arrives inside this
+    // very reply — which is the point, but it means a test that started
+    // listening afterwards would miss it.
+    let mut heard = god.send_slow("@restart");
+    assert!(heard.contains("Running"), "it did not say what is running: {heard}");
+    assert!(heard.contains("built"), "{heard}");
+
+    heard.push_str(&wait_for_world(&server, &mut god, "Limbo"));
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && !heard.contains("The world is back") {
+        heard.push_str(&god.read_for(Duration::from_millis(400)));
+    }
+    assert!(
+        heard.contains("The world is back"),
+        "nobody said it had finished:\n{heard}"
+    );
+    // Nothing was rebuilt between the two, so it should say so rather than
+    // implying something new was loaded.
+    assert!(
+        heard.contains("the same build as before"),
+        "it claimed to have loaded something new:\n{heard}"
+    );
+    server.stop();
+}
+
+#[test]
+fn a_browser_is_redrawn_by_the_world_that_replaces_the_one_it_was_talking_to() {
+    // Everything a reconnected page is looking at came from a world that no
+    // longer exists. Without a redraw it keeps showing it — people who were
+    // connected to the old world stay on screen for ever.
+    let server = Server::start("restart-redraw");
+    let mut god = server.as_god();
+    god.send("@dig Cellar = down");
+    god.send_slow("@restart");
+    wait_for_world(&server, &mut god, "Limbo");
+
+    // A telnet client is not a browser, but the same path carries both: what
+    // matters is that the new world pushed rather than waiting to be asked.
+    assert!(
+        server.wait_for_log("handing the connections over", Duration::from_secs(30)),
+        "the connections were never handed over:\n{}",
+        server.log()
+    );
     server.stop();
 }
