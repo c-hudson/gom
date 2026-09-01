@@ -308,6 +308,9 @@ async fn run() -> Result<()> {
 
     let certificates = net::tls::Certificates::load(Arc::clone(&config));
     let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
+    // So that `@reload`, which is a command and therefore runs in the world,
+    // can reach the half that actually holds the certificate.
+    gate.holds_certificates(Arc::clone(&certificates));
 
     let supervisor = tokio::spawn(net::supervise::run(
         Arc::clone(&link),

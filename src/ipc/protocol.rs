@@ -211,6 +211,15 @@ pub enum ToGate {
     /// left the cookie valid would put somebody straight back on the desktop
     /// they had just left.
     ForgetLogins { who: Dbref },
+    /// Re-read the TLS certificate.
+    ///
+    /// The certificate lives in the gate, because the gate is the half that
+    /// holds the sockets — so a command run in the world can only ask. The
+    /// answer comes back on the asker's own connection, which the gate can
+    /// write to directly: it owns the socket, and that is simpler than a
+    /// second request-and-response channel running the other way for one
+    /// message.
+    ReloadCertificates { who: Dbref },
     /// Going down on purpose, so the gate spawns a new one rather than
     /// treating the closed socket as a crash.
     GoingDown { reason: String },

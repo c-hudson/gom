@@ -146,6 +146,13 @@ pub struct Ctx<'a> {
     /// connections belong to the session layer, and a command that closed one
     /// would be reaching around the world lock.
     pub boot: Option<Dbref>,
+    /// Set when the actor has asked for the certificate to be re-read.
+    ///
+    /// Recorded rather than done, and for a sharper reason than the others:
+    /// the certificate is not in this process at all. It belongs to the gate,
+    /// which is the half holding the sockets — so this is a message, and the
+    /// answer comes back on the asker's own connection.
+    pub reload_certificates: bool,
     /// Set when the actor has asked for the world to be replaced.
     ///
     /// Recorded rather than done, like `boot` and `kill_script`: replacing a
@@ -188,6 +195,7 @@ impl<'a> Ctx<'a> {
             kill_script: None,
             boot: None,
             restart: false,
+            reload_certificates: false,
             actor,
             out: Output::new(),
             moved: None,

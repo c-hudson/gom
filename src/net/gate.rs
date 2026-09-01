@@ -54,6 +54,11 @@ struct Connection {
 #[derive(Default)]
 pub struct Gate {
     connections: Mutex<HashMap<u64, Connection>>,
+    /// The certificate being served, when there is one to reload.
+    ///
+    /// Held here so that `@reload` — a command, run in the world — can reach
+    /// the half that actually has the certificate.
+    certificates: Mutex<Option<Arc<crate::net::tls::Certificates>>>,
     /// Who is holding a login cookie.
     ///
     /// Here rather than in the world because a cookie is what gets a browser
@@ -85,6 +90,20 @@ impl Gate {
             Arc::new(Gate::default()),
             crate::ipc::link::WorldLink::detached(),
         )
+    }
+
+    /// Give the gate the certificate it is serving.
+    pub fn holds_certificates(&self, certificates: Arc<crate::net::tls::Certificates>) {
+        if let Ok(mut held) = self.certificates.lock() {
+            *held = Some(certificates);
+        }
+    }
+
+    /// Say one line to every connection a character holds.
+    fn say_to(&self, connections: &HashMap<u64, Connection>, who: Dbref, text: &str) {
+        for connection in connections.values().filter(|c| c.who == Some(who)) {
+            let _ = connection.out.send(Wire::Text(text.to_string()));
+        }
     }
 
     /// The cookie store, for the routes that mint and check them.
@@ -195,6 +214,24 @@ impl Gate {
                 if let Some(connection) = connections.get_mut(&session) {
                     connection.who = Some(who);
                 }
+            }
+            ToGate::ReloadCertificates { who } => {
+                let held = self.certificates.lock().ok().and_then(|c| c.clone());
+                let said = match held {
+                    Some(certificates) => match certificates.reload() {
+                        Ok(()) => "Re-read the certificate. It is being served now.".to_string(),
+                        // The reason, not merely the failure: whoever asked has
+                        // just renewed something and wants to know what is
+                        // wrong with it. Nothing changed — whatever was serving
+                        // is still serving.
+                        Err(e) => format!(
+                            "Could not re-read the certificate: {e}. \
+                             The one already loaded is still serving."
+                        ),
+                    },
+                    None => "There is no certificate to re-read.".to_string(),
+                };
+                self.say_to(&connections, who, &said);
             }
             ToGate::ForgetLogins { who } => {
                 // The world has turned somebody out. Closing their sockets is

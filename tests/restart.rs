@@ -183,3 +183,76 @@ fn restart_takes_no_arguments() {
     says(&god.send("look"), "Limbo");
     server.stop();
 }
+
+
+#[test]
+fn the_certificate_can_be_re_read_from_inside_the_world() {
+    // Whoever runs the MUD should not need a shell on the machine to pick up a
+    // renewed certificate. The interesting part is that the certificate is not
+    // in the process the command runs in — it belongs to the gate — so the
+    // answer comes back from somewhere else, a moment later, on this same
+    // connection.
+    let server = Server::start_with(
+        "reload",
+        harness::Options {
+            tls: true,
+            ..harness::Options::default()
+        },
+    );
+    let mut god = server.as_god();
+    let heard = ask_to_reload(&mut god);
+    assert!(
+        heard.contains("Re-read the certificate"),
+        "the certificate was not re-read:\n{heard}"
+    );
+
+    // And the world is still there afterwards: this stops nothing.
+    says(&god.send("look"), "Limbo");
+    server.stop();
+}
+
+#[test]
+fn re_reading_says_so_when_there_is_no_certificate_to_re_read() {
+    // TLS off. An operator who has just renewed something and typed this wants
+    // to be told it did nothing, rather than left believing it worked.
+    let server = Server::start("reload-no-tls");
+    let mut god = server.as_god();
+    let heard = ask_to_reload(&mut god);
+    assert!(
+        heard.contains("Could not") && heard.contains("turned off"),
+        "it claimed to have done something:\n{heard}"
+    );
+    server.stop();
+}
+
+/// Ask, and wait for the answer that comes back from the other process.
+fn ask_to_reload(god: &mut Telnet) -> String {
+    let mut heard = god.send_slow("@reload");
+    assert!(heard.contains("Asking"), "{heard}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && !heard.contains("certificate:") && !heard.contains("Re-read")
+    {
+        heard.push_str(&god.read_for(Duration::from_millis(400)));
+    }
+    heard
+}
+
+#[test]
+fn only_god_may_re_read_the_certificate() {
+    let server = Server::start("reload-permission");
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    let refused = ada.send("@reload");
+    // Refused, and told so — not "I do not understand", which is what a word
+    // that is not a command gets and would send somebody hunting for a typo.
+    assert!(
+        refused.contains("not allowed") || refused.contains("Only God"),
+        "she was not refused: {refused}"
+    );
+    assert!(
+        !refused.contains("not something") && !refused.contains("understand"),
+        "a real command was reported as nonsense: {refused}"
+    );
+    server.stop();
+}

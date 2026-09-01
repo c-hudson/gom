@@ -1819,6 +1819,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   *how*. There is no command — you drag the file onto the thing — and what you
   may drop it on is what you control, which for an ordinary player means
   themselves and what they made.
+- 19.3: Reported as a bug — `@reload` said "I do not understand" rather than
+  refusing an unprivileged player — and the dispatcher was right: it checks
+  permission before running and says "You are not allowed to @restart" for a
+  command that exists. `@reload` simply was not one. It is now, because
+  evidently it should have been.
+- 19.3: It is the first thing to cross the wire the *other* way. The
+  certificate belongs to the gate, and commands run in the world, so all the
+  command can do is ask — and the gate answers straight down the asker's own
+  connection, which it is already holding. A second request-and-response
+  channel running the other way, for one message, would have been the wrong
+  shape.
+- 19.3: It says which of three things happened: re-read, could not (with the
+  reason, and the old one still serving), or there was nothing to re-read
+  because TLS is off. An operator who has just renewed a certificate and typed
+  this needs to know which — "done" when nothing happened is the worst of the
+  three.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

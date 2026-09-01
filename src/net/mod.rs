@@ -1027,7 +1027,12 @@ impl Hub {
                 _ => None,
             };
             let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
-            (ctx.out, moved, spoke, (ctx.kill_script, ctx.boot, ctx.restart))
+            (
+                ctx.out,
+                moved,
+                spoke,
+                (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
+            )
         };
         if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
@@ -1045,6 +1050,11 @@ impl Hub {
         }
         if kill.2 {
             self.begin_restart();
+        }
+        if kill.3 {
+            // Only a message. The certificate is not in this process, and the
+            // gate answers on the asker's own connection.
+            self.to_gate(ToGate::ReloadCertificates { who });
         }
 
         // Whatever the command did, the room may now want to answer it.

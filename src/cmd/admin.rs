@@ -56,6 +56,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_chown,
     },
     Command {
+        name: "@reload",
+        aliases: &["@certs"],
+        help: "@reload — re-read the TLS certificate, without stopping.",
+        handler: cmd_reload,
+    },
+    Command {
         name: "@restart",
         aliases: &[],
         help: "@restart — load a new server binary. Nobody is disconnected.",
@@ -501,6 +507,29 @@ fn cmd_boot(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // session layer's to close, not a command's.
     ctx.boot = Some(who);
     ctx.reply(format!("{name} disconnected."));
+    Ok(())
+}
+
+/// Re-read the TLS certificate after it has been renewed.
+///
+/// God only, and the narrowest of the three ways to do it: `SIGHUP` is what a
+/// renewal hook sends, `@restart` replaces the whole world, and this changes
+/// one thing without stopping anything. It exists so that whoever runs the MUD
+/// does not need a shell on the machine to pick up a new certificate.
+///
+/// The answer arrives a moment later and from somewhere else. The certificate
+/// is the gate's, not this process's, so all a command can do is ask — and the
+/// gate replies straight down the asker's own connection, which it is holding.
+fn cmd_reload(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    if !args.trim().is_empty() {
+        return Err(fail(
+            "@reload takes nothing. It re-reads the certificate named in the \
+             configuration, or found beside the server.",
+        ));
+    }
+    ctx.reply("Asking for the certificate to be re-read.");
+    ctx.reload_certificates = true;
     Ok(())
 }
 
