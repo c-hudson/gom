@@ -99,6 +99,18 @@ impl Gate {
         }
     }
 
+    /// Re-read the certificate from disk.
+    ///
+    /// `None` when there is none to re-read. One method rather than two
+    /// callers reaching into the same lock: `@reload` asks for this, and so
+    /// does starting a replacement world, because a restart re-reads
+    /// everything else that comes off disk and the certificate should not be
+    /// the one exception.
+    pub fn reload_certificates(&self) -> Option<anyhow::Result<()>> {
+        let held = self.certificates.lock().ok().and_then(|c| c.clone())?;
+        Some(held.reload())
+    }
+
     /// Say one line to every connection a character holds.
     fn say_to(&self, connections: &HashMap<u64, Connection>, who: Dbref, text: &str) {
         for connection in connections.values().filter(|c| c.who == Some(who)) {
@@ -216,19 +228,18 @@ impl Gate {
                 }
             }
             ToGate::ReloadCertificates { who } => {
-                let held = self.certificates.lock().ok().and_then(|c| c.clone());
-                let said = match held {
-                    Some(certificates) => match certificates.reload() {
-                        Ok(()) => "Re-read the certificate. It is being served now.".to_string(),
-                        // The reason, not merely the failure: whoever asked has
-                        // just renewed something and wants to know what is
-                        // wrong with it. Nothing changed — whatever was serving
-                        // is still serving.
-                        Err(e) => format!(
-                            "Could not re-read the certificate: {e}. \
-                             The one already loaded is still serving."
-                        ),
-                    },
+                let said = match self.reload_certificates() {
+                    Some(Ok(())) => {
+                        "Re-read the certificate. It is being served now.".to_string()
+                    }
+                    // The reason, not merely the failure: whoever asked has
+                    // just renewed something and wants to know what is wrong
+                    // with it. Nothing changed — whatever was serving is still
+                    // serving.
+                    Some(Err(e)) => format!(
+                        "Could not re-read the certificate: {e}. \
+                         The one already loaded is still serving."
+                    ),
                     None => "There is no certificate to re-read.".to_string(),
                 };
                 self.say_to(&connections, who, &said);

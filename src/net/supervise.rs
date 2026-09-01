@@ -75,11 +75,32 @@ pub async fn run(
 
     let mut backoff = FIRST_BACKOFF;
     let mut failures = 0u32;
+    let mut first = true;
 
     loop {
         if STOPPING.load(Ordering::Acquire) == 1 {
             return;
         }
+        if !first {
+            // A restart re-reads everything else that comes off disk — the
+            // configuration, the world — because the world is a new process
+            // reading it afresh. The certificate is not, because it lives in
+            // this half and this half is not replaced, so it would be the one
+            // exception unless it is re-read here on purpose.
+            //
+            // A failure changes nothing: whatever certificate is serving keeps
+            // serving, and the restart carries on. A renewal that has gone
+            // wrong is not a reason to refuse to bring the world back.
+            match gate.reload_certificates() {
+                Some(Ok(())) => tracing::info!("re-read the certificate for the new world"),
+                Some(Err(e)) => tracing::error!(
+                    error = %e,
+                    "could not re-read the certificate; the one already loaded is still serving"
+                ),
+                None => {}
+            }
+        }
+        first = false;
         match spawn_world(&config_path, &path) {
             Ok(child) => {
                 if let Ok(mut held) = CHILD.lock() {

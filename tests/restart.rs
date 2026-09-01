@@ -47,12 +47,24 @@ fn cookie_for(server: &Server, name: &str, password: &str) -> String {
         .unwrap_or_else(|| panic!("no cookie for {name}:\n{reply}"))
 }
 
-/// Keep typing until the world answers, or give up.
+/// Wait for a *replacement* world, then keep typing until it answers.
 ///
-/// A restart is a save, a process exit, a spawn, a world boot and a handshake.
-/// Polling rather than sleeping a fixed time: the number that is long enough on
-/// this machine is not the number that is long enough on a loaded one.
-fn wait_for_world(telnet: &mut Telnet, wanted: &str) -> String {
+/// The log check is not decoration. Without it this waited only for `look` to
+/// say "Limbo" — which the world being replaced answers perfectly well, for the
+/// moment between `@restart` and its own exit. Every test here passed that way
+/// while the restart was in fact deadlocked and no second world ever started.
+/// A test that a restart happened has to look at something only a second world
+/// could have produced.
+fn wait_for_world(server: &Server, telnet: &mut Telnet, wanted: &str) -> String {
+    assert!(
+        server.wait_for_log("the world went down on purpose", Duration::from_secs(45)),
+        "no replacement world was ever started:\n{}",
+        server.log()
+    );
+
+    // A save, a process exit, a spawn, a world boot and a handshake. Polling
+    // rather than sleeping a fixed time: the number that is long enough on this
+    // machine is not the number that is long enough on a loaded one.
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut last = String::new();
     while Instant::now() < deadline {
@@ -85,7 +97,7 @@ fn a_restart_keeps_the_connection_it_was_asked_on() {
 
     // The same `god` — the same socket — after the world underneath it has
     // been thrown away and built again.
-    let back = wait_for_world(&mut god, "Limbo");
+    let back = wait_for_world(&server, &mut god, "Limbo");
     assert!(back.contains("Limbo"), "{back}");
 
     // It is not a fresh login prompt: this connection is still God's, and the
@@ -116,7 +128,7 @@ fn a_browser_cookie_outlives_the_world() {
 
     let mut god = server.as_god();
     god.send_slow("@restart");
-    wait_for_world(&mut god, "Limbo");
+    wait_for_world(&server, &mut god, "Limbo");
 
     let after = request(
         server.port,
@@ -148,7 +160,7 @@ fn the_login_page_keeps_answering_while_the_world_is_away() {
     assert!(page.contains("200 OK"), "{}", page.lines().next().unwrap_or(""));
     assert!(page.contains("action=\"/login\""), "not the login page");
 
-    wait_for_world(&mut god, "Limbo");
+    wait_for_world(&server, &mut god, "Limbo");
     server.stop();
 }
 
@@ -253,6 +265,38 @@ fn only_god_may_re_read_the_certificate() {
     assert!(
         !refused.contains("not something") && !refused.contains("understand"),
         "a real command was reported as nonsense: {refused}"
+    );
+    server.stop();
+}
+
+
+#[test]
+fn a_restart_re_reads_the_certificate_too() {
+    // A restart re-reads everything else that comes off disk, because the
+    // world is a new process reading it afresh. The certificate is not — it
+    // lives in the gate, and the gate is the half that is *not* replaced — so
+    // it would be the one exception unless the gate re-reads it on purpose.
+    //
+    // Proved through the log rather than through TLS itself: what matters is
+    // that the file is read again at that moment, and a test that negotiated
+    // two handshakes to compare certificates would be testing rustls.
+    let server = Server::start_with(
+        "restart-certs",
+        harness::Options {
+            tls: true,
+            ..harness::Options::default()
+        },
+    );
+    let mut god = server.as_god();
+    says(&god.send("look"), "Limbo");
+
+    god.send_slow("@restart");
+    wait_for_world(&server, &mut god, "Limbo");
+
+    assert!(
+        server.wait_for_log("re-read the certificate", Duration::from_secs(20)),
+        "the certificate was not re-read on restart:\n{}",
+        server.log()
     );
     server.stop();
 }

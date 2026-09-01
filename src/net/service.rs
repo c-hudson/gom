@@ -192,25 +192,31 @@ pub async fn serve_gate(
     let (to_gate, frames) = tokio::sync::mpsc::unbounded_channel();
     hub.lock().expect("hub lock").attach_gate(to_gate.clone());
 
-    // Somebody typing `@restart` sets a flag rather than ending the process:
-    // doing it from inside a command would leave the journal half written and
-    // the world lock held. This is what watches for it.
-    let watching = {
+    // Two ways this world ends, and the restart is the one that has to *win*.
+    //
+    // Waiting only on `run_world_side` was a deadlock: `@restart` sent
+    // `GoingDown` and then sat there, because the world's socket loop waits for
+    // the gate to close and the gate — having been told a restart is coming —
+    // waits for the world to close. Both halves politely waiting for the other
+    // is a restart that announces itself and never happens.
+    let watcher = {
         let hub = Arc::clone(&hub);
         let to_gate = to_gate.clone();
-        tokio::spawn(async move { watch_for_restart(hub, to_gate).await })
+        watch_for_restart(hub, to_gate)
     };
 
-    let outcome = run_world_side(
-        Service::new(hub, config) as Arc<dyn WorldEars>,
-        stream,
-        to_gate,
-        frames,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("talking to the gate: {e}"));
-    watching.abort();
-    outcome
+    tokio::select! {
+        result = run_world_side(
+            Service::new(hub, config) as Arc<dyn WorldEars>,
+            stream,
+            to_gate,
+            frames,
+        ) => result.map_err(|e| anyhow::anyhow!("talking to the gate: {e}")),
+        // Returning is what ends this world: the caller writes the journal and
+        // the snapshot, the process exits, and the gate — which has already
+        // been told this was deliberate — starts another.
+        () = watcher => Ok(()),
+    }
 }
 
 /// Wait for somebody to ask for this world to be replaced, and then let it go.

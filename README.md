@@ -326,8 +326,8 @@ code and a process can, so the sockets live in the half that is never replaced:
 @restart
 ```
 
-God only. It runs the binary now on disk with `--check` first, and refuses if
-that fails — a broken deploy is turned down while there is still a world to
+God only. It re-reads the TLS certificate, runs the binary now on disk with
+`--check` first, and refuses if that fails — a broken deploy is turned down while there is still a world to
 turn it down, rather than discovered as a world that does not come back. Then
 the world saves, exits, and the gate starts the new one and reintroduces
 everybody who was connected.
@@ -411,7 +411,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1191 of them. Most reach into a module directly, which is the right way to test a
+1192 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

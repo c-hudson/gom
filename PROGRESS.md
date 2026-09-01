@@ -1835,6 +1835,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   because TLS is off. An operator who has just renewed a certificate and typed
   this needs to know which — "done" when nothing happened is the worst of the
   three.
+- 19.4: **`@restart` did not restart.** Asked what it differed from `@reload`
+  by, went to check, and found the world announcing that it was going down and
+  then not going: `watch_for_restart` returned after sending `GoingDown`, but
+  `serve_gate` was still awaiting `run_world_side`, which waits for the gate to
+  close the socket — while the gate, having been told a restart was coming,
+  waited for the world. Both halves politely waiting for the other. It is a
+  `select!` now, and the watcher returning is what ends the world.
+- 19.4: **Every restart test was passing vacuously**, and the helper is why:
+  it waited for `look` to say "Limbo", which the world *being replaced* answers
+  perfectly well in the moment between `@restart` and its own exit. A test that
+  a restart happened has to look at something only a second world could have
+  produced, so it now waits for the gate's own log line first. Verified by hand
+  as well: the world's pid changes, and the connection that ran the command
+  walks into a room it dug beforehand.
+- 19.4: The user had asked for the certificate to be re-read at `@restart`
+  time, and it was not — the certificate lives in the gate, and `@restart`
+  replaces the world. I had said otherwise in passing, which was wrong. The
+  gate re-reads it before starting each replacement world now, so a restart
+  re-reads everything that comes off disk rather than everything except one
+  file. A failed re-read changes nothing and does not stop the restart.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this
