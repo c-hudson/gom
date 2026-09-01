@@ -298,6 +298,48 @@ anyone may always modify their own things. Profiles also carry the script
 priority, the outbound host list, and the whitelist and blacklist that decide who
 may make a character at all.
 
+## Two processes, and restarting without dropping anybody
+
+`gom` is a **gate**: it binds the port, terminates TLS, keeps the login cookies
+and holds every connection. It starts a **world** — `gom world --gate
+<socket>` — which holds the database, the journal and the scheduler. They talk
+over a Unix socket in the data directory. You still type `gom`; the second
+process is its business, not yours.
+
+The split exists for one reason. A thread cannot be replaced with new machine
+code and a process can, so the sockets live in the half that is never replaced:
+
+```
+@restart
+```
+
+God only. It runs the binary now on disk with `--check` first, and refuses if
+that fails — a broken deploy is turned down while there is still a world to
+turn it down, rather than discovered as a world that does not come back. Then
+the world saves, exits, and the gate starts the new one and reintroduces
+everybody who was connected.
+
+| Survives a restart | Does not |
+|---|---|
+| every TCP and TLS connection | scripts that were running, including mid-`wait` |
+| login cookies | panels half built, windows that were open |
+| who is connected, and as whom | |
+| the world, via journal and snapshot | |
+
+Desktops redraw, which hides most of the second column. Telnet users see a line
+saying the world is being replaced and then their next command working.
+
+While the world is away the gate keeps serving: the login page answers, and
+anything needing the world says so with a 503 and `Retry-After` rather than
+hanging. Only six things cross the wire — checking a password, making a
+character, taking a guest, the login backdrop, a picture, an upload — and
+everything else the gate does alone, which is what keeps the front door up.
+
+**The limitation worth knowing:** the *gate* cannot be replaced this way. It is
+the process holding the sockets, so changing gate code needs a real restart that
+drops everyone. It is kept deliberately small for that reason — and it is why a
+renewed certificate is a `SIGHUP` rather than a restart.
+
 ## Persistence
 
 The world lives in memory. Every mutation appends a change record carrying both
