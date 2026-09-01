@@ -1892,6 +1892,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   two processes afterwards say the whole design in one line: the gate still on
   the old, deleted binary because it holds the sockets, and a new world on the
   new one.
+- 19.7: Reported that God saw no shortcuts while an ordinary account saw
+  Logout. Could not reproduce: `shortcuts_view` has one viewer-dependent
+  filter, `VISIBLE_TO`, which names a *command* — and God may run every
+  command, so nothing in it can hide a thing from God that it shows a player.
+  A test now says so with both connected to one server at once, which is the
+  direction the report was the wrong way round of.
+- 19.7: Left open, and honestly. The likeliest explanation is the deadlock
+  fixed in 19.4: a browser whose world went down and never came back holds a
+  socket that nothing is answering, and shows whatever it was showing. That
+  would make it a symptom already fixed rather than a bug still present, but
+  it is a guess until the reporter says otherwise.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

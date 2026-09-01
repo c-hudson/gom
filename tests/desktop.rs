@@ -1258,3 +1258,56 @@ fn upload_with_cookie(server: &Server, cookie: &str, dbref: i64, bytes: &[u8]) -
     let _ = stream.read_to_end(&mut reply);
     String::from_utf8_lossy(&reply).into_owned()
 }
+
+
+#[test]
+fn god_sees_at_least_what_an_ordinary_player_sees() {
+    // Reported the other way round: God saw no shortcuts at all while an
+    // ordinary account saw Logout. Nothing in `shortcuts_view` can hide a
+    // thing from God that it shows a player — `VISIBLE_TO` names a command,
+    // and God may run every command — so this pins the direction down.
+    let server = Server::start("shortcuts-both");
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+
+    let mut hers = Socket::open(&server, "Ada", "swordfish99");
+    hers.next_of("room", Duration::from_secs(10));
+    let her_bar = hers.next_of("shortcuts", Duration::from_secs(10));
+    let her_names = names_on(&her_bar);
+
+    let mut his = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    his.next_of("room", Duration::from_secs(10));
+    let his_bar = his.next_of("shortcuts", Duration::from_secs(10));
+    let his_names = names_on(&his_bar);
+
+    assert!(
+        his_names.contains(&"Logout".to_string()),
+        "God has no Logout: {his_names:?} (the player saw {her_names:?})"
+    );
+    assert!(
+        his_names.contains(&"Admin".to_string()),
+        "God has no Admin: {his_names:?}"
+    );
+    for name in &her_names {
+        assert!(
+            his_names.contains(name),
+            "a player sees {name} and God does not: {his_names:?}"
+        );
+    }
+    // And the one that is kept back is kept back from her, not from him.
+    assert!(!her_names.contains(&"Admin".to_string()), "{her_names:?}");
+    server.stop();
+}
+
+fn names_on(bar: &Value) -> Vec<String> {
+    bar["shortcuts"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|s| s["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
