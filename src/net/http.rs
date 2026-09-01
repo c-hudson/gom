@@ -1008,6 +1008,24 @@ mod tests {
     }
 
     #[test]
+    fn a_window_may_be_given_more_than_one_class() {
+        // `classList.add` throws on a string containing a space, and an
+        // exception here takes the whole window with it — which is exactly
+        // what happened the first time a caller passed two classes: the
+        // editor opened nothing at all and said nothing about why.
+        let js = asset("app.js");
+        let build = js
+            .split("panel.className = \"detail\";")
+            .nth(1)
+            .and_then(|rest| rest.split("panel.style.zIndex").next())
+            .expect("makeWindow no longer sets a class");
+        assert!(
+            build.contains("split("),
+            "a two-class name would throw again: {build}"
+        );
+    }
+
+    #[test]
     fn the_editor_points_at_the_line_rather_than_naming_it() {
         // A message that names a line you then have to find is half an answer.
         let js = asset("app.js");

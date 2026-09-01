@@ -2110,6 +2110,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   the two lines that opened it. Seeded through `seed_admin_tools`, which
   already runs on every start and already knows how to add what an older world
   lacks.
+- 20.8: **The editors opened nothing at all.** `classList.add` throws on a
+  string containing a space, and `openEditor` passed two classes in one —
+  taking the whole window with it, silently, because an exception in a message
+  handler goes to a console nobody was reading. Every caller before it had
+  passed a single class, so nothing had ever tripped over it.
+- 20.8: Found by driving a real WebSocket against a real server rather than by
+  reading: the server was plainly sending the editor, which said the fault was
+  in the page and narrowed it to the few lines between arriving and being
+  drawn. Every page test passed throughout — they read the source, and this
+  was a runtime throw.
+- 20.8: `makeWindow` splits on whitespace now, so the next caller with two
+  classes gets what it asked for rather than nothing.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

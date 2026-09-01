@@ -1758,7 +1758,14 @@
 
     const panel = document.createElement("section");
     panel.className = "detail";
-    if (options.className) panel.classList.add(options.className);
+    // Split, because `classList.add` throws on a string containing a space —
+    // and silently taking the whole window with it. Every caller until now
+    // passed one class, so nothing had ever tripped over it.
+    if (options.className) {
+      for (const name of String(options.className).split(/\s+/)) {
+        if (name) panel.classList.add(name);
+      }
+    }
     panel.style.zIndex = String(++topmost);
     // Staggered, so a second window does not land exactly on the first.
     const offset = (windows.size % 6) * 18;
