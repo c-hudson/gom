@@ -179,6 +179,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 22 — Desktop repairs
 - [x] 22.1 A menu opens above the windows, however many there have been
+- [x] 22.2 A newly arrived icon takes a free slot rather than the corner
 
 ## Phase 21 — The picture editor asks which picture
 - [x] 21.1 Saving puts the window away
@@ -2163,6 +2164,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   15.7. It takes the next height from the same counter the windows use, which
   is the only number that can be right. Nothing can climb over it while it is
   open: a menu closes on the next click, and raising a window takes one.
+- 22.2: Somebody who connected after the icons had been arranged had no saved
+  position, so their icon fell back into the **column** — which starts in the
+  same corner the grid does, underneath the icons already there. A desktop that
+  had been tidied got untidy again every time anybody arrived.
+- 22.2: The grid lived inside `snapToGrid` as four locals, which was fine while
+  snapping was the only thing that knew about it and stopped being fine the
+  moment somebody else needed a slot. It is named once now, and snapping and
+  placing cannot disagree about where the slots are.
+- 22.2: The **first free** slot, not the next one along: a hole left by
+  somebody who has gone is filled before the grid grows. And only once
+  something has been placed — with an empty layout the column *is* the
+  arrangement, and it neither overlaps nor needs help.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

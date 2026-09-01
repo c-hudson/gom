@@ -595,26 +595,101 @@
   }
 
   /** Lay the icons out in rows across the desktop, and remember where. */
+  /**
+   * The grid icons snap to, defined once.
+   *
+   * It used to live inside `snapToGrid` as four locals, which was fine while
+   * snapping was the only thing that knew about it — and stopped being fine
+   * the moment somebody else arrived and needed a slot of their own.
+   */
+  const GRID = { step: 96, top: 90, left: 20, bottom: 140 };
+
+  function perColumn() {
+    return Math.max(
+      1,
+      Math.floor((window.innerHeight - GRID.top - GRID.bottom) / GRID.step)
+    );
+  }
+
+  /** Where the nth slot is, filling a column before starting the next. */
+  function slotAt(index) {
+    const down = perColumn();
+    return {
+      x: GRID.left + Math.floor(index / down) * GRID.step,
+      y: GRID.top + (index % down) * GRID.step,
+    };
+  }
+
+  /** Which slot a position is in, or null if it is not on the grid at all. */
+  function slotOf(at) {
+    const down = perColumn();
+    const column = Math.round((at.x - GRID.left) / GRID.step);
+    const row = Math.round((at.y - GRID.top) / GRID.step);
+    if (column < 0 || row < 0 || row >= down) return null;
+    return column * down + row;
+  }
+
+  /** Remember where an icon sits, without letting the layout grow for ever. */
+  function rememberIconAt(dbref, at) {
+    const keys = Object.keys(geometry.icons);
+    // Room for one more only if there is room; otherwise the oldest placed
+    // icon goes back to the column rather than the layout growing forever.
+    if (!geometry.icons[dbref] && keys.length >= MAX_PLACED) {
+      delete geometry.icons[keys[0]];
+    }
+    geometry.icons[dbref] = { x: Math.round(at.x), y: Math.round(at.y) };
+  }
+
   function snapToGrid(contents) {
-    const step = 96;
-    const top = 90;
-    const left = 20;
-    const perColumn = Math.max(1, Math.floor((window.innerHeight - top - 140) / step));
     const placed = {};
     contents.forEach(function (entry, at) {
-      placed[entry.dbref] = {
-        x: left + Math.floor(at / perColumn) * step,
-        y: top + (at % perColumn) * step,
-      };
+      placed[entry.dbref] = slotAt(at);
     });
     geometry.icons = placed;
     saveGeometry();
   }
 
+  /**
+   * Give an icon nobody has placed a slot of its own.
+   *
+   * Somebody who connects after the icons have been arranged has no position,
+   * so their icon fell back into the column — which is in the same corner the
+   * grid starts in, underneath the icons already there. A desktop that had
+   * been tidied got untidy again every time anybody arrived.
+   *
+   * Only once something *has* been placed: with an empty layout the column is
+   * the arrangement, and it neither overlaps nor needs help.
+   */
+  function placeNewcomers(entries) {
+    if (!Object.keys(geometry.icons).length) return;
+
+    const taken = new Set();
+    for (const key of Object.keys(geometry.icons)) {
+      const slot = slotOf(geometry.icons[key]);
+      if (slot !== null) taken.add(slot);
+    }
+
+    let changed = false;
+    for (const entry of entries) {
+      if (geometry.icons[entry.dbref]) continue;
+      // The first free slot, which is the closest one to where the grid
+      // starts — and fills a hole left by somebody who has gone rather than
+      // always adding to the end.
+      let slot = 0;
+      while (taken.has(slot)) slot++;
+      taken.add(slot);
+      rememberIconAt(entry.dbref, slotAt(slot));
+      changed = true;
+    }
+    if (changed) saveGeometry();
+  }
+
   function drawIcons(contents) {
     lastContents = contents;
+    const order = arranged(contents);
+    placeNewcomers(order);
     icons.replaceChildren();
-    for (const entry of arranged(contents)) {
+    for (const entry of order) {
       icons.appendChild(makeIcon(entry));
     }
   }
@@ -725,13 +800,7 @@
       }
       if (!moved) return;
       const box = cell.getBoundingClientRect();
-      // Room for one more only if there is room; otherwise the oldest placed
-      // icon goes back to the column rather than the layout growing forever.
-      const keys = Object.keys(geometry.icons);
-      if (!geometry.icons[dbref] && keys.length >= MAX_PLACED) {
-        delete geometry.icons[keys[0]];
-      }
-      geometry.icons[dbref] = { x: Math.round(box.left), y: Math.round(box.top) };
+      rememberIconAt(dbref, { x: box.left, y: box.top });
       saveGeometry();
     };
     cell.addEventListener("pointerup", drop);

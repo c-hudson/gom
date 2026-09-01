@@ -1058,6 +1058,61 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_nobody_placed_is_given_a_slot_rather_than_the_corner() {
+        // Somebody who connects after the icons have been arranged has no
+        // saved position, so their icon fell back into the column — which is
+        // in the same corner the grid starts in, underneath the icons already
+        // there. A desktop that had been tidied got untidy again every time
+        // anybody arrived.
+        let js = asset("app.js");
+        assert!(js.contains("function placeNewcomers("), "nothing places them");
+
+        let place = js
+            .split("function placeNewcomers(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  function").next())
+            .expect("placeNewcomers has no body");
+        // The first free slot, so a hole left by somebody who has gone is
+        // filled before the grid grows.
+        assert!(place.contains("while (taken.has(slot)) slot++"), "{place:.400}");
+        // And only once something has been placed: with an empty layout the
+        // column *is* the arrangement, and it neither overlaps nor needs help.
+        assert!(
+            place.contains("if (!Object.keys(geometry.icons).length) return"),
+            "it would place icons on a desktop nobody has arranged: {place:.400}"
+        );
+
+        // Drawn after placing, or the first frame would show the overlap this
+        // exists to prevent.
+        let draw = js
+            .split("function drawIcons(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("drawIcons has no body");
+        assert!(
+            draw.find("placeNewcomers").unwrap_or(usize::MAX)
+                < draw.find("replaceChildren").unwrap_or(0),
+            "icons are drawn before they are placed: {draw}"
+        );
+    }
+
+    #[test]
+    fn the_icon_grid_is_described_in_one_place() {
+        // Snapping and placing have to agree about where the slots are, or a
+        // newcomer lands between two icons instead of beside them.
+        let js = asset("app.js");
+        assert!(js.contains("const GRID = {"), "the grid is not named");
+        for user in ["function slotAt(", "function slotOf(", "function snapToGrid("] {
+            assert!(js.contains(user), "{user} is missing");
+        }
+        // The old inline copy is gone.
+        assert!(
+            !js.contains("const step = 96"),
+            "snapToGrid still has a grid of its own"
+        );
+    }
+
+    #[test]
     fn a_menu_opens_above_the_windows_however_many_there_have_been() {
         // It had a fixed z-index, which worked until twenty windows had been
         // opened or raised — the counter starts at twenty and climbs past it.
