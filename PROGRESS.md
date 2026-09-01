@@ -154,7 +154,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 17 — Restarting the world without dropping anybody
 - [x] 17.1 The protocol the gate and the world speak, and its frame codec
 - [x] 17.2 A certificate found rather than configured, and re-read on demand
-- [ ] 17.3 Extract the gate: `gom world --gate <path>`
+- [x] 17.3 The world's output becomes gate frames; the gate holds the sockets
+- [ ] 17.4 The gate becomes a process: `gom world --gate <path>`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1631,6 +1632,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   machine is told to re-read what is on disk — a renewal hook that already
   sends it needs no special case for GOM. `@restart` will call the same
   `reload()` in 17.5; that is what the holder was for.
+- 17.3: The `Hub` lost `senders` and `closers` — a channel and a oneshot per
+  connection — and gained one wire of `ToGate` frames tagged with a session id.
+  That is the whole boundary: the world *names* connections, the gate *holds*
+  them.
+- 17.3: **The gate is still a task, not a process.** Deliberately: moving the
+  boundary and moving the process are two changes, and doing both in one commit
+  would mean debugging both at once. Everything the world does now goes through
+  frames and nothing depends on the far end being nearby, so 17.4 replaces the
+  channel with a Unix socket and `gate.rs` barely changes.
+- 17.3: `Gate::rename` exists because a telnet connection is given a session id
+  before anyone has logged in on it and another when somebody does. Detaching
+  and re-attaching would have dropped the closer, and a connection with no
+  closer is one `@boot` cannot end until the player happens to type something.
+- 17.3: Clippy found a leak I had just written: `detach` had no callers, which
+  meant the gate kept an entry for every connection that had ever ended. Both
+  halves let go now — the world forgets the session, the gate forgets the
+  socket — and telling only one of them was exactly the bug.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

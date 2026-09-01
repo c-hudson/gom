@@ -121,6 +121,9 @@ fn new_token() -> String {
 #[derive(Clone)]
 pub struct AppState {
     pub hub: Shared,
+    /// The connections, so a WebSocket can register itself with the half that
+    /// holds the sockets rather than with the half that holds the world.
+    pub gate: Arc<crate::net::gate::Gate>,
     pub config: Arc<Config>,
     /// True when this connection arrived over TLS, which decides whether the
     /// cookie may be marked `Secure`.

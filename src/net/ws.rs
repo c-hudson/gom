@@ -65,13 +65,16 @@ pub async fn handler(
         return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
     };
     let host = crate::net::http::client_host(&headers);
-    upgrade.on_upgrade(move |socket| run(socket, state.hub, state.config, who, host))
+    upgrade.on_upgrade(move |socket| {
+        run(socket, state.hub, state.gate, state.config, who, host)
+    })
 }
 
 /// Serve one browser for as long as it stays connected.
 async fn run(
     socket: WebSocket,
     hub: Shared,
+    gate: std::sync::Arc<crate::net::gate::Gate>,
     config: std::sync::Arc<crate::config::Config>,
     who: Dbref,
     host: String,
@@ -107,10 +110,12 @@ async fn run(
             Err(_) => return,
         };
         let id = h.log_in(who, &host);
-        h.attach(id, tx.clone());
-        h.attach_closer(id, closer);
+        h.attach(id);
         id
     };
+    // The socket is the gate's; the world is only told that a connection by
+    // this name exists.
+    gate.attach(session_id, tx.clone(), Some(closer));
 
     {
         let mut h = match hub.lock() {
@@ -186,6 +191,8 @@ async fn run(
         // Everyone left behind should see the icon go.
         h.push_views();
     }
+    // The world has forgotten the session; the gate lets go of the socket.
+    gate.detach(session_id);
     tracing::info!(%host, player = %who, "browser disconnected");
 
     drop(tx);

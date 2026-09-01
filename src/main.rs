@@ -307,6 +307,15 @@ async fn run() -> Result<()> {
 
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
 
+    // The two halves, and the wire between them. In this build the gate is a
+    // task rather than a process: the boundary is real and the world already
+    // talks through frames, but everything still shares an address space.
+    // Moving the boundary and moving the process are two changes, and doing
+    // both in one step would mean debugging both at once.
+    let (gate, to_gate, frames) = net::gate::Gate::new();
+    hub.lock().expect("hub lock").attach_gate(to_gate);
+    let router = tokio::spawn(net::gate::run(Arc::clone(&gate), frames));
+
     // Prepared now, so a certificate problem is reported at startup rather than
     // surprising the first person who connects over TLS — but held rather than
     // baked into the accept loop, so a renewed one can be picked up without
@@ -316,7 +325,12 @@ async fn run() -> Result<()> {
     let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
 
     tokio::select! {
-        result = net::listen(Arc::clone(&hub), Arc::clone(&config), certificates) => result?,
+        result = net::listen(
+            Arc::clone(&hub),
+            Arc::clone(&gate),
+            Arc::clone(&config),
+            certificates,
+        ) => result?,
         signal = shutdown_signal() => tracing::info!(signal, "shutting down"),
     }
 
@@ -324,6 +338,7 @@ async fn run() -> Result<()> {
     dumper.abort();
     ticker.abort();
     reloader.abort();
+    router.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.

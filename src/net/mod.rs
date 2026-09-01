@@ -2,7 +2,8 @@
 
 pub mod http;
 pub mod map;
-pub mod mux;
+pub mod gate;
+mod mux;
 pub mod panel;
 pub mod pictures;
 pub mod ws;
@@ -37,6 +38,7 @@ use crate::lang::script::{self, Fired};
 use crate::lang::value::Value;
 use crate::perm;
 use crate::perm::profile;
+use crate::ipc::protocol::ToGate;
 use crate::net::mux::Protocol;
 use crate::session::Presence;
 
@@ -91,15 +93,23 @@ pub struct Hub {
     /// How much each object's scripts have said. Cleared when nothing is
     /// running, so an object gets its allowance back once it is quiet.
     spoken: HashMap<Dbref, usize>,
-    /// Where each live connection's output goes, by session id.
-    senders: HashMap<u64, mpsc::UnboundedSender<Wire>>,
-    /// How to ask a connection to close itself.
+    /// The one way out to every connection.
     ///
-    /// Dropping its output channel ends the writing half but leaves the
-    /// reading half waiting on a socket that may never say anything again — so
-    /// a booted player would stay in `who` until they happened to type. This is
-    /// the signal that actually ends the connection.
-    closers: HashMap<u64, tokio::sync::oneshot::Sender<()>>,
+    /// This used to be a channel per session, held here. It is now a single
+    /// channel of [`ToGate`] frames tagged with a session id, because the
+    /// sockets are moving to a process of their own — one that outlives the
+    /// world being replaced. In this build the far end is a task; in the next
+    /// it is across a Unix socket, and nothing here has to change for that.
+    ///
+    /// `None` before a gate is attached, which is how every test that only
+    /// asks questions of the world gets to skip setting one up.
+    gate: Option<mpsc::UnboundedSender<ToGate>>,
+    /// Which sessions have a socket on the other end.
+    ///
+    /// The two maps this replaced doubled as this set. It is kept rather than
+    /// inferred from `presence`, because a connection exists before anybody has
+    /// logged in on it and the two are not the same question.
+    live: std::collections::HashSet<u64>,
     /// The last view of each kind each session was sent, as a hash.
     ///
     /// Views are recomputed after every command and sent only when they differ.
@@ -181,8 +191,8 @@ impl Hub {
             scripts: script::Scripts::new(),
             fetcher: None,
             spoken: HashMap::new(),
-            senders: HashMap::new(),
-            closers: HashMap::new(),
+            gate: None,
+            live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
             open_panels: HashMap::new(),
@@ -190,20 +200,30 @@ impl Hub {
         }
     }
 
-    /// Attach a connection's output channel.
-    pub fn attach(&mut self, session_id: u64, tx: mpsc::UnboundedSender<Wire>) {
-        self.senders.insert(session_id, tx);
+    /// Point the world at the thing holding the sockets.
+    pub fn attach_gate(&mut self, gate: mpsc::UnboundedSender<ToGate>) {
+        self.gate = Some(gate);
     }
 
-    /// Remember how to ask a connection to close.
-    pub fn attach_closer(&mut self, session_id: u64, closer: tokio::sync::oneshot::Sender<()>) {
-        self.closers.insert(session_id, closer);
+    /// Note that a connection exists.
+    pub fn attach(&mut self, session_id: u64) {
+        self.live.insert(session_id);
     }
 
     pub fn detach(&mut self, session_id: u64) {
-        self.senders.remove(&session_id);
-        self.closers.remove(&session_id);
+        self.live.remove(&session_id);
         self.forget_views(session_id);
+    }
+
+    /// Put one frame on the wire to the gate.
+    ///
+    /// Silently does nothing when there is no gate, which is the right answer
+    /// in a test that never made one and during the moment a world is starting
+    /// up before it has been connected.
+    fn to_gate(&self, frame: ToGate) {
+        if let Some(gate) = &self.gate {
+            let _ = gate.send(frame);
+        }
     }
 
     fn forget_views(&mut self, session_id: u64) {
@@ -222,16 +242,22 @@ impl Hub {
     /// Send one line to every connection a player holds.
     pub fn send_text(&self, who: Dbref, text: &str) {
         for session in self.presence.sessions_for(who) {
-            if let Some(tx) = self.senders.get(&session.id) {
-                let _ = tx.send(Wire::Text(text.to_string()));
+            if self.live.contains(&session.id) {
+                self.to_gate(ToGate::Send {
+                    session: session.id,
+                    wire: Wire::Text(text.to_string()),
+                });
             }
         }
     }
 
     /// Send structured state to one connection. Telnet connections drop it.
     pub fn send_event(&self, session_id: u64, event: serde_json::Value) {
-        if let Some(tx) = self.senders.get(&session_id) {
-            let _ = tx.send(Wire::Event(event));
+        if self.live.contains(&session_id) {
+            self.to_gate(ToGate::Send {
+                session: session_id,
+                wire: Wire::Event(event),
+            });
         }
     }
 
@@ -497,10 +523,11 @@ impl Hub {
             .collect();
         let count = sessions.len();
         for id in &sessions {
-            if let Some(closer) = self.closers.remove(id) {
-                // The far end may already be gone, which is not an error.
-                let _ = closer.send(());
-            }
+            // Asked to close rather than closed here: the socket belongs to
+            // the gate, and a command reaching around to it would be reaching
+            // past the boundary this split exists to draw.
+            self.to_gate(ToGate::Close { session: *id });
+            self.live.remove(id);
             // The output channel is deliberately left in place. Whatever the
             // command just said is still queued on it, and closing it here
             // would throw away the very message telling them why they are
@@ -531,8 +558,7 @@ impl Hub {
             .iter()
             .any(|s| s.id == session_id);
         self.presence.disconnect(who, session_id);
-        self.senders.remove(&session_id);
-        self.closers.remove(&session_id);
+        self.live.remove(&session_id);
         self.forget_views(session_id);
         if !self.presence.is_connected(who) {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
@@ -950,8 +976,11 @@ impl Hub {
             if self.last_view.get(&(id, kind)) == Some(&digest) {
                 continue;
             }
-            if let Some(tx) = self.senders.get(&id) {
-                let _ = tx.send(Wire::Event(view.clone()));
+            if self.live.contains(&id) {
+                self.to_gate(ToGate::Send {
+                    session: id,
+                    wire: Wire::Event(view.clone()),
+                });
                 self.last_view.insert((id, kind), digest);
             }
         }
@@ -1097,6 +1126,7 @@ pub type Shared = Arc<Mutex<Hub>>;
 /// Bind the configured address and accept connections until asked to stop.
 pub async fn listen(
     hub: Shared,
+    gate: Arc<gate::Gate>,
     config: Arc<Config>,
     certificates: Arc<tls::Certificates>,
 ) -> Result<()> {
@@ -1112,7 +1142,7 @@ pub async fn listen(
         tls = certificates.ready(),
         "listening — telnet, http and tls share this port"
     );
-    serve_listener(hub, config, listener, certificates).await
+    serve_listener(hub, gate, config, listener, certificates).await
 }
 
 /// Accept connections on an already-bound listener.
@@ -1120,6 +1150,7 @@ pub async fn listen(
 /// Separate from [`listen`] so tests can bind port 0 and get a real socket.
 pub async fn serve_listener(
     hub: Shared,
+    gate: Arc<gate::Gate>,
     config: Arc<Config>,
     listener: TcpListener,
     certificates: Arc<tls::Certificates>,
@@ -1135,11 +1166,12 @@ pub async fn serve_listener(
         };
         let hub = Arc::clone(&hub);
         let config = Arc::clone(&config);
+        let gate = Arc::clone(&gate);
         // Asked for per connection rather than captured once, which is what
         // lets a reloaded certificate take effect on the very next handshake.
         let acceptor = certificates.acceptor();
         tokio::spawn(async move {
-            if let Err(e) = serve(hub, stream, peer, config, acceptor).await {
+            if let Err(e) = serve(hub, gate, stream, peer, config, acceptor).await {
                 tracing::debug!(%peer, error = %e, "connection ended");
             }
         });
@@ -1157,6 +1189,7 @@ enum Stage {
 /// Work out what a connection is speaking, and hand it to the right handler.
 async fn serve(
     hub: Shared,
+    gate: Arc<gate::Gate>,
     stream: TcpStream,
     peer: SocketAddr,
     config: Arc<Config>,
@@ -1173,7 +1206,7 @@ async fn serve(
     tracing::debug!(%host, ?protocol, "connection classified");
 
     match protocol {
-        Protocol::Telnet => serve_telnet(hub, reader, writer, host, config).await,
+        Protocol::Telnet => serve_telnet(hub, gate, reader, writer, host, config).await,
         Protocol::Http => {
             // hyper wants one stream, so the halves are rejoined and the
             // peeked request line replayed on top.
@@ -1181,7 +1214,7 @@ async fn serve(
             let rejoined = read_half
                 .reunite(writer)
                 .map_err(|e| anyhow::anyhow!("rejoining the socket: {e}"))?;
-            serve_http(mux::PeekStream::new(rejoined, peeked), hub, config, false).await
+            serve_http(mux::PeekStream::new(rejoined, peeked), hub, gate, config, false).await
         }
         Protocol::Tls => {
             let Some(acceptor) = acceptor else {
@@ -1211,9 +1244,10 @@ async fn serve(
                     let rejoined = read_half.unsplit(writer);
                     // `secure` is true here, so the login cookie may be marked
                     // Secure — which is only correct over TLS.
-                    serve_http(mux::PeekStream::new(rejoined, peeked), hub, config, true).await
+                    serve_http(mux::PeekStream::new(rejoined, peeked), hub, gate, config, true)
+                        .await
                 }
-                _ => serve_telnet(hub, reader, writer, host, config).await,
+                _ => serve_telnet(hub, gate, reader, writer, host, config).await,
             }
         }
     }
@@ -1224,14 +1258,20 @@ async fn serve(
 /// Driven through hyper directly rather than `axum::serve`, because this
 /// connection has already been read from: the bytes that identified it as HTTP
 /// were consumed by classification and are being replayed.
-async fn serve_http<S>(stream: S, hub: Shared, config: Arc<Config>, secure: bool) -> Result<()>
+async fn serve_http<S>(
+    stream: S,
+    hub: Shared,
+    gate: Arc<gate::Gate>,
+    config: Arc<Config>,
+    secure: bool,
+) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
 
-    let app = http::router(AppState { hub, config, secure });
+    let app = http::router(AppState { hub, gate, config, secure });
     let service = TowerToHyperService::new(app);
 
     hyper::server::conn::http1::Builder::new()
@@ -1245,6 +1285,7 @@ where
 /// Serve one telnet connection from banner to hangup.
 async fn serve_telnet<R, W>(
     hub: Shared,
+    gate: Arc<gate::Gate>,
     reader: R,
     mut writer: W,
     host: String,
@@ -1272,19 +1313,23 @@ where
         let _ = writer.shutdown().await;
     });
 
-    // A pre-login connection still needs somewhere to send the banner, so it
-    // gets a session id before anyone has authenticated.
-    let pre_login_id = {
-        let mut h = hub.lock().expect("hub lock");
-        let id = h.presence.reserve_id();
-        h.attach(id, tx.clone());
-        id
-    };
-    let _ = tx.send(Wire::Text(telnet::login_banner(&config.server.name)));
-
     // How the world asks this connection to close itself.
     let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
     let mut closer = Some(closer);
+
+    // A pre-login connection still needs somewhere to send the banner, so it
+    // gets a session id before anyone has authenticated. The socket is
+    // registered with the gate and only the id is told to the world, which is
+    // the whole shape of the split: the world names connections, the gate
+    // holds them.
+    let pre_login_id = {
+        let mut h = hub.lock().expect("hub lock");
+        let id = h.presence.reserve_id();
+        h.attach(id);
+        id
+    };
+    gate.attach(pre_login_id, tx.clone(), closer.take());
+    let _ = tx.send(Wire::Text(telnet::login_banner(&config.server.name)));
 
     let mut lines = telnet::LineReader::new(reader);
     let mut stage = Stage::Login { attempts: 0 };
@@ -1314,17 +1359,17 @@ where
                         let session_id = {
                             let mut h = hub.lock().expect("hub lock");
                             let id = h.log_in(who, &host);
-                            // Move the output channel onto the real session.
+                            // Move the connection onto the real session id.
                             h.detach(pre_login_id);
-                            h.attach(id, tx.clone());
-                            if let Some(closer) = closer.take() {
-                                h.attach_closer(id, closer);
-                            }
+                            h.attach(id);
                             h.announce_presence(who, "has connected.");
                             h.show_surroundings(who);
                             h.push_views();
                             id
                         };
+                        // The socket moves with it, keeping the closer it was
+                        // given before anyone had logged in on it.
+                        gate.rename(pre_login_id, session_id);
                         tracing::info!(%host, player = %who, "connected");
                         stage = Stage::Playing { who, session_id };
                     }
@@ -1365,10 +1410,15 @@ where
                     h.announce_presence(who, "has disconnected.");
                     h.push_views();
                 }
+                // Both halves let go. The world forgets the session; the gate
+                // forgets the socket. Telling only one of them would leave the
+                // other holding an entry for a connection that has gone.
+                gate.detach(session_id);
                 tracing::info!(%host, player = %who, "disconnected");
             }
             Stage::Login { .. } => {
                 h.detach(pre_login_id);
+                gate.detach(pre_login_id);
             }
         }
     }
@@ -1795,7 +1845,10 @@ mod tests {
                 Some(prepared) => tls::Certificates::from_config(Arc::clone(&config), prepared),
                 None => tls::Certificates::load(Arc::clone(&config)),
             };
-            let _ = serve_listener(shared, config, listener, certificates).await;
+            let (gate, to_gate, frames) = gate::Gate::new();
+            shared.lock().expect("hub lock").attach_gate(to_gate);
+            tokio::spawn(gate::run(Arc::clone(&gate), frames));
+            let _ = serve_listener(shared, gate, config, listener, certificates).await;
         });
         TestServer { addr, cert_pem }
     }
@@ -2168,7 +2221,10 @@ mod tests {
         let serving = Arc::clone(&shared);
         tokio::spawn(async move {
             let certificates = tls::Certificates::load(Arc::clone(&config));
-            let _ = serve_listener(serving, config, listener, certificates).await;
+            let (gate, to_gate, frames) = gate::Gate::new();
+            serving.lock().expect("hub lock").attach_gate(to_gate);
+            tokio::spawn(gate::run(Arc::clone(&gate), frames));
+            let _ = serve_listener(serving, gate, config, listener, certificates).await;
         });
 
         let body = "name=God&password=wrong";
@@ -2773,25 +2829,34 @@ mod tests {
 
     // ---- Scripts answering events ----
 
-    /// Everything sent to one player, by draining their session's channel.
-    fn heard(hub: &mut Hub, who: Dbref, rx: &mut mpsc::UnboundedReceiver<Wire>) -> Vec<String> {
+    /// Everything sent to one player, by draining the wire to the gate.
+    ///
+    /// The world no longer holds a channel per connection — it puts frames on
+    /// one wire, tagged with a session. These tests want the lines, so the
+    /// tagging is unwrapped here rather than in every one of them.
+    fn heard(hub: &mut Hub, who: Dbref, rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<String> {
         let _ = hub;
         let _ = who;
         let mut lines = Vec::new();
-        while let Ok(message) = rx.try_recv() {
-            if let Wire::Text(text) = message {
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                wire: Wire::Text(text),
+                ..
+            } = frame
+            {
                 lines.push(text);
             }
         }
         lines
     }
 
-    /// A hub with God connected and a channel to listen on.
-    fn listening() -> (Hub, mpsc::UnboundedReceiver<Wire>, u64) {
+    /// A hub with God connected and a wire to listen on.
+    fn listening() -> (Hub, mpsc::UnboundedReceiver<ToGate>, u64) {
         let mut h = hub();
         let session = h.log_in(Dbref::GOD, "console");
         let (tx, rx) = mpsc::unbounded_channel();
-        h.attach(session, tx);
+        h.attach_gate(tx);
+        h.attach(session);
         (h, rx, session)
     }
 
@@ -2933,7 +2998,8 @@ mod tests {
         let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         let session = h.log_in(alice, "10.0.0.1");
         let (tx, mut rx) = mpsc::unbounded_channel();
-        h.attach(session, tx);
+        h.attach_gate(tx);
+        h.attach(session);
         h.log_in(Dbref::GOD, "console");
 
         h.world
@@ -2962,7 +3028,8 @@ mod tests {
         let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         let session = h.log_in(alice, "10.0.0.1");
         let (tx, mut rx) = mpsc::unbounded_channel();
-        h.attach(session, tx);
+        h.attach_gate(tx);
+        h.attach(session);
         h.log_in(Dbref::GOD, "console");
 
         h.world
