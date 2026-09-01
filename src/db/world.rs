@@ -803,6 +803,17 @@ impl World {
         Ok(())
     }
 
+    /// Remove an attribute outright, rather than clearing it to its default.
+    ///
+    /// Only tests want this, and only for one thing: simulating a world made
+    /// before an attribute existed. `clear_attr` cannot do it, because a
+    /// registered attribute goes back to its default there rather than
+    /// vanishing — which is right everywhere else and exactly wrong here.
+    #[cfg(test)]
+    pub fn forget_attr(&mut self, id: Dbref, name: &str) {
+        self.object_mut(id).attrs.remove(&canon_attr_name(name));
+    }
+
     pub fn attr_value(&self, id: Dbref, name: &str) -> Option<&str> {
         self.get(id)?.attr_value(name)
     }

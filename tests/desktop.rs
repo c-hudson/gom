@@ -1050,3 +1050,40 @@ fn quit_is_one_command_rather_than_a_word_telnet_knows_about() {
     assert!(!who.contains("Ada"), "Ada is still connected:\n{who}");
     server.stop();
 }
+
+
+#[test]
+fn a_character_can_pick_a_theme_from_their_own_window() {
+    // The whole point of `THEME` being a registry attribute: the settings
+    // window draws a pull-down for it without the page knowing what a theme is.
+    // It only works if the character actually *has* the attribute — the window
+    // lists what an object has, so one added to the registry after a world was
+    // made is not at its default, it is missing, and there is nothing to pick.
+    let server = Server::start("theme");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let room = desktop.next_of("room", Duration::from_secs(10));
+    let god = room["dbref"].as_i64().map(|_| 1).expect("a room");
+    let _ = god;
+
+    desktop.send_raw(serde_json::json!({ "type": "properties", "dbref": 1 }));
+    let window = desktop.next_of("window", Duration::from_secs(10));
+    assert_eq!(window["name"], "God");
+
+    let theme = window["attributes"]
+        .as_array()
+        .and_then(|all| all.iter().find(|a| a["name"] == "THEME"))
+        .unwrap_or_else(|| panic!("no theme to pick:\n{window}"));
+
+    // A pull-down, and one that offers every theme the server has rather than
+    // a list the page keeps of its own.
+    assert_eq!(theme["editor"], "choice", "{theme}");
+    let choices: Vec<&str> = theme["choices"]
+        .as_array()
+        .map(|c| c.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    for wanted in ["aqua", "paper", "fluent", "adwaita"] {
+        assert!(choices.contains(&wanted), "{wanted} is not offered: {choices:?}");
+    }
+    assert!(theme["editable"] == true, "God cannot change their own theme");
+    server.stop();
+}

@@ -1788,6 +1788,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   is `script.max_ops_per_tick`, not the number of threads. The measurement is
   kept as a test so the next person asking this question has an answer rather
   than an intuition.
+- 19.1: **God had no theme to pick.** `defaults_for` runs when an object is
+  *created*, which is right for anything created after an attribute existed and
+  no use at all to anything created before it — and the settings window lists
+  what an object *has*, so a missing attribute is not sitting at its default,
+  it is absent. Every attribute added to the registry since a world was made
+  was invisible on everything in it: `THEME`, `VIEW`, `TEXT`, `VISIBLE_TO`.
+  Phase 15's plan claimed "the registry is read on load"; it was not.
+- 19.1: `apply_missing_defaults` runs on every start, like `profile::seed` and
+  `seed_admin_tools`, and only ever *adds*. A value somebody set is theirs, and
+  an attribute whose spec has since been removed is left alone — forgetting a
+  rule is not a reason to throw away what people wrote under it.
+- 19.1: Three TLS tests failed on this run and were right to. They searched the
+  working directory, found a real Let's Encrypt certificate sitting in the
+  checkout, and used it. The feature worked exactly as intended; the tests were
+  the thing at fault, for depending on what happens to be lying in the
+  directory they run in. They take an explicit "here" now.
+- 19.1: That certificate and its key were not in `.gitignore`. They had never
+  been committed, and now they cannot be by an absent-minded `git add -A`.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

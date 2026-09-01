@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::object::{Attr, AttrFlags, Dbref, ObjType, canon_attr_name, is_reserved_attr_name};
+use super::world::World;
 
 /// Which object types an attribute applies to, as a bitmask.
 pub mod applies {
@@ -516,6 +517,41 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
         .collect()
 }
 
+/// Give every object the registry attributes it does not yet have.
+///
+/// `defaults_for` runs when an object is *created*, which is exactly right for
+/// an object created after the attribute existed and no use at all to one
+/// created before it. Every attribute added to the registry since a world was
+/// made is therefore missing from everything in it — and the settings window
+/// lists what an object *has*, so the attribute is not merely at its default,
+/// it is invisible. That is how God ended up with no theme to pick.
+///
+/// Run on every start, like `profile::seed` and `seed_admin_tools`, and for the
+/// same reason: a world made before a thing existed should gain it rather than
+/// quietly lacking it.
+///
+/// Only ever **adds**. A value somebody has set is theirs, and an attribute
+/// whose spec has since been removed is left alone rather than deleted —
+/// forgetting a rule is not a reason to throw away what people wrote under it.
+pub fn apply_missing_defaults(world: &mut World) -> usize {
+    let missing: Vec<(Dbref, &'static AttrSpec)> = world
+        .iter()
+        .flat_map(|object| {
+            specs_for(object.otype)
+                .filter(|spec| !object.attrs.contains_key(spec.name))
+                .map(move |spec| (object.id, spec))
+        })
+        .collect();
+
+    let mut added = 0;
+    for (id, spec) in missing {
+        if world.set_attr_internal(id, spec.name, spec.default).is_ok() {
+            added += 1;
+        }
+    }
+    added
+}
+
 /// Check a proposed value against the schema.
 ///
 /// This is the validation half only. It says nothing about whether the *actor*
@@ -590,6 +626,59 @@ fn check_kind(name: &str, kind: AttrKind, value: &str) -> Result<(), AttrError> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_older_world_gains_attributes_it_predates() {
+        // The bug this exists for: `THEME` was added long after God, so God
+        // had no such attribute — and the settings window lists what an object
+        // *has*, so there was no theme to pick. Not at its default: absent.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+
+        // Put God back the way an older server left them.
+        w.forget_attr(Dbref::GOD, "THEME");
+        assert!(w.attr_value(Dbref::GOD, "THEME").is_none());
+
+        let added = apply_missing_defaults(&mut w);
+        assert!(added > 0, "nothing was filled in");
+        assert_eq!(w.attr_value(Dbref::GOD, "THEME"), Some("aqua"));
+    }
+
+    #[test]
+    fn filling_in_never_overwrites_what_somebody_chose() {
+        // It runs on every start, so a theme picked once must survive every
+        // start after it. An "upgrade" that reset everyone's settings would be
+        // worse than one that never ran.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        w.set_attr(Dbref::GOD, "THEME", "fluent", Dbref::GOD).unwrap();
+
+        assert_eq!(apply_missing_defaults(&mut w), 0, "there was nothing missing");
+        assert_eq!(w.attr_value(Dbref::GOD, "THEME"), Some("fluent"));
+    }
+
+    #[test]
+    fn a_fresh_world_needs_nothing_filled_in() {
+        // Because `defaults_for` already did it at creation. If this ever
+        // starts finding something, the two paths have drifted apart.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        assert_eq!(apply_missing_defaults(&mut w), 0);
+    }
+
+    #[test]
+    fn every_object_gets_only_what_applies_to_its_kind() {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let exit = w
+            .create(ObjType::Exit, "out", Dbref::GOD)
+            .expect("an exit");
+        w.forget_attr(exit, "THEME");
+        apply_missing_defaults(&mut w);
+        // An exit has no desktop, so it has no theme.
+        assert_eq!(w.attr_value(exit, "THEME"), None);
+        assert_eq!(w.attr_value(Dbref::GOD, "THEME"), Some("aqua"));
+    }
     use super::*;
 
     const ALL_TYPES: [ObjType; 4] = [

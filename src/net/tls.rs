@@ -35,12 +35,20 @@ const DEV_SUBJECT_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1"];
 /// work; the second is where a generated one lives, and searching it is what
 /// stops every restart from making a new self-signed certificate and asking
 /// everybody to trust it again.
-fn candidates(config: &Config) -> Vec<(PathBuf, PathBuf)> {
+/// Where a certificate is looked for, in order, with "beside the server"
+/// spelled out rather than assumed.
+///
+/// Only the tests pass anything but the working directory, and they have to:
+/// the point of the first candidate is that it is wherever the server was
+/// started, which for a test is the checkout — and a real certificate sitting
+/// there is exactly what these tests found. A test that depends on what is
+/// lying in the working directory is not a test.
+fn candidates_in(config: &Config, here: &Path) -> Vec<(PathBuf, PathBuf)> {
     if let (Some(cert), Some(key)) = (&config.tls.cert, &config.tls.key) {
         return vec![(cert.clone(), key.clone())];
     }
     vec![
-        (PathBuf::from("cert.pem"), PathBuf::from("key.pem")),
+        (here.join("cert.pem"), here.join("key.pem")),
         (
             config.db.dir.join("cert.pem"),
             config.db.dir.join("key.pem"),
@@ -50,8 +58,8 @@ fn candidates(config: &Config) -> Vec<(PathBuf, PathBuf)> {
 
 /// Where a generated certificate is written: the last place it would be looked
 /// for, so the next start finds it rather than making another.
-fn generation_target(config: &Config) -> (PathBuf, PathBuf) {
-    candidates(config)
+fn generation_target(config: &Config, here: &Path) -> (PathBuf, PathBuf) {
+    candidates_in(config, here)
         .pop()
         .expect("there is always at least one candidate")
 }
@@ -61,7 +69,11 @@ fn generation_target(config: &Config) -> (PathBuf, PathBuf) {
 /// Returns PEM text rather than parsed material so the generating and loading
 /// paths converge immediately and cannot drift apart.
 fn load_or_generate(config: &Config) -> Result<(String, String)> {
-    for (cert_path, key_path) in candidates(config) {
+    load_or_generate_in(config, Path::new("."))
+}
+
+fn load_or_generate_in(config: &Config, here: &Path) -> Result<(String, String)> {
+    for (cert_path, key_path) in candidates_in(config, here) {
         match (fs::read_to_string(&cert_path), fs::read_to_string(&key_path)) {
             (Ok(cert), Ok(key)) => {
                 tracing::info!(cert = %cert_path.display(), "loaded TLS certificate");
@@ -95,11 +107,11 @@ fn load_or_generate(config: &Config) -> Result<(String, String)> {
         }
     }
 
-    let (cert_path, key_path) = generation_target(config);
+    let (cert_path, key_path) = generation_target(config, here);
     anyhow::ensure!(
         config.tls.self_signed,
         "no certificate found (looked for {}) and tls.self_signed is off",
-        candidates(config)
+        candidates_in(config, here)
             .iter()
             .map(|(c, _)| c.display().to_string())
             .collect::<Vec<_>>()
@@ -381,9 +393,14 @@ mod tests {
     /// A config that names nothing, so the search runs. `db.dir` is the second
     /// place looked in, which is what these exercise — the first is the
     /// working directory, and a test must not depend on what is lying in it.
+    /// A config that names nothing, so the search runs — and a "here" of its
+    /// own, because the real first candidate is the working directory and
+    /// these tests run in a checkout that may well have a certificate in it.
+    /// One did, and these three found it.
     fn searching_config(dir: &TempDir) -> Config {
         let mut c = Config::default();
-        c.db.dir = dir.0.clone();
+        c.db.dir = dir.0.join("data");
+        std::fs::create_dir_all(&c.db.dir).unwrap();
         c
     }
 
@@ -397,7 +414,7 @@ mod tests {
         fs::write(dir.0.join("cert.pem"), &mine).unwrap();
         fs::write(dir.0.join("key.pem"), &my_key).unwrap();
 
-        let (cert, key) = load_or_generate(&config).unwrap();
+        let (cert, key) = load_or_generate_in(&config, &dir.0).unwrap();
         assert_eq!(cert, mine, "it made a new one instead of using mine");
         assert_eq!(key, my_key);
     }
@@ -406,12 +423,12 @@ mod tests {
     fn with_nothing_to_find_it_falls_back_to_making_one() {
         let dir = TempDir::new("fallback");
         let config = searching_config(&dir);
-        let (cert, _) = load_or_generate(&config).unwrap();
+        let (cert, _) = load_or_generate_in(&config, &dir.0).unwrap();
         assert!(cert.contains("BEGIN CERTIFICATE"));
         // Written where it will be found next time, not somewhere it will be
         // made again from scratch on every start.
-        assert!(dir.0.join("cert.pem").exists());
-        let (again, _) = load_or_generate(&config).unwrap();
+        assert!(config.db.dir.join("cert.pem").exists());
+        let (again, _) = load_or_generate_in(&config, &dir.0).unwrap();
         assert_eq!(cert, again);
     }
 
@@ -432,7 +449,7 @@ mod tests {
         fs::write(dir.0.join("cert.pem"), &decoy).unwrap();
         fs::write(dir.0.join("key.pem"), &decoy_key).unwrap();
 
-        let (cert, _) = load_or_generate(&config).unwrap();
+        let (cert, _) = load_or_generate_in(&config, &dir.0).unwrap();
         assert_ne!(cert, decoy, "the search ran even though a path was named");
         assert!(named.join("cert.pem").exists());
     }
@@ -447,7 +464,7 @@ mod tests {
         let (cert, _) = generate_self_signed().unwrap();
         fs::write(dir.0.join("cert.pem"), &cert).unwrap();
 
-        let refused = load_or_generate(&config).unwrap_err().to_string();
+        let refused = load_or_generate_in(&config, &dir.0).unwrap_err().to_string();
         assert!(refused.contains("cert.pem"), "{refused}");
         assert!(refused.contains("key.pem"), "{refused}");
         assert!(

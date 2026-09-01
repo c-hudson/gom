@@ -1,2 +1,8 @@
 /target
 /data
+
+# TLS material. `gom` looks for these beside itself, so a real certificate
+# lives right here — and a private key is the one file in a repository that
+# must never be committed by an absent-minded `git add -A`.
+/cert.pem
+/key.pem

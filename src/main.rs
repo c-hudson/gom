@@ -746,6 +746,15 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         // Likewise for the login page's backdrop. Does nothing to a world that
         // already has one, so an operator's own choice is never overwritten.
         db::background::assign_default(world, db::object::Dbref::MASTER);
+        // And for attributes added to the registry since this world was made.
+        // They are applied when an object is *created*, which is no use to one
+        // created before the attribute existed — and the settings window lists
+        // what an object has, so a missing attribute is not at its default, it
+        // is absent. That is how God ended up with no theme to pick.
+        let filled = db::attr::apply_missing_defaults(world);
+        if filled > 0 {
+            tracing::info!(added = filled, "filled in attributes this world predates");
+        }
         return Ok(());
     }
 
