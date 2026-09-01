@@ -2027,6 +2027,27 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   recorded on the `Ctx` — and it is quiet only for the person making the
   change: whatever the command said to the room still reaches the room. The
   settings table had the same noise on every keystroke and is quiet now too.
+- 20.5a: `POST /tokenise` is answered **by the gate**, because the lexer is
+  pure — text in, tokens out. So syntax colour goes on working while the world
+  is being replaced, and there is exactly one definition of GOMTalk: the
+  colours cannot drift from what compiles, because they come from the thing
+  that compiles it. Proved across a real `@restart`.
+- 20.5a: `Token` gained a `len`. A span is not recoverable from a token
+  afterwards — `1.50` and `1.5` are the same number, and a quoted string has
+  lost its quotes and had its escapes resolved — so the lexer records the width
+  while it still knows.
+- 20.5a: Half-written source is coloured rather than refused, with a note
+  saying where it stopped making sense. That is the ordinary state of a script
+  being typed, and colours that flickered away on every unclosed quote would be
+  worse than none.
+- 20.5a: Words are returned as written rather than classified. Which words are
+  keywords is the *parser's* business — this language has no reserved words —
+  so a lexer that sorted them would be inventing a rule the language does not
+  have. The page colours the short list it recognises.
+- 19.12: `go home` now means `home`. Somebody who has learned `go north` should
+  not have to discover that home is the one place you cannot `go` to. Checked
+  before the exits, so a room with a door called "home" cannot quietly take the
+  word.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

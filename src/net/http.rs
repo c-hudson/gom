@@ -138,6 +138,7 @@ pub fn router(state: AppState) -> Router {
         .route("/create", post(create))
         .route("/guest", post(guest))
         .route("/splash", get(splash))
+        .route("/tokenise", post(tokenise))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
         .route("/picture/{dbref}", get(picture))
@@ -428,6 +429,87 @@ fn login_page_with_error(config: &Config, message: &str) -> String {
 /// Public on purpose, and the only public picture there is. The master room is
 /// the one place whose background is the face this world shows to somebody who
 /// has not connected yet, so what is put there is deliberately on show — which
+/// Colour a script, without asking the world anything.
+///
+/// The lexer is pure — it reads text and produces tokens — so this is answered
+/// **by the gate**, and syntax colour goes on working while the world is being
+/// replaced. More importantly it means there is exactly one definition of
+/// GOMTalk: the colours cannot drift from what actually compiles, because they
+/// come from the thing that compiles it.
+///
+/// Words are returned as they were written rather than classified here. What
+/// counts as a keyword is the *parser's* business — this language has no
+/// reserved words, and `count` and `end` are ordinary words until a parser
+/// decides otherwise — so the page is told what each token *is* and colours a
+/// short list of words it recognises. A lexer that pretended to know which
+/// words were keywords would be inventing a rule the language does not have.
+async fn tokenise(body: String) -> Response {
+    if body.len() > MAX_SCRIPT {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({ "error": "that script is too long to colour" }).to_string(),
+        )
+            .into_response();
+    }
+
+    let answer = match crate::lang::lexer::tokenize(&body) {
+        Ok(tokens) => {
+            let spans: Vec<serde_json::Value> = tokens
+                .iter()
+                .filter(|t| t.len > 0)
+                .map(|t| {
+                    serde_json::json!({
+                        "line": t.line,
+                        "column": t.column,
+                        "len": t.len,
+                        "kind": token_kind(&t.kind),
+                        // Only for a word, and only so the page can colour the
+                        // handful it knows. Everything else is coloured by kind.
+                        "word": match &t.kind {
+                            crate::lang::lexer::TokenKind::Word(w) => w.to_lowercase(),
+                            _ => String::new(),
+                        },
+                    })
+                })
+                .collect();
+            serde_json::json!({ "spans": spans })
+        }
+        // Half-written source is the ordinary state of a script being typed,
+        // so this is not an error the page should shout about: it colours what
+        // it can and says where it stopped making sense.
+        Err(e) => serde_json::json!({
+            "spans": [],
+            "stopped": { "line": e.line, "column": e.column, "why": e.message },
+        }),
+    };
+
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        answer.to_string(),
+    )
+        .into_response()
+}
+
+/// The most source this will colour.
+///
+/// A script is a thing a person typed; anything beyond this is not one, and
+/// colouring it would be work done on somebody else's behalf for no reason.
+const MAX_SCRIPT: usize = 256 * 1024;
+
+fn token_kind(kind: &crate::lang::lexer::TokenKind) -> &'static str {
+    use crate::lang::lexer::TokenKind;
+    match kind {
+        TokenKind::Word(_) => "word",
+        TokenKind::Number(_) => "number",
+        TokenKind::Text(_) => "text",
+        TokenKind::Dbref(_) => "dbref",
+        TokenKind::Op(_) => "op",
+        TokenKind::Newline | TokenKind::End => "end",
+    }
+}
+
 /// The picture behind the login page.
 ///
 /// A route of its own rather than a path in the page, so that the page does

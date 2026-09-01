@@ -401,3 +401,64 @@ fn a_browser_is_redrawn_by_the_world_that_replaces_the_one_it_was_talking_to() {
     );
     server.stop();
 }
+
+
+#[test]
+fn colour_keeps_working_while_the_world_is_away() {
+    // The reason the lexer is served by the gate. It is pure — text in,
+    // tokens out — so it needs no world, and an editor that stopped colouring
+    // every time somebody restarted would be an editor you could not trust to
+    // stay still.
+    let server = Server::start("tokenise");
+
+    let coloured = |port| {
+        let source = "put 1 into count";
+        request(
+            port,
+            &format!(
+                "POST /tokenise HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+                 Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+                source.len(),
+                source
+            ),
+        )
+    };
+
+    let before = coloured(server.port);
+    assert!(before.contains("200 OK"), "{}", before.lines().next().unwrap_or(""));
+    assert!(before.contains("\"spans\""), "{before}");
+    assert!(before.contains("\"word\""), "no words were found:\n{before}");
+
+    // Take the world away and ask again.
+    let mut god = server.as_god();
+    god.send_slow("@restart");
+
+    let during = coloured(server.port);
+    assert!(
+        during.contains("200 OK") && during.contains("\"spans\""),
+        "colour stopped when the world did:\n{during}"
+    );
+
+    wait_for_world(&server, &mut god, "Limbo");
+    server.stop();
+}
+
+#[test]
+fn half_written_source_is_coloured_rather_than_refused() {
+    // The ordinary state of a script somebody is typing. Refusing to answer
+    // would make the colours flicker away on every unclosed quote.
+    let server = Server::start("tokenise-partial");
+    let source = "tell the actor \"unfinished";
+    let reply = request(
+        server.port,
+        &format!(
+            "POST /tokenise HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            source.len(),
+            source
+        ),
+    );
+    assert!(reply.contains("200 OK"), "{}", reply.lines().next().unwrap_or(""));
+    assert!(reply.contains("\"stopped\""), "it did not say where: {reply}");
+    server.stop();
+}

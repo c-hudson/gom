@@ -44,7 +44,8 @@ pub static COMMANDS: &[Command] = &[
     Command {
         name: "go",
         aliases: &["move"],
-        help: "go <direction or exit> — leave by a particular way.",
+        help: "go <direction or exit> — leave by a particular way. \
+               `go home` works too.",
         handler: cmd_go,
     },
     Command {
@@ -62,7 +63,7 @@ pub static COMMANDS: &[Command] = &[
     Command {
         name: "home",
         aliases: &[],
-        help: "home — return to your home.",
+        help: "home — return to your home. `go home` does the same.",
         handler: cmd_home,
     },
     Command {
@@ -101,6 +102,13 @@ fn cmd_go(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
     if let Some(dir) = Direction::parse(args) {
         return go_direction(ctx, dir);
+    }
+    // `go home` means the same as `home`. It reads like every other `go`, and
+    // somebody who has just learned `go north` should not have to find out
+    // that home is the one place you cannot go to — checked before the exits,
+    // so a room with a door called "home" cannot quietly take it over.
+    if args.eq_ignore_ascii_case("home") {
+        return cmd_home(ctx, "");
     }
     let here = ctx.location();
     let exit = super::find_exit(ctx.world, here, args)
@@ -305,6 +313,39 @@ pub fn send_home(ctx: &mut Ctx<'_>, who: Dbref) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn go_home_is_home() {
+        // Somebody who has just learned `go north` should not have to find out
+        // that home is the one place you cannot `go` to.
+        let (mut w, alice, hall) = scene();
+        w.move_to(alice, hall).unwrap();
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), "go home");
+        assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn a_way_out_called_home_does_not_take_over() {
+        // Checked before the exits, so a room cannot rename the way home.
+        let (mut w, alice, hall) = scene();
+        w.move_to(alice, hall).unwrap();
+        let elsewhere = w.create(ObjType::Room, "Elsewhere", Dbref::GOD).unwrap();
+        let door = w.create(ObjType::Exit, "home", Dbref::GOD).unwrap();
+        w.move_to(door, hall).unwrap();
+        w.set_destination(door, elsewhere).unwrap();
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), "go home");
+        assert_eq!(
+            w.get(alice).unwrap().location,
+            Dbref::LIMBO,
+            "a door called home took the word"
+        );
+    }
     use super::*;
     use crate::session::Presence;
     use crate::cmd::Output;

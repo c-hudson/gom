@@ -50,6 +50,13 @@ pub struct Token {
     /// Counting from 1, so it matches what an editor shows.
     pub line: u32,
     pub column: u32,
+    /// How wide the token was **in the source**.
+    ///
+    /// Not recoverable from the kind: `1.50` and `1.5` are the same number,
+    /// and a quoted string has had its escapes resolved and its quotes taken
+    /// off. An editor colouring the source needs the width it actually
+    /// occupied, so the lexer records it while it still knows.
+    pub len: u32,
 }
 
 impl Token {
@@ -151,7 +158,20 @@ impl<'a> Lexer<'a> {
     }
 
     fn push(&mut self, kind: TokenKind, line: u32, column: u32) {
-        self.tokens.push(Token { kind, line, column });
+        // Called once the token has been consumed, so the cursor has already
+        // moved past it and the difference is its width.
+        let len = if self.line == line {
+            self.column.saturating_sub(column)
+        } else {
+            // A token that ended the line: whatever was left of it.
+            0
+        };
+        self.tokens.push(Token {
+            kind,
+            line,
+            column,
+            len,
+        });
     }
 
     fn run(mut self) -> Result<Vec<Token>, LexError> {
@@ -387,6 +407,36 @@ pub fn render(tokens: &[Token]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_token_knows_how_wide_it_was_in_the_source() {
+        // Not recoverable from the kind afterwards: `1.50` is the same number
+        // as `1.5`, and a quoted string has lost its quotes and had its
+        // escapes resolved. An editor colouring the source needs the width it
+        // actually occupied.
+        let tokens = tokenize("put 1.50 into \"a\\nb\"").unwrap();
+        let widths: Vec<(String, u32)> = tokens
+            .iter()
+            .filter(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::End))
+            .map(|t| (t.kind.to_string(), t.len))
+            .collect();
+        assert_eq!(widths[0], ("put".to_string(), 3));
+        // Four characters of source, however the number reads back.
+        assert_eq!(widths[1].1, 4, "{widths:?}");
+        assert_eq!(widths[2], ("into".to_string(), 4));
+        // Two quotes, two letters and a two-character escape: six of source,
+        // for a string that reads back as three characters.
+        assert_eq!(widths[3].1, 6, "{widths:?}");
+    }
+
+    #[test]
+    fn a_width_reaches_the_end_of_what_was_typed() {
+        // Column plus width should land exactly where the next token starts,
+        // give or take the spaces between them — which is what lets an editor
+        // wrap each token in its own span without gaps or overlaps.
+        let tokens = tokenize("north").unwrap();
+        assert_eq!((tokens[0].column, tokens[0].len), (1, 5));
+    }
     use super::*;
 
     fn kinds(source: &str) -> Vec<TokenKind> {
