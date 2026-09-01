@@ -332,9 +332,9 @@ pub fn room_view_with(
             if painted.is_empty() && room.otype != ObjType::Room {
                 // A container has no background of its own, but it usually has
                 // a picture, and being inside something ought to look like it.
-                room.attr_value("PICTURE").unwrap_or_default().to_string()
+                versioned(room, room.attr_value("PICTURE").unwrap_or_default())
             } else {
-                painted.to_string()
+                versioned(room, painted)
             }
         },
         contents,
@@ -427,7 +427,7 @@ pub fn object_view(
             .map_or_else(String::new, |o| o.name.clone()),
         icon: icon_for(object),
         size: icon_size(world, target),
-        picture: object.attr_value("PICTURE").unwrap_or_default().to_string(),
+        picture: versioned(object, object.attr_value("PICTURE").unwrap_or_default()),
         is_picture: is_picture(object),
         view: view_of(world, target),
         text: {
@@ -679,13 +679,41 @@ fn is_picture(object: &crate::db::object::Object) -> bool {
 fn icon_for(object: &crate::db::object::Object) -> String {
     let icon = object.attr_value("ICON").unwrap_or_default();
     if !icon.trim().is_empty() {
-        return icon.to_string();
+        return versioned(object, icon);
     }
-    object
-        .attr_value("PICTURE")
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    versioned(object, object.attr_value("PICTURE").unwrap_or_default())
+}
+
+/// Stamp an uploaded picture's URL with a version that changes when the
+/// picture does.
+///
+/// `/picture/42` is the same address whether it serves the blur or the
+/// photograph — the server decides that per viewer, on the bytes. Which is
+/// right, and it broke approving one: the address did not change, so the view
+/// was byte-for-byte identical and never resent, and the browser went on using
+/// the blur it had cached for the next five minutes. Approving a picture
+/// appeared to do nothing until somebody reconnected.
+///
+/// The version covers **state and upload time**: approving changes the first,
+/// replacing the picture changes the second. It is a hash rather than the
+/// values themselves so the URL stays short and says nothing about what is
+/// behind it — the rule about who may see an unapproved picture is still
+/// asserted on the bytes, and this only decides when to go and ask again.
+pub fn versioned(object: &crate::db::object::Object, url: &str) -> String {
+    let url = url.trim();
+    if !url.starts_with("/picture/") {
+        // A path to a file the server already had. Those change by being
+        // replaced under the same name, which is the web's problem and not
+        // ours.
+        return url.to_string();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    object.attr_value("_PIC_STATE").unwrap_or_default().hash(&mut hasher);
+    object.attr_value("_PIC_AT").unwrap_or_default().hash(&mut hasher);
+    let version = hasher.finish() as u32;
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{joiner}v={version:08x}")
 }
 
 #[cfg(test)]
@@ -999,6 +1027,83 @@ mod tests {
     fn a_layout_is_the_servers_to_keep_not_a_players_to_set() {
         let (mut w, _, alice) = scene();
         assert!(w.set_attr(alice, "_UI", "{}", alice).is_err());
+    }
+
+    // ---- A picture that has just been approved ----
+
+    #[test]
+    fn approving_a_picture_changes_the_address_the_page_asks_for() {
+        // The bug: `/picture/42` is the same address whether it serves the
+        // blur or the photograph — the server decides that per viewer, on the
+        // bytes. So approving one changed no view, nothing was resent, and the
+        // browser went on using the blur it had cached. It looked as though
+        // approving did nothing until you reconnected.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        let thing = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.set_attr_internal(thing, "PICTURE", "/picture/7").unwrap();
+        w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T00:00:00Z").unwrap();
+        w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
+
+        let blurred = icon_for(w.get(thing).unwrap());
+        w.set_attr_internal(thing, "_PIC_STATE", "approved").unwrap();
+        let approved = icon_for(w.get(thing).unwrap());
+
+        assert_ne!(
+            blurred, approved,
+            "the address did not change, so nothing would be fetched again"
+        );
+        // Still the same picture, and still the address the server routes.
+        assert!(approved.starts_with("/picture/7?"), "{approved}");
+    }
+
+    #[test]
+    fn replacing_a_picture_changes_the_address_too() {
+        // Approving is not the only thing that changes what those bytes are.
+        // Uploading over one leaves the state alone and changes the picture.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let thing = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.set_attr_internal(thing, "PICTURE", "/picture/7").unwrap();
+        w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
+        w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T00:00:00Z").unwrap();
+        let before = icon_for(w.get(thing).unwrap());
+
+        w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T09:00:00Z").unwrap();
+        assert_ne!(before, icon_for(w.get(thing).unwrap()));
+    }
+
+    #[test]
+    fn a_picture_that_is_a_plain_path_is_left_as_it_is() {
+        // A file the server already had. Those change by being replaced under
+        // the same name, which is the web's problem and not ours — and a
+        // version on the end would only defeat the caching that makes the
+        // shipped art free to serve.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let thing = w.create(ObjType::Thing, "Sign", Dbref::GOD).unwrap();
+        w.set_attr_internal(thing, "PICTURE", "/assets/backgrounds/tavern.jpg")
+            .unwrap();
+        assert_eq!(
+            icon_for(w.get(thing).unwrap()),
+            "/assets/backgrounds/tavern.jpg"
+        );
+    }
+
+    #[test]
+    fn the_version_says_nothing_about_what_is_behind_it() {
+        // The rule about who may see an unapproved picture is asserted on the
+        // bytes, and this only decides when to go and ask again. It should not
+        // become a second, weaker place that leaks the answer.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let thing = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
+        w.set_attr_internal(thing, "PICTURE", "/picture/7").unwrap();
+        w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
+        let url = icon_for(w.get(thing).unwrap());
+        assert!(!url.contains("pending"), "{url}");
+        assert!(!url.contains("approved"), "{url}");
     }
 
     // ---- The shortcuts bar ----
@@ -1739,9 +1844,14 @@ end double_click", Dbref::GOD)
         w.move_to(alice, cart).unwrap();
 
         let view = room_view(&w, &p, alice).unwrap();
-        assert_eq!(
-            view.background, "/picture/9",
-            "a container has no background of its own, so its picture is the backdrop"
+        // Which picture, not which spelling: an uploaded picture's address
+        // carries a version so that approving one is noticed, and asserting
+        // the exact string would break every time that changed.
+        assert!(
+            view.background.starts_with("/picture/9"),
+            "a container has no background of its own, so its picture is the \
+             backdrop — got {}",
+            view.background
         );
     }
 

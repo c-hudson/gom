@@ -206,18 +206,80 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
-    if existing(world, "gallery").is_none()
-        && let Ok(gallery) = world.create(ObjType::Thing, "Approval Gallery", god)
-    {
-        added += 1;
-        // Inside the Admin object, which is where its double-click list looks.
-        world.move_to(gallery, admin).expect("the Admin object exists");
-        let _ = world.set_attr_internal(gallery, TOOL_ATTR, "gallery");
-        write_gallery(world, gallery);
+    match existing(world, "gallery") {
+        Some(id) => {
+            // Written when approving said "1 picture(s) approve d." and
+            // rejecting said "rejectd". What this server wrote it may replace;
+            // a gallery somebody has rewritten is theirs.
+            if world.attr_value(id, "SCRIPT").unwrap_or_default().trim()
+                == OLD_GALLERY_SCRIPT.trim()
+            {
+                write_gallery(world, id);
+                tracing::info!("the Approval Gallery says what it did now");
+            }
+        }
+        None => {
+            if let Ok(gallery) = world.create(ObjType::Thing, "Approval Gallery", god) {
+                added += 1;
+                // Inside the Admin object, which is where its double-click
+                // list looks.
+                world.move_to(gallery, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(gallery, TOOL_ATTR, "gallery");
+                write_gallery(world, gallery);
+            }
+        }
     }
 
     added
 }
+
+/// The gallery script as first shipped, when it glued a "d" onto the button's
+/// name to make a past tense.
+///
+/// It read `1 picture(s) approve d.` — the join it used puts a space in — and
+/// `1 picture(s) rejectd.` for the other button, which nobody had looked at.
+const OLD_GALLERY_SCRIPT: &str = "\
+on double_click
+  put pending() into waiting
+  if words(waiting) is 0 then
+    tell the actor \"Nothing is waiting to be approved.\"
+    exit double_click
+  end if
+  new panel \"Approval Gallery\"
+  arrange \"thumbnails\"
+  choose \"many\"
+  repeat with i = 1 to words(waiting)
+    add word(i, waiting)
+  end repeat
+  button \"approve\" \"Approve\"
+  danger \"reject\" \"Delete\"
+  show panel to the actor
+end double_click
+
+on panel_action pressed picked
+  put 0 into done
+  repeat with i = 1 to words(picked)
+    if pressed is \"approve\" then
+      approve word(i, picked)
+    else
+      reject word(i, picked)
+    end if
+    put done + 1 into done
+  end repeat
+  if done is 0 then
+    tell the actor \"Nothing was picked.\"
+  else
+    tell the actor done && \"picture(s)\" && pressed && \"d.\"
+  end if
+end panel_action
+
+on panel_open what
+  new panel \"A closer look\"
+  arrange \"thumbnails\"
+  add what
+  show panel to the actor
+end panel_open
+";
 
 /// The Logout script as first shipped, when the verb took an argument.
 ///
@@ -347,7 +409,11 @@ on panel_action pressed picked
   if done is 0 then
     tell the actor \"Nothing was picked.\"
   else
-    tell the actor done && \"picture(s)\" && pressed && \"d.\"
+    if pressed is \"approve\" then
+      tell the actor done && \"picture(s) approved. Everyone can see them now.\"
+    else
+      tell the actor done && \"picture(s) removed.\"
+    end if
   end if
 end panel_action
 
@@ -607,6 +673,50 @@ mod tests {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
         let _ = bootstrap(&mut w, Some("opensesame"));
+    }
+
+    #[test]
+    fn the_gallery_says_what_it_did_rather_than_gluing_a_d_on() {
+        // It used to join the button's name to "d." with the operator that
+        // puts a space between its halves, so approving reported
+        // "1 picture(s) approve d." — and the other button, which nobody had
+        // read, said "rejectd".
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let gallery = w.iter().find(|o| o.name == "Approval Gallery").unwrap().id;
+        let source = w.attr_value(gallery, "SCRIPT").unwrap_or_default().to_string();
+
+        assert!(!source.contains("&& \"d.\""), "still gluing a d on:\n{source}");
+        assert!(source.contains("picture(s) approved"), "{source}");
+        assert!(source.contains("picture(s) removed"), "{source}");
+        crate::lang::compiler::build(&source)
+            .unwrap_or_else(|e| panic!("the gallery script does not compile: {e}"));
+    }
+
+    #[test]
+    fn a_gallery_written_by_an_older_server_is_brought_up_to_date() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let gallery = w.iter().find(|o| o.name == "Approval Gallery").unwrap().id;
+
+        w.set_attr_internal(gallery, "SCRIPT", OLD_GALLERY_SCRIPT).unwrap();
+        assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
+
+        let source = w.attr_value(gallery, "SCRIPT").unwrap_or_default().to_string();
+        assert!(source.contains("picture(s) approved"), "it was left as it was");
+        crate::lang::compiler::build(&source).expect("the replacement does not compile");
+    }
+
+    #[test]
+    fn a_gallery_somebody_has_rewritten_is_left_alone() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let gallery = w.iter().find(|o| o.name == "Approval Gallery").unwrap().id;
+
+        let theirs = "on double_click\n  tell the actor \"Mine.\"\nend double_click\n";
+        w.set_attr_internal(gallery, "SCRIPT", theirs).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(gallery, "SCRIPT"), Some(theirs));
     }
 
     #[test]

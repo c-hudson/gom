@@ -629,10 +629,14 @@ fn a_moderator_works_through_the_gallery_and_a_picture_becomes_visible() {
     let waiting = queue["items"].as_array().cloned().unwrap_or_default();
     assert_eq!(waiting.len(), 1, "one picture should be waiting: {queue}");
     assert_eq!(waiting[0]["label"], "Portrait");
-    assert_eq!(
-        waiting[0]["image"],
-        format!("/picture/{dbref}/thumb"),
-        "the gallery should show thumbnails"
+    // Which picture, not which spelling: the address carries a version so a
+    // thumbnail that was the blur is fetched again once it is approved.
+    assert!(
+        waiting[0]["image"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("/picture/{dbref}/thumb"))),
+        "the gallery should show thumbnails: {}",
+        waiting[0]["image"]
     );
 
     let buttons: Vec<&str> = queue["buttons"]
@@ -713,10 +717,12 @@ fn a_room_can_be_opened_from_the_map_and_given_a_background() {
 
     desktop.command("north");
     let arrived = desktop.room_named("Gallery", Duration::from_secs(10));
-    assert_eq!(
-        arrived["background"],
-        format!("/picture/{gallery}"),
-        "the room should be wearing the picture that was dropped on it"
+    assert!(
+        arrived["background"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("/picture/{gallery}"))),
+        "the room should be wearing the picture that was dropped on it: {}",
+        arrived["background"]
     );
     assert_ne!(here, gallery);
 }

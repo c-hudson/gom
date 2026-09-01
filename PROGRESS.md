@@ -1903,6 +1903,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   socket that nothing is answering, and shows whatever it was showing. That
   would make it a symptom already fixed rather than a bug still present, but
   it is a guess until the reporter says otherwise.
+- 19.8: **Approving a picture appeared to do nothing.** `/picture/42` is the
+  same address whether it serves the blur or the photograph — the server
+  decides that per viewer, on the bytes, which is right and is what makes the
+  rule enforceable. But it meant approving one changed no view, so nothing was
+  resent; and the browser had the blur cached for five minutes anyway. Two
+  causes, one fix: the address now carries a version.
+- 19.8: The version covers state *and* upload time, because approving is not
+  the only thing that changes those bytes — replacing a picture leaves the
+  state alone. It is a hash rather than the values, so the URL stays short and
+  says nothing about what is behind it: the rule about who may see an
+  unapproved picture is still asserted on the bytes, and this only decides when
+  to go and ask again.
+- 19.8: Four tests asserted the exact URL and now assert *which picture*. That
+  is the right assertion either way — the version is a detail of when to fetch,
+  not of what is being pointed at.
+- 19.8: `1 picture(s) approve d.` was the script joining the button's name to
+  `"d."` with the operator that puts a space between its halves. The other
+  button said `rejectd`, which nobody had read. It says what it did now, in
+  words, and an older gallery is brought up to date the way the Admin and
+  Logout scripts are.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

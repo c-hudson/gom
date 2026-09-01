@@ -256,7 +256,13 @@ impl<'a> WorldHost<'a> {
                     found.name.clone()
                 },
                 image: if has_picture {
-                    format!("/picture/{}/thumb", object.as_i64())
+                    // Versioned like every other picture URL, so a thumbnail
+                    // that was the blur a moment ago is fetched again once the
+                    // picture behind it has been approved.
+                    crate::net::view::versioned(
+                        found,
+                        &format!("/picture/{}/thumb", object.as_i64()),
+                    )
                 } else {
                     String::new()
                 },
@@ -1613,7 +1619,16 @@ say it"#).unwrap(),
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "Brass Lamp");
         assert_eq!(items[0].key, lamp.to_string());
-        assert_eq!(items[0].image, format!("/picture/{}/thumb", lamp.as_i64()));
+        // Which picture, not which spelling: an uploaded picture's address
+        // carries a version, so that a thumbnail which was the blur a moment
+        // ago is fetched again once the picture behind it is approved.
+        assert!(
+            items[0]
+                .image
+                .starts_with(&format!("/picture/{}/thumb", lamp.as_i64())),
+            "{}",
+            items[0].image
+        );
     }
 
     #[test]
