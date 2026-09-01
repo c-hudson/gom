@@ -740,6 +740,14 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         if added > 0 {
             tracing::info!(added, "added profiles this world did not have");
         }
+        // And commands added to a built-in profile since this world was made.
+        // Seeding only *creates* a profile, so an older copy keeps the command
+        // list it was written with — which is why a player in an old world
+        // could not upload a picture: their profile predates uploads.
+        let granted = profile::upgrade_builtin(world);
+        if granted > 0 {
+            tracing::info!(granted, "granted commands the built-in profiles predate");
+        }
         // The same for the Admin shortcut and its gallery, and for the same
         // reason: every world made before they existed is missing them.
         let tools = bootstrap::seed_admin_tools(world);

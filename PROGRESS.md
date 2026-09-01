@@ -1855,6 +1855,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   gate re-reads it before starting each replacement world now, so a restart
   re-reads everything that comes off disk rather than everything except one
   file. A failed re-read changes nothing and does not stop the restart.
+- 19.5: **The third of the same bug in a row.** `profile::seed` only ever
+  *creates* a profile, so a world made before `@upload` was added to the
+  `player` list kept the list it was written with — and an ordinary player was
+  told they were not allowed to upload by a rule nobody had chosen. Same shape
+  as the attributes in 19.1 and the Admin script before that: seeded once,
+  never revisited.
+- 19.5: `upgrade_builtin` adds **commands only, and only adds**. Scopes,
+  priority and description are left exactly as they are — they are the fields
+  an operator is most likely to have tuned, and an upgrade that reset them
+  would be worse than one that never ran. A profile somebody made themselves is
+  not touched at all.
+- 19.5: The one thing it can do that an operator might not want is hand a
+  built-in profile back a command they deliberately removed. It says so in the
+  log, and the answer is to make a profile of your own rather than to edit one
+  the server keeps up to date.
+- 19.5: Tested through a real `@restart`, because the upgrade runs when a world
+  is *loaded* — which is the path a live database takes and a fresh test world
+  never does. That is exactly where the last three of these hid.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

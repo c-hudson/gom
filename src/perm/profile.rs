@@ -346,6 +346,54 @@ pub fn seed(world: &mut World) -> usize {
     added
 }
 
+/// Give the built-in profiles any commands the server has gained since they
+/// were written down.
+///
+/// [`seed`] only ever *creates* a profile, which is right for a world that
+/// lacks one and no use at all to a world that has an older copy. Every command
+/// added to a built-in profile since a world was made is missing from it — so a
+/// player in an old world cannot `@upload` a picture, because their `player`
+/// profile predates uploads existing.
+///
+/// **Only commands, and only added.** Nothing is removed, and the scopes,
+/// priority and description are left exactly as they are: those are the fields
+/// an operator is most likely to have tuned, and an upgrade that reset them
+/// would be worse than one that never ran. A profile somebody has made
+/// themselves is not touched at all.
+///
+/// The one thing this can do that an operator might not want is give a built-in
+/// profile back a command they deliberately took away. It says so in the log
+/// when it happens, and the answer is to make a profile of your own rather than
+/// to edit one the server keeps updating.
+pub fn upgrade_builtin(world: &mut World) -> usize {
+    let mut added = 0;
+    for shipped in builtin() {
+        let Some(mut have) = get(world, &shipped.name) else {
+            continue;
+        };
+        let (Commands::Only(wanted), Commands::Only(held)) = (&shipped.commands, &mut have.commands)
+        else {
+            // `All` gains everything by definition, so there is nothing to add.
+            continue;
+        };
+        let missing: Vec<String> = wanted.difference(held).cloned().collect();
+        if missing.is_empty() {
+            continue;
+        }
+        tracing::info!(
+            profile = %shipped.name,
+            commands = %missing.join(" "),
+            "added commands this profile predates"
+        );
+        for command in missing {
+            held.insert(command);
+            added += 1;
+        }
+        let _ = put(world, &have);
+    }
+    added
+}
+
 // ---- Who holds what --------------------------------------------------------
 
 /// The profile names assigned to a character.
@@ -388,6 +436,106 @@ pub fn assign(world: &mut World, who: Dbref, names: &[String]) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_older_profile_gains_commands_the_server_has_added() {
+        // The bug this exists for. `@upload` was added to the player profile
+        // long after some worlds were made, and `seed` only ever *creates* a
+        // profile — so those worlds kept the list they were written with, and
+        // an ordinary player was told they were not allowed to upload a
+        // picture by a rule nobody had chosen.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed(&mut w);
+
+        // Put the profile back the way an older server left it.
+        let mut old = get(&w, "player").expect("a player profile");
+        if let Commands::Only(names) = &mut old.commands {
+            names.remove("@upload");
+        }
+        put(&mut w, &old).unwrap();
+        assert!(!get(&w, "player").unwrap().commands.allows("@upload"));
+
+        assert!(upgrade_builtin(&mut w) > 0, "nothing was added");
+        assert!(
+            get(&w, "player").unwrap().commands.allows("@upload"),
+            "the player still cannot upload"
+        );
+    }
+
+    #[test]
+    fn upgrading_adds_and_never_takes_away() {
+        // An operator who has granted a built-in profile something extra keeps
+        // it. An upgrade that pruned back to the shipped list would undo work
+        // somebody did on purpose.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed(&mut w);
+
+        let mut theirs = get(&w, "player").expect("a player profile");
+        if let Commands::Only(names) = &mut theirs.commands {
+            names.insert("@dig".to_string());
+        }
+        put(&mut w, &theirs).unwrap();
+
+        upgrade_builtin(&mut w);
+        assert!(
+            get(&w, "player").unwrap().commands.allows("@dig"),
+            "a command the operator granted was taken away"
+        );
+    }
+
+    #[test]
+    fn upgrading_leaves_the_tuneable_fields_alone() {
+        // Scopes, priority and the description are what an operator is most
+        // likely to have changed, and are none of an upgrade's business.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed(&mut w);
+
+        let mut theirs = get(&w, "player").expect("a player profile");
+        theirs.priority = 2;
+        theirs.description = "Ours, not yours.".into();
+        theirs.read = Scope::Own;
+        if let Commands::Only(names) = &mut theirs.commands {
+            names.remove("@upload");
+        }
+        put(&mut w, &theirs).unwrap();
+
+        upgrade_builtin(&mut w);
+        let after = get(&w, "player").unwrap();
+        assert!(after.commands.allows("@upload"), "the command was not added");
+        assert_eq!(after.priority, 2, "priority was reset");
+        assert_eq!(after.description, "Ours, not yours.", "description was reset");
+        assert_eq!(after.read, Scope::Own, "a scope was reset");
+    }
+
+    #[test]
+    fn a_profile_somebody_made_is_not_touched() {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed(&mut w);
+
+        let mine = Profile {
+            name: "librarian".into(),
+            commands: Commands::only(["look", "say"]),
+            ..Profile::empty("librarian")
+        };
+        put(&mut w, &mine).unwrap();
+
+        upgrade_builtin(&mut w);
+        assert_eq!(get(&w, "librarian").unwrap(), mine, "somebody's own profile was edited");
+    }
+
+    #[test]
+    fn a_world_already_up_to_date_is_left_alone() {
+        // It runs on every start, so the second start must be a no-op — or the
+        // journal would record a change every time the server came up.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed(&mut w);
+        assert_eq!(upgrade_builtin(&mut w), 0);
+    }
     use super::*;
     use crate::db::bootstrap::bootstrap;
     use crate::db::object::ObjType;

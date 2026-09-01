@@ -300,3 +300,42 @@ fn a_restart_re_reads_the_certificate_too() {
     );
     server.stop();
 }
+
+
+#[test]
+fn an_old_worlds_player_gains_the_commands_the_server_has_added() {
+    // The bug reported from a live world: an ordinary player was told "You are
+    // not allowed to upload pictures" because their `player` profile predated
+    // uploads existing. Seeding only ever *creates* a profile, so an older copy
+    // kept the command list it was written with for ever.
+    //
+    // Driven through a real restart, because the upgrade runs when a world is
+    // loaded — and loading is the path a live database takes and a fresh test
+    // world never does.
+    let server = Server::start("profile-upgrade");
+    let mut god = server.as_god();
+
+    // Put the player profile back the way an older server left it: everything
+    // it has now, minus the command that was added later.
+    let shown = god.send("@profile player");
+    assert!(shown.contains("@upload"), "the profile has no @upload to remove:\n{shown}");
+    god.send("@profile player/commands=look say @create @set");
+    assert!(
+        !god.send("@profile player").contains("@upload"),
+        "the profile was not put back"
+    );
+
+    god.send_slow("@restart");
+    wait_for_world(&server, &mut god, "Limbo");
+
+    let after = god.send_slow("@profile player");
+    assert!(
+        after.contains("@upload"),
+        "an old world's player still cannot upload:\n{after}"
+    );
+    // And what was there before the upgrade is still there: it adds, it does
+    // not prune back to the shipped list.
+    assert!(after.contains("look") && after.contains("say"), "{after}");
+
+    server.stop();
+}
