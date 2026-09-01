@@ -1499,11 +1499,11 @@
     // The gutter and the colours are two views of the same text, so they are
     // drawn together and scrolled together. Anything else drifts by a line the
     // first time somebody scrolls fast.
+    // Drawn plainly until an answer arrives, and redrawn with the fault marked
+    // when one does. Both build the same spans, so the numbers do not jump
+    // sideways the moment the server first replies.
     const drawGutter = function () {
-      const lines = text.value.split("\n").length;
-      let numbers = "";
-      for (let n = 1; n <= lines; n++) numbers += n + "\n";
-      gutter.textContent = numbers;
+      markFault(gutter, status, {}, text.value);
     };
 
     const lockScroll = function () {
@@ -1532,7 +1532,9 @@
             return r.ok ? r.json() : null;
           })
           .then(function (answer) {
-            if (answer) paint_source(paper, text.value, answer);
+            if (!answer) return;
+            paint_source(paper, text.value, answer);
+            markFault(gutter, status, answer, text.value);
           })
           .catch(function () {
             // The world may be being replaced, or the page offline. Colour is
@@ -1569,6 +1571,33 @@
 
     redraw();
     return wrap;
+  }
+
+  /**
+   * Point at the line the server stopped making sense on.
+   *
+   * The compiler already knew which line it was; the editor used to make you
+   * count. Marked in the gutter as well as written out, because a message
+   * that names a line you then have to find is only half an answer.
+   */
+  function markFault(gutter, status, answer, source) {
+    const fault = answer.fault || answer.stopped;
+    gutter.replaceChildren();
+    const lines = source.split("\n").length;
+    for (let n = 1; n <= lines; n++) {
+      const mark = document.createElement("span");
+      mark.className = fault && fault.line === n ? "gutter-line at-fault" : "gutter-line";
+      mark.textContent = n + "\n";
+      gutter.appendChild(mark);
+    }
+    if (!fault) {
+      status.textContent = "";
+      status.classList.remove("editor-fault");
+      return;
+    }
+    status.textContent =
+      "Line " + fault.line + ": " + (fault.why || "this does not read.");
+    status.classList.add("editor-fault");
   }
 
   /**

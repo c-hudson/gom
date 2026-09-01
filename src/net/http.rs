@@ -473,7 +473,19 @@ async fn tokenise(body: String) -> Response {
                     })
                 })
                 .collect();
-            serde_json::json!({ "spans": spans })
+            // The same two steps the server takes before it will run this, so
+            // the editor cannot call a script good that `@program` then
+            // refuses. Only once the source lexes — half-written text has
+            // nothing useful to say about its own grammar.
+            let mut answer = serde_json::json!({ "spans": spans });
+            if let Some(fault) = crate::lang::compiler::check(&body) {
+                answer["fault"] = serde_json::json!({
+                    "line": fault.line,
+                    "column": fault.column,
+                    "why": fault.message,
+                });
+            }
+            answer
         }
         // Half-written source is the ordinary state of a script being typed,
         // so this is not an error the page should shout about: it colours what
@@ -993,6 +1005,25 @@ mod tests {
                 "the layers disagree about {metric}: {shared}"
             );
         }
+    }
+
+    #[test]
+    fn the_editor_points_at_the_line_rather_than_naming_it() {
+        // A message that names a line you then have to find is half an answer.
+        let js = asset("app.js");
+        let mark = js
+            .split("function markFault(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("nothing marks the fault");
+        assert!(mark.contains("at-fault"), "the gutter is not marked");
+        assert!(mark.contains("fault.line"), "{mark:.300}");
+        // Written out as well, because the line alone does not say what is
+        // wrong with it.
+        assert!(mark.contains("fault.why"), "{mark:.300}");
+
+        let css = asset("desktop.css");
+        assert!(css.contains(".at-fault"), "the mark is invisible");
     }
 
     #[test]

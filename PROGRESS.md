@@ -184,7 +184,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 20.4 The picture editor, and changes the page makes quietly
 - [x] 20.5a `POST /tokenise`, served by the gate
 - [x] 20.5b The script editor, with colour, line numbers and saving
-- [ ] 20.6 Compile errors marked on the line they happened on
+- [x] 20.6 Compile errors marked on the line they happened on
 - [ ] 20.7 The two applications, as objects you double-click
 
 ---
@@ -2086,6 +2086,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   person types. The line that worried me carries an `=`; `split_eq` takes the
   *first*, so the rest arrives whole — proved end to end rather than reasoned
   about, since getting it wrong would silently truncate scripts.
+- 20.6: `build` flattens a position into prose — right for telling somebody at
+  a terminal, useless to an editor that wants to point at the line. Both halves
+  of the front end already carried one, so `compiler::check` hands the fault
+  over intact instead of making anybody read it back out of a sentence.
+- 20.6: It is the *same two steps* the server takes before it will run a
+  script, and a test says so for four sources: an editor that marked one good
+  which `@program` then refused would be worse than one with no checking at
+  all.
+- 20.6: Answered by the gate alongside the colours, so it costs no extra round
+  trip and keeps working while the world is away. Marked in the gutter as well
+  as written out — a message that names a line you then have to find is half an
+  answer.
+- 20.6: The mark is a wash of the theme's own `--error` rather than a fifth
+  colour every theme would have to remember to define.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

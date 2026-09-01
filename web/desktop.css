@@ -938,6 +938,19 @@ html, body {
 
 .editor-text::selection { background: var(--accent-soft); color: transparent; }
 
+/* The line the compiler stopped on, marked where the eye already is. */
+.gutter-line { display: block; }
+
+.at-fault {
+  color: var(--error);
+  font-weight: 700;
+  /* A wash of the theme's own error colour rather than a fifth token every
+     theme would have to remember to define. */
+  background: color-mix(in srgb, var(--error) 18%, transparent);
+}
+
+.editor-fault { color: var(--error); }
+
 .editor-open {
   margin-top: 0.35rem;
   padding: 0.25rem 0.6rem;

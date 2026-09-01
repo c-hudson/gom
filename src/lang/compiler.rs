@@ -43,6 +43,44 @@ pub fn compile(script: &Script) -> Result<Program, CompileError> {
 }
 
 /// Read and compile in one step.
+/// Where a script stopped making sense, and where to point at it.
+///
+/// `build` flattens this into a sentence, which is right for telling somebody
+/// at a terminal and useless to an editor: the line is in the middle of the
+/// string. Both halves of the front end already carry a position — the parser
+/// a line and a column, the compiler a line — so this hands it over intact
+/// rather than making anybody read it back out of prose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fault {
+    pub message: String,
+    pub line: u32,
+    /// The parser knows one; the compiler works on whole statements and does
+    /// not.
+    pub column: Option<u32>,
+}
+
+/// Read a script and say what is wrong with it, if anything.
+///
+/// The same two steps `build` takes, so an editor cannot mark a script as good
+/// that the server would then refuse.
+pub fn check(source: &str) -> Option<Fault> {
+    let script = match super::parser::parse(source) {
+        Ok(script) => script,
+        Err(e) => {
+            return Some(Fault {
+                message: e.message,
+                line: e.line,
+                column: Some(e.column),
+            });
+        }
+    };
+    compile(&script).err().map(|e| Fault {
+        message: e.message,
+        line: e.line,
+        column: None,
+    })
+}
+
 pub fn build(source: &str) -> Result<Program, String> {
     let script = super::parser::parse(source).map_err(|e| e.to_string())?;
     compile(&script).map_err(|e| e.to_string())
@@ -365,6 +403,40 @@ impl Compiler {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_fault_says_which_line_rather_than_burying_it_in_a_sentence() {
+        // `build` flattens the position into prose, which is right for telling
+        // somebody at a terminal and useless to an editor that wants to point
+        // at the line.
+        let broken = "on double_click\n  repeat with i = 1 to\nend double_click\n";
+        let fault = check(broken).expect("that should not compile");
+        assert_eq!(fault.line, 2, "{fault:?}");
+        assert!(!fault.message.is_empty());
+    }
+
+    #[test]
+    fn a_script_that_compiles_has_no_fault() {
+        assert!(check("on double_click\n  tell the actor \"hello\"\nend double_click\n").is_none());
+    }
+
+    #[test]
+    fn check_and_build_agree_about_what_is_good() {
+        // An editor that marked a script good which `@program` then refused
+        // would be worse than one with no checking at all.
+        for source in [
+            "on a\n  say \"x\"\nend a\n",
+            "on a\n  repeat with i = 1 to\nend a\n",
+            "this is not a script at all",
+            "",
+        ] {
+            assert_eq!(
+                check(source).is_none(),
+                build(source).is_ok(),
+                "they disagree about {source:?}"
+            );
+        }
+    }
     use super::*;
     use super::super::bytecode::disassemble;
 

@@ -462,3 +462,44 @@ fn half_written_source_is_coloured_rather_than_refused() {
     assert!(reply.contains("\"stopped\""), "it did not say where: {reply}");
     server.stop();
 }
+
+
+#[test]
+fn a_broken_script_is_told_which_line_broke() {
+    // The compiler already knew; the editor used to make you count. Answered
+    // by the gate along with the colours, so it costs no extra round trip and
+    // keeps working while the world is away.
+    let server = Server::start("tokenise-fault");
+    let source = "on double_click\n  repeat with i = 1 to\nend double_click\n";
+    let reply = request(
+        server.port,
+        &format!(
+            "POST /tokenise HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            source.len(),
+            source
+        ),
+    );
+    assert!(reply.contains("200 OK"), "{}", reply.lines().next().unwrap_or(""));
+    assert!(reply.contains("\"fault\""), "no fault reported:\n{reply}");
+    assert!(reply.contains("\"line\":2"), "the wrong line:\n{reply}");
+    server.stop();
+}
+
+#[test]
+fn a_script_that_compiles_is_not_marked_as_broken() {
+    let server = Server::start("tokenise-clean");
+    let source = "on double_click\n  tell the actor \"hello\"\nend double_click\n";
+    let reply = request(
+        server.port,
+        &format!(
+            "POST /tokenise HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            source.len(),
+            source
+        ),
+    );
+    assert!(reply.contains("\"spans\""), "{reply}");
+    assert!(!reply.contains("\"fault\""), "a good script was marked bad:\n{reply}");
+    server.stop();
+}
