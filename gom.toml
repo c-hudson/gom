@@ -15,10 +15,27 @@ protocol_detect_ms = 250
 
 [tls]
 enabled = true
-cert = "data/cert.pem"
-key = "data/key.pem"
-# Generate a self-signed pair when cert/key are missing. Fine for development;
-# point at a real certificate in production.
+# Where the certificate is, if you want to say. Left out — as it is here — the
+# server looks for cert.pem and key.pem beside itself and then in the data
+# directory, and uses the first pair it finds. So dropping a real certificate
+# next to the server is the whole of the work:
+#
+#     cert.pem   the full chain: your certificate, then any intermediates
+#     key.pem    the private key (PKCS#8, PKCS#1 or SEC1)
+#
+# Naming a path here turns that search off, which is what you want once the
+# certificate lives somewhere managed:
+#
+#   cert = "/etc/letsencrypt/live/example.com/fullchain.pem"
+#   key  = "/etc/letsencrypt/live/example.com/privkey.pem"
+#
+# Send the server SIGHUP after a renewal and it re-reads these without
+# stopping. A reload that fails changes nothing: whatever is serving keeps
+# serving, and the reason goes to the log.
+
+# Generate a self-signed pair when none is found. Fine for development; turn it
+# off in production, so a certificate that has gone missing stops the server
+# rather than being silently replaced by one no browser will trust.
 self_signed = true
 
 [db]

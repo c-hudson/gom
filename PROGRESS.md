@@ -153,10 +153,11 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 
 ## Phase 17 — Restarting the world without dropping anybody
 - [x] 17.1 The protocol the gate and the world speak, and its frame codec
-- [ ] 17.2 Extract the gate: `gom world --gate <path>`
-- [ ] 17.3 Web sessions move to the gate; the six calls
-- [ ] 17.4 `@restart`
-- [ ] 17.5 What happens while the world is away
+- [x] 17.2 A certificate found rather than configured, and re-read on demand
+- [ ] 17.3 Extract the gate: `gom world --gate <path>`
+- [ ] 17.4 Web sessions move to the gate; the six calls
+- [ ] 17.5 `@restart`
+- [ ] 17.6 What happens while the world is away
 
 ---
 
@@ -1611,6 +1612,25 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   because rebuilding presence after a restart must never announce that
   everybody has just connected. Two meanings, two names — which is what keeps
   it true when somebody edits this later.
+- 17.2: `tls.cert`/`key` became `Option`, so "not configured" and "configured
+  to the old default" can be told apart at all. Unset, the server looks beside
+  itself and then in the data directory; set, the search does not run, because
+  an operator who has said where the certificate is should not have the server
+  quietly use a different one because a file turned up in the working
+  directory.
+- 17.2: **Half a pair is refused rather than replaced.** A renewal that wrote
+  one file leaves exactly that state, and falling back to a self-signed
+  certificate there would hide it for as long as it took somebody to notice the
+  browser warning. The message names both paths.
+- 17.2: The acceptor is no longer baked into the accept loop. `Certificates`
+  holds it behind a lock and hands one out per connection, so a reload takes
+  effect on the very next handshake — and **the swap only happens after a
+  successful parse**, so a reload landing between the two files of a renewal
+  leaves the working certificate serving.
+- 17.2: SIGHUP is the trigger, because it is how every other service on the
+  machine is told to re-read what is on disk — a renewal hook that already
+  sends it needs no special case for GOM. `@restart` will call the same
+  `reload()` in 17.5; that is what the holder was for.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

@@ -1095,7 +1095,11 @@ pub const ELEMENTS: &[&str] = &[
 pub type Shared = Arc<Mutex<Hub>>;
 
 /// Bind the configured address and accept connections until asked to stop.
-pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
+pub async fn listen(
+    hub: Shared,
+    config: Arc<Config>,
+    certificates: Arc<tls::Certificates>,
+) -> Result<()> {
     let addr = SocketAddr::new(config.server.bind, config.server.port);
     let listener = TcpListener::bind(addr)
         .await
@@ -1103,26 +1107,12 @@ pub async fn listen(hub: Shared, config: Arc<Config>) -> Result<()> {
     // What was actually bound, which is not what was asked for when the config
     // says port 0 — and port 0 is how you ask the machine to pick a free one.
     let addr = listener.local_addr().unwrap_or(addr);
-    // Built once at startup: a certificate problem should stop the server now,
-    // not surprise the first person who tries to connect over TLS.
-    let acceptor = if config.tls.enabled {
-        match tls::acceptor(&config) {
-            Ok(a) => Some(a),
-            Err(e) => {
-                tracing::error!(error = %e, "TLS disabled: could not prepare a certificate");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     tracing::info!(
         %addr,
-        tls = acceptor.is_some(),
+        tls = certificates.ready(),
         "listening — telnet, http and tls share this port"
     );
-    serve_listener(hub, config, listener, acceptor).await
+    serve_listener(hub, config, listener, certificates).await
 }
 
 /// Accept connections on an already-bound listener.
@@ -1132,7 +1122,7 @@ pub async fn serve_listener(
     hub: Shared,
     config: Arc<Config>,
     listener: TcpListener,
-    acceptor: Option<TlsAcceptor>,
+    certificates: Arc<tls::Certificates>,
 ) -> Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -1145,7 +1135,9 @@ pub async fn serve_listener(
         };
         let hub = Arc::clone(&hub);
         let config = Arc::clone(&config);
-        let acceptor = acceptor.clone();
+        // Asked for per connection rather than captured once, which is what
+        // lets a reloaded certificate take effect on the very next handshake.
+        let acceptor = certificates.acceptor();
         tokio::spawn(async move {
             if let Err(e) = serve(hub, stream, peer, config, acceptor).await {
                 tracing::debug!(%peer, error = %e, "connection ended");
@@ -1789,13 +1781,9 @@ mod tests {
 
         // Generated in memory rather than on disk: these tests are about the
         // multiplexer, not about where certificates are kept.
-        let (acceptor, cert_pem) = if with_tls {
+        let (prepared, cert_pem) = if with_tls {
             let (cert, key) = tls::generate_self_signed().unwrap();
-            let server_config = tls::server_config(&cert, &key).unwrap();
-            (
-                Some(TlsAcceptor::from(Arc::new(server_config))),
-                Some(cert),
-            )
+            (Some(tls::server_config(&cert, &key).unwrap()), Some(cert))
         } else {
             (None, None)
         };
@@ -1803,7 +1791,11 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = serve_listener(shared, config, listener, acceptor).await;
+            let certificates = match prepared {
+                Some(prepared) => tls::Certificates::from_config(Arc::clone(&config), prepared),
+                None => tls::Certificates::load(Arc::clone(&config)),
+            };
+            let _ = serve_listener(shared, config, listener, certificates).await;
         });
         TestServer { addr, cert_pem }
     }
@@ -2175,7 +2167,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let serving = Arc::clone(&shared);
         tokio::spawn(async move {
-            let _ = serve_listener(serving, config, listener, None).await;
+            let certificates = tls::Certificates::load(Arc::clone(&config));
+            let _ = serve_listener(serving, config, listener, certificates).await;
         });
 
         let body = "name=God&password=wrong";

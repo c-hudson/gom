@@ -11,8 +11,8 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use tokio_rustls::TlsAcceptor;
@@ -24,50 +24,181 @@ use crate::config::Config;
 /// Names a generated development certificate is valid for.
 const DEV_SUBJECT_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1"];
 
-/// Build the acceptor, generating a development certificate if needed.
-pub fn acceptor(config: &Config) -> Result<TlsAcceptor> {
-    let (cert_pem, key_pem) = load_or_generate(config)?;
-    let server_config = server_config(&cert_pem, &key_pem)?;
-    Ok(TlsAcceptor::from(Arc::new(server_config)))
+/// Where a certificate is looked for, in order.
+///
+/// A named pair in the configuration is the only candidate: an operator who has
+/// said where the certificate is should not have the server quietly use a
+/// different one because a file turned up in the working directory.
+///
+/// Otherwise, beside the server and then in the data directory. The first is
+/// so that dropping a real certificate next to the binary is the whole of the
+/// work; the second is where a generated one lives, and searching it is what
+/// stops every restart from making a new self-signed certificate and asking
+/// everybody to trust it again.
+fn candidates(config: &Config) -> Vec<(PathBuf, PathBuf)> {
+    if let (Some(cert), Some(key)) = (&config.tls.cert, &config.tls.key) {
+        return vec![(cert.clone(), key.clone())];
+    }
+    vec![
+        (PathBuf::from("cert.pem"), PathBuf::from("key.pem")),
+        (
+            config.db.dir.join("cert.pem"),
+            config.db.dir.join("key.pem"),
+        ),
+    ]
 }
 
-/// Read the configured certificate and key, making them if they are missing.
+/// Where a generated certificate is written: the last place it would be looked
+/// for, so the next start finds it rather than making another.
+fn generation_target(config: &Config) -> (PathBuf, PathBuf) {
+    candidates(config)
+        .pop()
+        .expect("there is always at least one candidate")
+}
+
+/// Read the certificate and key, making them if none is to be found.
 ///
 /// Returns PEM text rather than parsed material so the generating and loading
 /// paths converge immediately and cannot drift apart.
 fn load_or_generate(config: &Config) -> Result<(String, String)> {
-    let cert_path = &config.tls.cert;
-    let key_path = &config.tls.key;
-
-    match (fs::read_to_string(cert_path), fs::read_to_string(key_path)) {
-        (Ok(cert), Ok(key)) => {
-            tracing::info!(cert = %cert_path.display(), "loaded TLS certificate");
-            return Ok((cert, key));
+    for (cert_path, key_path) in candidates(config) {
+        match (fs::read_to_string(&cert_path), fs::read_to_string(&key_path)) {
+            (Ok(cert), Ok(key)) => {
+                tracing::info!(cert = %cert_path.display(), "loaded TLS certificate");
+                return Ok((cert, key));
+            }
+            // Neither is here. Try the next place.
+            (Err(a), Err(b))
+                if a.kind() == io::ErrorKind::NotFound && b.kind() == io::ErrorKind::NotFound =>
+            {
+                continue;
+            }
+            // One of the pair is here and the other is not. Almost always a
+            // half-finished install or a renewal that wrote one file — and
+            // falling back to a self-signed certificate here would hide that
+            // for as long as it took somebody to notice the browser warning.
+            (cert, key) => {
+                let (missing, found) = if cert.is_err() {
+                    (&cert_path, &key_path)
+                } else {
+                    (&key_path, &cert_path)
+                };
+                let why = cert.err().or(key.err()).map(|e| e.to_string()).unwrap_or_default();
+                anyhow::bail!(
+                    "found {} but not {}: {why}. A certificate and its key go \
+                     together, so this is left alone rather than quietly \
+                     replaced with a self-signed one.",
+                    found.display(),
+                    missing.display()
+                );
+            }
         }
-        (Err(e), _) | (_, Err(e)) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| {
-                format!("reading TLS material from {}", cert_path.display())
-            });
-        }
-        _ => {}
     }
 
+    let (cert_path, key_path) = generation_target(config);
     anyhow::ensure!(
         config.tls.self_signed,
-        "no certificate at {} and tls.self_signed is off",
-        cert_path.display()
+        "no certificate found (looked for {}) and tls.self_signed is off",
+        candidates(config)
+            .iter()
+            .map(|(c, _)| c.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 
     let (cert, key) = generate_self_signed()?;
     // Written next to each other, so a restart reuses the same certificate and
     // a browser that was told to trust it stays happy.
-    write_private(cert_path, &cert)?;
-    write_private(key_path, &key)?;
+    write_private(&cert_path, &cert)?;
+    write_private(&key_path, &key)?;
     tracing::warn!(
         cert = %cert_path.display(),
         "generated a self-signed certificate; browsers will warn about it"
     );
     Ok((cert, key))
+}
+
+/// The certificate the server is currently serving, and the ability to change
+/// it without stopping.
+///
+/// The acceptor used to be built once at startup, which meant a renewed
+/// certificate did not take effect until somebody restarted the whole server —
+/// and restarting is precisely what this half of GOM exists not to do. Now it
+/// is held behind a lock and swapped.
+///
+/// **The swap only ever happens after a successful parse.** A renewal writes
+/// two files, and a reload that landed between them would otherwise take TLS
+/// down until somebody noticed. A reload that fails leaves the certificate
+/// that is working exactly where it is and says what went wrong.
+pub struct Certificates {
+    config: Arc<Config>,
+    current: RwLock<Option<Arc<ServerConfig>>>,
+}
+
+impl Certificates {
+    /// Prepare the certificate at startup.
+    ///
+    /// A certificate problem is reported and TLS is left off, rather than the
+    /// server refusing to start: the same port also carries plain telnet and
+    /// HTTP, and taking those down over a certificate would be a worse failure
+    /// than serving them without TLS and saying so loudly.
+    pub fn load(config: Arc<Config>) -> Arc<Certificates> {
+        let certificates = Arc::new(Certificates {
+            config,
+            current: RwLock::new(None),
+        });
+        if !certificates.config.tls.enabled {
+            return certificates;
+        }
+        if let Err(e) = certificates.reload() {
+            tracing::error!(error = %e, "TLS disabled: could not prepare a certificate");
+        }
+        certificates
+    }
+
+    /// Read the files again and start using what they say.
+    ///
+    /// This is what a renewal needs, and what `@restart` triggers: the world
+    /// is replaced often, certificates change rarely, and neither should have
+    /// to wait for the other.
+    pub fn reload(&self) -> Result<()> {
+        anyhow::ensure!(self.config.tls.enabled, "TLS is turned off in the configuration");
+        let (cert_pem, key_pem) = load_or_generate(&self.config)?;
+        // Parsed before anything is swapped, so a half-written file during a
+        // renewal cannot leave the server without a certificate.
+        let prepared = Arc::new(server_config(&cert_pem, &key_pem)?);
+        match self.current.write() {
+            Ok(mut held) => {
+                let replacing = held.is_some();
+                *held = Some(prepared);
+                if replacing {
+                    tracing::info!("TLS certificate reloaded");
+                }
+                Ok(())
+            }
+            Err(_) => anyhow::bail!("the certificate lock is poisoned"),
+        }
+    }
+
+    /// An acceptor for one connection, or `None` when there is no certificate.
+    pub fn acceptor(&self) -> Option<TlsAcceptor> {
+        let held = self.current.read().ok()?;
+        held.as_ref().map(|c| TlsAcceptor::from(Arc::clone(c)))
+    }
+
+    /// Whether TLS is actually being served, as against merely asked for.
+    pub fn ready(&self) -> bool {
+        self.current.read().is_ok_and(|held| held.is_some())
+    }
+
+    /// Build a holder around a certificate already in hand. For tests.
+    #[cfg(test)]
+    pub fn from_config(config: Arc<Config>, prepared: ServerConfig) -> Arc<Certificates> {
+        Arc::new(Certificates {
+            config,
+            current: RwLock::new(Some(Arc::new(prepared))),
+        })
+    }
 }
 
 /// Make a self-signed certificate valid for the usual local names.
@@ -156,11 +287,21 @@ mod tests {
         }
     }
 
+    /// A config naming an explicit pair, which is also what the test harness
+    /// and any real deployment do.
     fn config_in(dir: &TempDir) -> Config {
         let mut c = Config::default();
-        c.tls.cert = dir.0.join("cert.pem");
-        c.tls.key = dir.0.join("key.pem");
+        c.tls.cert = Some(dir.0.join("cert.pem"));
+        c.tls.key = Some(dir.0.join("key.pem"));
         c
+    }
+
+    fn cert_of(config: &Config) -> PathBuf {
+        config.tls.cert.clone().expect("a named certificate")
+    }
+
+    fn key_of(config: &Config) -> PathBuf {
+        config.tls.key.clone().expect("a named key")
     }
 
     #[test]
@@ -176,11 +317,11 @@ mod tests {
     fn missing_material_is_generated_and_written() {
         let dir = TempDir::new("gen");
         let config = config_in(&dir);
-        assert!(!config.tls.cert.exists());
+        assert!(!cert_of(&config).exists());
 
         let (cert, _) = load_or_generate(&config).unwrap();
-        assert!(config.tls.cert.exists());
-        assert!(config.tls.key.exists());
+        assert!(cert_of(&config).exists());
+        assert!(key_of(&config).exists());
         assert!(cert.contains("BEGIN CERTIFICATE"));
     }
 
@@ -202,7 +343,7 @@ mod tests {
         let dir = TempDir::new("perms");
         let config = config_in(&dir);
         load_or_generate(&config).unwrap();
-        let mode = fs::metadata(&config.tls.key).unwrap().permissions().mode();
+        let mode = fs::metadata(key_of(&config)).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "key is readable by others: {mode:o}");
     }
 
@@ -213,15 +354,15 @@ mod tests {
         config.tls.self_signed = false;
         let err = load_or_generate(&config).unwrap_err().to_string();
         assert!(err.contains("self_signed is off"), "{err}");
-        assert!(!config.tls.cert.exists());
+        assert!(!cert_of(&config).exists());
     }
 
     #[test]
     fn damaged_material_is_reported_rather_than_silently_regenerated() {
         let dir = TempDir::new("damaged");
         let config = config_in(&dir);
-        fs::write(&config.tls.cert, "this is not a certificate").unwrap();
-        fs::write(&config.tls.key, "nor is this a key").unwrap();
+        fs::write(cert_of(&config), "this is not a certificate").unwrap();
+        fs::write(key_of(&config), "nor is this a key").unwrap();
         // It loads as text; the failure surfaces when rustls tries to use it.
         let (cert, key) = load_or_generate(&config).unwrap();
         let err = server_config(&cert, &key).unwrap_err().to_string();
@@ -231,8 +372,133 @@ mod tests {
     #[test]
     fn an_acceptor_can_be_built_from_nothing() {
         let dir = TempDir::new("acceptor");
-        let config = config_in(&dir);
-        acceptor(&config).unwrap();
+        let config = Arc::new(config_in(&dir));
+        let certificates = Certificates::load(config);
+        assert!(certificates.ready(), "no certificate was prepared");
+        assert!(certificates.acceptor().is_some());
+    }
+
+    /// A config that names nothing, so the search runs. `db.dir` is the second
+    /// place looked in, which is what these exercise — the first is the
+    /// working directory, and a test must not depend on what is lying in it.
+    fn searching_config(dir: &TempDir) -> Config {
+        let mut c = Config::default();
+        c.db.dir = dir.0.clone();
+        c
+    }
+
+    #[test]
+    fn a_certificate_that_is_simply_there_is_used_without_being_configured() {
+        // The whole point: drop a real certificate beside the server and it is
+        // used, with nothing to configure.
+        let dir = TempDir::new("found");
+        let config = searching_config(&dir);
+        let (mine, my_key) = generate_self_signed().unwrap();
+        fs::write(dir.0.join("cert.pem"), &mine).unwrap();
+        fs::write(dir.0.join("key.pem"), &my_key).unwrap();
+
+        let (cert, key) = load_or_generate(&config).unwrap();
+        assert_eq!(cert, mine, "it made a new one instead of using mine");
+        assert_eq!(key, my_key);
+    }
+
+    #[test]
+    fn with_nothing_to_find_it_falls_back_to_making_one() {
+        let dir = TempDir::new("fallback");
+        let config = searching_config(&dir);
+        let (cert, _) = load_or_generate(&config).unwrap();
+        assert!(cert.contains("BEGIN CERTIFICATE"));
+        // Written where it will be found next time, not somewhere it will be
+        // made again from scratch on every start.
+        assert!(dir.0.join("cert.pem").exists());
+        let (again, _) = load_or_generate(&config).unwrap();
+        assert_eq!(cert, again);
+    }
+
+    #[test]
+    fn a_named_certificate_turns_the_search_off() {
+        // An operator who has said where the certificate is should not have
+        // the server quietly use a different one because a file turned up in
+        // the working directory.
+        let dir = TempDir::new("named");
+        let mut config = searching_config(&dir);
+        let named = dir.0.join("elsewhere");
+        fs::create_dir_all(&named).unwrap();
+        config.tls.cert = Some(named.join("cert.pem"));
+        config.tls.key = Some(named.join("key.pem"));
+
+        // A pair sitting in the place the search *would* have looked.
+        let (decoy, decoy_key) = generate_self_signed().unwrap();
+        fs::write(dir.0.join("cert.pem"), &decoy).unwrap();
+        fs::write(dir.0.join("key.pem"), &decoy_key).unwrap();
+
+        let (cert, _) = load_or_generate(&config).unwrap();
+        assert_ne!(cert, decoy, "the search ran even though a path was named");
+        assert!(named.join("cert.pem").exists());
+    }
+
+    #[test]
+    fn half_a_pair_is_reported_rather_than_quietly_replaced() {
+        // A renewal that wrote one file, or a half-finished install. Falling
+        // back to a self-signed certificate here would hide it for as long as
+        // it took somebody to notice the browser warning.
+        let dir = TempDir::new("half");
+        let config = searching_config(&dir);
+        let (cert, _) = generate_self_signed().unwrap();
+        fs::write(dir.0.join("cert.pem"), &cert).unwrap();
+
+        let refused = load_or_generate(&config).unwrap_err().to_string();
+        assert!(refused.contains("cert.pem"), "{refused}");
+        assert!(refused.contains("key.pem"), "{refused}");
+        assert!(
+            !dir.0.join("key.pem").exists(),
+            "it made a key to go with somebody else's certificate"
+        );
+    }
+
+    #[test]
+    fn a_reload_picks_up_a_renewed_certificate() {
+        let dir = TempDir::new("renew");
+        let config = Arc::new(config_in(&dir));
+        let certificates = Certificates::load(Arc::clone(&config));
+        assert!(certificates.ready());
+
+        let (renewed, renewed_key) = generate_self_signed().unwrap();
+        fs::write(cert_of(&config), &renewed).unwrap();
+        fs::write(key_of(&config), &renewed_key).unwrap();
+        certificates.reload().expect("the renewed pair should load");
+        assert!(certificates.acceptor().is_some());
+    }
+
+    #[test]
+    fn a_reload_that_fails_leaves_the_working_certificate_serving() {
+        // The case this design exists for. A renewal writes two files, and a
+        // reload landing between them must not take TLS down until somebody
+        // notices — so the swap happens only after a successful parse.
+        let dir = TempDir::new("midwrite");
+        let config = Arc::new(config_in(&dir));
+        let certificates = Certificates::load(Arc::clone(&config));
+        assert!(certificates.ready(), "nothing was serving to begin with");
+
+        fs::write(cert_of(&config), "half a file, mid-renewal").unwrap();
+        let refused = certificates.reload().unwrap_err();
+        assert!(
+            certificates.ready(),
+            "a bad reload took TLS down: {refused}"
+        );
+        assert!(certificates.acceptor().is_some());
+    }
+
+    #[test]
+    fn turning_tls_off_leaves_nothing_serving() {
+        let dir = TempDir::new("off");
+        let mut config = config_in(&dir);
+        config.tls.enabled = false;
+        let certificates = Certificates::load(Arc::new(config));
+        assert!(!certificates.ready());
+        assert!(certificates.acceptor().is_none());
+        // And says so plainly rather than pretending to reload.
+        assert!(certificates.reload().is_err());
     }
 
     #[test]

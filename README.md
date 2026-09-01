@@ -44,7 +44,11 @@ https://localhost:4201
 ```
 
 The certificate is self-signed, so a browser will warn about it the first time.
-Point `[tls] cert` and `key` at a real one for anything but development.
+For a real one, drop `cert.pem` and `key.pem` beside the server — the full
+chain and the private key — and they are used without anything to configure.
+`[tls] cert` and `key` name a path instead, which turns that search off. Either
+way, `kill -HUP` after a renewal re-reads them without stopping; a reload that
+fails changes nothing and the certificate already serving keeps serving.
 
 Either way there are three ways in, and no account is needed for two of them:
 connect as an existing character, make one, or take a guest. Guests are named
@@ -352,7 +356,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1135 of them. Most reach into a module directly, which is the right way to test a
+1142 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

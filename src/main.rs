@@ -307,14 +307,23 @@ async fn run() -> Result<()> {
 
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
 
+    // Prepared now, so a certificate problem is reported at startup rather than
+    // surprising the first person who connects over TLS — but held rather than
+    // baked into the accept loop, so a renewed one can be picked up without
+    // stopping. Built here rather than inside `listen` so that whoever needs
+    // to ask for a reload has something to ask.
+    let certificates = net::tls::Certificates::load(Arc::clone(&config));
+    let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
+
     tokio::select! {
-        result = net::listen(Arc::clone(&hub), Arc::clone(&config)) => result?,
+        result = net::listen(Arc::clone(&hub), Arc::clone(&config), certificates) => result?,
         signal = shutdown_signal() => tracing::info!(signal, "shutting down"),
     }
 
     flusher.abort();
     dumper.abort();
     ticker.abort();
+    reloader.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -546,6 +555,44 @@ async fn run_scripts(hub: net::Shared, tick_ms: u64) {
         let Ok(mut hub) = hub.lock() else { break };
         hub.run_scripts();
     }
+}
+
+/// Read the certificate again whenever asked.
+///
+/// SIGHUP is how every other service on the machine is told to re-read what is
+/// on disk, so it is how this one is told too — a renewal hook that already
+/// knows to send it needs no special case for GOM. `@restart` reloads through
+/// the same call, which is the point of the certificate being held behind a
+/// lock rather than baked into the accept loop.
+///
+/// A failed reload is reported and changed nothing: whatever was serving keeps
+/// serving.
+#[cfg(unix)]
+async fn reload_certificates_on_hup(certificates: std::sync::Arc<net::tls::Certificates>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hangup = match signal(SignalKind::hangup()) {
+        Ok(stream) => stream,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot listen for SIGHUP; certificates will not reload");
+            return;
+        }
+    };
+    while hangup.recv().await.is_some() {
+        match certificates.reload() {
+            Ok(()) => tracing::info!("re-read the certificate on SIGHUP"),
+            Err(e) => tracing::error!(
+                error = %e,
+                "could not re-read the certificate; the one already loaded is still serving"
+            ),
+        }
+    }
+}
+
+/// Nothing to listen for. Windows has no SIGHUP, and inventing another trigger
+/// for it here would be a second mechanism to keep working.
+#[cfg(not(unix))]
+async fn reload_certificates_on_hup(_certificates: std::sync::Arc<net::tls::Certificates>) {
+    std::future::pending::<()>().await
 }
 
 /// Take a full dump once a day, at the configured hour.

@@ -59,10 +59,21 @@ impl Default for Server {
 #[serde(default, deny_unknown_fields)]
 pub struct Tls {
     pub enabled: bool,
-    pub cert: PathBuf,
-    pub key: PathBuf,
-    /// Generate a self-signed certificate at `cert`/`key` when they are missing.
-    /// Convenient for development; point at a real certificate in production.
+    /// Where the certificate is, if you want to say.
+    ///
+    /// Left out — which is the default — the server looks for `cert.pem` and
+    /// `key.pem` beside itself and then in the data directory, and uses the
+    /// first pair it finds. Dropping a real certificate next to the server is
+    /// then the whole of the work. Naming a path here turns the search off:
+    /// an operator who has said where the certificate is should not have the
+    /// server quietly use a different one because a file turned up in the
+    /// working directory.
+    pub cert: Option<PathBuf>,
+    pub key: Option<PathBuf>,
+    /// Generate a self-signed certificate when none is found. Convenient for
+    /// development; turn it off in production, so a certificate that has gone
+    /// missing stops the server rather than being silently replaced by one no
+    /// browser will trust.
     pub self_signed: bool,
 }
 
@@ -70,8 +81,8 @@ impl Default for Tls {
     fn default() -> Self {
         Self {
             enabled: true,
-            cert: PathBuf::from("data/cert.pem"),
-            key: PathBuf::from("data/key.pem"),
+            cert: None,
+            key: None,
             self_signed: true,
         }
     }
@@ -269,6 +280,11 @@ impl Config {
             self.db.snapshot_hour
         );
         anyhow::ensure!(self.script.tick_ms > 0, "script.tick_ms must be > 0");
+        anyhow::ensure!(
+            self.tls.cert.is_some() == self.tls.key.is_some(),
+            "tls.cert and tls.key go together: name both, or neither and let \
+             the server look for cert.pem and key.pem itself"
+        );
         anyhow::ensure!(
             self.world.crowd_individual <= self.world.icons_before_crowd,
             "world.crowd_individual ({}) must not exceed world.icons_before_crowd ({})",
