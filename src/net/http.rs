@@ -46,10 +46,6 @@ pub struct WebSessions {
 }
 
 impl WebSessions {
-    pub fn new() -> Self {
-        WebSessions::default()
-    }
-
     /// Start a session and return its token.
     pub fn create(&mut self, who: Dbref, host: &str) -> String {
         let token = new_token();
@@ -165,7 +161,7 @@ pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
     let token = cookie_value(headers, COOKIE)?;
     let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
     let hub = state.hub.lock().ok()?;
-    let who = hub.web.lookup(&token, ttl)?;
+    let who = state.gate.logins().lookup(&token, ttl)?;
     // A session outlives the character only until the next request.
     hub.world.exists(who).then_some(who)
 }
@@ -225,10 +221,7 @@ async fn login(
             Err(_) => return internal_error(),
         };
         match hub.authenticate(&form.name, &form.password, &host) {
-            Ok(who) => {
-                let token = hub.web.create(who, &host);
-                Ok(token)
-            }
+            Ok(who) => Ok(who),
             Err(e) => {
                 hub.record_failed_login(&form.name, &host);
                 Err(e.to_string())
@@ -237,9 +230,9 @@ async fn login(
     };
 
     match outcome {
-        Ok(token) => {
+        Ok(who) => {
             tracing::info!(host = %host, name = %form.name, "web login");
-            welcome(&state, token)
+            welcome(&state, who, &host)
         }
         Err(message) => {
             tracing::info!(host = %host, name = %form.name, "failed web login");
@@ -251,10 +244,11 @@ async fn login(
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(token) = cookie_value(&headers, COOKIE)
-        && let Ok(mut hub) = state.hub.lock()
-    {
-        hub.web.remove(&token);
+    // The world is not asked. Logging out of a browser is giving up a cookie,
+    // and cookies are the gate's — so this keeps working while the world is
+    // being replaced, which is exactly when somebody might reach for it.
+    if let Some(token) = cookie_value(&headers, COOKIE) {
+        state.gate.logins().remove(&token);
     }
     let mut response = Response::builder()
         .status(StatusCode::SEE_OTHER)
@@ -426,16 +420,13 @@ async fn create(
             return internal_error();
         };
         hub.create_character(&form.name, &form.password, &host)
-            .map(|who| {
-                let token = hub.web.create(who, &host);
-                (who, token)
-            })
+
     };
 
     match made {
-        Ok((who, token)) => {
+        Ok(who) => {
             tracing::info!(host = %host, name = %form.name, %who, "character created on the web");
-            welcome(&state, token)
+            welcome(&state, who, &host)
         }
         Err(e) => {
             tracing::info!(host = %host, name = %form.name, "refused a new character");
@@ -457,15 +448,14 @@ async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
                 .get(who)
                 .map(|o| o.name.clone())
                 .unwrap_or_default();
-            let token = hub.web.create(who, &host);
-            (name, token)
+            (who, name)
         })
     };
 
     match admitted {
-        Ok((name, token)) => {
+        Ok((who, name)) => {
             tracing::info!(host = %host, guest = %name, "a guest connected");
-            welcome(&state, token)
+            welcome(&state, who, &host)
         }
         Err(e) => {
             tracing::info!(host = %host, why = %e, "a guest was turned away");
@@ -474,8 +464,12 @@ async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
-/// Set the session cookie and send them to the desktop.
-fn welcome(state: &AppState, token: String) -> Response {
+/// Start a session, set its cookie, and send them to the desktop.
+///
+/// The cookie is minted here rather than by each caller because the store now
+/// lives on the gate: one place that knows how a session begins.
+fn welcome(state: &AppState, who: Dbref, host: &str) -> Response {
+    let token = state.gate.logins().create(who, host);
     let cookie = session_cookie(
         &token,
         state.secure,
@@ -532,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_session_can_be_looked_up_and_removed() {
-        let mut s = WebSessions::new();
+        let mut s = WebSessions::default();
         let ttl = Duration::hours(1);
         let token = s.create(Dbref::GOD, "10.0.0.1");
         assert_eq!(s.lookup(&token, ttl), Some(Dbref::GOD));
@@ -544,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_session_expires() {
-        let mut s = WebSessions::new();
+        let mut s = WebSessions::default();
         let token = s.create(Dbref::GOD, "10.0.0.1");
         let ttl = Duration::hours(1);
         let later = OffsetDateTime::now_utc() + Duration::hours(2);

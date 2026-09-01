@@ -204,6 +204,13 @@ pub enum ToGate {
         #[serde(flatten)]
         reply: Reply,
     },
+    /// Forget every cookie this character holds.
+    ///
+    /// `Close` ends the sockets; this ends the right to open another. A page
+    /// whose socket closes asks for a new one immediately, so a logout that
+    /// left the cookie valid would put somebody straight back on the desktop
+    /// they had just left.
+    ForgetLogins { who: Dbref },
     /// Going down on purpose, so the gate spawns a new one rather than
     /// treating the closed socket as a crash.
     GoingDown { reason: String },

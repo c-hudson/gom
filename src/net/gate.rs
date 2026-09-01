@@ -23,6 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::ipc::protocol::ToGate;
 use crate::net::Wire;
 
+#[cfg(test)]
+use crate::db::object::Dbref;
+
 /// Everything the gate knows about one connection.
 struct Connection {
     /// Where its output goes.
@@ -40,6 +43,13 @@ struct Connection {
 #[derive(Default)]
 pub struct Gate {
     connections: Mutex<HashMap<u64, Connection>>,
+    /// Who is holding a login cookie.
+    ///
+    /// Here rather than in the world because a cookie is what gets a browser
+    /// back on its socket, and the point of the split is that a browser does
+    /// not have to log in again because the world was replaced. Sessions were
+    /// only ever kept in memory, so a restart used to end every one of them.
+    logins: Mutex<crate::net::http::WebSessions>,
     /// The next session id.
     ///
     /// Handed out here rather than by the world, because a connection has to
@@ -53,6 +63,11 @@ impl Gate {
     pub fn new() -> (Arc<Gate>, mpsc::UnboundedSender<ToGate>, mpsc::UnboundedReceiver<ToGate>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Arc::new(Gate::default()), tx, rx)
+    }
+
+    /// The cookie store, for the routes that mint and check them.
+    pub fn logins(&self) -> std::sync::MutexGuard<'_, crate::net::http::WebSessions> {
+        self.logins.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A name for a connection that is about to exist.
@@ -108,9 +123,19 @@ impl Gate {
                 // it here would throw away the very message telling somebody
                 // why they are being turned out.
             }
-            // Nothing else has a far end yet. `Identified` and `Answer` are
-            // read in 17.4, when the cookies move here; `GoingDown` in 17.5,
-            // when there is a process to bring back.
+            ToGate::ForgetLogins { who } => {
+                // The world has turned somebody out. Closing their sockets is
+                // not enough: a page whose socket closes asks for another one
+                // at once, and a cookie still valid would hand it straight
+                // back. Both halves of leaving, in the half that holds each.
+                let forgotten = self.logins().forget_all_for(who);
+                if forgotten > 0 {
+                    tracing::info!(player = %who, sessions = forgotten, "web sessions ended");
+                }
+            }
+            // `Identified` is read in 17.6, when there is a world to replace
+            // and a reason to remember who was on what. `Answer` in 17.6 too,
+            // with the calls; `GoingDown` in 17.7.
             _ => {}
         }
     }
@@ -193,6 +218,42 @@ mod tests {
         let (gate, _heard, _closed) = gate_with_one();
         gate.deliver(ToGate::Close { session: 1 });
         gate.deliver(ToGate::Close { session: 1 });
+    }
+
+    #[test]
+    fn a_cookie_outlives_the_world_being_replaced() {
+        // The reason the store is here at all. A cookie is what gets a browser
+        // back on a socket, so keeping it in the world would mean everybody
+        // logging in again every time the world was replaced — which is the
+        // one thing this split exists to prevent.
+        let (gate, _tx, _rx) = Gate::new();
+        let token = gate.logins().create(Dbref::new(4), "10.0.0.1");
+        let ttl = time::Duration::seconds(3600);
+        assert_eq!(gate.logins().lookup(&token, ttl), Some(Dbref::new(4)));
+    }
+
+    #[test]
+    fn the_world_can_end_every_cookie_a_character_holds() {
+        // Closing the sockets is not logging out: a page whose socket closes
+        // asks for another one at once, and a cookie still good would hand it
+        // straight back. So the world says both things, and each half does its
+        // own.
+        let (gate, _tx, _rx) = Gate::new();
+        let ttl = time::Duration::seconds(3600);
+        let ada = Dbref::new(4);
+        let one = gate.logins().create(ada, "10.0.0.1");
+        let two = gate.logins().create(ada, "10.0.0.2");
+        let someone_else = gate.logins().create(Dbref::new(5), "10.0.0.3");
+
+        gate.deliver(ToGate::ForgetLogins { who: ada });
+
+        assert_eq!(gate.logins().lookup(&one, ttl), None);
+        assert_eq!(gate.logins().lookup(&two, ttl), None, "only one of hers went");
+        assert_eq!(
+            gate.logins().lookup(&someone_else, ttl),
+            Some(Dbref::new(5)),
+            "somebody else was logged out too"
+        );
     }
 
     #[test]

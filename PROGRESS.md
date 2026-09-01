@@ -156,7 +156,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.2 A certificate found rather than configured, and re-read on demand
 - [x] 17.3 The world's output becomes gate frames; the gate holds the sockets
 - [x] 17.4 A telnet connection becomes a relay; the world holds the stage
-- [ ] 17.5 The gate becomes a process: `gom world --gate <path>`
+- [x] 17.5 The cookies move to the gate
+- [ ] 17.6 The gate becomes a process: `gom world --gate <path>`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1668,6 +1669,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 17.4: `rejoined` is deliberately not `opened`: no banner, no prompt, no "has
   connected". A restart that announced everybody would fill every room with
   greetings for arrivals nobody made.
+- 17.5: `WebSessions` moved from the `Hub` to the `Gate`. A cookie is what
+  gets a browser back onto a socket, and sessions were only ever kept in
+  memory — so leaving them in the world would have meant everybody logging in
+  again every time the world was replaced, which is the one thing this split
+  exists to prevent.
+- 17.5: `log_out_completely` now says two things to two halves: `Close` ends
+  the sockets, `ForgetLogins` ends the right to open another. That was already
+  the rule; it is now split along the same seam as everything else.
+- 17.5: `/logout` stopped touching the world entirely. Logging out of a browser
+  is giving up a cookie, so it keeps working while the world is being replaced
+  — which is exactly the moment somebody might reach for it.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

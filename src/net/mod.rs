@@ -79,7 +79,6 @@ pub struct Hub {
     pub presence: Presence,
     /// Browsers holding a login cookie. Separate from `presence`: a cookie
     /// means you may open a socket, presence means you are in the world.
-    pub web: http::WebSessions,
     /// How far the map reaches, from configuration.
     map_radius: i32,
     /// Where changes are written, once one has been opened.
@@ -190,7 +189,6 @@ impl Hub {
         Hub {
             world,
             presence: Presence::new(),
-            web: http::WebSessions::new(),
             map_radius,
             journal: None,
             scheduler: Scheduler::default(),
@@ -718,10 +716,10 @@ impl Hub {
         for session in self.presence.sessions_for(who) {
             self.send_event(session.id, serde_json::json!({ "type": "goodbye" }));
         }
-        let forgotten = self.web.forget_all_for(who);
-        if forgotten > 0 {
-            tracing::info!(player = %who, sessions = forgotten, "web sessions ended");
-        }
+        // Asked of the gate, which holds the cookies: a cookie is what gets a
+        // browser back on a socket, so ending the sockets without ending the
+        // cookies is not logging anybody out.
+        self.to_gate(ToGate::ForgetLogins { who });
         self.disconnect_everyone(who)
     }
 
