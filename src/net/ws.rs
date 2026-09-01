@@ -114,45 +114,7 @@ async fn run(
             Ok(h) => h,
             Err(_) => return,
         };
-        h.log_in_as(who, &host, session_id);
-        h.attach(session_id);
-    }
-
-    {
-        let mut h = match hub.lock() {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-        let name = h.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
-        // The page needs to know who it is before it can label anything.
-        //
-        // It is also told what an upload may be, so that it can shrink a large
-        // photograph to fit rather than refuse it. Sent rather than written
-        // into the page, because a limit the page believed and the server did
-        // not would show up as uploads failing for no visible reason.
-        let _ = tx.send(Wire::Event(json!({
-            "type": "hello",
-            "dbref": who.as_i64(),
-            "name": name,
-            "upload": {
-                "max_bytes": config.web.max_upload_bytes,
-                "max_pixels": config.web.max_upload_pixels,
-                "largest_edge": crate::media::LARGEST_EDGE,
-            },
-            // So the page can offer exactly the themes that exist, rather than
-            // keeping a list of its own that could drift from this one.
-            "themes": crate::db::attr::THEMES,
-            // Same reasoning: the page tells somebody how long a password must
-            // be, and should be told rather than deciding for itself.
-            "password_min": crate::db::password::MIN_LENGTH,
-        })));
-        h.announce_presence(who, "has connected.");
-        h.show_surroundings(who);
-        // A brand new connection has seen nothing, so any memory of an older
-        // session that happened to reuse this id must not suppress the first
-        // room it is sent.
-        h.invalidate_view(session_id);
-        h.push_views();
+        h.browser_opened(session_id, who, &host, &config);
     }
 
     tracing::info!(%host, player = %who, "browser connected");
@@ -168,8 +130,23 @@ async fn run(
         let Ok(message) = incoming else { break };
         match message {
             Message::Text(text) => {
-                if let Some(reply) = handle(&hub, who, &text) {
-                    let _ = tx.send(Wire::Event(reply));
+                // Parsed here and handed over as a message, not as bytes: a
+                // malformed frame is the page's bug and is answered on the
+                // spot, and the world only ever sees frames it can act on.
+                match serde_json::from_str::<ClientMessage>(&text) {
+                    Ok(message) => {
+                        let mut h = match hub.lock() {
+                            Ok(h) => h,
+                            Err(_) => break,
+                        };
+                        h.message(session_id, message);
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Wire::Event(json!({
+                            "type": "error",
+                            "text": format!("bad message: {e}"),
+                        })));
+                    }
                 }
             }
             Message::Close(_) => break,
@@ -184,13 +161,7 @@ async fn run(
             Ok(h) => h,
             Err(_) => return,
         };
-        // Only if this call is what ended it: a booted connection has already
-        // been announced.
-        if h.log_out(who, session_id) && !h.presence.is_connected(who) {
-            h.announce_presence(who, "has disconnected.");
-        }
-        // Everyone left behind should see the icon go.
-        h.push_views();
+        h.closed(session_id);
     }
     // The world has forgotten the session; the gate lets go of the socket.
     gate.detach(session_id);
@@ -198,85 +169,6 @@ async fn run(
 
     drop(tx);
     let _ = pump.await;
-}
-
-/// Act on one message from the page. Returns anything to send straight back.
-fn handle(hub: &Shared, who: Dbref, raw: &str) -> Option<Value> {
-    let message: ClientMessage = match serde_json::from_str(raw) {
-        Ok(m) => m,
-        Err(e) => {
-            // A malformed frame is the page's bug, not the player's; say so
-            // rather than dropping it silently.
-            return Some(json!({ "type": "error", "text": format!("bad message: {e}") }));
-        }
-    };
-
-    match message {
-        ClientMessage::Cmd { line } => {
-            let mut h = hub.lock().ok()?;
-            // The same dispatcher, the same command table, the same world.
-            h.run_command(who, &line);
-            None
-        }
-        ClientMessage::Open { dbref } => {
-            // A write lock, not a read one: an object with a script answers a
-            // double-click itself, and starting that script changes the world.
-            let mut h = hub.lock().ok()?;
-            h.double_clicked(who, Dbref::new(dbref))
-        }
-        ClientMessage::PanelAction {
-            id,
-            button,
-            selection,
-        } => {
-            // Cancel is the way out of every panel and never reaches a script:
-            // backing out of a window should not be an event anyone has to
-            // remember to handle.
-            let mut h = hub.lock().ok()?;
-            if button == crate::net::panel::CANCEL {
-                h.panel_closed(&id, who);
-                return None;
-            }
-            // The selection arrives as space-separated text rather than as a
-            // list, because GOMTalk has no list — but it does have `words` and
-            // `word`, which is how it reads every other collection.
-            let picked = selection.join(" ");
-            let arguments = [
-                crate::lang::value::Value::text(button),
-                crate::lang::value::Value::text(picked),
-            ];
-            h.panel_answer(who, &id, "panel_action", &arguments, true)
-                .map(|why| json!({ "type": "error", "text": why }))
-        }
-        ClientMessage::PanelOpen { id, item } => {
-            let mut h = hub.lock().ok()?;
-            // Opening an item leaves the panel where it is: looking at one
-            // picture should not throw away the list you were working through.
-            h.panel_answer(who, &id, "panel_open", &[crate::lang::value::Value::text(item)], false)
-                .map(|why| json!({ "type": "error", "text": why }))
-        }
-        ClientMessage::Properties { dbref } => {
-            let h = hub.lock().ok()?;
-            let target = Dbref::new(dbref);
-            match crate::net::view::properties_event(&h.world, &h.presence, who, target) {
-                Some(window) => Some(window),
-                None => Some(json!({
-                    "type": "error",
-                    "text": format!("You cannot look at #{dbref}."),
-                })),
-            }
-        }
-        ClientMessage::Prefs { ui } => {
-            let encoded = match crate::net::view::check_prefs(&ui) {
-                Ok(encoded) => encoded,
-                Err(why) => return Some(json!({ "type": "error", "text": why })),
-            };
-            let mut h = hub.lock().ok()?;
-            h.remember_layout(who, &encoded);
-            None
-        }
-        ClientMessage::Ping => Some(json!({ "type": "pong" })),
-    }
 }
 
 #[cfg(test)]

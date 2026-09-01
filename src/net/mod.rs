@@ -252,6 +252,135 @@ impl Hub {
         self.stages.insert(session, Stage::Playing { who });
     }
 
+    /// A browser has arrived, with a cookie the gate has already checked.
+    ///
+    /// The other half of [`Hub::opened`]: a terminal is sent a banner and put
+    /// through the login prompt, while a browser has already proved who it is.
+    pub fn browser_opened(&mut self, session: u64, who: Dbref, host: &str, config: &Config) {
+        self.attach(session);
+        self.log_in_as(who, host, session);
+        self.stages.insert(session, Stage::Playing { who });
+
+        let name = self.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
+        // The page needs to know who it is before it can label anything.
+        //
+        // It is also told what an upload may be, so that it can shrink a large
+        // photograph to fit rather than refuse it. Sent rather than written
+        // into the page, because a limit the page believed and the server did
+        // not would show up as uploads failing for no visible reason.
+        self.to_gate(ToGate::Send {
+            session,
+            wire: Wire::Event(serde_json::json!({
+                "type": "hello",
+                "dbref": who.as_i64(),
+                "name": name,
+                "upload": {
+                    "max_bytes": config.web.max_upload_bytes,
+                    "max_pixels": config.web.max_upload_pixels,
+                    "largest_edge": crate::media::LARGEST_EDGE,
+                },
+                // So the page can offer exactly the themes that exist, rather
+                // than keeping a list of its own that could drift from this one.
+                "themes": crate::db::attr::THEMES,
+                // Same reasoning: the page tells somebody how long a password
+                // must be, and should be told rather than deciding for itself.
+                "password_min": crate::db::password::MIN_LENGTH,
+            })),
+        });
+        self.announce_presence(who, "has connected.");
+        self.show_surroundings(who);
+        // A brand new connection has seen nothing, so any memory of an older
+        // session that happened to reuse this id must not suppress the first
+        // room it is sent.
+        self.invalidate_view(session);
+        self.push_views();
+    }
+
+    /// A frame from a browser.
+    ///
+    /// What the WebSocket task used to do inline. It lives here for the same
+    /// reason the login prompt does: the socket is a relay, and what a message
+    /// *means* is the world's business.
+    pub fn message(&mut self, session: u64, message: crate::net::ws::ClientMessage) {
+        use crate::net::ws::ClientMessage;
+        let Some(Stage::Playing { who }) = self.stages.get(&session).cloned() else {
+            // A frame on a connection nobody is on. Not an error: a browser
+            // may still have had one in flight when it was closed.
+            return;
+        };
+        let answer = match message {
+            ClientMessage::Cmd { line } => {
+                // The same dispatcher, the same command table, the same world.
+                self.run_command(who, &line);
+                None
+            }
+            ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
+            ClientMessage::PanelAction {
+                id,
+                button,
+                selection,
+            } => {
+                // Cancel is the way out of every panel and never reaches a
+                // script: backing out of a window should not be an event
+                // anyone has to remember to handle.
+                if button == crate::net::panel::CANCEL {
+                    self.panel_closed(&id, who);
+                    None
+                } else {
+                    // The selection arrives as space-separated text rather than
+                    // as a list, because GOMTalk has no list — but it does have
+                    // `words` and `word`, which is how it reads every other
+                    // collection.
+                    let arguments = [
+                        crate::lang::value::Value::text(button),
+                        crate::lang::value::Value::text(selection.join(" ")),
+                    ];
+                    self.panel_answer(who, &id, "panel_action", &arguments, true)
+                        .map(|why| serde_json::json!({ "type": "error", "text": why }))
+                }
+            }
+            ClientMessage::PanelOpen { id, item } => {
+                // Opening an item leaves the panel where it is: looking at one
+                // picture should not throw away the list you were working
+                // through.
+                self.panel_answer(
+                    who,
+                    &id,
+                    "panel_open",
+                    &[crate::lang::value::Value::text(item)],
+                    false,
+                )
+                .map(|why| serde_json::json!({ "type": "error", "text": why }))
+            }
+            ClientMessage::Properties { dbref } => {
+                let target = Dbref::new(dbref);
+                Some(
+                    crate::net::view::properties_event(&self.world, &self.presence, who, target)
+                        .unwrap_or_else(|| {
+                            serde_json::json!({
+                                "type": "error",
+                                "text": format!("You cannot look at #{dbref}."),
+                            })
+                        }),
+                )
+            }
+            ClientMessage::Prefs { ui } => match crate::net::view::check_prefs(&ui) {
+                Ok(encoded) => {
+                    self.remember_layout(who, &encoded);
+                    None
+                }
+                Err(why) => Some(serde_json::json!({ "type": "error", "text": why })),
+            },
+            ClientMessage::Ping => Some(serde_json::json!({ "type": "pong" })),
+        };
+        if let Some(event) = answer {
+            self.to_gate(ToGate::Send {
+                session,
+                wire: Wire::Event(event),
+            });
+        }
+    }
+
     /// A line typed at a terminal.
     ///
     /// Returns whether the connection should stay open. `false` is `quit`
@@ -3039,6 +3168,70 @@ mod tests {
         h.input(2, "say hello", "10.0.0.2");
         let heard = lines(&mut rx).join("\n");
         assert!(heard.contains("hello"), "she was put back at the prompt: {heard}");
+    }
+
+    #[test]
+    fn a_browser_is_told_who_it_is_before_anything_else() {
+        let (mut h, mut rx) = wired();
+        let config = Config::default();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &config);
+
+        let events: Vec<serde_json::Value> = drain_events(&mut rx);
+        let hello = events.first().expect("nothing was sent to the browser");
+        assert_eq!(hello["type"], "hello");
+        assert_eq!(hello["name"], "God");
+        // The limits come from the server, so the size the page shrinks a
+        // picture to fit is the size the server will actually take.
+        assert!(hello["upload"]["max_bytes"].is_number());
+        assert!(hello["themes"].is_array());
+    }
+
+    #[test]
+    fn a_browser_frame_reaches_the_same_dispatcher_a_terminal_does() {
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = lines(&mut rx);
+        h.message(
+            5,
+            crate::net::ws::ClientMessage::Cmd {
+                line: "say hello".into(),
+            },
+        );
+        assert!(lines(&mut rx).join("\n").contains("hello"));
+    }
+
+    #[test]
+    fn a_ping_is_answered_on_the_connection_it_came_from() {
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+        h.message(5, crate::net::ws::ClientMessage::Ping);
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "pong"),
+            "no pong came back: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_frame_on_a_connection_nobody_is_on_is_ignored() {
+        // A browser may still have had one in flight when it was closed.
+        let (mut h, _rx) = wired();
+        h.message(404, crate::net::ws::ClientMessage::Ping);
+    }
+
+    fn drain_events(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                wire: Wire::Event(event),
+                ..
+            } = frame
+            {
+                out.push(event);
+            }
+        }
+        out
     }
 
     // ---- Scripts answering events ----

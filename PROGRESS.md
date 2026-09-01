@@ -157,7 +157,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.3 The world's output becomes gate frames; the gate holds the sockets
 - [x] 17.4 A telnet connection becomes a relay; the world holds the stage
 - [x] 17.5 The cookies move to the gate
-- [ ] 17.6 The gate becomes a process: `gom world --gate <path>`
+- [x] 17.6 A browser connection becomes a relay too
+- [ ] 17.7 The gate becomes a process, and `@restart`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1680,6 +1681,14 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 17.5: `/logout` stopped touching the world entirely. Logging out of a browser
   is giving up a cookie, so it keeps working while the world is being replaced
   — which is exactly the moment somebody might reach for it.
+- 17.6: The WebSocket task followed the telnet one. `ws::handle` — which
+  reached for the world lock five different ways — became `Hub::message`, and
+  the startup block became `Hub::browser_opened`. Both sockets are now relays,
+  and the world has one small door: `opened`, `browser_opened`, `rejoined`,
+  `input`, `message`, `closed`.
+- 17.6: A malformed frame is still answered by the socket rather than the
+  world. It is the page's bug, not the player's, and the world should only ever
+  see frames it can act on.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this
