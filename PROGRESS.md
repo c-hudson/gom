@@ -1806,6 +1806,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   directory they run in. They take an explicit "here" now.
 - 19.1: That certificate and its key were not in `.gitignore`. They had never
   been committed, and now they cannot be by an absent-minded `git add -A`.
+- 19.2: Asked how a non-admin uploads a picture, and the answer turned out to
+  be that it already works — an ordinary player gets two waiting to be
+  approved, is refused the third with a message saying why, and gets a place
+  back when one is approved. Now covered end to end rather than only in the
+  admin path, which is all `desktop` exercised before.
+- 19.2: A guest is refused, and that is worth a test precisely *because*
+  nothing in the code says "guest": `@upload` is simply absent from the guest
+  profile's command list, so a refactor could take the rule away without the
+  word ever appearing in the diff.
+- 19.2: The real gap was the README, which said who may upload and never said
+  *how*. There is no command — you drag the file onto the thing — and what you
+  may drop it on is what you control, which for an ordinary player means
+  themselves and what they made.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

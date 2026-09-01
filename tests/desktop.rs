@@ -1087,3 +1087,174 @@ fn a_character_can_pick_a_theme_from_their_own_window() {
     assert!(theme["editable"] == true, "God cannot change their own theme");
     server.stop();
 }
+
+
+#[test]
+fn an_ordinary_player_may_upload_two_pictures_and_then_must_wait() {
+    // The rule as stated: everybody but a guest may upload, two at a time
+    // waiting to be approved, and a place frees when one is dealt with.
+    let server = Server::start("player-upload");
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+
+    // Two things of her own. `@create` is on the ordinary player's list; a
+    // player owns what they make, and that is what lets them dress it.
+    let mut made = Vec::new();
+    for name in ["Portrait", "Lamp", "Kite"] {
+        let said = ada.send(&format!("@create {name}"));
+        made.push(
+            said.split('#')
+                .nth(1)
+                .and_then(|rest| rest.split('.').next())
+                .and_then(|n| n.trim().parse::<i64>().ok())
+                .unwrap_or_else(|| panic!("no dbref for {name}: {said}")),
+        );
+    }
+
+    let picture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/backgrounds/campfire.jpg"),
+    )
+    .expect("the shipped art");
+
+    for (n, dbref) in made.iter().take(2).enumerate() {
+        let reply = post_picture(&server, "Ada", "swordfish99", *dbref, &picture);
+        assert!(
+            reply.contains("\"state\":\"pending\""),
+            "upload {} was refused: {reply}",
+            n + 1
+        );
+    }
+
+    // The third is refused, and the refusal says why and what to do about it.
+    let refused = post_picture(&server, "Ada", "swordfish99", made[2], &picture);
+    assert!(refused.contains("waiting to be approved"), "{refused}");
+    assert!(refused.contains("limit"), "{refused}");
+
+    // Approving one frees a place, which is the half that makes the limit a
+    // queue rather than a wall.
+    let mut god = server.as_god();
+    god.send(&format!("@approve #{}", made[0]));
+    let now = post_picture(&server, "Ada", "swordfish99", made[2], &picture);
+    assert!(
+        now.contains("\"state\":\"pending\""),
+        "approving one did not free a place: {now}"
+    );
+
+    server.stop();
+}
+
+#[test]
+fn a_player_may_dress_their_own_character() {
+    // The one thing everybody has to upload onto: themselves. Their icon is in
+    // the room, which is where a picture gets dropped.
+    let server = Server::start("player-icon");
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    let dbref: i64 = ada
+        .send("examine me")
+        .split('#')
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .expect("a dbref for Ada");
+
+    let picture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/backgrounds/campfire.jpg"),
+    )
+    .expect("the shipped art");
+    let reply = post_picture(&server, "Ada", "swordfish99", dbref, &picture);
+    assert!(reply.contains("\"state\":\"pending\""), "{reply}");
+    server.stop();
+}
+
+#[test]
+fn a_guest_may_not_upload_anything() {
+    // Not a rule written about guests anywhere: `@upload` is simply not on the
+    // guest profile's command list, and the upload route asks the same
+    // question every command does. Worth a test precisely *because* nothing
+    // says "guest" — a refactor could take the check away without the word
+    // ever appearing in the diff.
+    let server = Server::start("guest-upload");
+
+    // A guest cookie comes from the front door, not from a password.
+    let reply = post_form(&server, "/guest", "");
+    let cookie = reply
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("set-cookie:"))
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.trim().split(';').next().unwrap_or_default().to_string())
+        .unwrap_or_else(|| panic!("no guest session:\n{reply}"));
+
+    // God makes something for the guest to try it on. What the guest may not
+    // do is upload at all, so it does not matter whose object it is.
+    let mut god = server.as_god();
+    let made = god.send("@create Vase");
+    let dbref: i64 = made
+        .split('#')
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("a dbref for the Vase");
+
+    let picture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/backgrounds/campfire.jpg"),
+    )
+    .expect("the shipped art");
+    let refused = upload_with_cookie(&server, &cookie, dbref, &picture);
+    assert!(
+        !refused.contains("\"ok\":true"),
+        "a guest uploaded a picture:\n{refused}"
+    );
+    assert!(
+        refused.contains("not allowed") || refused.contains("do not control"),
+        "the refusal says nothing useful:\n{refused}"
+    );
+    server.stop();
+}
+
+/// POST a form and hand back the whole reply, headers included.
+fn post_form(server: &Server, path: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("setting a read timeout");
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .expect("posting");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// An upload on a session that was not opened with a password.
+fn upload_with_cookie(server: &Server, cookie: &str, dbref: i64, bytes: &[u8]) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("setting a read timeout");
+    write!(
+        stream,
+        "POST /upload/{dbref} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Cookie: {cookie}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+        bytes.len()
+    )
+    .expect("sending the upload headers");
+    stream.write_all(bytes).expect("sending the picture");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
+}

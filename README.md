@@ -184,6 +184,19 @@ and the blur is a different, smaller file with the detail genuinely thrown away
 rather than a filter the page applies. Anyone can undo a filter with the
 developer tools; nobody can sharpen back detail that was never sent.
 
+**To upload: drag an image file from your desktop onto the thing in the
+browser** — onto its icon, or onto a window you already have open for it. There
+is no command; a picture is a file, and dragging it is how a file gets to a
+server.
+
+What you may drop it on is what you *control*: yourself, and anything you made.
+An ordinary character can dress their own icon and anything they `@create`d. A
+room's background needs the room to be yours, so ordinary players cannot
+redecorate somebody else's hall.
+
+(`@picture <object>=<path>` is a different thing: it points an object at an
+image the server already has, such as one under `/assets`. It uploads nothing.)
+
 Everyone except guests may upload. A person may have **two pictures waiting for
 approval at a time**; getting one approved, or having one removed, frees a
 place. Administrators have no limit.
@@ -398,7 +411,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1185 of them. Most reach into a module directly, which is the right way to test a
+1189 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
