@@ -546,6 +546,21 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
         .collect()
 }
 
+/// Attributes a tool sets, which the settings window therefore does not show.
+///
+/// Three numbers describing how a picture is cropped are not something anybody
+/// types: you drag the picture until it looks right. The window points at the
+/// tool instead, and `@set` still works for anybody who would rather type —
+/// this hides a row, it does not close a door.
+///
+/// A list beside the specs rather than a field on each of the forty-one, which
+/// would have been forty-one edits to say one thing about three of them.
+pub const SET_BY_TOOL: &[&str] = &["ZOOM", "FOCUS_X", "FOCUS_Y"];
+
+pub fn set_by_tool(name: &str) -> bool {
+    SET_BY_TOOL.contains(&name)
+}
+
 /// Give every object the registry attributes it does not yet have.
 ///
 /// `defaults_for` runs when an object is *created*, which is exactly right for

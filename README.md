@@ -224,7 +224,7 @@ Two objects sit in the master room and are on everybody's shortcut bar:
 
 | | |
 |---|---|
-| **Picture Editor** | drag to move, wheel or slider to zoom, Reset to undo |
+| **Picture Editor** | choose one of your pictures, then drag to move and wheel or slide to zoom |
 | **Script Editor** | GOMTalk with colour, line numbers, and the compiler's errors on the line they happened |
 
 Each is an ordinary object with a two-line script, and that is worth saying
@@ -452,7 +452,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1263 of them. Most reach into a module directly, which is the right way to test a
+1272 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

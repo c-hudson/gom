@@ -1008,6 +1008,56 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_table_does_not_show_what_the_editor_sets() {
+        // Three numbers describing a crop are not something anybody types.
+        // The window points at the editor instead — and the link is where the
+        // three boxes used to be.
+        let js = asset("app.js");
+        let header = js
+            .split("function describe(")
+            .nth(1)
+            .and_then(|rest| rest.split("const heading").next())
+            .expect("describe no longer builds the window");
+        assert!(header.contains("Adjust zoom and centring"), "{header:.400}");
+        assert!(header.contains("kind: \"picture\""), "{header:.400}");
+        // Offered only when it is theirs to change.
+        assert!(header.contains("view.mine"), "{header:.400}");
+    }
+
+    #[test]
+    fn saving_a_framing_puts_the_window_away() {
+        // An editor that saved and then sat there is asking to be saved twice.
+        let js = asset("app.js");
+        let editor = js
+            .split("function pictureEditor(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no picture editor");
+        assert!(editor.contains("if (done) done()"), "{editor:.400}");
+        assert!(
+            js.contains("close: function ()"),
+            "a window cannot put itself away"
+        );
+    }
+
+    #[test]
+    fn the_chooser_offers_a_way_past_the_list() {
+        // A list is never quite what somebody wants: naming an object works,
+        // and naming a person works for whoever may look at other people's.
+        let js = asset("app.js");
+        let chooser = js
+            .split("function pictureChooser(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no chooser");
+        assert!(chooser.contains("Or name an object"), "{chooser:.400}");
+        assert!(chooser.contains("may_choose_owner"), "anybody may list anybody");
+        // Resolved by the world, because resolving a name is a permission
+        // question and the page is in no position to ask it.
+        assert!(chooser.contains("what: typed"), "{chooser:.400}");
+    }
+
+    #[test]
     fn a_window_may_be_given_more_than_one_class() {
         // `classList.add` throws on a string containing a space, and an
         // exception here takes the whole window with it — which is exactly

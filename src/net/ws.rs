@@ -62,7 +62,19 @@ pub enum ClientMessage {
     /// The page could open one by itself, since it has the values already. It
     /// asks instead so that the payload is built in one place, by the half
     /// that knows who may read what.
-    Edit { dbref: i64, kind: String },
+    ///
+    /// Either a `dbref`, or a `what` to be resolved by name — the chooser
+    /// lets you type an object instead of picking one, and lets an
+    /// administrator type whose pictures to list. Names are resolved by the
+    /// world, because resolving a name is a permission question and the page
+    /// is in no position to ask it.
+    Edit {
+        kind: String,
+        #[serde(default)]
+        dbref: Option<i64>,
+        #[serde(default)]
+        what: Option<String>,
+    },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
     /// Keep-alive from the page.

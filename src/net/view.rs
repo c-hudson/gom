@@ -433,6 +433,10 @@ pub fn object_view(
         .attrs
         .iter()
         .filter(|(name, attr)| !attr.flags.is_internal() && !attr::is_internal(name))
+        // Three numbers describing a crop are not something anybody types —
+        // you drag the picture until it looks right — so the window points at
+        // the editor instead of showing boxes for them.
+        .filter(|(name, _)| !attr::set_by_tool(name))
         .map(|(name, attr)| {
             let spec = attr::spec(name);
             let (editor, least, most, choices) = describe_kind(spec.map(|s| s.kind));
@@ -654,7 +658,15 @@ pub fn object_event(
 /// implement one, because it gets ten statements per tick and a drag fires
 /// sixty events a second — so what crosses is the *name* of an editor the page
 /// knows how to draw, and adding one later is a name here and a case there.
-pub const EDITORS: &[&str] = &["picture", "script"];
+pub const EDITORS: &[&str] = &["picture", "pictures", "script"];
+
+/// The most pictures a chooser lists.
+///
+/// Finding them is a walk over every object, the same one `@find` does, so the
+/// cost is bounded by the world rather than by the answer — but a window with
+/// a thousand thumbnails in it is not a window anybody can use, and asking the
+/// browser to draw one is unkind for no gain.
+pub const MOST_LISTED: usize = 200;
 
 /// One editor, opened on one object, for one person.
 ///
@@ -689,19 +701,56 @@ pub fn editor_event(
     });
 
     match kind {
+        "pictures" => {
+            // Owned, not merely controlled. Controlling something is a
+            // permission question asked per object — profiles, ownership,
+            // God — and answering it for every object in the world to build a
+            // list would be a great deal of work for a list nobody asked to be
+            // exhaustive. Owning is a field, and it is what "my pictures"
+            // means to the person asking.
+            let mut mine: Vec<serde_json::Value> = world
+                .iter()
+                .filter(|o| o.owner == target)
+                .filter(|o| {
+                    !o.attr_value("PICTURE").unwrap_or_default().trim().is_empty()
+                        || !o.attr_value("ICON").unwrap_or_default().trim().is_empty()
+                })
+                .take(MOST_LISTED)
+                .map(|o| {
+                    let frame = Frame::of(o);
+                    serde_json::json!({
+                        "dbref": o.id.as_i64(),
+                        "name": o.name,
+                        "what": o.otype.name(),
+                        "icon": versioned(o, icon_or_picture(o)),
+                        "zoom": frame.zoom,
+                        "focus_x": frame.focus_x,
+                        "focus_y": frame.focus_y,
+                        // Whether *this* viewer may change it, asked per
+                        // object rather than assumed from the listing.
+                        "mine": perm::can(world, viewer, o.id, perm::Access::Write),
+                    })
+                })
+                .collect();
+            mine.sort_by(|a, b| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .cmp(&b["name"].as_str().unwrap_or_default().to_lowercase())
+            });
+            event["pictures"] = mine.into();
+            event["owner"] = object.name.clone().into();
+            // Only somebody who can moderate may look at another person's
+            // things. The same question the Approval Gallery asks, so there is
+            // one answer to "is this an administrator" rather than two.
+            event["may_choose_owner"] = perm::may_moderate(world, viewer).into();
+        }
         "picture" => {
             let frame = Frame::of(object);
             // Its own picture, or its icon — the same fallback the properties
             // window uses, so what you adjust is what you were looking at.
-            let art = {
-                let picture = object.attr_value("PICTURE").unwrap_or_default();
-                if picture.trim().is_empty() {
-                    object.attr_value("ICON").unwrap_or_default()
-                } else {
-                    picture
-                }
-            };
-            event["picture"] = versioned(object, art).into();
+            event["picture"] = versioned(object, icon_or_picture(object)).into();
             event["zoom"] = frame.zoom.into();
             event["focus_x"] = frame.focus_x.into();
             event["focus_y"] = frame.focus_y.into();
@@ -711,6 +760,19 @@ pub fn editor_event(
         }
     }
     Some(event)
+}
+
+/// An object's picture, or its icon when it has no picture of its own.
+///
+/// The fallback the properties window uses, so what you adjust is what you
+/// were looking at.
+fn icon_or_picture(object: &crate::db::object::Object) -> &str {
+    let picture = object.attr_value("PICTURE").unwrap_or_default();
+    if picture.trim().is_empty() {
+        object.attr_value("ICON").unwrap_or_default()
+    } else {
+        picture
+    }
 }
 
 /// The same window, but showing what the thing *is* rather than what it says
@@ -1195,6 +1257,71 @@ mod tests {
         let script = editor_event(&w, alice, alice, "script").expect("a script editor");
         assert!(script["source"].is_string());
         assert!(script["zoom"].is_null(), "a script editor carries a frame");
+    }
+
+    #[test]
+    fn the_chooser_lists_what_you_own_and_nothing_else() {
+        // Owned rather than merely controlled: controlling something is a
+        // permission question asked per object, and answering it for every
+        // object in a world to build a list is a great deal of work for a list
+        // nobody asked to be exhaustive.
+        let (mut w, p, alice) = scene();
+        let _ = &p;
+        let hers = w.create(ObjType::Thing, "Portrait", alice).unwrap();
+        w.set_attr_internal(hers, "PICTURE", "/picture/9").unwrap();
+        let plain = w.create(ObjType::Thing, "Rock", alice).unwrap();
+        let theirs = w.create(ObjType::Thing, "Statue", Dbref::GOD).unwrap();
+        w.set_attr_internal(theirs, "PICTURE", "/picture/8").unwrap();
+
+        let listed = editor_event(&w, alice, alice, "pictures").unwrap();
+        let names: Vec<&str> = listed["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert!(names.contains(&"Portrait"), "{names:?}");
+        assert!(!names.contains(&"Rock"), "something with no picture: {names:?}");
+        assert!(!names.contains(&"Statue"), "somebody else's: {names:?}");
+        let _ = plain;
+    }
+
+    #[test]
+    fn only_a_moderator_may_look_at_somebody_elses_pictures() {
+        // The same question the Approval Gallery asks, so there is one answer
+        // to "is this an administrator" rather than two that can disagree.
+        let (w, p, alice) = scene();
+        let _ = &p;
+        assert_eq!(
+            editor_event(&w, alice, alice, "pictures").unwrap()["may_choose_owner"],
+            false
+        );
+        assert_eq!(
+            editor_event(&w, Dbref::GOD, Dbref::GOD, "pictures").unwrap()["may_choose_owner"],
+            true
+        );
+    }
+
+    #[test]
+    fn a_listed_picture_says_whether_this_viewer_may_change_it() {
+        // Asked per object rather than assumed from the listing: an
+        // administrator looking at somebody else's things is looking, and the
+        // window should say so rather than offering controls that the server
+        // would then refuse.
+        let (mut w, p, alice) = scene();
+        let _ = &p;
+        let theirs = w.create(ObjType::Thing, "Statue", alice).unwrap();
+        w.set_attr_internal(theirs, "PICTURE", "/picture/8").unwrap();
+
+        let listed = editor_event(&w, Dbref::GOD, alice, "pictures").unwrap();
+        let statue = listed["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "Statue")
+            .expect("it should be listed");
+        // God may change anything; the field is filled in per object.
+        assert!(statue["mine"].is_boolean(), "{statue}");
     }
 
     #[test]
@@ -1761,6 +1888,17 @@ mod tests {
         let v = object_view(&w, &p, alice, lamp).unwrap();
         let offered: Vec<&str> = v.attributes.iter().map(|a| a.name.as_str()).collect();
         for spec in attr::settable_specs_for(ObjType::Thing) {
+            // Except the ones a tool sets. Three numbers describing a crop are
+            // not something anybody types, so the window points at the editor
+            // — and `@set` still takes them from anybody who would rather.
+            if attr::set_by_tool(spec.name) {
+                assert!(
+                    !offered.contains(&spec.name),
+                    "{} is the editor's to set and should not be a box",
+                    spec.name
+                );
+                continue;
+            }
             assert!(offered.contains(&spec.name), "{} was not offered", spec.name);
         }
         assert!(v.attributes.iter().all(|a| a.editable));

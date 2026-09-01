@@ -1401,12 +1401,13 @@ fn double_clicking_an_application_opens_its_editor() {
             .unwrap_or_else(|| panic!("no {name} on the bar: {bar}"))
     };
 
-    // The picture editor opens on whoever double-clicked it.
+    // The picture editor asks which picture rather than guessing. Covered in
+    // full by `the_picture_editor_opens_a_chooser_rather_than_assuming`; here
+    // it is only the seam being proved — a double-click reached the script.
     desktop.send_raw(serde_json::json!({ "type": "open", "dbref": find("Picture Editor") }));
     let opened = desktop.next_of("editor", Duration::from_secs(10));
-    assert_eq!(opened["kind"], "picture");
-    assert_eq!(opened["name"], "God", "it opened on the wrong thing");
-    assert!(opened["zoom"].is_number(), "{opened}");
+    assert_eq!(opened["kind"], "pictures");
+    assert_eq!(opened["owner"], "God", "it listed the wrong person's");
 
     // The script editor opens on itself, and the first thing it shows is the
     // script that opened it.
@@ -1417,5 +1418,85 @@ fn double_clicking_an_application_opens_its_editor() {
         script["source"].as_str().unwrap_or_default().contains("edit \"script\""),
         "it did not open on itself: {script}"
     );
+    server.stop();
+}
+
+
+#[test]
+fn framing_somebody_elses_picture_is_refused_by_the_world() {
+    // The editor hides its controls when the object is not yours, and that is
+    // a courtesy rather than a boundary: the page is somebody else's computer.
+    // What actually stops it is `perm::can`, on the same path every other
+    // change takes — which is worth proving by sending the change anyway.
+    let server = Server::start("frame-permission");
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+
+    let mut god = server.as_god();
+    let made = god.send("@create Statue");
+    let statue: i64 = made
+        .split('#')
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("a dbref for the Statue");
+
+    // Ada may look at it, and the editor says as much.
+    let mut hers = Socket::open(&server, "Ada", "swordfish99");
+    hers.next_of("room", Duration::from_secs(10));
+    hers.send_raw(serde_json::json!({
+        "type": "edit", "kind": "picture", "dbref": statue
+    }));
+    let editor = hers.next_of("editor", Duration::from_secs(10));
+    assert_eq!(editor["mine"], false, "she was offered controls: {editor}");
+
+    // She sends the change regardless. The world refuses it.
+    hers.command(&format!("@set #{statue}/ZOOM=300"));
+    std::thread::sleep(Duration::from_millis(400));
+    let examined = god.send(&format!("@program #{statue}"));
+    let _ = examined;
+
+    hers.send_raw(serde_json::json!({
+        "type": "edit", "kind": "picture", "dbref": statue
+    }));
+    let after = hers.next_of("editor", Duration::from_secs(10));
+    assert_eq!(
+        after["zoom"], 100,
+        "she framed something that is not hers: {after}"
+    );
+    server.stop();
+}
+
+#[test]
+fn the_picture_editor_opens_a_chooser_rather_than_assuming() {
+    // It used to open on whoever double-clicked it, which is a guess. Now it
+    // asks — listing what they own, with a way past the list.
+    let server = Server::start("chooser");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+    let bar = desktop.next_of("shortcuts", Duration::from_secs(10));
+    let app = bar["shortcuts"]
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["name"] == "Picture Editor"))
+        .and_then(|s| s["dbref"].as_i64())
+        .expect("no Picture Editor");
+
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": app }));
+    let chooser = desktop.next_of("editor", Duration::from_secs(10));
+    assert_eq!(chooser["kind"], "pictures");
+    assert!(chooser["pictures"].is_array(), "{chooser}");
+    // God may look at anybody's.
+    assert_eq!(chooser["may_choose_owner"], true);
+
+    // And a name typed instead of a pick is resolved by the world.
+    desktop.command("@create Portrait");
+    desktop.send_raw(serde_json::json!({
+        "type": "edit", "kind": "picture", "what": "Portrait"
+    }));
+    let opened = desktop.next_of("editor", Duration::from_secs(10));
+    assert_eq!(opened["kind"], "picture");
+    assert_eq!(opened["name"], "Portrait", "{opened}");
     server.stop();
 }

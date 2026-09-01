@@ -1274,7 +1274,10 @@
 
     switch (view.kind) {
       case "picture":
-        made.body.appendChild(pictureEditor(view));
+        made.body.appendChild(pictureEditor(view, made.close));
+        break;
+      case "pictures":
+        made.body.appendChild(pictureChooser(view));
         break;
       case "script":
         made.body.appendChild(scriptEditor(view));
@@ -1290,6 +1293,94 @@
   }
 
   /**
+   * Pick which picture to frame.
+   *
+   * Everything the person *owns* that has a picture — owned rather than merely
+   * controlled, because controlling something is a permission question asked
+   * per object and answering it for a whole world to build a list is a great
+   * deal of work for a list nobody asked to be exhaustive.
+   *
+   * With two ways past the list, because a list is never quite what somebody
+   * wants: name an object directly, and — for an administrator — name whose
+   * pictures to show.
+   */
+  function pictureChooser(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "editor-chooser";
+
+    const shown = view.pictures || [];
+    if (shown.length) {
+      const grid = document.createElement("div");
+      grid.className = "chooser-grid";
+      for (const entry of shown) {
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "chooser-item";
+        pick.title = entry.name + (entry.mine ? "" : " — not yours to change");
+        const art = document.createElement("span");
+        art.className = "chooser-art";
+        paint(art, entry.icon, entry);
+        const label = document.createElement("span");
+        label.className = "chooser-label";
+        label.textContent = entry.name;
+        pick.append(art, label);
+        pick.addEventListener("click", function () {
+          send({ type: "edit", kind: "picture", dbref: entry.dbref });
+        });
+        grid.appendChild(pick);
+      }
+      wrap.appendChild(grid);
+    } else {
+      wrap.appendChild(
+        note(
+          view.owner
+            ? view.owner + " has nothing with a picture on it."
+            : "You have nothing with a picture on it yet."
+        )
+      );
+    }
+
+    // Naming something directly, because a list is never quite what somebody
+    // wants — and a dbref always works.
+    wrap.appendChild(
+      askFor("Or name an object", "a name, or #7", function (typed) {
+        send({ type: "edit", kind: "picture", what: typed });
+      })
+    );
+
+    if (view.may_choose_owner) {
+      wrap.appendChild(
+        askFor("Show somebody else's", "a character's name", function (typed) {
+          send({ type: "edit", kind: "pictures", what: typed });
+        })
+      );
+    }
+    return wrap;
+  }
+
+  /** A labelled box and a button, for the times a list is not enough. */
+  function askFor(label, hint, then) {
+    const row = document.createElement("form");
+    row.className = "chooser-ask";
+    const caption = document.createElement("label");
+    caption.textContent = label;
+    const field = document.createElement("input");
+    field.type = "text";
+    field.placeholder = hint;
+    caption.appendChild(field);
+    const go = document.createElement("button");
+    go.type = "submit";
+    go.textContent = "Open";
+    row.append(caption, go);
+    row.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const typed = field.value.trim();
+      if (typed) then(typed);
+    });
+    return row;
+  }
+
+  /**
    * Zoom and centre a picture by dragging it about.
    *
    * The whole widget is one painted box and three numbers. Nothing is fetched
@@ -1301,7 +1392,7 @@
    * question is asked once, by `perm::can`, on the same path as every other
    * change. Somebody who may look but not write gets the view and no controls.
    */
-  function pictureEditor(view) {
+  function pictureEditor(view, done) {
     const wrap = document.createElement("div");
     wrap.className = "editor-picture";
 
@@ -1444,6 +1535,9 @@
           line: "@set #" + view.dbref + "/" + name + "=" + value,
         });
       }
+      // Finished. The desktop behind it is already redrawing with the new
+      // framing, so leaving the window open would only invite saving twice.
+      if (done) done();
     });
     controls.appendChild(save);
 
@@ -1842,7 +1936,16 @@
       raise(panel);
     });
 
-    return { panel: panel, body: body, key: key };
+    return {
+      panel: panel,
+      body: body,
+      key: key,
+      // So a window that has finished its job can put itself away. An editor
+      // that saved and then sat there is asking to be saved again.
+      close: function () {
+        closeWindow(key);
+      },
+    };
   }
 
   function closeWindow(key) {
@@ -2113,7 +2216,24 @@
         shown.setAttribute("aria-label", view.name);
       }
       paint(shown, art, view);
-      header.appendChild(shown);
+
+      // The picture and, under it, a link saying what clicking it does. The
+      // picture is the obvious thing to click; the link is the thing that
+      // tells you so, and it is where the three framing numbers used to be.
+      const column = document.createElement("div");
+      column.className = "detail-portrait-column";
+      column.appendChild(shown);
+      if (view.mine) {
+        const adjust = document.createElement("button");
+        adjust.type = "button";
+        adjust.className = "editor-open";
+        adjust.textContent = "Adjust zoom and centring";
+        adjust.addEventListener("click", function () {
+          send({ type: "edit", dbref: view.dbref, kind: "picture" });
+        });
+        column.appendChild(adjust);
+      }
+      header.appendChild(column);
     }
     const words = document.createElement("div");
     words.className = "detail-words";

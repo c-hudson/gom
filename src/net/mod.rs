@@ -414,17 +414,26 @@ impl Hub {
                         }),
                 )
             }
-            ClientMessage::Edit { dbref, kind } => {
-                let target = Dbref::new(dbref);
-                Some(
+            ClientMessage::Edit { kind, dbref, what } => {
+                let named = what.clone().unwrap_or_default();
+                let target = match (dbref, what) {
+                    (Some(dbref), _) => Some(Dbref::new(dbref)),
+                    (None, Some(what)) => self.resolve_for_editor(who, &kind, &what),
+                    (None, None) => Some(who),
+                };
+                let found = target.and_then(|target| {
                     crate::net::view::editor_event(&self.world, who, target, &kind)
-                        .unwrap_or_else(|| {
-                            serde_json::json!({
-                                "type": "error",
-                                "text": format!("You cannot edit #{dbref}."),
-                            })
-                        }),
-                )
+                });
+                Some(found.unwrap_or_else(|| {
+                    serde_json::json!({
+                        "type": "error",
+                        "text": if named.is_empty() {
+                            "You cannot edit that.".to_string()
+                        } else {
+                            format!("There is no \"{named}\" you can edit.")
+                        },
+                    })
+                }))
             }
             ClientMessage::Prefs { ui } => match crate::net::view::check_prefs(&ui) {
                 Ok(encoded) => {
@@ -624,6 +633,48 @@ impl Hub {
     pub fn close_session(&mut self, session: u64) {
         self.to_gate(ToGate::Close { session });
         self.closed(session);
+    }
+
+    /// Find what somebody typed into a chooser.
+    ///
+    /// Two different searches, because two different things are being named.
+    /// Choosing whose pictures to list names a **player**, and only somebody
+    /// who may moderate may name anybody but themselves. Choosing an object to
+    /// edit names a **thing**, looked for among what the person owns before
+    /// anywhere else — that is where a chooser's answer should come from, and
+    /// it means a name that is unambiguous among your own things works even
+    /// when the room is full of others.
+    fn resolve_for_editor(&self, who: Dbref, kind: &str, what: &str) -> Option<Dbref> {
+        let what = what.trim();
+        if what.is_empty() {
+            return Some(who);
+        }
+        if let Some(number) = what.strip_prefix('#')
+            && let Ok(id) = number.trim().parse::<Dbref>()
+            && self.world.exists(id)
+        {
+            return Some(id);
+        }
+
+        if kind == "pictures" {
+            let found = self.world.player_by_name(what)?;
+            // Your own always; anybody else's only if you may moderate.
+            return (found == who || crate::perm::may_moderate(&self.world, who))
+                .then_some(found);
+        }
+
+        // Yours first, by name.
+        let lowered = what.to_lowercase();
+        if let Some(owned) = self
+            .world
+            .iter()
+            .find(|o| o.owner == who && o.name.to_lowercase() == lowered)
+        {
+            return Some(owned.id);
+        }
+        // Then whatever that name means where they are standing, which is what
+        // every other command would have done with it.
+        crate::cmd::look::resolve(&self.world, who, what)
     }
 
     /// Say one line to one connection, whoever is on it.

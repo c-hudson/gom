@@ -177,6 +177,12 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 19.10 A sleeper leaves the room, but not the world
 - [x] 19.12 `go home`
 
+## Phase 21 — The picture editor asks which picture
+- [x] 21.1 Saving puts the window away
+- [x] 21.2 The framing numbers leave the settings table; a link replaces them
+- [x] 21.3 A chooser: what you own, or something you name
+- [x] 21.4 An administrator may list somebody else's
+
 ## Phase 20 — A picture at the top, and two small applications
 - [x] 20.1 `ZOOM`, `FOCUS_X`, `FOCUS_Y`, and framing that travels
 - [x] 20.2 The picture at the top of the properties window
@@ -2122,6 +2128,31 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   was a runtime throw.
 - 20.8: `makeWindow` splits on whitespace now, so the next caller with two
   classes gets what it asked for rather than nothing.
+- 21.1: An editor that saved and then sat there is asking to be saved twice.
+  `makeWindow` hands back a `close`, and the picture editor uses it. The script
+  editor deliberately does not: you keep working in it.
+- 21.2: The three framing numbers left the settings table. Nobody types a crop
+  — you drag the picture until it looks right — so the window points at the
+  editor and `@set` still takes them from anybody who would rather type. A list
+  beside the specs rather than a field on each of the forty-one, which would
+  have been forty-one edits to say one thing about three of them.
+- 21.3: The app asked which picture rather than assuming. **Owned, not merely
+  controlled**, and the distinction is the reason: controlling something is a
+  permission question asked per object, and answering it for every object in a
+  world would be a great deal of work for a list nobody asked to be exhaustive.
+  Owning is a field, and it is what "my pictures" means to the person asking.
+  Capped at two hundred.
+- 21.3: A list is never quite what somebody wants, so a name can be typed
+  instead — resolved by the **world**, because resolving a name is a permission
+  question and the page is in no position to ask it. Yours by name first, then
+  whatever the name means where you are standing, which is what every other
+  command would have done with it.
+- 21.4: Listing somebody else's asks `perm::may_moderate` — the same question
+  the Approval Gallery asks, so there is one answer to "is this an
+  administrator" rather than two that can disagree.
+- 21.4: The editor hiding its controls is a courtesy, not a boundary: the page
+  is somebody else's computer. A test sends the change anyway, from somebody
+  who does not own the object, and watches the world refuse it.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

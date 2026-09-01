@@ -403,15 +403,16 @@ fn write_picture_editor(world: &mut World, id: Dbref) {
     let _ = world.set_attr_internal(
         id,
         "DESC",
-        "Double-click to set the zoom and centring of your own picture. Drag \
-         the picture to move it, and use the wheel or the slider to zoom.",
+        "Double-click to choose one of your pictures and set its zoom and \
+         centring. Drag the picture to move it, and use the wheel or the \
+         slider to zoom.",
     );
     let _ = world.set_attr_internal(
         id,
         "SCRIPT",
         "\
 on double_click
-  edit \"picture\" of the actor
+  edit \"pictures\" of the actor
 end double_click
 ",
     );
@@ -774,7 +775,7 @@ mod tests {
         let mut w = World::new();
         bootstrap(&mut w, Some("opensesame")).unwrap();
 
-        for (name, kind) in [("Picture Editor", "picture"), ("Script Editor", "script")] {
+        for (name, kind) in [("Picture Editor", "pictures"), ("Script Editor", "script")] {
             let app = w
                 .iter()
                 .find(|o| o.name == name)
