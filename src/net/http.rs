@@ -876,6 +876,49 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_editor_shows_the_result_rather_than_a_guess() {
+        // It paints the stage with the same helper the desktop uses, so what
+        // is on screen while dragging *is* what will be saved — not a preview
+        // that has to be kept in step with the real thing.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        let editor = js
+            .split("function pictureEditor(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no picture editor");
+        assert!(editor.contains("paint(stage"), "it draws its own way: {editor:.400}");
+        // Dragged, wheeled, and set precisely — a wheel is not available to
+        // everybody and is hard to be exact with.
+        for control in ["pointermove", "wheel", "range", "Reset"] {
+            assert!(editor.contains(control), "no {control}");
+        }
+        // Saved through the same command every other change goes through, so
+        // the permission question is asked in one place.
+        assert!(editor.contains("\"@set #\""), "{editor:.400}");
+        // And a viewer who may not write gets no controls at all.
+        assert!(editor.contains("view.mine"), "it offers controls to everyone");
+
+        assert!(css.contains(".editor-stage"), "the stage is unstyled");
+        assert!(css.contains("touch-action: none"), "a drag will scroll the page");
+    }
+
+    #[test]
+    fn an_editor_the_page_does_not_know_says_so() {
+        // A newer world talking to an older page is the case the protocol
+        // tolerates on purpose. An empty window would look like a bug.
+        let js = asset("app.js");
+        let shell = js
+            .split("function openEditor(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no editor shell");
+        assert!(shell.contains("default:"), "{shell:.300}");
+        assert!(shell.contains("does not have"), "{shell:.300}");
+    }
+
+    #[test]
     fn the_properties_window_opens_with_the_picture() {
         // For anything you recognise by sight, the name and the stats are not
         // what identifies it — and they used to come first.

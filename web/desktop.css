@@ -810,6 +810,8 @@ html, body {
 
 .detail-portrait {
   flex: 0 0 auto;
+  padding: 0;
+  cursor: inherit;
   width: 10rem;
   aspect-ratio: 1;
   border-radius: var(--radius);
@@ -817,6 +819,55 @@ html, body {
   background-repeat: no-repeat;
   background-color: var(--field);
 }
+
+/* ---- Editors ---- */
+
+.editor-picture { display: grid; gap: 0.6rem; }
+
+/* The picture being framed, shown exactly as the desktop will show it: the
+   same two properties, so what you see here is not an approximation of the
+   result, it is the result. */
+.editor-stage {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background-repeat: no-repeat;
+  background-color: var(--field);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.editor-stage.dragging { cursor: grabbing; }
+
+.editor-readout {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-controls {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.editor-controls input[type="range"] { flex: 1 1 auto; min-width: 0; }
+
+.editor-controls button {
+  padding: 0.35rem 0.7rem;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.editor-controls button:hover { border-color: var(--accent); }
+.editor-controls .editor-save { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 
 /* A framed picture is a painted box rather than an <img>: zoom and centring
    are background-size and background-position, which an <img> cannot express

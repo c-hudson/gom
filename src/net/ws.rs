@@ -27,7 +27,15 @@ use crate::net::Wire;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// A line typed into the input box, handled exactly as telnet would.
-    Cmd { line: String },
+    ///
+    /// `quiet` is for a line the page sent on somebody's behalf rather than
+    /// one they typed — dragging a picture, or editing a settings field. The
+    /// confirmation is suppressed and the refusal is not.
+    Cmd {
+        line: String,
+        #[serde(default)]
+        quiet: bool,
+    },
     /// A button pressed on a panel a script opened, with whatever was picked.
     // Read in 11.3, once the hub knows which panels are open.
     #[allow(dead_code)]
@@ -48,6 +56,13 @@ pub enum ClientMessage {
     /// handler first, so on a scripted object it would re-run the very script
     /// this is meant to see past. This builds the window and touches nothing.
     Properties { dbref: i64 },
+    /// Open an editor on an object — the button beside the script box, and
+    /// the picture at the top of a properties window.
+    ///
+    /// The page could open one by itself, since it has the values already. It
+    /// asks instead so that the payload is built in one place, by the half
+    /// that knows who may read what.
+    Edit { dbref: i64, kind: String },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
     /// Keep-alive from the page.
@@ -185,7 +200,7 @@ mod tests {
     #[test]
     fn a_command_frame_is_understood() {
         let m = parse(r#"{"type":"cmd","line":"say hello"}"#).unwrap();
-        assert!(matches!(m, ClientMessage::Cmd { line } if line == "say hello"));
+        assert!(matches!(m, ClientMessage::Cmd { line, quiet: false } if line == "say hello"));
     }
 
     #[test]
@@ -206,6 +221,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_the_page_sent_on_somebody_s_behalf_can_be_marked_quiet() {
+        // The page writes attributes as you drag and type, and the world
+        // confirming each one back is noise. Absent means loud, so a client
+        // that has never heard of this keeps behaving as it did.
+        let m = parse(r#"{"type":"cmd","line":"@set #1/ZOOM=200","quiet":true}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Cmd { quiet: true, .. }));
+        let m = parse(r#"{"type":"cmd","line":"look"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Cmd { quiet: false, .. }));
+    }
+
+    #[test]
     fn nonsense_is_refused_rather_than_guessed_at() {
         assert!(parse("not json").is_err());
         assert!(parse(r#"{"type":"launch_missiles"}"#).is_err());
@@ -218,6 +244,6 @@ mod tests {
         // Pressing return is a real event; the dispatcher decides it means
         // nothing, which is not the socket layer's call to make.
         let m = parse(r#"{"type":"cmd","line":""}"#).unwrap();
-        assert!(matches!(m, ClientMessage::Cmd { line } if line.is_empty()));
+        assert!(matches!(m, ClientMessage::Cmd { line, .. } if line.is_empty()));
     }
 }

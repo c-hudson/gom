@@ -648,6 +648,71 @@ pub fn object_event(
     serde_json::to_value(object_view(world, presence, viewer, target)?).ok()
 }
 
+/// The editors a script or a button can open on an object.
+///
+/// Deliberately a short, closed list. An editor is page code — a script cannot
+/// implement one, because it gets ten statements per tick and a drag fires
+/// sixty events a second — so what crosses is the *name* of an editor the page
+/// knows how to draw, and adding one later is a name here and a case there.
+pub const EDITORS: &[&str] = &["picture", "script"];
+
+/// One editor, opened on one object, for one person.
+///
+/// Not a new frame: `Wire::Event` carries whatever JSON the page can read, and
+/// the page already switches on `type` for rooms, windows and panels. An
+/// editor is one more kind, which is why this whole mechanism needed no
+/// protocol change at all.
+///
+/// `None` when the viewer may not even look at the object — the same gate
+/// `object_view` uses. Whether they may *change* it rides along as `mine`, so
+/// the page can show an editor that reads and does not write.
+pub fn editor_event(
+    world: &World,
+    viewer: Dbref,
+    target: Dbref,
+    kind: &str,
+) -> Option<serde_json::Value> {
+    if !EDITORS.contains(&kind) {
+        return None;
+    }
+    if !perm::can(world, viewer, target, perm::Access::Read) {
+        return None;
+    }
+    let object = world.get(target)?;
+    let mine = perm::can(world, viewer, target, perm::Access::Write);
+    let mut event = serde_json::json!({
+        "type": "editor",
+        "kind": kind,
+        "dbref": target.as_i64(),
+        "name": object.name,
+        "mine": mine,
+    });
+
+    match kind {
+        "picture" => {
+            let frame = Frame::of(object);
+            // Its own picture, or its icon — the same fallback the properties
+            // window uses, so what you adjust is what you were looking at.
+            let art = {
+                let picture = object.attr_value("PICTURE").unwrap_or_default();
+                if picture.trim().is_empty() {
+                    object.attr_value("ICON").unwrap_or_default()
+                } else {
+                    picture
+                }
+            };
+            event["picture"] = versioned(object, art).into();
+            event["zoom"] = frame.zoom.into();
+            event["focus_x"] = frame.focus_x.into();
+            event["focus_y"] = frame.focus_y.into();
+        }
+        _ => {
+            event["source"] = object.attr_value("SCRIPT").unwrap_or_default().into();
+        }
+    }
+    Some(event)
+}
+
 /// The same window, but showing what the thing *is* rather than what it says
 /// it is.
 ///
@@ -1109,6 +1174,67 @@ mod tests {
     fn a_layout_is_the_servers_to_keep_not_a_players_to_set() {
         let (mut w, _, alice) = scene();
         assert!(w.set_attr(alice, "_UI", "{}", alice).is_err());
+    }
+
+    // ---- Editors ----
+
+    #[test]
+    fn an_editor_carries_what_that_editor_needs_and_no_more() {
+        let (mut w, p, alice) = scene();
+        let _ = &p;
+        w.set_attr(alice, "ZOOM", "180", alice).unwrap();
+        w.set_attr_internal(alice, "PICTURE", "/picture/9").unwrap();
+
+        let picture = editor_event(&w, alice, alice, "picture").expect("a picture editor");
+        assert_eq!(picture["type"], "editor");
+        assert_eq!(picture["kind"], "picture");
+        assert_eq!(picture["zoom"], 180);
+        assert!(picture["picture"].as_str().unwrap().starts_with("/picture/9"));
+        assert!(picture["source"].is_null(), "a picture editor carries a script");
+
+        let script = editor_event(&w, alice, alice, "script").expect("a script editor");
+        assert!(script["source"].is_string());
+        assert!(script["zoom"].is_null(), "a script editor carries a frame");
+    }
+
+    #[test]
+    fn an_editor_says_whether_it_may_write() {
+        // Reading and changing are two questions. Somebody who may look gets
+        // the editor and no controls, which is more useful than being refused.
+        let (mut w, p, alice) = scene();
+        let _ = &p;
+        let mine = w.create(ObjType::Thing, "Mine", alice).unwrap();
+        let theirs = w.create(ObjType::Thing, "Theirs", Dbref::GOD).unwrap();
+
+        assert_eq!(editor_event(&w, alice, mine, "picture").unwrap()["mine"], true);
+        assert_eq!(
+            editor_event(&w, alice, theirs, "picture").unwrap()["mine"],
+            false
+        );
+    }
+
+    #[test]
+    fn an_editor_nobody_has_heard_of_is_refused() {
+        // A closed list, because the name is the whole contract: the page
+        // draws the widget, and one it does not know would open an empty
+        // window that looked like a bug.
+        let (w, p, alice) = scene();
+        let _ = &p;
+        assert!(editor_event(&w, alice, alice, "spreadsheet").is_none());
+        for kind in EDITORS {
+            assert!(editor_event(&w, alice, alice, kind).is_some(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_picture_editor_falls_back_to_the_icon() {
+        // What you adjust should be what you were looking at, and the
+        // properties window shows the icon when there is no picture.
+        let (mut w, p, alice) = scene();
+        let _ = &p;
+        w.set_attr_internal(alice, "ICON", "/picture/4").unwrap();
+        let editor = editor_event(&w, alice, alice, "picture").unwrap();
+        assert!(editor["picture"].as_str().unwrap().starts_with("/picture/4"));
     }
 
     // ---- How a picture is framed ----

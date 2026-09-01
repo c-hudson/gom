@@ -2004,6 +2004,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   breakpoint: the window is dragged to whatever width somebody likes, and a
   number chosen here would be wrong at some of them. The test asserts the
   absence of a media query, because that is the thing that would rot.
+- 20.3: **The mechanism needed no protocol change at all.** `Wire::Event`
+  carries whatever JSON the page can read, and the page already switches on
+  `type` for rooms, windows and panels; an editor is one more kind. Adding
+  another later is a name in `EDITORS` and a case in one switch.
+- 20.3: `EDITORS` is a closed list on purpose. The name *is* the contract —
+  the page draws the widget — so a name it has not learned would open an empty
+  window that looked like a bug. It says so instead, which is the case a
+  newer world talking to an older page is meant to survive.
+- 20.3: Three ways in, one builder: a script's `edit "picture" of #42`, the
+  page's `Edit` message, and clicking the picture at the top of a properties
+  window. The payload is built by the half that knows who may read what.
+- 20.4: The editor paints its stage with the same `paint` the desktop uses, so
+  what is on screen while dragging *is* what will be saved rather than a
+  preview to keep in step. Dragging moves the picture and not the window onto
+  it — the position percentage goes *down* as you pull right, and getting that
+  backwards is the difference between a picture and a scrollbar.
+- 20.4: **Quiet commands.** Three "Set." lines in the world's own voice, for
+  something done with a mouse, in a window already showing the result. `quiet`
+  suppresses the confirmation and *not* the refusal — `Outcome::Ran` never
+  distinguished the two, as its own comment admitted, so the failure is
+  recorded on the `Ctx` — and it is quiet only for the person making the
+  change: whatever the command said to the room still reaches the room. The
+  settings table had the same noise on every keystroke and is quiet now too.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

@@ -97,6 +97,16 @@ impl Output {
         &self.deliveries
     }
 
+    /// Drop everything addressed to one person, leaving what was said to
+    /// everybody else.
+    ///
+    /// For a change the page made on somebody's behalf: they did not type it,
+    /// so the world confirming it back to them is noise — but the room being
+    /// told something still happened, and should still hear it.
+    pub fn hush(&mut self, who: Dbref) {
+        self.deliveries.retain(|d| d.to != who);
+    }
+
     /// Used by tests and by the WebSocket layer in step 3.4.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
@@ -146,6 +156,13 @@ pub struct Ctx<'a> {
     /// connections belong to the session layer, and a command that closed one
     /// would be reaching around the world lock.
     pub boot: Option<Dbref>,
+    /// Whether the command reported a failure.
+    ///
+    /// `Outcome::Ran` has never distinguished a command that worked from one
+    /// that explained why it could not — its own comment says so. The page
+    /// needs the difference: it sends changes on your behalf that you did not
+    /// type, and their confirmations are noise, but their *refusals* are not.
+    pub failed: bool,
     /// Set when the actor has asked for the certificate to be re-read.
     ///
     /// Recorded rather than done, and for a sharper reason than the others:
@@ -196,6 +213,7 @@ impl<'a> Ctx<'a> {
             boot: None,
             restart: false,
             reload_certificates: false,
+            failed: false,
             actor,
             out: Output::new(),
             moved: None,
@@ -425,6 +443,7 @@ pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Out
         }
         if let Err(e) = (cmd.handler)(ctx, args) {
             ctx.reply(e.to_string());
+            ctx.failed = true;
         }
         // A cardinal verb, `go` and `home` all move the actor; report that as
         // movement rather than as an anonymous command having run.

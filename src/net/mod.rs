@@ -357,9 +357,11 @@ impl Hub {
             return;
         };
         let answer = match message {
-            ClientMessage::Cmd { line } => {
+            ClientMessage::Cmd { line, quiet } => {
                 // The same dispatcher, the same command table, the same world.
-                self.run_command(who, &line);
+                // `quiet` changes nothing about what happens — only whether
+                // the confirmation is echoed to somebody who did not type it.
+                self.run_command_maybe_quietly(who, &line, quiet);
                 None
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
@@ -408,6 +410,18 @@ impl Hub {
                             serde_json::json!({
                                 "type": "error",
                                 "text": format!("You cannot look at #{dbref}."),
+                            })
+                        }),
+                )
+            }
+            ClientMessage::Edit { dbref, kind } => {
+                let target = Dbref::new(dbref);
+                Some(
+                    crate::net::view::editor_event(&self.world, who, target, &kind)
+                        .unwrap_or_else(|| {
+                            serde_json::json!({
+                                "type": "error",
+                                "text": format!("You cannot edit #{dbref}."),
                             })
                         }),
                 )
@@ -1044,6 +1058,28 @@ impl Hub {
 
     /// Run one line of input and send out everything it produced.
     pub fn run_command(&mut self, who: Dbref, line: &str) {
+        self.run_command_maybe_quietly(who, line, false);
+    }
+
+    /// Run a command whose ordinary confirmation nobody asked to see.
+    ///
+    /// The page sends changes on your behalf that you did not type — dragging
+    /// a picture writes three attributes, and every keystroke in the settings
+    /// table writes one. Their confirmations are noise: three "Set." lines in
+    /// the world's own voice for something you did with a mouse, and the
+    /// editor already shows you the result.
+    ///
+    /// **Only the confirmation, and only to you.** A command that *failed*
+    /// still says so — a refusal you never see is worse than a "Set." you did
+    /// not need — and anything the command said to anybody else still reaches
+    /// them, because a quiet edit is quiet for the person making it, not
+    /// invisible to the room.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn run_command_quietly(&mut self, who: Dbref, line: &str) {
+        self.run_command_maybe_quietly(who, line, true);
+    }
+
+    fn run_command_maybe_quietly(&mut self, who: Dbref, line: &str, quiet: bool) {
         self.presence.touch(who);
         // So the change log says who did each thing, not merely what was done.
         self.world.set_actor(who);
@@ -1061,8 +1097,15 @@ impl Hub {
                 _ => None,
             };
             let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
+            let mut out = ctx.out;
+            // Only the confirmation, and only to them: a refusal still reaches
+            // whoever asked, and whatever the command said to the room still
+            // reaches the room.
+            if quiet && !ctx.failed {
+                out.hush(who);
+            }
             (
-                ctx.out,
+                out,
                 moved,
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
@@ -1180,9 +1223,30 @@ impl Hub {
             }
             crate::lang::host::into_parts(host)
         };
-        let (out, shown, sent, booted) = out;
+        let (out, shown, sent, booted, opened) = out;
         for panel in shown {
             self.open_panel(panel);
+        }
+        // Editors a script asked for. Built here rather than in the host,
+        // because the payload depends on who may read what — a permission
+        // question, and the host runs as the script's owner rather than as the
+        // person looking.
+        for editor in opened {
+            let Some(event) =
+                view::editor_event(&self.world, editor.viewer, editor.target, &editor.kind)
+            else {
+                self.send_text(
+                    editor.viewer,
+                    &format!("You cannot edit {}.", editor.target),
+                );
+                continue;
+            };
+            for session in self.presence.sessions_for(editor.viewer) {
+                self.to_gate(ToGate::Send {
+                    session: session.id,
+                    wire: Wire::Event(event.clone()),
+                });
+            }
         }
         // Anyone a script showed the door. After the panels, so a script that
         // says goodbye and then logs somebody out has its goodbye delivered.
@@ -3215,6 +3279,60 @@ mod tests {
         );
     }
 
+    // ---- Changes the page made on somebody's behalf ----
+
+    #[test]
+    fn a_quiet_change_does_not_confirm_itself() {
+        // Dragging a picture writes three attributes and typing in the
+        // settings table writes one a keystroke. Three "Set." lines in the
+        // world's own voice, for something done with a mouse, in a window
+        // already showing the result.
+        let (mut h, mut rx) = wired();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+
+        h.run_command(Dbref::GOD, "@set #1/ZOOM=150");
+        let typed = lines(&mut rx).join("\n");
+        assert!(typed.contains("ZOOM set."), "typed and got nothing back: {typed}");
+
+        h.run_command_quietly(Dbref::GOD, "@set #1/ZOOM=200");
+        assert!(lines(&mut rx).is_empty(), "a quiet change still confirmed itself");
+        // And it really happened.
+        assert_eq!(h.world.attr_value(Dbref::GOD, "ZOOM"), Some("200"));
+    }
+
+    #[test]
+    fn a_quiet_change_that_fails_still_says_so() {
+        // The half that matters. A refusal nobody sees is worse than a
+        // confirmation nobody needed: the picture would stop moving and
+        // nothing would say why.
+        let (mut h, mut rx) = wired();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+
+        h.run_command_quietly(Dbref::GOD, "@set #1/ZOOM=nonsense");
+        let said = lines(&mut rx).join("\n");
+        assert!(!said.is_empty(), "a refusal was swallowed");
+        assert_eq!(h.world.attr_value(Dbref::GOD, "ZOOM"), Some("100"));
+    }
+
+    #[test]
+    fn a_quiet_change_is_quiet_only_for_the_person_making_it() {
+        // Quiet is about a confirmation nobody asked for, not about hiding
+        // what happened. Anything the command said to the room still reaches
+        // the room.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+        h.log_in_as(alice, "10.0.0.1", 20);
+        let _ = lines(&mut rx);
+
+        h.run_command_quietly(alice, "say hello");
+        let heard = lines(&mut rx).join("\n");
+        assert!(heard.contains("hello"), "the room was not told: {heard}");
+    }
+
     // ---- What a room is told about connections ----
 
     #[test]
@@ -3450,6 +3568,7 @@ mod tests {
             5,
             crate::net::ws::ClientMessage::Cmd {
                 line: "say hello".into(),
+                quiet: false,
             },
         );
         assert!(lines(&mut rx).join("\n").contains("hello"));

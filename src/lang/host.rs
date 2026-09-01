@@ -61,6 +61,12 @@ pub struct WorldHost<'a> {
     /// scheduler, which the host does not have and should not, or a script
     /// could set off a chain of them inside a single statement.
     sent: Vec<Sent>,
+    /// Editors a script has asked to be opened.
+    ///
+    /// Collected like `shown`, and for the same reason: putting a window in
+    /// front of somebody needs the hub, which knows their connections, and the
+    /// host is built fresh every tick.
+    opened: Vec<Opened>,
     /// Characters a script has asked to be disconnected.
     ///
     /// Collected for the same reason as the two above: connections belong to
@@ -75,6 +81,14 @@ pub struct Sent {
     pub to: Dbref,
     pub event: String,
     pub actor: Dbref,
+}
+
+/// An editor a script has asked to be put in front of somebody.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub viewer: Dbref,
+    pub target: Dbref,
+    pub kind: String,
 }
 
 /// A panel a script has asked to be put in front of somebody.
@@ -100,6 +114,7 @@ impl<'a> WorldHost<'a> {
             drafts: None,
             shown: Vec::new(),
             sent: Vec::new(),
+            opened: Vec::new(),
             booted: Vec::new(),
             request: None,
             fetcher: None,
@@ -578,6 +593,39 @@ impl Host for WorldHost<'_> {
                 Ok(Value::Nothing)
             }
 
+            // ---- Editors ----
+            //
+            // `edit "picture" of #42` — and that, plus a `double_click`
+            // handler around it, is a whole application. The widget itself is
+            // page code and has to be: a script gets ten statements a tick,
+            // and a drag fires sixty events a second.
+            //
+            // Opened for whoever set the script off, like everything else a
+            // script puts on a screen. Which object is being edited is the
+            // argument; who is looking at it never is.
+            "edit" => {
+                if self.actor == Dbref::NOTHING {
+                    return Err("nobody set this off, so there is nobody to show it to".into());
+                }
+                let kind = Self::text_of(args, 0).trim().to_lowercase();
+                if !crate::net::view::EDITORS.contains(&kind.as_str()) {
+                    return Err(format!(
+                        "there is no \"{kind}\" editor. There is {}.",
+                        crate::net::view::EDITORS.join(" and ")
+                    ));
+                }
+                let target = match args.get(1).and_then(|v| self.resolve(v)) {
+                    Some(target) => target,
+                    None => return Err(format!("{kind} of what?")),
+                };
+                self.opened.push(Opened {
+                    viewer: self.actor,
+                    target,
+                    kind,
+                });
+                Ok(Value::Nothing)
+            }
+
             // ---- Leaving ----
             //
             // `quit`, spelled the way the command is and the way a MUD player
@@ -858,10 +906,12 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
     host.out
 }
 
-/// Everything a tick produced: what was said, what windows were opened, what
-/// one object asked another to do, and who was shown the door.
-pub fn into_parts(host: WorldHost<'_>) -> (Output, Vec<Shown>, Vec<Sent>, Vec<Dbref>) {
-    (host.out, host.shown, host.sent, host.booted)
+/// Everything a tick produced: what was said, what windows and editors were
+/// opened, what one object asked another to do, and who was shown the door.
+pub fn into_parts(
+    host: WorldHost<'_>,
+) -> (Output, Vec<Shown>, Vec<Sent>, Vec<Dbref>, Vec<Opened>) {
+    (host.out, host.shown, host.sent, host.booted, host.opened)
 }
 
 /// How many other things one script may set off in a single turn.

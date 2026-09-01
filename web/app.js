@@ -459,6 +459,9 @@
       case "window":
         openWindow(message);
         break;
+      case "editor":
+        openEditor(message);
+        break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
         break;
@@ -1248,6 +1251,212 @@
     send({ type: "open", dbref: Number(square.dataset.dbref) });
   });
 
+  // ---- Editors ----
+  //
+  // An editor is a window with a widget in it, opened by name. The world says
+  // *which* editor and on what; the widget itself is here, and has to be — a
+  // script gets ten statements a tick, and dragging a picture about fires
+  // sixty events a second.
+  //
+  // Adding one later is a case in this switch and a name in the server's list.
+
+  function openEditor(view) {
+    const made = makeWindow({
+      key: "editor:" + view.kind + ":" + view.dbref,
+      title: view.name + " — " + view.kind,
+      className: "detail-editor detail-editor-" + view.kind,
+      // The way back to what the thing *is*, from a window showing one corner
+      // of it. The same control every other window has.
+      properties: view.dbref,
+    });
+    made.panel.dataset.dbref = view.dbref;
+    made.panel.dataset.name = view.name;
+
+    switch (view.kind) {
+      case "picture":
+        made.body.appendChild(pictureEditor(view));
+        break;
+      default:
+        // A kind this page has not learned yet. Say so rather than opening an
+        // empty window: a newer world talking to an older page is exactly the
+        // case the protocol tolerates, and silence would look like a bug.
+        made.body.appendChild(
+          note("This desktop does not have a \"" + view.kind + "\" editor.")
+        );
+    }
+  }
+
+  /**
+   * Zoom and centre a picture by dragging it about.
+   *
+   * The whole widget is one painted box and three numbers. Nothing is fetched
+   * while dragging and nothing is cut from the picture: zoom and centring are
+   * `background-size` and `background-position`, so this is showing you the
+   * same CSS the desktop will use, live, on the picture that is already there.
+   *
+   * Saved with the command the attribute editor sends, so the permission
+   * question is asked once, by `perm::can`, on the same path as every other
+   * change. Somebody who may look but not write gets the view and no controls.
+   */
+  function pictureEditor(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "editor-picture";
+
+    const frame = {
+      zoom: view.zoom || 100,
+      focus_x: typeof view.focus_x === "number" ? view.focus_x : 50,
+      focus_y: typeof view.focus_y === "number" ? view.focus_y : 50,
+    };
+
+    const stage = document.createElement("div");
+    stage.className = "editor-stage";
+    stage.setAttribute("role", "img");
+    stage.setAttribute("aria-label", view.name);
+    wrap.appendChild(stage);
+
+    if (!view.picture) {
+      wrap.appendChild(note("There is no picture on this yet. Drop one on it first."));
+      return wrap;
+    }
+
+    const readout = document.createElement("p");
+    readout.className = "editor-readout";
+
+    const redraw = function () {
+      paint(stage, view.picture, frame);
+      readout.textContent =
+        "Zoom " + frame.zoom + "%  ·  centred " + frame.focus_x + "% across, " +
+        frame.focus_y + "% down";
+      if (slider) slider.value = frame.zoom;
+    };
+
+    let slider = null;
+    if (!view.mine) {
+      redraw();
+      wrap.append(readout, note("This is not yours to change."));
+      return wrap;
+    }
+
+    const clamp = function (n, least, most) {
+      return Math.max(least, Math.min(most, Math.round(n)));
+    };
+
+    // Dragging moves the picture, not the window onto it: pulling right should
+    // bring what is on the left into view, which is a *smaller* position
+    // percentage. Getting that backwards is the difference between a control
+    // that feels like a picture and one that feels like a scrollbar.
+    let holding = null;
+    stage.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      holding = { x: event.clientX, y: event.clientY };
+      stage.setPointerCapture(event.pointerId);
+      stage.classList.add("dragging");
+      event.preventDefault();
+    });
+    stage.addEventListener("pointermove", function (event) {
+      if (!holding) return;
+      const box = stage.getBoundingClientRect();
+      frame.focus_x = clamp(
+        frame.focus_x - ((event.clientX - holding.x) / box.width) * 100,
+        0,
+        100
+      );
+      frame.focus_y = clamp(
+        frame.focus_y - ((event.clientY - holding.y) / box.height) * 100,
+        0,
+        100
+      );
+      holding = { x: event.clientX, y: event.clientY };
+      redraw();
+    });
+    const letGo = function (event) {
+      if (!holding) return;
+      holding = null;
+      stage.classList.remove("dragging");
+      if (event && event.pointerId !== undefined) {
+        try {
+          stage.releasePointerCapture(event.pointerId);
+        } catch (e) {
+          // Already released, which is not worth caring about.
+        }
+      }
+    };
+    stage.addEventListener("pointerup", letGo);
+    stage.addEventListener("pointercancel", letGo);
+
+    stage.addEventListener(
+      "wheel",
+      function (event) {
+        frame.zoom = clamp(frame.zoom - event.deltaY / 10, 100, 400);
+        redraw();
+        // Only once it is doing something: a wheel over a window that is not
+        // zooming should still scroll the window.
+        event.preventDefault();
+      },
+      { passive: false }
+    );
+
+    const controls = document.createElement("div");
+    controls.className = "editor-controls";
+
+    // A slider as well as the wheel, because a wheel is not available to
+    // everybody and is hard to be precise with.
+    slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = 100;
+    slider.max = 400;
+    slider.setAttribute("aria-label", "Zoom");
+    slider.addEventListener("input", function () {
+      frame.zoom = clamp(slider.value, 100, 400);
+      redraw();
+    });
+    controls.appendChild(slider);
+
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.textContent = "Reset";
+    reset.addEventListener("click", function () {
+      frame.zoom = 100;
+      frame.focus_x = 50;
+      frame.focus_y = 50;
+      redraw();
+    });
+    controls.appendChild(reset);
+
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "editor-save";
+    save.textContent = "Save";
+    save.addEventListener("click", function () {
+      for (const [name, value] of [
+        ["ZOOM", frame.zoom],
+        ["FOCUS_X", frame.focus_x],
+        ["FOCUS_Y", frame.focus_y],
+      ]) {
+        // Quiet: three "Set." lines in the world's own voice, for something
+        // done with a mouse, in a window that is already showing the result.
+        send({
+          type: "cmd",
+          quiet: true,
+          line: "@set #" + view.dbref + "/" + name + "=" + value,
+        });
+      }
+    });
+    controls.appendChild(save);
+
+    wrap.append(readout, controls);
+    redraw();
+    return wrap;
+  }
+
+  /** A line of explanation inside a window. */
+  function note(text) {
+    const p = document.createElement("p");
+    p.className = "detail-desc";
+    p.textContent = text;
+    return p;
+  }
+
   // ---- The shortcut bar ----
   //
   // The same on every desktop, wherever its owner is standing: what lives in
@@ -1665,10 +1874,23 @@
     const header = document.createElement("div");
     header.className = art ? "detail-header has-art" : "detail-header";
     if (art) {
-      const shown = document.createElement("div");
+      // A button when it is yours to frame, a plain box when it is not. The
+      // picture is the obvious thing to click on to adjust the picture, and
+      // making it a button rather than a div is what gets that for a keyboard
+      // as well as a pointer.
+      const shown = document.createElement(view.mine ? "button" : "div");
       shown.className = "detail-portrait";
-      shown.setAttribute("role", "img");
-      shown.setAttribute("aria-label", view.name);
+      if (view.mine) {
+        shown.type = "button";
+        shown.title = "Adjust the zoom and centring";
+        shown.setAttribute("aria-label", "Adjust " + view.name + "'s picture");
+        shown.addEventListener("click", function () {
+          send({ type: "edit", dbref: view.dbref, kind: "picture" });
+        });
+      } else {
+        shown.setAttribute("role", "img");
+        shown.setAttribute("aria-label", view.name);
+      }
       paint(shown, art, view);
       header.appendChild(shown);
     }
@@ -1853,6 +2075,7 @@
       last = field.value;
       send({
         type: "cmd",
+        quiet: true,
         line: "@set #" + dbref + "/" + attribute.name + "=" + field.value,
       });
       // Asked for again, so the window shows what the world actually accepted
