@@ -160,8 +160,13 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let filter = args.trim().to_lowercase();
     let connected = ctx.presence.connected();
 
+    // A row per *connection*, not per player. Somebody logged in from a
+    // terminal and a browser is one character in two places, and a list that
+    // showed them once could not say that the browser has been idle for an
+    // hour while the terminal is being typed at.
     let mut rows: Vec<String> = Vec::new();
-    let mut shown = 0usize;
+    let mut people = 0usize;
+    let mut connections = 0usize;
     for who in connected {
         let Some(obj) = ctx.world.get(who) else {
             continue;
@@ -170,14 +175,16 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
             continue;
         }
         let name = obj.name.clone();
-        let online = ctx
-            .presence
-            .online_for(who)
-            .map(brief_duration)
-            .unwrap_or_default();
-        let idle = ctx.presence.idle(who).map(brief_duration).unwrap_or_default();
-        rows.push(format!("{name:<20} {online:>8} {idle:>6}"));
-        shown += 1;
+        people += 1;
+        for session in ctx.presence.sessions_for(who) {
+            let (online, idle) = ctx.presence.session_times(session);
+            rows.push(format!(
+                "{name:<20} {:>8} {:>6}",
+                brief_duration(online),
+                brief_duration(idle)
+            ));
+            connections += 1;
+        }
     }
 
     ctx.reply(format!(
@@ -187,9 +194,18 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     for row in rows {
         ctx.reply(row);
     }
-    ctx.reply(match shown {
-        1 => "1 player connected.".to_string(),
-        n => format!("{n} players connected."),
+    // Both numbers when they differ, because the rows and the count would
+    // otherwise disagree and leave somebody counting.
+    ctx.reply(if connections == people {
+        match people {
+            1 => "1 player connected.".to_string(),
+            n => format!("{n} players connected."),
+        }
+    } else {
+        format!(
+            "{connections} connections from {people} player{}.",
+            if people == 1 { "" } else { "s" }
+        )
     });
     Ok(())
 }
@@ -467,13 +483,28 @@ mod tests {
     }
 
     #[test]
-    fn who_counts_a_player_once_however_many_windows_they_have() {
+    fn who_lists_every_connection_a_player_holds() {
+        // A row per connection, the way TinyMUSH does it. Somebody logged in
+        // from a terminal and a browser is one character in two places, and a
+        // list that showed them once could not say that the browser has been
+        // idle for an hour while the terminal is being typed at.
         let (mut w, p, alice, _, _) = scene();
         let mut p = p;
         p.connect(alice, "second-window");
         let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
+        assert_eq!(lines.matches("Alice").count(), 2, "{lines}");
+        // Both numbers, because the rows and a single count would otherwise
+        // disagree and leave somebody counting.
+        assert!(lines.contains("4 connections from 3 players."), "{lines}");
+    }
+
+    #[test]
+    fn who_says_players_plainly_when_nobody_has_two_windows() {
+        // The ordinary case should not be made to read like the unusual one.
+        let (mut w, p, alice, _, _) = scene();
+        let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
         assert!(lines.contains("3 players connected."), "{lines}");
-        assert_eq!(lines.matches("Alice").count(), 1, "{lines}");
+        assert!(!lines.contains("connections from"), "{lines}");
     }
 
     // ---- listeners ----

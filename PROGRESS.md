@@ -1923,6 +1923,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   button said `rejectd`, which nobody had read. It says what it did now, in
   words, and an older gallery is brought up to date the way the Admin and
   Logout scripts are.
+- 19.9: `who` lists a row per **connection**, not per player. One character in
+  two places is two rows, because a single row could not say that the browser
+  has been idle an hour while the terminal is being typed at. The count line
+  says both numbers when they differ, so the rows and the total cannot appear
+  to disagree.
+- 19.9: TinyMUSH's four messages, chosen by the connection count *after* the
+  change: connected, reconnected, partially disconnected, disconnected. The
+  wording is the hub's decision rather than something each of the four callers
+  spelled out, which is what stopped them drifting.
+- 19.9: **A reset connection was a ghost.** Writing this found it: a client
+  that goes away while the world still has output queued produces a reset, not
+  a polite close, and the read was `read?` — which returned from the connection
+  task and jumped clean over the cleanup. The world was never told, and the
+  character stayed in `who` for ever. A ghost `@boot` could not shift, because
+  booting closes a connection and that one was already gone.
+- 19.9: That is the *ordinary* way a window closes, not an exotic one — which
+  is why the two-window test could not see a partial disconnection until it was
+  fixed. The test that found it drops a socket with output pending on purpose.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

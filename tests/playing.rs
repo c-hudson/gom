@@ -3,6 +3,7 @@
 
 mod harness;
 
+use std::time::Duration;
 use harness::{Server, says};
 
 #[test]
@@ -75,4 +76,102 @@ fn two_people_in_one_room_hear_and_see_each_other() {
     // And each sees the other listed in the room.
     says(&god.send("look"), "Ada");
     says(&ada.send("look"), "God");
+}
+
+
+#[test]
+fn a_second_window_reconnects_and_who_lists_both() {
+    // Two real connections for one character, over real sockets: the room is
+    // told which of the four things happened, and `who` shows the character
+    // twice because they are in two places.
+    let server = Server::start("two-windows");
+    let mut watcher = server.as_god();
+
+    let mut first = server.telnet();
+    first.banner();
+    first.send_slow("create Ada swordfish99");
+    says(&watcher.read(), "Ada has connected.");
+
+    let mut second = server.telnet();
+    second.banner();
+    second.send_slow("connect Ada swordfish99");
+    says(&watcher.read(), "Ada has reconnected.");
+
+    // Both connections, and the character named once per connection.
+    let listed = watcher.send("who");
+    assert_eq!(listed.matches("Ada").count(), 2, "{listed}");
+    assert!(listed.contains("connections from"), "{listed}");
+
+    // Closing one is not leaving. Dropped rather than told to quit, because
+    // that is what a window closing actually is — and because the world had
+    // output queued to this connection, which makes the close a reset rather
+    // than a polite goodbye. That is the ordinary case, not the exotic one.
+    drop(first);
+    let partial = watcher.read_for(Duration::from_secs(10));
+    says(&partial, "Ada has partially disconnected.");
+
+    // Closing the last one is.
+    second.send_only("quit");
+    let gone = watcher.read_for(Duration::from_secs(5));
+    says(&gone, "Ada has disconnected.");
+    assert!(!gone.contains("partially"), "{gone}");
+
+    let after = watcher.send("who");
+    assert!(!after.contains("Ada"), "she is still listed:\n{after}");
+    server.stop();
+}
+
+
+#[test]
+fn a_connection_reset_is_not_a_ghost_in_who() {
+    // The sharp version of the test below. A client that goes away while the
+    // world still has output queued to it produces a *reset*, not a polite
+    // close — and the read used to propagate that error out of the connection
+    // task, jumping clean over the cleanup. The world was never told, and the
+    // character stayed in `who` for ever: a ghost that `@boot` could not shift,
+    // because booting closes a connection and this one was already gone.
+    let server = Server::start("reset-ghost");
+    let mut watcher = server.as_god();
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    says(&watcher.read(), "Ada has connected.");
+
+    // Give the world something to say to her that she will not read, so the
+    // close is a reset rather than a clean end.
+    watcher.send("say hello there");
+    drop(ada);
+
+    let heard = watcher.read_for(Duration::from_secs(10));
+    assert!(
+        heard.contains("Ada has disconnected."),
+        "the world never noticed:\n{heard}"
+    );
+    let listed = watcher.send("who");
+    assert!(!listed.contains("Ada"), "she is a ghost in who:\n{listed}");
+    server.stop();
+}
+
+#[test]
+fn a_closed_socket_is_noticed_by_the_server() {
+    // Not about wording: does the world find out at all when a client simply
+    // goes away without saying anything? That is what a browser tab closing
+    // looks like, and it is the ordinary case rather than the exotic one.
+    let server = Server::start("closed-socket");
+    let mut watcher = server.as_god();
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    says(&watcher.read(), "Ada has connected.");
+    assert!(watcher.send("who").contains("Ada"));
+
+    drop(ada);
+    let heard = watcher.read_for(Duration::from_secs(10));
+    assert!(
+        heard.contains("disconnected"),
+        "the world never noticed the socket close:\n{heard}"
+    );
+    server.stop();
 }

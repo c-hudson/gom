@@ -133,6 +133,20 @@ impl Presence {
     /// How long since a player last did anything, taken from their *least*
     /// idle connection — someone typing in a browser is not idle merely
     /// because a forgotten telnet window is.
+    /// How long one connection has been open, and how long it has been quiet.
+    ///
+    /// Per connection rather than per player, because `who` lists connections:
+    /// somebody who left a browser open all day and has just opened a terminal
+    /// is not idle, and the aggregate would say they were not — hiding the
+    /// browser that is.
+    pub fn session_times(&self, session: &Session) -> (Duration, Duration) {
+        self.session_times_at(session, OffsetDateTime::now_utc())
+    }
+
+    pub fn session_times_at(&self, session: &Session, now: OffsetDateTime) -> (Duration, Duration) {
+        (now - session.connected_at, now - session.last_active)
+    }
+
     pub fn idle(&self, who: Dbref) -> Option<Duration> {
         self.idle_at(who, OffsetDateTime::now_utc())
     }
@@ -143,19 +157,6 @@ impl Presence {
             .iter()
             .map(|s| now - s.last_active)
             .min()
-    }
-
-    /// How long a player has been online, taken from their oldest connection.
-    pub fn online_for(&self, who: Dbref) -> Option<Duration> {
-        self.online_for_at(who, OffsetDateTime::now_utc())
-    }
-
-    pub fn online_for_at(&self, who: Dbref, now: OffsetDateTime) -> Option<Duration> {
-        self.sessions
-            .get(&who)?
-            .iter()
-            .map(|s| now - s.connected_at)
-            .max()
     }
 
     /// Everyone in `candidates` who is connected, least idle first.
@@ -291,11 +292,20 @@ mod tests {
     }
 
     #[test]
-    fn online_time_comes_from_the_oldest_connection() {
+    fn each_connection_keeps_its_own_times() {
+        // `who` lists connections rather than players, so the times are the
+        // connection's. An aggregate would say somebody typing at a terminal
+        // was not idle and hide the browser they left open all morning.
         let mut p = Presence::new();
         p.connect_at(ALICE, "first", t(0));
         p.connect_at(ALICE, "second", t(500));
-        assert_eq!(p.online_for_at(ALICE, t(600)), Some(Duration::seconds(600)));
+        p.touch_at(ALICE, t(500));
+
+        let sessions = p.sessions_for(ALICE).to_vec();
+        let (older, _) = p.session_times_at(&sessions[0], t(600));
+        let (newer, _) = p.session_times_at(&sessions[1], t(600));
+        assert_eq!(older, Duration::seconds(600));
+        assert_eq!(newer, Duration::seconds(100));
     }
 
     #[test]

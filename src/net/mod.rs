@@ -305,7 +305,7 @@ impl Hub {
                 "password_min": crate::db::password::MIN_LENGTH,
             })),
         });
-        self.announce_presence(who, "has connected.");
+        self.announce_arrival(who);
         self.show_surroundings(who);
         // A brand new connection has seen nothing, so any memory of an older
         // session that happened to reuse this id must not suppress the first
@@ -430,7 +430,7 @@ impl Hub {
                     Ok(Some(who)) => {
                         self.log_in_as(who, host, session);
                         self.stages.insert(session, Stage::Playing { who });
-                        self.announce_presence(who, "has connected.");
+                        self.announce_arrival(who);
                         self.show_surroundings(who);
                         self.push_views();
                         tracing::info!(%host, player = %who, "connected");
@@ -464,8 +464,11 @@ impl Hub {
                 // Only if this call is what ended it: a booted connection has
                 // already been announced, and saying it twice is worse than
                 // not saying it at all.
-                if self.log_out(who, session) && !self.presence.is_connected(who) {
-                    self.announce_presence(who, "has disconnected.");
+                // Only if this call is what ended it: a booted connection has
+                // already been announced, and saying it twice is worse than
+                // not saying it at all.
+                if self.log_out(who, session) {
+                    self.announce_departure(who);
                     self.push_views();
                 }
             }
@@ -941,7 +944,8 @@ impl Hub {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
         }
         if count > 0 {
-            self.announce_presence(who, "has disconnected.");
+            // Every connection at once, so this is always the last of them.
+            self.announce_departure(who);
             self.push_views();
         }
         count
@@ -1410,6 +1414,40 @@ impl Hub {
     }
 
     /// Tell a character's room that they came or went.
+    /// Tell the room somebody has arrived, in the words their arrival deserves.
+    ///
+    /// A character may hold several connections at once — a terminal and a
+    /// browser, or two browsers — and the room should be able to tell the
+    /// difference between somebody walking in and somebody opening a second
+    /// window. TinyMUSH's wording, because anyone who has played one already
+    /// knows what it means.
+    ///
+    /// Counted *after* the connection is recorded, so the first is 1.
+    pub fn announce_arrival(&mut self, who: Dbref) {
+        let text = if self.presence.connection_count(who) > 1 {
+            "has reconnected."
+        } else {
+            "has connected."
+        };
+        self.announce_presence(who, text);
+    }
+
+    /// Tell the room somebody has gone, or gone a little.
+    ///
+    /// "Partially disconnected" is the one worth having: without it, closing
+    /// one of two windows says nothing at all, and closing the second says
+    /// "has disconnected" to a room that never heard them arrive twice.
+    ///
+    /// Counted *after* the connection is forgotten, so the last leaves 0.
+    pub fn announce_departure(&mut self, who: Dbref) {
+        let text = if self.presence.is_connected(who) {
+            "has partially disconnected."
+        } else {
+            "has disconnected."
+        };
+        self.announce_presence(who, text);
+    }
+
     pub fn announce_presence(&mut self, who: Dbref, text: &str) {
         let Some(room) = self.world.get(who).map(|o| o.location) else {
             return;
@@ -1783,9 +1821,22 @@ where
     let mut lines = telnet::LineReader::new(reader);
     loop {
         let line = tokio::select! {
-            read = lines.next_line() => match read? {
-                Some(line) => line,
-                None => break,
+            read = lines.next_line() => match read {
+                Ok(Some(line)) => line,
+                // Closed cleanly.
+                Ok(None) => break,
+                // Closed abruptly — a reset, which is what a client that goes
+                // away with output still queued to it produces, and therefore
+                // the *ordinary* way a window closes rather than an exotic
+                // one. This used to be `read?`, which returned from here and
+                // jumped clean over the cleanup below: the world was never
+                // told, and the character stayed connected for ever. A ghost
+                // in `who` that no `@boot` could shift, because `@boot` closes
+                // connections and this one was already gone.
+                Err(e) => {
+                    tracing::debug!(%host, session, error = %e, "connection reset");
+                    break;
+                }
             },
             // Asked to leave, rather than waiting for a keystroke that may
             // never come.
@@ -3129,6 +3180,73 @@ mod tests {
             h.authenticate("Alice", "wrong", "10.0.0.1"),
             Err(LoginError::BadCredentials)
         );
+    }
+
+    // ---- What a room is told about connections ----
+
+    #[test]
+    fn a_second_window_reconnects_rather_than_connecting_again() {
+        // TinyMUSH's wording, because anyone who has played one already knows
+        // what it means — and because a room told "Alice has connected" twice
+        // has been told something untrue the second time.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.announce_arrival(alice);
+        let first = lines(&mut rx).join("\n");
+        assert!(first.contains("Alice has connected."), "{first}");
+
+        h.log_in_as(alice, "10.0.0.2", 21);
+        h.announce_arrival(alice);
+        let second = lines(&mut rx).join("\n");
+        assert!(second.contains("Alice has reconnected."), "{second}");
+        assert!(!second.contains("has connected."), "{second}");
+    }
+
+    #[test]
+    fn closing_one_of_two_windows_is_a_partial_disconnection() {
+        // The one worth having. Without it, closing one of two says nothing at
+        // all, and closing the second says "has disconnected" to a room that
+        // never heard them arrive twice.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(alice, "10.0.0.2", 21);
+        let _ = lines(&mut rx);
+
+        h.log_out(alice, 20);
+        h.announce_departure(alice);
+        let partial = lines(&mut rx).join("\n");
+        assert!(partial.contains("Alice has partially disconnected."), "{partial}");
+
+        h.log_out(alice, 21);
+        h.announce_departure(alice);
+        let gone = lines(&mut rx).join("\n");
+        assert!(gone.contains("Alice has disconnected."), "{gone}");
+        assert!(!gone.contains("partially"), "{gone}");
+    }
+
+    #[test]
+    fn being_booted_says_they_have_gone_not_that_they_have_half_gone() {
+        // `@boot` and `quit` close every connection at once, so the last of
+        // them is always the one being announced.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(alice, "10.0.0.2", 21);
+        let _ = lines(&mut rx);
+
+        h.disconnect_everyone(alice);
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("Alice has disconnected."), "{said}");
+        assert!(!said.contains("partially"), "{said}");
     }
 
     // ---- A connection, from the world's side ----
