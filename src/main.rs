@@ -29,7 +29,7 @@ use crate::db::{restore, snapshot};
 use crate::perm::profile;
 use crate::net::Hub;
 
-const DEFAULT_CONFIG: &str = "gom.toml";
+pub const DEFAULT_CONFIG: &str = "gom.toml";
 
 const USAGE: &str = "\
 gom — Graphical OS MUD server
@@ -342,6 +342,8 @@ async fn run() -> Result<()> {
 /// no listener and no certificate, because it has no sockets — the only thing
 /// it talks to is the gate.
 async fn run_world(args: WorldArgs) -> Result<()> {
+    // So that `@restart` can hand the same configuration to the binary it runs.
+    config::remember_path(&args.config);
     let config = Config::load(&args.config)?;
     config.validate()?;
     tracing::info!(

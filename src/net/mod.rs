@@ -111,6 +111,12 @@ pub struct Hub {
     /// socket becomes a relay and nothing about a connection lives in the half
     /// that gets replaced.
     stages: HashMap<u64, Stage>,
+    /// Set when `@restart` has been run and this world is to be replaced.
+    ///
+    /// A flag rather than an action: the process is ended by whoever is
+    /// watching for this, once the command's output has gone out and the lock
+    /// has been let go.
+    restart_wanted: bool,
     /// Where each connection came from.
     ///
     /// Remembered when it opens rather than carried on every line: the gate
@@ -206,6 +212,7 @@ impl Hub {
             gate: None,
             stages: HashMap::new(),
             hosts: HashMap::new(),
+            restart_wanted: false,
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -540,6 +547,26 @@ impl Hub {
                 "\"{other}\" is not something you can do before connecting. Try help."
             )),
         }
+    }
+
+    /// Start replacing this world with a new one.
+    ///
+    /// Everybody is told first, and told through the ordinary output path so
+    /// that it is written to their socket before anything closes. Then the
+    /// world half is asked to stop — by whoever is watching, because ending
+    /// the process from inside a command would leave the journal half written
+    /// and the world lock held.
+    fn begin_restart(&mut self) {
+        for who in self.presence.connected() {
+            self.send_text(who, "The world is being replaced. One moment.");
+        }
+        tracing::info!("@restart: the world is going down to be replaced");
+        self.restart_wanted = true;
+    }
+
+    /// Whether somebody has asked for this world to be replaced.
+    pub fn restart_wanted(&self) -> bool {
+        self.restart_wanted
     }
 
     /// Ask the gate to close one connection.
@@ -1000,7 +1027,7 @@ impl Hub {
                 _ => None,
             };
             let spoke = matches!(outcome, cmd::Outcome::Ran(verb) if verb == "say" || verb == "pose");
-            (ctx.out, moved, spoke, (ctx.kill_script, ctx.boot))
+            (ctx.out, moved, spoke, (ctx.kill_script, ctx.boot, ctx.restart))
         };
         if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
@@ -1015,6 +1042,9 @@ impl Hub {
             // puts a browser straight back where it was, since a page whose
             // socket closes asks for another one.
             self.log_out_completely(booted);
+        }
+        if kill.2 {
+            self.begin_restart();
         }
 
         // Whatever the command did, the room may now want to answer it.

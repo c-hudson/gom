@@ -161,7 +161,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.7 The wire, driven from both ends
 - [x] 17.8 The halves stop touching: everything crosses the wire
 - [x] 17.9 Two processes: `gom` is the gate, `gom world --gate` is the world
-- [ ] 17.10 `@restart`
+- [x] 17.10 `@restart`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1756,6 +1756,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   leaving a world running against a data directory the next test was about to
   open — the test suite now spawns into its own process group so a hard kill
   takes both.
+- 17.10: **`@restart` works, and the socket that ran it is still there
+  afterwards.** God only, doubly: it is on no profile's command list, so a
+  player is refused before the command runs, and `only_god` inside it is the
+  second lock on the same door.
+- 17.10: The replacement binary is run with `--check` *before* this world gives
+  itself up. A broken deploy is refused while there is still a world to refuse
+  it, rather than discovered as a world that will not come back — and the
+  refusal repeats what the new binary actually said, because an operator who
+  has just deployed something broken wants to know what is wrong with it.
+- 17.10: `ctx.restart` is a flag, like `boot` and `kill_script`. Ending the
+  process from inside a command would leave the journal half written and the
+  world lock held; a watcher outside does it once the output has gone out.
+- 17.10: `GoingDown` is sent before anything closes, so the gate knows this is
+  a handover and not a crash. It backs off after a crash and does not after a
+  restart, and getting that wrong would make every restart slower than it needs
+  to be.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

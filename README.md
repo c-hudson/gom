@@ -356,7 +356,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1172 of them. Most reach into a module directly, which is the right way to test a
+1177 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the
@@ -369,6 +369,7 @@ assembled program, not about any function in it.
 | `desktop` | a real WebSocket: room events, the fog-of-war map, and nine people folding into a crowd icon |
 | `persistence` | a polite shutdown, a power cut, and winding the world back |
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
+| `restart` | `@restart` loads a new binary and nobody is disconnected |
 | `login` | the front door: the backdrop, a guest, and a character made from the page |
 
 `desktop` also covers the whole picture story end to end: a real upload over

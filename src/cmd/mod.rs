@@ -146,6 +146,13 @@ pub struct Ctx<'a> {
     /// connections belong to the session layer, and a command that closed one
     /// would be reaching around the world lock.
     pub boot: Option<Dbref>,
+    /// Set when the actor has asked for the world to be replaced.
+    ///
+    /// Recorded rather than done, like `boot` and `kill_script`: replacing a
+    /// process is the session layer's business, and a command that exited from
+    /// inside the dispatcher would leave everything above it holding a lock
+    /// and a half-written journal.
+    pub restart: bool,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -180,6 +187,7 @@ impl<'a> Ctx<'a> {
             scripts,
             kill_script: None,
             boot: None,
+            restart: false,
             actor,
             out: Output::new(),
             moved: None,

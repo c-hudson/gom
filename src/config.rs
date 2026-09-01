@@ -55,6 +55,25 @@ impl Default for Server {
     }
 }
 
+/// Where this process's configuration was read from.
+///
+/// Remembered at startup so that `@restart` can hand the same path to the
+/// binary it is about to run. Nothing else needs it: everywhere else the
+/// configuration itself is passed, which is better than a path anything could
+/// re-read and disagree about.
+static CONFIG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn remember_path(path: &std::path::Path) {
+    let _ = CONFIG_PATH.set(path.to_path_buf());
+}
+
+pub fn path() -> PathBuf {
+    CONFIG_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(crate::DEFAULT_CONFIG))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tls {

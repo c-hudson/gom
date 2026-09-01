@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::config::Config;
 use crate::db::object::Dbref;
 use crate::ipc::link::WorldEars;
-use crate::ipc::protocol::{Call, Client, Reply, SessionEvent};
+use crate::ipc::protocol::{Call, Client, Reply, SessionEvent, ToGate};
 use crate::net::Shared;
 
 /// The world's end of the wire.
@@ -192,14 +192,53 @@ pub async fn serve_gate(
     let (to_gate, frames) = tokio::sync::mpsc::unbounded_channel();
     hub.lock().expect("hub lock").attach_gate(to_gate.clone());
 
-    run_world_side(
+    // Somebody typing `@restart` sets a flag rather than ending the process:
+    // doing it from inside a command would leave the journal half written and
+    // the world lock held. This is what watches for it.
+    let watching = {
+        let hub = Arc::clone(&hub);
+        let to_gate = to_gate.clone();
+        tokio::spawn(async move { watch_for_restart(hub, to_gate).await })
+    };
+
+    let outcome = run_world_side(
         Service::new(hub, config) as Arc<dyn WorldEars>,
         stream,
         to_gate,
         frames,
     )
     .await
-    .map_err(|e| anyhow::anyhow!("talking to the gate: {e}"))
+    .map_err(|e| anyhow::anyhow!("talking to the gate: {e}"));
+    watching.abort();
+    outcome
+}
+
+/// Wait for somebody to ask for this world to be replaced, and then let it go.
+///
+/// The check is cheap and the flag is only ever set by a command, so polling
+/// rather than another channel: one fewer thing threaded through the `Hub` for
+/// something that happens once in the life of a process.
+async fn watch_for_restart(hub: Shared, to_gate: tokio::sync::mpsc::UnboundedSender<ToGate>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let wanted = hub.lock().is_ok_and(|hub| hub.restart_wanted());
+        if !wanted {
+            continue;
+        }
+
+        // Said before anything closes, so the gate knows this is a handover
+        // and not a crash. It backs off after a crash and does not after a
+        // restart, and getting that wrong would make every restart slower than
+        // it needs to be.
+        let _ = to_gate.send(ToGate::GoingDown {
+            reason: "@restart".to_string(),
+        });
+        // A moment for the frame to reach the socket. The alternative is to
+        // thread an acknowledgement all the way back, for a wait of a
+        // millisecond either way.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        return;
+    }
 }
 
 /// Run both halves in one process, joined by an in-memory pipe.

@@ -56,6 +56,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_chown,
     },
     Command {
+        name: "@restart",
+        aliases: &[],
+        help: "@restart — load a new server binary. Nobody is disconnected.",
+        handler: cmd_restart,
+    },
+    Command {
         name: "@boot",
         aliases: &[],
         help: "@boot <player> — close their connections.",
@@ -496,6 +502,61 @@ fn cmd_boot(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     ctx.boot = Some(who);
     ctx.reply(format!("{name} disconnected."));
     Ok(())
+}
+
+/// Replace the running world with whatever binary is now on disk.
+///
+/// God only. This is the sharpest tool in the server: it ends the process
+/// everything in the world lives in. What it does *not* end is anybody's
+/// connection — those are held by the other half, which is the entire reason
+/// GOM is two processes.
+///
+/// The world is saved before it goes and reloaded after, so nothing in the
+/// database is lost. What is lost is what was never written down: scripts that
+/// were running, panels half built, windows that were open. A desktop redraws
+/// and hides most of it; a script mid-`wait` does not come back.
+fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    if !args.trim().is_empty() {
+        return Err(fail("@restart takes nothing. It replaces the whole world."));
+    }
+    // The binary that would be run is checked before this one is given up.
+    // `--check` already exists and loads the configuration exactly as a real
+    // start would, so a broken deploy is refused here — while there is still a
+    // world to refuse it — rather than discovered as a world that will not come
+    // back. Worth the moment it takes: the alternative is a MUD that is down.
+    if let Err(why) = check_replacement() {
+        return Err(fail(format!(
+            "Not restarting: {why} The world you have is still running."
+        )));
+    }
+
+    // Everybody is told, but by the hub: telling *everybody* needs to know who
+    // is connected, which is presence, which a command does not reach around
+    // to. Recorded here, announced there.
+    ctx.reply("Saving, and starting the new binary.");
+    ctx.restart = true;
+    Ok(())
+}
+
+/// Run the binary that would replace this world, and see whether it starts.
+fn check_replacement() -> Result<(), String> {
+    let binary = std::env::current_exe()
+        .map_err(|e| format!("cannot find the server binary ({e})."))?;
+    let output = std::process::Command::new(&binary)
+        .arg("--check")
+        .arg("--config")
+        .arg(crate::config::path())
+        .output()
+        .map_err(|e| format!("{} would not run ({e}).", binary.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // The reason, not merely the fact. An operator who has just deployed
+    // something broken wants to know what is wrong with it.
+    let said = String::from_utf8_lossy(&output.stderr);
+    let first = said.lines().last().unwrap_or("it would not start").trim();
+    Err(format!("{} says: {first}.", binary.display()))
 }
 
 fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
