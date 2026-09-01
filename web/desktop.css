@@ -39,6 +39,12 @@
 
   --accent-soft: rgba(77, 159, 255, 0.8);
   --accent-faint: rgba(77, 159, 255, 0.5);
+  /* Syntax colour. A short, quiet palette: code is read for its shape
+     before its colour, and an editor that shouts is one nobody keeps open. */
+  --tok-text: #8fd18f;
+  --tok-number: #e0b070;
+  --tok-dbref: #c58fd1;
+  --tok-keyword: #7fbfff;
   --halo: rgba(0, 0, 0, 0.85);
 
   --shadow: 0 10px 24px rgba(0, 0, 0, 0.34);
@@ -869,6 +875,89 @@ html, body {
 .editor-controls button:hover { border-color: var(--accent); }
 .editor-controls .editor-save { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 
+/* The script editor.
+ *
+ * A textarea over a coloured backdrop. The two layers must agree on every
+ * metric — font, size, line height, padding, wrapping — or the colours drift
+ * away from the characters and the whole thing looks broken, so they are set
+ * once here and inherited by both. */
+.editor-script { display: grid; gap: 0.6rem; }
+
+.editor-stack {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  min-height: 18rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--field);
+  overflow: hidden;
+}
+
+.editor-stack .editor-gutter,
+.editor-stack .editor-paper,
+.editor-stack .editor-text {
+  margin: 0;
+  padding: 0.5rem;
+  font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre;
+  tab-size: 2;
+  border: 0;
+}
+
+.editor-gutter {
+  grid-column: 1;
+  grid-row: 1;
+  overflow: hidden;
+  text-align: right;
+  color: var(--ink-dim);
+  opacity: 0.6;
+  user-select: none;
+  background: var(--field);
+}
+
+/* Both in the same cell, one under the other. */
+.editor-paper,
+.editor-text {
+  grid-column: 2;
+  grid-row: 1;
+  overflow: auto;
+}
+
+.editor-paper { color: var(--ink); pointer-events: none; }
+
+/* Transparent text over the coloured copy, but a visible caret and selection:
+   the characters you see belong to the layer underneath. */
+.editor-text {
+  color: transparent;
+  background: transparent;
+  caret-color: var(--accent);
+  resize: none;
+  outline: none;
+}
+
+.editor-text::selection { background: var(--accent-soft); color: transparent; }
+
+.editor-open {
+  margin-top: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.editor-open:hover { color: var(--ink); border-color: var(--accent); }
+
+.tok-text { color: var(--tok-text); }
+.tok-number { color: var(--tok-number); }
+.tok-dbref { color: var(--tok-dbref); }
+.tok-op { color: var(--ink-dim); }
+.tok-keyword { color: var(--tok-keyword); font-weight: 600; }
+
 /* A framed picture is a painted box rather than an <img>: zoom and centring
    are background-size and background-position, which an <img> cannot express
    without object-fit doing the same job under a different name. */
@@ -1088,6 +1177,12 @@ html, body {
 
   --accent-soft: rgba(59, 110, 165, 0.85);
   --accent-faint: rgba(59, 110, 165, 0.45);
+  /* Syntax colour. A short, quiet palette: code is read for its shape
+     before its colour, and an editor that shouts is one nobody keeps open. */
+  --tok-text: #3f7d3f;
+  --tok-number: #9a5b1f;
+  --tok-dbref: #7a3f9a;
+  --tok-keyword: #2f6ea8;
   /* Labels sit over the room picture, which is usually darker than this
      theme's chrome — so the halo stays dark even here. */
   --halo: rgba(0, 0, 0, 0.9);
@@ -1149,6 +1244,12 @@ html, body {
 
   --accent-soft: rgba(74, 144, 217, 0.9);
   --accent-faint: rgba(74, 144, 217, 0.5);
+  /* Syntax colour. A short, quiet palette: code is read for its shape
+     before its colour, and an editor that shouts is one nobody keeps open. */
+  --tok-text: #3f7d3f;
+  --tok-number: #8a5410;
+  --tok-dbref: #7a3f9a;
+  --tok-keyword: #2f6ea8;
   --halo: rgba(0, 0, 0, 0.95);
 
   --shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
@@ -1218,6 +1319,12 @@ html, body {
 
   --accent-soft: rgba(53, 132, 228, 0.9);
   --accent-faint: rgba(53, 132, 228, 0.5);
+  /* Syntax colour. A short, quiet palette: code is read for its shape
+     before its colour, and an editor that shouts is one nobody keeps open. */
+  --tok-text: #26804a;
+  --tok-number: #8a5a10;
+  --tok-dbref: #7a3f9a;
+  --tok-keyword: #1c71d8;
   --halo: rgba(0, 0, 0, 0.9);
 
   --shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
@@ -1290,6 +1397,12 @@ html, body {
 
   --accent-soft: rgba(0, 103, 192, 0.85);
   --accent-faint: rgba(0, 103, 192, 0.45);
+  /* Syntax colour. A short, quiet palette: code is read for its shape
+     before its colour, and an editor that shouts is one nobody keeps open. */
+  --tok-text: #107c41;
+  --tok-number: #8a5410;
+  --tok-dbref: #8039a8;
+  --tok-keyword: #0067c0;
   --halo: rgba(0, 0, 0, 0.9);
 
   --shadow: 0 6px 18px rgba(0, 0, 0, 0.2);

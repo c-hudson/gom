@@ -1317,3 +1317,66 @@ fn names_on(bar: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+
+#[test]
+fn a_script_survives_the_way_the_editor_saves_it() {
+    // The editor sends what a person types: `@program #N=` to clear, then one
+    // line at a time. The line that worried me is the one with an `=` in it —
+    // `split_eq` takes the *first*, which is the one separating the object
+    // from the line, so the rest arrives whole. Worth proving rather than
+    // reasoning about, since getting it wrong would silently truncate scripts.
+    let server = Server::start("script-save");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    desktop.command("@create Bell");
+    desktop.command("drop Bell");
+    desktop.command("look");
+    let room = desktop.room_named("Limbo", Duration::from_secs(10));
+    let bell = room["contents"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|o| o["name"] == "Bell")
+                .and_then(|o| o["dbref"].as_i64())
+        })
+        .expect("the Bell should be in the room");
+
+    // Exactly what the editor sends, including a line carrying an `=`.
+    let source = [
+        "on double_click",
+        "  repeat with i = 1 to 3",
+        "    tell the actor \"ding\"",
+        "  end repeat",
+        "end double_click",
+    ];
+    desktop.command(&format!("@program #{bell}="));
+    for line in source {
+        desktop.command(&format!("@program #{bell}={line}"));
+    }
+
+    // Read back through the editor, which is the same builder the properties
+    // window uses.
+    desktop.send_raw(serde_json::json!({
+        "type": "edit", "dbref": bell, "kind": "script"
+    }));
+    let editor = desktop.next_of("editor", Duration::from_secs(10));
+    assert_eq!(editor["kind"], "script");
+    let back = editor["source"].as_str().unwrap_or_default();
+    for line in source {
+        assert!(back.contains(line.trim_start()), "lost {line:?}:\n{back}");
+    }
+    assert!(back.contains("i = 1 to 3"), "the = truncated a line:\n{back}");
+
+    // And it still compiles, which is the only proof that matters. Asked over
+    // telnet, where the answer is a line of text rather than an event.
+    let mut god = server.as_god();
+    let checked = god.send(&format!("@check #{bell}"));
+    assert!(
+        checked.to_lowercase().contains("no problems")
+            || !checked.to_lowercase().contains("line"),
+        "the saved script does not compile: {checked}"
+    );
+    server.stop();
+}

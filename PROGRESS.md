@@ -2048,6 +2048,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   not have to discover that home is the one place you cannot `go` to. Checked
   before the exits, so a room with a door called "home" cannot quietly take the
   word.
+- 20.5b: A textarea over a coloured backdrop, not a contenteditable. The text
+  is a real textarea, so selection, undo and every keyboard on earth work
+  without being reimplemented — and if the colour never arrives, the editor
+  still edits. The `.catch` is not politeness: the world may be being replaced
+  mid-keystroke, and typing must not stop because a fetch did.
+- 20.5b: The two layers have to agree on **every** metric — font, size, line
+  height, padding, wrapping — or the colours drift off the characters they
+  belong to. Set once, inherited by all three, and asserted.
+- 20.5b: The keyword list lives in the *page*, not the lexer. GOMTalk has no
+  reserved words: the parser decides when a word is doing a keyword's job. So
+  the list is a hint about what to colour, and a variable called `count` is
+  coloured and still works — which is the honest way to say "no reserved
+  words" in an editor.
+- 20.5b: Saving sends `@program #N=` and then a line at a time, which is what a
+  person types. The line that worried me carries an `=`; `split_eq` takes the
+  *first*, so the rest arrives whole — proved end to end rather than reasoned
+  about, since getting it wrong would silently truncate scripts.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

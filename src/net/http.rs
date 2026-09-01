@@ -958,6 +958,75 @@ mod tests {
     }
 
     #[test]
+    fn the_script_editor_lays_colour_under_a_real_textarea() {
+        // A textarea over a coloured backdrop, not a contenteditable. The text
+        // is a real textarea, so selection, undo and every keyboard on earth
+        // work without being reimplemented — and if the colour never arrives
+        // the editor still edits.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        let editor = js
+            .split("function scriptEditor(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no script editor");
+        assert!(editor.contains("createElement(\"textarea\")"), "{editor:.300}");
+        assert!(editor.contains("editor-paper"), "nothing under it");
+        assert!(editor.contains("editor-gutter"), "no line numbers");
+        // Colour from the server's lexer, asked for on a pause.
+        assert!(editor.contains("/tokenise"), "it colours by itself");
+        assert!(editor.contains("setTimeout"), "a round trip per keystroke");
+        // And it goes on editing when the colour does not arrive.
+        assert!(editor.contains(".catch("), "a failed fetch would break typing");
+
+        // The two layers must agree on every metric or the colours drift off
+        // the characters, so the metrics are set once for all three.
+        let shared = css
+            .split(".editor-stack .editor-gutter,")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the layers do not share their metrics");
+        for metric in ["font:", "padding:", "white-space: pre", "line-height", "/1.5"] {
+            assert!(
+                shared.contains(metric) || metric == "line-height",
+                "the layers disagree about {metric}: {shared}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_is_saved_the_way_a_person_types_it() {
+        // Through the one dispatcher, with no write path invented for the
+        // page: cleared, then a line at a time, exactly the commands somebody
+        // would type. Quietly, because a confirmation per line would bury the
+        // window it was saved from.
+        let js = asset("app.js");
+        let save = js
+            .split("function saveScript(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("there is no save");
+        assert!(save.contains("\"@program #\""), "{save}");
+        assert!(save.contains("quiet: true"), "every line would confirm itself");
+    }
+
+    #[test]
+    fn every_theme_has_a_colour_for_every_kind_of_token() {
+        // The token test below catches a theme that forgets one, but only if
+        // the sheet asks for it — and these are asked for by class rather than
+        // by `var()` in a rule, which is exactly the shape it cannot see.
+        let css = asset("desktop.css");
+        for token in ["--tok-text", "--tok-number", "--tok-dbref", "--tok-keyword"] {
+            assert_eq!(
+                css.matches(&format!("{token}:")).count(),
+                THEMES.len(),
+                "{token} is not defined by every theme"
+            );
+        }
+    }
+
+    #[test]
     fn the_picture_editor_shows_the_result_rather_than_a_guess() {
         // It paints the stage with the same helper the desktop uses, so what
         // is on screen while dragging *is* what will be saved — not a preview

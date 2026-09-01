@@ -1276,6 +1276,9 @@
       case "picture":
         made.body.appendChild(pictureEditor(view));
         break;
+      case "script":
+        made.body.appendChild(scriptEditor(view));
+        break;
       default:
         // A kind this page has not learned yet. Say so rather than opening an
         // empty window: a newer world talking to an older page is exactly the
@@ -1447,6 +1450,188 @@
     wrap.append(readout, controls);
     redraw();
     return wrap;
+  }
+
+  /**
+   * A text editor for GOMTalk, with colour.
+   *
+   * A textarea over a highlighted backdrop: a `<pre>` underneath holding
+   * coloured spans, a transparent textarea on top, the two kept in scroll
+   * lock. Unfashionable and correct — the text is a real textarea, so
+   * selection, undo, spellcheck-off and every keyboard on earth work without
+   * being reimplemented, and if the colour never arrives the editor still
+   * edits.
+   *
+   * The colours come from the server's own lexer, so they cannot drift from
+   * what actually compiles. Asked for on a pause rather than a keystroke,
+   * because a round trip per character is work nobody needs and a fifth of a
+   * second is imperceptible.
+   */
+  function scriptEditor(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "editor-script";
+
+    const stack = document.createElement("div");
+    stack.className = "editor-stack";
+
+    const gutter = document.createElement("div");
+    gutter.className = "editor-gutter";
+    gutter.setAttribute("aria-hidden", "true");
+
+    const paper = document.createElement("pre");
+    paper.className = "editor-paper";
+    paper.setAttribute("aria-hidden", "true");
+
+    const text = document.createElement("textarea");
+    text.className = "editor-text";
+    text.value = view.source || "";
+    text.spellcheck = false;
+    text.setAttribute("aria-label", view.name + "'s script");
+    if (!view.mine) text.readOnly = true;
+
+    stack.append(gutter, paper, text);
+    wrap.appendChild(stack);
+
+    const status = document.createElement("p");
+    status.className = "editor-readout";
+    wrap.appendChild(status);
+
+    // The gutter and the colours are two views of the same text, so they are
+    // drawn together and scrolled together. Anything else drifts by a line the
+    // first time somebody scrolls fast.
+    const drawGutter = function () {
+      const lines = text.value.split("\n").length;
+      let numbers = "";
+      for (let n = 1; n <= lines; n++) numbers += n + "\n";
+      gutter.textContent = numbers;
+    };
+
+    const lockScroll = function () {
+      paper.scrollTop = text.scrollTop;
+      paper.scrollLeft = text.scrollLeft;
+      gutter.scrollTop = text.scrollTop;
+    };
+
+    /** Plain text under the textarea, until the colours arrive. */
+    const drawPlain = function () {
+      paper.textContent = text.value + "\n";
+    };
+
+    let asked = null;
+    const colour = function () {
+      if (asked) clearTimeout(asked);
+      asked = setTimeout(function () {
+        asked = null;
+        fetch("/tokenise", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "text/plain" },
+          body: text.value,
+        })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (answer) {
+            if (answer) paint_source(paper, text.value, answer);
+          })
+          .catch(function () {
+            // The world may be being replaced, or the page offline. Colour is
+            // decoration; the editor goes on working without it.
+          });
+      }, 200);
+    };
+
+    const redraw = function () {
+      drawGutter();
+      drawPlain();
+      lockScroll();
+      colour();
+    };
+
+    text.addEventListener("input", redraw);
+    text.addEventListener("scroll", lockScroll);
+
+    if (view.mine) {
+      const controls = document.createElement("div");
+      controls.className = "editor-controls";
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "editor-save";
+      save.textContent = "Save";
+      save.addEventListener("click", function () {
+        saveScript(view.dbref, text.value, status);
+      });
+      controls.appendChild(save);
+      wrap.appendChild(controls);
+    } else {
+      wrap.appendChild(note("This is not yours to change."));
+    }
+
+    redraw();
+    return wrap;
+  }
+
+  /**
+   * Lay the coloured spans over the source.
+   *
+   * Rebuilt from the text each time rather than patched, because a span that
+   * drifted from the character underneath it would be worse than no colour:
+   * the two layers have to line up exactly or the editor looks broken.
+   */
+  function paint_source(paper, source, answer) {
+    const spans = answer.spans || [];
+    const lines = source.split("\n");
+    // Spans arrive in order, so one pass over each line is enough.
+    const byLine = new Map();
+    for (const span of spans) {
+      if (!byLine.has(span.line)) byLine.set(span.line, []);
+      byLine.get(span.line).push(span);
+    }
+
+    paper.replaceChildren();
+    lines.forEach(function (line, index) {
+      const marks = byLine.get(index + 1) || [];
+      let at = 0;
+      for (const span of marks) {
+        const start = span.column - 1;
+        if (start < at || start > line.length) continue;
+        if (start > at) paper.appendChild(document.createTextNode(line.slice(at, start)));
+        const piece = document.createElement("span");
+        piece.className = "tok tok-" + span.kind + (WORDS.has(span.word) ? " tok-keyword" : "");
+        piece.textContent = line.slice(start, start + span.len);
+        paper.appendChild(piece);
+        at = start + span.len;
+      }
+      paper.appendChild(document.createTextNode(line.slice(at) + "\n"));
+    });
+  }
+
+  /**
+   * The words the page colours as keywords.
+   *
+   * GOMTalk has no reserved words — the parser decides when a word is doing a
+   * keyword's job — so this is a *hint*, not a rule, and it lives here rather
+   * than in the lexer for exactly that reason. A word on this list used as a
+   * variable is coloured and still works.
+   */
+  const WORDS = new Set([
+    "on", "end", "if", "then", "else", "repeat", "while", "until", "with",
+    "to", "exit", "return", "put", "into", "get", "set", "of", "is", "not",
+    "and", "or", "the", "me", "here", "actor", "times", "from",
+  ]);
+
+  /** Send a whole script, the way a person would type it. */
+  function saveScript(dbref, source, status) {
+    const lines = source.split("\n");
+    // Cleared first, then a line at a time — exactly the commands somebody
+    // types, through the one dispatcher, with no write path invented for the
+    // page. Quiet, because a confirmation per line would bury the window.
+    send({ type: "cmd", quiet: true, line: "@program #" + dbref + "=" });
+    for (const line of lines) {
+      send({ type: "cmd", quiet: true, line: "@program #" + dbref + "=" + line });
+    }
+    status.textContent =
+      "Saved " + lines.length + (lines.length === 1 ? " line." : " lines.");
   }
 
   /** A line of explanation inside a window. */
@@ -1950,6 +2135,19 @@
         const value = document.createElement("dd");
         if (attribute.editable) {
           value.appendChild(editorFor(view.dbref, attribute));
+          // A script is the one attribute nobody wants to write in a two-line
+          // box. The box stays — it is still the plainest way to see what is
+          // there — with a way through to somewhere it can be read.
+          if (attribute.name === "SCRIPT") {
+            const open = document.createElement("button");
+            open.type = "button";
+            open.className = "editor-open";
+            open.textContent = "Edit with colour";
+            open.addEventListener("click", function () {
+              send({ type: "edit", dbref: view.dbref, kind: "script" });
+            });
+            value.appendChild(open);
+          }
         } else {
           value.textContent = attribute.value || "—";
           value.classList.add("detail-fixed");
