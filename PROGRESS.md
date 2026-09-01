@@ -1998,6 +1998,12 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   carrying it.
 - 20.1: The picture *window* became a painted box rather than an `<img>`, so a
   portrait cropped to a face on the desktop is cropped to a face when opened.
+- 20.2: The properties window opens with the object's picture — its own, or
+  its icon when it has none — framed the same way it is framed everywhere else.
+  The words sit beside it, and fall underneath by **wrapping** rather than at a
+  breakpoint: the window is dragged to whatever width somebody likes, and a
+  number chosen here would be wrong at some of them. The test asserts the
+  absence of a media query, because that is the thing that would rot.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

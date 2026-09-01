@@ -1654,6 +1654,29 @@
   function describe(view) {
     const wrap = document.createElement("div");
 
+    // A picture first, and the words beside it. For anything you recognise by
+    // sight — a person, a portrait, a room — the name and the stats are not
+    // what identifies it, and putting them first buried the thing that does.
+    //
+    // Beside on a wide window and underneath on a narrow one, which is one
+    // flex container with wrapping: no breakpoint to keep in step with the
+    // window sizes people actually drag to.
+    const art = view.picture || view.icon;
+    const header = document.createElement("div");
+    header.className = art ? "detail-header has-art" : "detail-header";
+    if (art) {
+      const shown = document.createElement("div");
+      shown.className = "detail-portrait";
+      shown.setAttribute("role", "img");
+      shown.setAttribute("aria-label", view.name);
+      paint(shown, art, view);
+      header.appendChild(shown);
+    }
+    const words = document.createElement("div");
+    words.className = "detail-words";
+    header.appendChild(words);
+    wrap.appendChild(header);
+
     const heading = document.createElement("p");
     heading.className = "detail-what";
     heading.textContent =
@@ -1662,13 +1685,13 @@
       heading.textContent +=
         " — " + (view.connected ? "here, idle " + view.idle : "asleep");
     }
-    wrap.appendChild(heading);
+    words.appendChild(heading);
 
     if (view.desc) {
       const desc = document.createElement("p");
       desc.className = "detail-desc";
       desc.textContent = view.desc;
-      wrap.appendChild(desc);
+      words.appendChild(desc);
     }
 
     if (view.contents && view.contents.length) {

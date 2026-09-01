@@ -876,6 +876,39 @@ mod tests {
     }
 
     #[test]
+    fn the_properties_window_opens_with_the_picture() {
+        // For anything you recognise by sight, the name and the stats are not
+        // what identifies it — and they used to come first.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        let header = js
+            .split("function describe(")
+            .nth(1)
+            .and_then(|rest| rest.split("const heading").next())
+            .expect("describe no longer builds the window");
+        assert!(header.contains("detail-portrait"), "no picture: {header}");
+        // Its own picture, or its icon when it has no picture of its own.
+        assert!(
+            header.contains("view.picture") && header.contains("view.icon"),
+            "{header}"
+        );
+        // Framed like every other picture, rather than drawn plain.
+        assert!(header.contains("paint("), "{header}");
+
+        // Beside on a wide window, underneath on a narrow one — by wrapping,
+        // not by a breakpoint chosen here that would be wrong at some of the
+        // widths people actually drag to.
+        let rule = css
+            .split(".detail-header {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("desktop.css has no .detail-header");
+        assert!(rule.contains("flex-wrap"), "{rule}");
+        assert!(!css.contains("@media (min-width"), "a breakpoint crept in");
+    }
+
+    #[test]
     fn every_picture_the_page_draws_goes_through_one_place() {
         // Zoom and centring are `background-size` and `background-position`,
         // which is what icons already used — so framing is carried, not

@@ -791,6 +791,33 @@ html, body {
 .detail-picture .detail-body { padding: 0; }
 .detail-picture img { display: block; width: 100%; height: auto; }
 
+/* The picture, and the words beside it.
+ *
+ * Wrapping rather than a media query: the window is dragged to whatever width
+ * somebody likes, and a breakpoint chosen here would be wrong at some of them.
+ * Below about 22rem the words fall underneath on their own. */
+.detail-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap);
+  align-items: flex-start;
+}
+
+.detail-words {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.detail-portrait {
+  flex: 0 0 auto;
+  width: 10rem;
+  aspect-ratio: 1;
+  border-radius: var(--radius);
+  border: 1px solid var(--edge);
+  background-repeat: no-repeat;
+  background-color: var(--field);
+}
+
 /* A framed picture is a painted box rather than an <img>: zoom and centring
    are background-size and background-position, which an <img> cannot express
    without object-fit doing the same job under a different name. */
