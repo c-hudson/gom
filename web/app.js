@@ -490,9 +490,7 @@
 
     // The background is cropped from the centre: the text window covers the
     // middle, and the detail that matters is at the edges.
-    desktop.style.backgroundImage = view.background
-      ? "url(" + CSS.escape(view.background) + ")"
-      : "";
+    paint(desktop, view.background, view);
 
     drawIcons(view.contents);
     if (view.crowd) icons.appendChild(makeCrowd(view.crowd));
@@ -514,7 +512,7 @@
       const mini = document.createElement("span");
       mini.className = "crowd-face";
       if (face.icon) {
-        mini.style.backgroundImage = "url(" + CSS.escape(face.icon) + ")";
+        paint(mini, face.icon, face);
       } else {
         mini.textContent = initial(face.name);
       }
@@ -646,7 +644,7 @@
       art.style.height = entry.size + "px";
     }
     if (entry.icon) {
-      art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
+      paint(art, entry.icon, entry);
       art.classList.add("has-image");
     } else {
       art.textContent = initial(entry.name);
@@ -938,6 +936,30 @@
   function draggingFiles(event) {
     const types = event.dataTransfer && event.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
+  }
+
+  /**
+   * Show a picture on an element, framed the way its object asks.
+   *
+   * Zoom and centring are stored on the object and applied here, as
+   * `background-size` and `background-position` — which is what every icon
+   * already used, so framing needed carrying rather than implementing. An
+   * object that has never been framed gets 100 and 50/50, which is exactly
+   * what the plain rules did before.
+   */
+  function paint(element, url, frame) {
+    if (!url) {
+      element.style.backgroundImage = "";
+      return;
+    }
+    element.style.backgroundImage = "url(" + CSS.escape(url) + ")";
+    const zoom = (frame && frame.zoom) || 100;
+    const x = frame && typeof frame.focus_x === "number" ? frame.focus_x : 50;
+    const y = frame && typeof frame.focus_y === "number" ? frame.focus_y : 50;
+    // `cover` at 100 rather than "100%", so a picture that does not match the
+    // shape of its box still fills it — which is what an icon has always done.
+    element.style.backgroundSize = zoom === 100 ? "cover" : zoom + "%";
+    element.style.backgroundPosition = x + "% " + y + "%";
   }
 
   /** The object underneath the pointer, if a picture can be dropped on it. */
@@ -1255,7 +1277,7 @@
       art.style.width = size + "px";
       art.style.height = size + "px";
       if (entry.icon) {
-        art.style.backgroundImage = "url(" + CSS.escape(entry.icon) + ")";
+        paint(art, entry.icon, entry);
         art.classList.add("has-image");
       } else {
         art.textContent = initial(entry.name);
@@ -1450,10 +1472,14 @@
     switch (kind) {
       case "picture":
         if (view.picture) {
-          // A picture object is its picture. Nothing else belongs in the window.
-          const image = document.createElement("img");
-          image.src = view.picture;
-          image.alt = view.name;
+          // A picture object is its picture. Nothing else belongs in the
+          // window — but it is framed like every other picture, so a portrait
+          // cropped to a face on the desktop is cropped to a face here too.
+          const image = document.createElement("div");
+          image.className = "detail-art";
+          image.setAttribute("role", "img");
+          image.setAttribute("aria-label", view.name);
+          paint(image, view.picture, view);
           made.body.appendChild(image);
         } else {
           made.body.appendChild(describe(view));
@@ -1558,7 +1584,7 @@
       if (entry.image) {
         const art = document.createElement("span");
         art.className = "panel-art";
-        art.style.backgroundImage = "url(" + CSS.escape(entry.image) + ")";
+        paint(art, entry.image, entry);
         cell.appendChild(art);
       }
       const label = document.createElement("span");

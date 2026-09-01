@@ -1983,6 +1983,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   by the **gate**, and the gate is not what `@restart` replaces. Reloading
   would throw away scrollback, scroll position and open windows to fetch files
   that are known not to have changed.
+- 20.1: Framing needed **carrying, not implementing**: icons already drew with
+  `background-size: cover; background-position: center`, so zoom and centring
+  are those two properties with the numbers coming from the object. Three
+  `Int` attributes rather than one `"30% 65%"` string, because the registry
+  then validates them and the settings table draws three number editors for
+  nothing — the editor to come is a nicer way to set what you could already
+  type.
+- 20.1: The default is exactly what the plain rules did before — 100, 50, 50 —
+  so 19.1's fill-in cannot rearrange the pictures in an existing world.
+- 20.1: Every picture the page draws now goes through one `paint`, and a test
+  counts the places that set a background image and holds it at one. Framing
+  carried on the view and ignored by one element would be worse than not
+  carrying it.
+- 20.1: The picture *window* became a painted box rather than an `<img>`, so a
+  portrait cropped to a face on the desktop is cropped to a face when opened.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

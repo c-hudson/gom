@@ -876,6 +876,25 @@ mod tests {
     }
 
     #[test]
+    fn every_picture_the_page_draws_goes_through_one_place() {
+        // Zoom and centring are `background-size` and `background-position`,
+        // which is what icons already used — so framing is carried, not
+        // implemented. The value of that only holds if every picture is drawn
+        // the same way: one that set `backgroundImage` directly would quietly
+        // ignore the framing on that one element.
+        let js = asset("app.js");
+        assert!(js.contains("function paint("), "there is no one place");
+        assert_eq!(
+            js.matches("backgroundImage = \"url(").count(),
+            1,
+            "a picture is drawn somewhere other than in `paint`"
+        );
+        for part in ["backgroundSize", "backgroundPosition", "focus_x", "focus_y"] {
+            assert!(js.contains(part), "`paint` does not use {part}");
+        }
+    }
+
+    #[test]
     fn a_picture_can_be_dropped_onto_something() {
         let js = asset("app.js");
         let css = asset("desktop.css");

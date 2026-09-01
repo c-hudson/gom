@@ -791,6 +791,16 @@ html, body {
 .detail-picture .detail-body { padding: 0; }
 .detail-picture img { display: block; width: 100%; height: auto; }
 
+/* A framed picture is a painted box rather than an <img>: zoom and centring
+   are background-size and background-position, which an <img> cannot express
+   without object-fit doing the same job under a different name. */
+.detail-art {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background-repeat: no-repeat;
+}
+
 /* ---- Dropping a picture onto something ----
  *
  * The outline has to read at a glance while a file is under the pointer, and

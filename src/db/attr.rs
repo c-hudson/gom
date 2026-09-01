@@ -190,6 +190,35 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               the icon to set it.",
     },
     AttrSpec {
+        name: "ZOOM",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Int { min: 100, max: 400 },
+        default: "100",
+        internal: false,
+        doc: "How closely this object's picture is cropped, as a percentage. \
+              100 fits the whole picture in; 200 shows half of it, twice as \
+              large. Nothing is cut from the picture itself \u{2014} this only \
+              says how it is shown, so it can be changed back.",
+    },
+    AttrSpec {
+        name: "FOCUS_X",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Int { min: 0, max: 100 },
+        default: "50",
+        internal: false,
+        doc: "Which part of the picture to keep in view when it is cropped, \
+              across: 0 is the left edge, 100 the right. Only matters when \
+              ZOOM is above 100.",
+    },
+    AttrSpec {
+        name: "FOCUS_Y",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Int { min: 0, max: 100 },
+        default: "50",
+        internal: false,
+        doc: "The same, down: 0 is the top, 100 the bottom.",
+    },
+    AttrSpec {
         name: "ICON_SIZE",
         applies_to: applies::TANGIBLE,
         kind: AttrKind::Int { min: 16, max: 512 },

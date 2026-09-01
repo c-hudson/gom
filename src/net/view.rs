@@ -34,6 +34,9 @@ pub struct IconView {
     pub icon: String,
     /// Edge length in pixels the owner asked for.
     pub size: u32,
+    /// How the picture is framed inside that square.
+    #[serde(flatten)]
+    pub frame: Frame,
     /// True for the viewer's own icon, which never folds into a crowd.
     pub is_self: bool,
     /// A picture object shows its picture rather than stats when opened.
@@ -104,6 +107,9 @@ pub struct RoomView {
     pub desc: String,
     /// Background image, or empty until step 3.8 assigns one.
     pub background: String,
+    /// How that background is framed.
+    #[serde(flatten)]
+    pub frame: Frame,
     pub contents: Vec<IconView>,
     /// Present when the room holds more people than it will show separately.
     pub crowd: Option<CrowdView>,
@@ -141,6 +147,9 @@ pub struct ObjectView {
     pub owner: String,
     pub icon: String,
     pub size: u32,
+    /// How the picture is framed. The properties window opens with it, large.
+    #[serde(flatten)]
+    pub frame: Frame,
     /// A picture object shows this and nothing else.
     pub picture: String,
     pub is_picture: bool,
@@ -167,6 +176,46 @@ pub struct ObjectView {
     /// the command — a guest cannot, and a control that refuses when pressed
     /// is worse than one that is not there.
     pub may_change_password: bool,
+}
+
+/// How an object's picture is cropped and centred when it is drawn.
+///
+/// Not a crop: nothing is cut from the picture, and these can be changed back.
+/// The page turns them into `background-size` and `background-position`, which
+/// is what every icon already used — so framing needed storing and carrying,
+/// not implementing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Frame {
+    /// Percent. 100 fits the whole picture in; 200 shows half of it, twice the
+    /// size.
+    pub zoom: u32,
+    /// Which part to keep in view when it is cropped, 0–100 each way.
+    pub focus_x: u32,
+    pub focus_y: u32,
+}
+
+impl Frame {
+    /// The whole picture, centred: what an object that has never been framed
+    /// looks like, and what Reset goes back to.
+    pub const PLAIN: Frame = Frame {
+        zoom: 100,
+        focus_x: 50,
+        focus_y: 50,
+    };
+
+    fn of(object: &crate::db::object::Object) -> Frame {
+        let read = |name: &str, fallback: u32| {
+            object
+                .attr_value(name)
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(fallback)
+        };
+        Frame {
+            zoom: read("ZOOM", Frame::PLAIN.zoom),
+            focus_x: read("FOCUS_X", Frame::PLAIN.focus_x),
+            focus_y: read("FOCUS_Y", Frame::PLAIN.focus_y),
+        }
+    }
 }
 
 /// Default icon size when an object has not been given one.
@@ -255,6 +304,7 @@ pub fn room_view_with(
             },
             icon: icon_for(o),
             size: icon_size(world, o.id),
+            frame: Frame::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
@@ -337,6 +387,7 @@ pub fn room_view_with(
         dbref: here.as_i64(),
         name: room.name.clone(),
         desc: room.attr_value("DESC").unwrap_or_default().to_string(),
+        frame: Frame::of(room),
         background: {
             let painted = room.attr_value("BACKGROUND").unwrap_or_default();
             if painted.is_empty() && room.otype != ObjType::Room {
@@ -411,6 +462,7 @@ pub fn object_view(
             kind: if o.otype == ObjType::Player { "player" } else { "thing" },
             icon: icon_for(o),
             size: icon_size(world, o.id),
+            frame: Frame::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
@@ -437,6 +489,7 @@ pub fn object_view(
             .map_or_else(String::new, |o| o.name.clone()),
         icon: icon_for(object),
         size: icon_size(world, target),
+        frame: Frame::of(object),
         picture: versioned(object, object.attr_value("PICTURE").unwrap_or_default()),
         is_picture: is_picture(object),
         view: view_of(world, target),
@@ -492,6 +545,7 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             kind: "thing",
             icon: icon_for(o),
             size: icon_size(world, o.id),
+            frame: Frame::of(o),
             is_self: false,
             is_picture: is_picture(o),
             connected: true,
@@ -1055,6 +1109,74 @@ mod tests {
     fn a_layout_is_the_servers_to_keep_not_a_players_to_set() {
         let (mut w, _, alice) = scene();
         assert!(w.set_attr(alice, "_UI", "{}", alice).is_err());
+    }
+
+    // ---- How a picture is framed ----
+
+    #[test]
+    fn an_object_nobody_has_framed_shows_the_whole_picture() {
+        // The default has to be exactly what the plain rules did before, or
+        // every existing world would have its pictures rearranged by an
+        // upgrade nobody asked for.
+        let (w, p, alice) = scene();
+        let v = object_view(&w, &p, alice, alice).unwrap();
+        assert_eq!(v.frame, Frame::PLAIN);
+        assert_eq!(Frame::PLAIN.zoom, 100);
+        assert_eq!((Frame::PLAIN.focus_x, Frame::PLAIN.focus_y), (50, 50));
+    }
+
+    #[test]
+    fn framing_reaches_the_icon_the_window_and_the_room() {
+        // Three places draw a picture and all three must agree, or an object
+        // cropped to a face on the desktop would be cropped differently the
+        // moment somebody opened it.
+        let (mut w, p, alice) = scene();
+        for (name, value) in [("ZOOM", "220"), ("FOCUS_X", "30"), ("FOCUS_Y", "70")] {
+            w.set_attr(alice, name, value, alice).unwrap();
+        }
+        let framed = Frame {
+            zoom: 220,
+            focus_x: 30,
+            focus_y: 70,
+        };
+
+        assert_eq!(object_view(&w, &p, alice, alice).unwrap().frame, framed);
+        let room = room_view(&w, &p, alice).unwrap();
+        let hers = room
+            .contents
+            .iter()
+            .find(|c| c.dbref == alice.as_i64())
+            .expect("her own icon");
+        assert_eq!(hers.frame, framed);
+    }
+
+    #[test]
+    fn a_room_frames_its_own_backdrop() {
+        let (mut w, p, alice) = scene();
+        w.set_attr_internal(Dbref::LIMBO, "ZOOM", "150").unwrap();
+        assert_eq!(room_view(&w, &p, alice).unwrap().frame.zoom, 150);
+    }
+
+    #[test]
+    fn framing_travels_flattened_so_the_page_reads_it_beside_the_picture() {
+        // Flattened rather than nested, because every one of these views is
+        // already a bag of fields the page reads directly, and a `frame.zoom`
+        // would be the only two-level thing in the protocol.
+        let (w, p, alice) = scene();
+        let event = object_event(&w, &p, alice, alice).unwrap();
+        assert_eq!(event["zoom"], 100);
+        assert_eq!(event["focus_x"], 50);
+        assert_eq!(event["focus_y"], 50);
+    }
+
+    #[test]
+    fn nonsense_framing_falls_back_rather_than_breaking_the_view() {
+        // The registry validates what a person types, but an attribute can be
+        // written by a script or arrive from an older world, and a room that
+        // refused to draw would be a worse answer than one drawn plainly.
+        let (mut w, p, alice) = scene();
+        w.set_attr_internal(alice, "ZOOM", "enormous").unwrap();
+        assert_eq!(object_view(&w, &p, alice, alice).unwrap().frame.zoom, 100);
     }
 
     // ---- A picture that has just been approved ----
