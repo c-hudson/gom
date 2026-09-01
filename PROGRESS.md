@@ -185,7 +185,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 20.5a `POST /tokenise`, served by the gate
 - [x] 20.5b The script editor, with colour, line numbers and saving
 - [x] 20.6 Compile errors marked on the line they happened on
-- [ ] 20.7 The two applications, as objects you double-click
+- [x] 20.7 The two applications, as objects you double-click
 
 ---
 
@@ -2100,6 +2100,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   answer.
 - 20.6: The mark is a wash of the theme's own `--error` rather than a fifth
   colour every theme would have to remember to define.
+- 20.7: Two objects in the master room, each a **two-line script**, and that is
+  the point rather than an economy: the widget is page code because a script
+  gets ten statements a tick and a drag fires sixty events a second, so what a
+  script does is *name* an editor and say what to open it on. A test holds them
+  to three lines, because the moment one grows past that the mechanism has
+  stopped being one.
+- 20.7: The script editor opens on **itself**, so the first thing it shows is
+  the two lines that opened it. Seeded through `seed_admin_tools`, which
+  already runs on every start and already knows how to add what an older world
+  lacks.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

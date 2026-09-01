@@ -1380,3 +1380,42 @@ fn a_script_survives_the_way_the_editor_saves_it() {
     );
     server.stop();
 }
+
+
+#[test]
+fn double_clicking_an_application_opens_its_editor() {
+    // The thing that was asked for: an object you double-click that invokes
+    // the program. The whole application is two lines of GOMTalk — the widget
+    // is page code, because a script gets ten statements a tick and a drag
+    // fires sixty events a second — so this proves the seam, not the widget.
+    let server = Server::start("apps");
+    let mut desktop = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    desktop.next_of("room", Duration::from_secs(10));
+
+    let bar = desktop.next_of("shortcuts", Duration::from_secs(10));
+    let find = |name: &str| {
+        bar["shortcuts"]
+            .as_array()
+            .and_then(|all| all.iter().find(|s| s["name"] == name))
+            .and_then(|s| s["dbref"].as_i64())
+            .unwrap_or_else(|| panic!("no {name} on the bar: {bar}"))
+    };
+
+    // The picture editor opens on whoever double-clicked it.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": find("Picture Editor") }));
+    let opened = desktop.next_of("editor", Duration::from_secs(10));
+    assert_eq!(opened["kind"], "picture");
+    assert_eq!(opened["name"], "God", "it opened on the wrong thing");
+    assert!(opened["zoom"].is_number(), "{opened}");
+
+    // The script editor opens on itself, and the first thing it shows is the
+    // script that opened it.
+    desktop.send_raw(serde_json::json!({ "type": "open", "dbref": find("Script Editor") }));
+    let script = desktop.next_of("editor", Duration::from_secs(10));
+    assert_eq!(script["kind"], "script");
+    assert!(
+        script["source"].as_str().unwrap_or_default().contains("edit \"script\""),
+        "it did not open on itself: {script}"
+    );
+    server.stop();
+}

@@ -218,6 +218,38 @@ it is sent** rather than refused, which costs nothing in the stored result
 since the server was going to scale it anyway. The page is told the limits when
 it connects, so it can never disagree with the server about them.
 
+## Two small applications
+
+Two objects sit in the master room and are on everybody's shortcut bar:
+
+| | |
+|---|---|
+| **Picture Editor** | drag to move, wheel or slider to zoom, Reset to undo |
+| **Script Editor** | GOMTalk with colour, line numbers, and the compiler's errors on the line they happened |
+
+Each is an ordinary object with a two-line script, and that is worth saying
+plainly:
+
+```
+on double_click
+  edit "picture" of the actor
+end double_click
+```
+
+That is the whole application. The **widget** is part of the page and has to
+be — a script gets ten statements per tick and a drag fires sixty events a
+second — so what a script does is name an editor and say what to open it on.
+A new editor later is a name in `EDITORS` and a case in one switch.
+
+Both are reachable without the applications too: the picture at the top of a
+properties window opens the first when the object is yours, and a button beside
+any `SCRIPT` box opens the second.
+
+The script editor's colours come from the server's own lexer, so they cannot
+drift from what actually compiles — and because the lexer needs no world, the
+**gate** answers for it and colour keeps working while `@restart` is replacing
+the world underneath you.
+
 ## Windows a script can open
 
 A script can put a window in front of somebody and ask them a question:
@@ -420,7 +452,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1258 of them. Most reach into a module directly, which is the right way to test a
+1262 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

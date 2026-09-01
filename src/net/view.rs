@@ -1410,9 +1410,13 @@ mod tests {
             .into_iter()
             .map(|s| s.name)
             .collect();
-        // Admin, which only a moderator sees, and Logout, which everybody
-        // does — a way out that some people could not see would not be one.
-        assert_eq!(names, ["Admin", "Logout"]);
+        // Admin, which only a moderator sees, and the rest, which everybody
+        // does — a way out that some people could not see would not be one,
+        // and an application nobody could reach would not be an application.
+        assert_eq!(
+            names,
+            ["Admin", "Logout", "Picture Editor", "Script Editor"]
+        );
     }
 
     #[test]

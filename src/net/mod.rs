@@ -2188,9 +2188,9 @@ mod tests {
     fn a_failed_attempt_against_a_stranger_records_nothing() {
         let mut h = hub();
         h.record_failed_login("Nobody", "10.0.0.1");
-        // The three founding objects plus the three seeded shortcuts; nothing
-        // was made for a name that does not exist.
-        assert_eq!(h.world.len(), 6);
+        // The three founding objects plus the seeded shortcuts; nothing was
+        // made for a name that does not exist.
+        assert_eq!(h.world.len(), 8);
     }
 
     #[test]
@@ -4101,7 +4101,10 @@ mod tests {
                 .filter_map(|s| s["name"].as_str().map(str::to_string))
                 .collect()
         };
-        assert_eq!(names(bars.last().unwrap()), ["Admin", "Logout"]);
+        assert_eq!(
+            names(bars.last().unwrap()),
+            ["Admin", "Logout", "Picture Editor", "Script Editor"]
+        );
 
         ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
         ws.send(r#"{"type":"cmd","line":"@global Help"}"#).await;
@@ -4113,7 +4116,11 @@ mod tests {
             .iter()
             .filter_map(|s| s["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["Admin", "Help", "Logout"], "{shortcuts:?}");
+        assert_eq!(
+            names,
+            vec!["Admin", "Help", "Logout", "Picture Editor", "Script Editor"],
+            "{shortcuts:?}"
+        );
 
         // It is furniture for the whole world, so walking away does not lose it.
         ws.send(r#"{"type":"cmd","line":"@dig Hall=north"}"#).await;

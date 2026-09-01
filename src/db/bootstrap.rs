@@ -206,6 +206,29 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    for (tool, name, write) in [
+        (
+            "picture-editor",
+            "Picture Editor",
+            write_picture_editor as fn(&mut World, Dbref),
+        ),
+        ("script-editor", "Script Editor", write_script_editor),
+    ] {
+        match existing(world, tool) {
+            // Nothing to upgrade yet; when there is, it goes here beside the
+            // Admin and Logout scripts.
+            Some(_) => {}
+            None => {
+                if let Ok(id) = world.create(ObjType::Thing, name, god) {
+                    added += 1;
+                    world.move_to(id, master).expect("the master room exists");
+                    let _ = world.set_attr_internal(id, TOOL_ATTR, tool);
+                    write(world, id);
+                }
+            }
+        }
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // Written when approving said "1 picture(s) approve d." and
@@ -369,6 +392,53 @@ end double_click
     );
 }
 
+/// The picture editor, as an application.
+///
+/// Two lines, and that is the point: the widget is page code — a script gets
+/// ten statements a tick and a drag fires sixty events a second — so what a
+/// script does is *name* an editor and say what to open it on. Everything
+/// below could have been typed in by anybody with the right permissions, and
+/// can be read, changed or thrown away the same way.
+fn write_picture_editor(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Double-click to set the zoom and centring of your own picture. Drag \
+         the picture to move it, and use the wheel or the slider to zoom.",
+    );
+    let _ = world.set_attr_internal(
+        id,
+        "SCRIPT",
+        "\
+on double_click
+  edit \"picture\" of the actor
+end double_click
+",
+    );
+}
+
+/// The script editor, likewise.
+///
+/// Opened on itself, which is a fair demonstration: the first thing it shows
+/// you is the two lines that opened it.
+fn write_script_editor(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Double-click to write GOMTalk with colour and line numbers. It opens \
+         on itself; the button beside any object's SCRIPT opens it on that.",
+    );
+    let _ = world.set_attr_internal(
+        id,
+        "SCRIPT",
+        "\
+on double_click
+  edit \"script\" of me
+end double_click
+",
+    );
+}
+
 fn write_gallery(world: &mut World, gallery: Dbref) {
     let _ = world.set_attr_internal(
         gallery,
@@ -443,7 +513,10 @@ mod tests {
             .iter()
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
-        assert_eq!(seeded, 3, "Admin, Logout and the Approval Gallery");
+        assert_eq!(
+            seeded, 5,
+            "Admin, Logout, the two editors and the Approval Gallery"
+        );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
     }
@@ -655,7 +728,7 @@ mod tests {
         }
         // The seeded shortcuts are ordinary objects and are not protected —
         // only the world itself is.
-        assert_eq!(w.len(), 6);
+        assert_eq!(w.len(), 8);
     }
 
     #[test]
@@ -691,6 +764,37 @@ mod tests {
         assert!(source.contains("picture(s) removed"), "{source}");
         crate::lang::compiler::build(&source)
             .unwrap_or_else(|e| panic!("the gallery script does not compile: {e}"));
+    }
+
+    #[test]
+    fn the_two_editors_are_applications_rather_than_features() {
+        // The demonstration that the mechanism is a mechanism: each is an
+        // ordinary object with a two-line script, seeded like everything else
+        // and changeable by anybody who owns it.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+
+        for (name, kind) in [("Picture Editor", "picture"), ("Script Editor", "script")] {
+            let app = w
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("no {name}"));
+            assert_eq!(app.location, Dbref::MASTER, "{name} is not a shortcut");
+            assert_eq!(
+                app.attr_value("VISIBLE_TO").unwrap_or_default(),
+                "",
+                "{name} is hidden from somebody"
+            );
+            let source = app.attr_value("SCRIPT").unwrap_or_default().to_string();
+            assert!(source.contains(&format!("edit \"{kind}\"")), "{source}");
+            // Two lines, and they compile.
+            crate::lang::compiler::build(&source)
+                .unwrap_or_else(|e| panic!("{name}'s script does not compile: {e}"));
+            assert!(
+                source.lines().filter(|l| !l.trim().is_empty()).count() <= 3,
+                "{name} is longer than an application needs to be:\n{source}"
+            );
+        }
     }
 
     #[test]
@@ -764,13 +868,13 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .map(|o| o.id)
             .collect();
-        assert_eq!(tools.len(), 3, "Admin, Logout and the Approval Gallery");
+        assert_eq!(tools.len(), 5, "Admin, Logout, two editors and the Gallery");
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 3, "all three should come back");
+        assert_eq!(seed_admin_tools(&mut w), 5, "all of them should come back");
         assert!(w.iter().any(|o| o.name == "Admin"));
         assert!(w.iter().any(|o| o.name == "Logout"));
         assert!(w.iter().any(|o| o.name == "Approval Gallery"));
