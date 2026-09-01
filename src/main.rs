@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod lang;
 mod media;
+mod ipc;
 mod net;
 mod perm;
 mod session;

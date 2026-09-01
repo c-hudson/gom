@@ -151,6 +151,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 16.6 Properties means properties, and the script verb is `quit`
 - [x] 16.7 The map at three quarters
 
+## Phase 17 — Restarting the world without dropping anybody
+- [x] 17.1 The protocol the gate and the world speak, and its frame codec
+- [ ] 17.2 Extract the gate: `gom world --gate <path>`
+- [ ] 17.3 Web sessions move to the gate; the six calls
+- [ ] 17.4 `@restart`
+- [ ] 17.5 What happens while the world is away
+
 ---
 
 ## Notes
@@ -1582,6 +1589,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 16.7: 240px was too big; 180px, three quarters of it. The column's floor came
   down with it — a floor above `--map-width` would make the column wider than
   the dragged panel, which is the two sizes disagreeing again by another route.
+- 17.1: 17.1 and 17.2 of the plan landed as one commit. The module does not
+  compile with only half of it, and a commit that does not build is worse than
+  a commit that does two small things.
+- 17.1: **Nothing was invented for the protocol.** `Wire::Text | Wire::Event`
+  was already what a connection is sent and `ClientMessage` was already what a
+  browser sends, so the split serializes two enums that were there rather than
+  designing a third. That is the main reason to believe the boundary is in the
+  right place: it was already load-bearing.
+- 17.1: The frame carries a header *and* a body, rather than base64 in the
+  header. Pictures travel this path — base64 would have been simpler to write
+  and a third more to carry on the one route that exists to move photographs.
+- 17.1: A length field is an instruction to allocate, so it is checked before
+  either buffer is reserved. Without that, eight bytes on the wire could ask
+  for four gigabytes.
+- 17.1: End of stream between messages is `Ok(None)`, and a peer dying *inside*
+  a message is an error. The difference is not pedantry: one is a restart
+  handing over cleanly and the other is the world having crashed halfway
+  through a sentence, and the gate must do different things about each.
+- 17.1: `Rejoined` is a separate frame from `Opened` rather than a flag on one,
+  because rebuilding presence after a restart must never announce that
+  everybody has just connected. Two meanings, two names — which is what keeps
+  it true when somebody edits this later.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

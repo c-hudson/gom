@@ -22,7 +22,7 @@ use crate::net::http::{AppState, requester};
 use crate::net::{Shared, Wire};
 
 /// What a browser can say.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// A line typed into the input box, handled exactly as telnet would.

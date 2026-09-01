@@ -56,7 +56,8 @@ const DEFAULT_PROFILE: &str = "player";
 /// both understand; events carry the structured state only a desktop can draw,
 /// and a telnet connection simply drops them. Keeping both in one channel means
 /// the hub never needs to know which kind of client it is talking to.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Wire {
     /// A line of world output, exactly as telnet would print it.
     Text(String),

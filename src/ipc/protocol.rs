@@ -1,0 +1,435 @@
+//! Every frame the gate and the world can send each other.
+//!
+//! Named by direction — [`ToWorld`] and [`ToGate`] — rather than by which
+//! process owns the type, because `World` already means the database and a
+//! second meaning for it here would be a trap for the next reader.
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::object::Dbref;
+use crate::net::Wire;
+use crate::net::ws::ClientMessage;
+
+/// What this build speaks.
+///
+/// Sent in the handshake and checked before anything else. The whole point of
+/// the split is that the two halves are replaced separately, so at some point
+/// somebody *will* run a new world against an old gate; the difference between
+/// refusing that plainly and muddling through it is the difference between a
+/// clear message in the log and a world that behaves strangely for a week.
+///
+/// Bumped whenever a frame changes shape — a new variant added to an enum
+/// below, a field removed, a meaning altered.
+pub const VERSION: u32 = 1;
+
+/// Which side of the world a connection is on.
+///
+/// The world needs this to know what a new connection expects: a telnet client
+/// is sent a banner and put through the login prompt, while a browser has
+/// already proved who it is with a cookie the gate checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Client {
+    Telnet,
+    Browser,
+}
+
+/// The opening frame, sent by both halves before anything else.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub version: u32,
+    /// Which half is speaking, for the log.
+    pub who: String,
+}
+
+impl Hello {
+    pub fn gate() -> Hello {
+        Hello {
+            version: VERSION,
+            who: "gate".to_string(),
+        }
+    }
+
+    pub fn world() -> Hello {
+        Hello {
+            version: VERSION,
+            who: "world".to_string(),
+        }
+    }
+
+    /// Whether this is a peer we can talk to, and why not if it is not.
+    pub fn check(&self) -> Result<(), String> {
+        if self.version == VERSION {
+            return Ok(());
+        }
+        Err(format!(
+            "this is GOM protocol {VERSION} and the other half speaks {}. \
+             The gate and the world come from one binary, so they have got out \
+             of step — restart the gate to pick up the new one.",
+            self.version
+        ))
+    }
+}
+
+/// Something that happened to one connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SessionEvent {
+    /// A connection the gate has just accepted.
+    ///
+    /// `who` is filled in for a browser, whose cookie the gate has already
+    /// checked, and empty for telnet, where nobody knows yet — the login
+    /// prompt lives in the world, because that is where the passwords are.
+    Opened {
+        client: Client,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<Dbref>,
+    },
+    /// A connection that was already here before the world was replaced.
+    ///
+    /// Deliberately not `Opened`: rebuilding presence must not announce that
+    /// everybody has just connected, or a restart would fill every room with a
+    /// storm of arrivals nobody made.
+    Rejoined {
+        client: Client,
+        host: String,
+        who: Dbref,
+    },
+    /// A line typed at a terminal.
+    Input { line: String },
+    /// A frame from a browser.
+    Message { body: Box<ClientMessage> },
+    /// The far end went away.
+    Closed,
+}
+
+/// The things HTTP cannot answer without the world.
+///
+/// Deliberately a short list. Everything else the gate serves alone, which is
+/// what keeps a restart from taking the login page down with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+pub enum Call {
+    Authenticate {
+        name: String,
+        password: String,
+        host: String,
+    },
+    CreateCharacter {
+        name: String,
+        password: String,
+        host: String,
+    },
+    GuestLogin {
+        host: String,
+    },
+    /// The master room's background, for the login page.
+    Splash,
+    Picture {
+        viewer: Dbref,
+        target: Dbref,
+        thumb: bool,
+    },
+    Upload {
+        who: Dbref,
+        target: Dbref,
+        which: String,
+        /// Carried in the frame's body rather than the header, so a photograph
+        /// does not go through JSON one byte at a time.
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+}
+
+/// What a [`Call`] is answered with. Always answered, including when the
+/// answer is that the world is not there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum Reply {
+    /// A password checked, a character made, a guest handed out.
+    LoggedIn { who: Dbref, name: String },
+    /// Refused, with the reason to show. Never says which half was wrong.
+    Refused { message: String },
+    Bytes {
+        content_type: String,
+        etag: String,
+        /// In the frame's body, as with `Call::Upload`.
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    NotFound,
+    /// An upload's JSON answer, ready to hand back as it stands.
+    Uploaded { body: String },
+    /// The world is being replaced. The gate turns this into a 503 and a
+    /// message that says so, rather than a silence somebody has to guess at.
+    Away,
+}
+
+/// Gate to world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "to_world", rename_all = "snake_case")]
+pub enum ToWorld {
+    Hello(Hello),
+    Session {
+        session: u64,
+        #[serde(flatten)]
+        event: SessionEvent,
+    },
+    Ask {
+        id: u64,
+        #[serde(flatten)]
+        call: Call,
+    },
+}
+
+/// World to gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "to_gate", rename_all = "snake_case")]
+pub enum ToGate {
+    Hello(Hello),
+    /// Output for one connection: a line, or the structured state a desktop
+    /// draws. Exactly what a connection has always been sent.
+    Send { session: u64, wire: Wire },
+    /// Close a connection. What `closers` used to do inside one process.
+    Close { session: u64 },
+    /// This session belongs to this character now.
+    ///
+    /// The gate does not run the login prompt, so this is how it learns who is
+    /// on the other end — which it needs, and only needs, so that it can say
+    /// so again after the world has been replaced.
+    Identified { session: u64, who: Dbref },
+    Answer {
+        id: u64,
+        #[serde(flatten)]
+        reply: Reply,
+    },
+    /// Going down on purpose, so the gate spawns a new one rather than
+    /// treating the closed socket as a crash.
+    GoingDown { reason: String },
+}
+
+/// A message split into the part that is described and the part that is bulk.
+///
+/// Pictures go through here. Base64 in the header would have been simpler to
+/// write and 33% more to carry, on a path that exists to move photographs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parts {
+    pub head: Vec<u8>,
+    pub body: Vec<u8>,
+}
+
+impl ToWorld {
+    pub fn encode(mut self) -> Result<Parts, serde_json::Error> {
+        let body = match &mut self {
+            ToWorld::Ask {
+                call: Call::Upload { bytes, .. },
+                ..
+            } => std::mem::take(bytes),
+            _ => Vec::new(),
+        };
+        Ok(Parts {
+            head: serde_json::to_vec(&self)?,
+            body,
+        })
+    }
+
+    pub fn decode(parts: Parts) -> Result<ToWorld, serde_json::Error> {
+        let mut message: ToWorld = serde_json::from_slice(&parts.head)?;
+        if let ToWorld::Ask {
+            call: Call::Upload { bytes, .. },
+            ..
+        } = &mut message
+        {
+            *bytes = parts.body;
+        }
+        Ok(message)
+    }
+}
+
+impl ToGate {
+    pub fn encode(mut self) -> Result<Parts, serde_json::Error> {
+        let body = match &mut self {
+            ToGate::Answer {
+                reply: Reply::Bytes { bytes, .. },
+                ..
+            } => std::mem::take(bytes),
+            _ => Vec::new(),
+        };
+        Ok(Parts {
+            head: serde_json::to_vec(&self)?,
+            body,
+        })
+    }
+
+    pub fn decode(parts: Parts) -> Result<ToGate, serde_json::Error> {
+        let mut message: ToGate = serde_json::from_slice(&parts.head)?;
+        if let ToGate::Answer {
+            reply: Reply::Bytes { bytes, .. },
+            ..
+        } = &mut message
+        {
+            *bytes = parts.body;
+        }
+        Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn there_and_back_to_world(message: ToWorld) -> ToWorld {
+        ToWorld::decode(message.encode().expect("encodes")).expect("decodes")
+    }
+
+    fn there_and_back_to_gate(message: ToGate) -> ToGate {
+        ToGate::decode(message.encode().expect("encodes")).expect("decodes")
+    }
+
+    #[test]
+    fn a_line_typed_survives_the_trip() {
+        let message = ToWorld::Session {
+            session: 7,
+            event: SessionEvent::Input {
+                line: "look".into(),
+            },
+        };
+        assert_eq!(there_and_back_to_world(message.clone()), message);
+    }
+
+    #[test]
+    fn a_browser_frame_survives_the_trip() {
+        // The page's own message type, carried whole: the world runs exactly
+        // the code it ran when the socket was in the same process.
+        let message = ToWorld::Session {
+            session: 3,
+            event: SessionEvent::Message {
+                body: Box::new(ClientMessage::Open { dbref: 42 }),
+            },
+        };
+        assert_eq!(there_and_back_to_world(message.clone()), message);
+    }
+
+    #[test]
+    fn both_kinds_of_output_survive_the_trip() {
+        let text = ToGate::Send {
+            session: 1,
+            wire: Wire::Text("You see nothing special.".into()),
+        };
+        assert_eq!(there_and_back_to_gate(text.clone()), text);
+
+        let event = ToGate::Send {
+            session: 1,
+            wire: Wire::Event(json!({ "type": "room", "name": "Limbo" })),
+        };
+        assert_eq!(there_and_back_to_gate(event.clone()), event);
+    }
+
+    #[test]
+    fn a_picture_travels_beside_the_message_rather_than_inside_it() {
+        // The whole reason for the two-part frame. A megabyte of JPEG through
+        // JSON would be a megabyte of decimal numbers separated by commas.
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        let message = ToGate::Answer {
+            id: 9,
+            reply: Reply::Bytes {
+                content_type: "image/jpeg".into(),
+                etag: "abc".into(),
+                bytes: bytes.clone(),
+            },
+        };
+        let parts = message.clone().encode().unwrap();
+        assert_eq!(parts.body, bytes, "the picture is not in the body");
+        assert!(
+            parts.head.len() < 200,
+            "the picture leaked into the header: {} bytes",
+            parts.head.len()
+        );
+        assert_eq!(ToGate::decode(parts).unwrap(), message);
+    }
+
+    #[test]
+    fn an_upload_travels_the_same_way() {
+        let bytes: Vec<u8> = vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
+        let message = ToWorld::Ask {
+            id: 2,
+            call: Call::Upload {
+                who: Dbref::new(5),
+                target: Dbref::new(6),
+                which: "icon".into(),
+                bytes: bytes.clone(),
+            },
+        };
+        let parts = message.clone().encode().unwrap();
+        assert_eq!(parts.body, bytes);
+        assert_eq!(ToWorld::decode(parts).unwrap(), message);
+    }
+
+    #[test]
+    fn a_message_with_no_bulk_carries_an_empty_body() {
+        let parts = ToWorld::Ask {
+            id: 1,
+            call: Call::GuestLogin {
+                host: "10.0.0.1".into(),
+            },
+        }
+        .encode()
+        .unwrap();
+        assert!(parts.body.is_empty());
+    }
+
+    #[test]
+    fn rejoining_is_a_different_frame_from_arriving() {
+        // Not a flag on one frame: rebuilding presence after a restart must
+        // never announce that everybody has just connected, and two names for
+        // two meanings is how that stays true when somebody edits this later.
+        let arrived = ToWorld::Session {
+            session: 1,
+            event: SessionEvent::Opened {
+                client: Client::Telnet,
+                host: "10.0.0.1".into(),
+                who: None,
+            },
+        };
+        let back = ToWorld::Session {
+            session: 1,
+            event: SessionEvent::Rejoined {
+                client: Client::Telnet,
+                host: "10.0.0.1".into(),
+                who: Dbref::new(4),
+            },
+        };
+        assert_ne!(arrived, back);
+        assert_eq!(there_and_back_to_world(arrived.clone()), arrived);
+        assert_eq!(there_and_back_to_world(back.clone()), back);
+    }
+
+    #[test]
+    fn a_peer_speaking_another_version_is_refused_and_told_why() {
+        assert!(Hello::gate().check().is_ok());
+        let old = Hello {
+            version: VERSION + 1,
+            who: "world".to_string(),
+        };
+        let refused = old.check().unwrap_err();
+        assert!(refused.contains(&VERSION.to_string()), "{refused}");
+        assert!(refused.contains(&(VERSION + 1).to_string()), "{refused}");
+        // And says what to do about it, not merely that something is wrong.
+        assert!(refused.contains("restart"), "{refused}");
+    }
+
+    #[test]
+    fn every_frame_says_which_kind_it_is() {
+        // Tagged rather than positional, so a frame read by a build that does
+        // not know it fails to parse instead of being read as a different one.
+        let head = ToGate::Close { session: 1 }.encode().unwrap().head;
+        let value: serde_json::Value = serde_json::from_slice(&head).unwrap();
+        assert_eq!(value["to_gate"], "close");
+
+        let head = ToWorld::Hello(Hello::gate()).encode().unwrap().head;
+        let value: serde_json::Value = serde_json::from_slice(&head).unwrap();
+        assert_eq!(value["to_world"], "hello");
+    }
+}
