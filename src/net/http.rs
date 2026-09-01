@@ -10,7 +10,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::extract::Path as UrlPath;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -20,7 +21,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::config::Config;
 use crate::db::object::Dbref;
-use crate::net::Shared;
+use crate::ipc::protocol::{Call, Reply};
 
 /// Name of the cookie holding a browser's session token.
 pub const COOKIE: &str = "gom_session";
@@ -116,7 +117,10 @@ fn new_token() -> String {
 /// What the request handlers need.
 #[derive(Clone)]
 pub struct AppState {
-    pub hub: Shared,
+    /// The wire to the world. Not the world itself: HTTP is served by the half
+    /// that keeps running while the other one is replaced, so everything it
+    /// needs from the world it has to ask for.
+    pub link: Arc<crate::ipc::link::WorldLink>,
     /// The connections, so a WebSocket can register itself with the half that
     /// holds the sockets rather than with the half that holds the world.
     pub gate: Arc<crate::net::gate::Gate>,
@@ -136,11 +140,11 @@ pub fn router(state: AppState) -> Router {
         .route("/splash", get(splash))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
-        .route("/picture/{dbref}", get(crate::net::pictures::picture))
-        .route("/picture/{dbref}/thumb", get(crate::net::pictures::thumbnail))
+        .route("/picture/{dbref}", get(picture))
+        .route("/picture/{dbref}/thumb", get(thumbnail))
         .route(
             "/upload/{dbref}",
-            post(crate::net::pictures::upload)
+            post(upload)
                 .layer(crate::net::pictures::body_limit(&state.config)),
         )
         .fallback(static_file)
@@ -157,13 +161,16 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Who this request is, if anyone.
+///
+/// The cookie alone, and deliberately so: this runs on every request including
+/// every static file, and asking the world each time would put a round trip in
+/// front of the stylesheet. A cookie for a character who no longer exists is
+/// not left lying about either — the world says `ForgetLogins` when it turns
+/// somebody out, and the WebSocket, which does ask the world, refuses them.
 pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
     let token = cookie_value(headers, COOKIE)?;
     let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
-    let hub = state.hub.lock().ok()?;
-    let who = state.gate.logins().lookup(&token, ttl)?;
-    // A session outlives the character only until the next request.
-    hub.world.exists(who).then_some(who)
+    state.gate.logins().lookup(&token, ttl)
 }
 
 /// Build the `Set-Cookie` value for a session.
@@ -214,33 +221,84 @@ async fn login(
     Form(form): Form<Credentials>,
 ) -> Response {
     let host = client_host(&headers);
+    let reply = state
+        .link
+        .ask(Call::Authenticate {
+            name: form.name.clone(),
+            password: form.password,
+            host: host.clone(),
+        })
+        .await;
+    admitted(&state, reply, &host, &form.name, "web login")
+}
 
-    let outcome = {
-        let mut hub = match state.hub.lock() {
-            Ok(h) => h,
-            Err(_) => return internal_error(),
-        };
-        match hub.authenticate(&form.name, &form.password, &host) {
-            Ok(who) => Ok(who),
-            Err(e) => {
-                hub.record_failed_login(&form.name, &host);
-                Err(e.to_string())
-            }
-        }
-    };
+/// Make a character from the login page.
+///
+/// The same rules telnet's `create` follows, because it is the same call: the
+/// host allow and deny lists, the name rules, and the shortest password.
+async fn create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<Credentials>,
+) -> Response {
+    let host = client_host(&headers);
+    let reply = state
+        .link
+        .ask(Call::CreateCharacter {
+            name: form.name.clone(),
+            password: form.password,
+            host: host.clone(),
+        })
+        .await;
+    admitted(&state, reply, &host, &form.name, "character created on the web")
+}
 
-    match outcome {
-        Ok(who) => {
-            tracing::info!(host = %host, name = %form.name, "web login");
-            welcome(&state, who, &host)
+/// Look around without making a character.
+async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let host = client_host(&headers);
+    let reply = state.link.ask(Call::GuestLogin { host: host.clone() }).await;
+    admitted(&state, reply, &host, "a guest", "a guest connected")
+}
+
+/// Turn the world's answer to any of the three ways in into a page.
+fn admitted(
+    state: &AppState,
+    reply: Reply,
+    host: &str,
+    asked_for: &str,
+    what: &str,
+) -> Response {
+    match reply {
+        Reply::LoggedIn { who, name } => {
+            tracing::info!(host = %host, name = %name, %who, "{what}");
+            welcome(state, who, host)
         }
-        Err(message) => {
-            tracing::info!(host = %host, name = %form.name, "failed web login");
-            // The message does not say which half was wrong, so this cannot be
-            // used to find out which characters exist.
-            refused(&state, &message)
+        Reply::Refused { message } => {
+            tracing::info!(host = %host, name = %asked_for, "refused: {what}");
+            refused(state, &message)
         }
+        _ => away(state),
     }
+}
+
+/// What anybody asking the world anything is told while it is being replaced.
+///
+/// A page, not a bare status: whoever this is still has to get in, and a
+/// browser that reloads in a moment will find the world back. Retry-After is
+/// there so that anything automatic waits rather than hammering.
+fn away(state: &AppState) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+            (header::RETRY_AFTER, "2".to_string()),
+        ],
+        login_page_with_error(
+            &state.config,
+            "The world is restarting. Try again in a moment.",
+        ),
+    )
+        .into_response()
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -343,9 +401,6 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn internal_error() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.").into_response()
-}
 
 /// A minimal splash page carrying an error, used when the real one cannot be
 /// read from disk or when a login is refused.
@@ -373,95 +428,164 @@ fn login_page_with_error(config: &Config, message: &str) -> String {
 /// Public on purpose, and the only public picture there is. The master room is
 /// the one place whose background is the face this world shows to somebody who
 /// has not connected yet, so what is put there is deliberately on show — which
-/// is why this reads that one room and no other, rather than taking a dbref.
-async fn splash(State(state): State<AppState>) -> Response {
-    let background = {
-        let Ok(hub) = state.hub.lock() else {
-            return internal_error();
-        };
-        hub.world
-            .attr_value(Dbref::MASTER, "BACKGROUND")
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
-    if background.is_empty() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
-    // An uploaded picture, rather than a file that shipped with the server.
-    if let Some(rest) = background.strip_prefix("/picture/") {
-        let dbref = rest.split('/').next().unwrap_or_default();
-        let Ok(target) = dbref.parse::<Dbref>() else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        return crate::net::pictures::serve_public(&state, target);
-    }
-
-    // Otherwise a path this server already serves to anybody.
-    let Some(relative) = safe_path(&background) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    serve_from_root(&state.config, &relative).await
-}
-
-/// Make a character from the login page.
+/// The picture behind the login page.
 ///
-/// The same rules telnet's `create` follows, because it is the same act — the
-/// host allow and deny lists, the name rules, and the shortest password.
-async fn create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<Credentials>,
-) -> Response {
-    let host = client_host(&headers);
-    let made = {
-        let Ok(mut hub) = state.hub.lock() else {
-            return internal_error();
-        };
-        hub.create_character(&form.name, &form.password, &host)
-
-    };
-
-    match made {
-        Ok(who) => {
-            tracing::info!(host = %host, name = %form.name, %who, "character created on the web");
-            welcome(&state, who, &host)
+/// A route of its own rather than a path in the page, so that the page does
+/// not have to be rewritten every time somebody changes the master room's
+/// background — and so that only *approved* pictures can be reached this way.
+/// This is the one thing served to somebody with no session at all.
+async fn splash(State(state): State<AppState>) -> Response {
+    match state.link.ask(Call::Splash).await {
+        Reply::Bytes {
+            content_type,
+            etag,
+            bytes,
+        } => {
+            let mut response = (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    // Public, unlike every other picture this server serves:
+                    // the same bytes go to everybody, connected or not.
+                    (header::CACHE_CONTROL, "public, max-age=300".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
+            // A file that shipped with the server has no hash to tag it with.
+            if !etag.is_empty()
+                && let Ok(value) = HeaderValue::from_str(&etag)
+            {
+                response.headers_mut().insert(header::ETAG, value);
+            }
+            response
         }
-        Err(e) => {
-            tracing::info!(host = %host, name = %form.name, "refused a new character");
-            refused(&state, &e.to_string())
-        }
+        // No background, or one still waiting to be looked at. The page copes:
+        // the image simply does not paint and it keeps its plain ground.
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-/// Look around without making a character.
-async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let host = client_host(&headers);
-    let admitted = {
-        let Ok(mut hub) = state.hub.lock() else {
-            return internal_error();
-        };
-        hub.guest_login(&host).map(|who| {
-            let name = hub
-                .world
-                .get(who)
-                .map(|o| o.name.clone())
-                .unwrap_or_default();
-            (who, name)
-        })
-    };
+/// Serve an object's picture, or the blurred stand-in for it.
+async fn picture(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    headers: HeaderMap,
+) -> Response {
+    serve_picture(state, Dbref::new(dbref), false, headers).await
+}
 
-    match admitted {
-        Ok((who, name)) => {
-            tracing::info!(host = %host, guest = %name, "a guest connected");
-            welcome(&state, who, &host)
+async fn thumbnail(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    headers: HeaderMap,
+) -> Response {
+    serve_picture(state, Dbref::new(dbref), true, headers).await
+}
+
+async fn serve_picture(
+    state: AppState,
+    target: Dbref,
+    thumb: bool,
+    headers: HeaderMap,
+) -> Response {
+    // Pictures are not public. Requiring a session means an unapproved picture
+    // cannot be fetched by anyone who merely guessed the address — and *which*
+    // bytes come back is the world's decision, not this one's.
+    let Some(viewer) = requester(&state, &headers) else {
+        return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
+    };
+    match state
+        .link
+        .ask(Call::Picture {
+            viewer,
+            target,
+            thumb,
+        })
+        .await
+    {
+        Reply::Bytes {
+            content_type,
+            etag,
+            bytes,
+        } => {
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|sent| sent == etag)
+            {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::ETAG, etag),
+                    // Private, because what comes back depends on who asked. A
+                    // shared cache holding one answer and handing it to the
+                    // next person would undo that.
+                    (
+                        header::CACHE_CONTROL,
+                        "private, max-age=300, must-revalidate".to_string(),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
         }
-        Err(e) => {
-            tracing::info!(host = %host, why = %e, "a guest was turned away");
-            refused(&state, &e.to_string())
-        }
+        Reply::Away => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "2")],
+            "The world is restarting.",
+        )
+            .into_response(),
+        _ => (StatusCode::NOT_FOUND, "There is no picture there.").into_response(),
     }
+}
+
+/// Take a picture dropped onto an object.
+async fn upload(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    Query(query): Query<crate::net::pictures::UploadQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    let reply = state
+        .link
+        .ask(Call::Upload {
+            who,
+            target: Dbref::new(dbref),
+            which: query.which.name().to_string(),
+            bytes: body.to_vec(),
+        })
+        .await;
+    match reply {
+        Reply::Uploaded { body } => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Reply::Refused { message } => picture_error(StatusCode::BAD_REQUEST, &message),
+        _ => picture_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The world is restarting. Try that again in a moment.",
+        ),
+    }
+}
+
+/// The shape the page expects when an upload goes wrong.
+fn picture_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({ "ok": false, "error": message }).to_string(),
+    )
+        .into_response()
 }
 
 /// Start a session, set its cookie, and send them to the desktop.

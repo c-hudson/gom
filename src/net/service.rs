@@ -1,0 +1,234 @@
+//! The world, answering the gate.
+//!
+//! Everything that arrives over the wire lands here and is turned into a call
+//! on the [`Hub`]. The two directions are deliberately different shapes:
+//!
+//! * A **session event** is told, not asked. A line typed, a browser frame, a
+//!   connection that has gone. Whatever the world says back it says through
+//!   its own channel, tagged with the session — which is how output reaches
+//!   somebody who never asked a question, like a room they were standing in
+//!   changing around them.
+//! * A **call** is asked and answered. The handful of things HTTP cannot do
+//!   without the world: check a password, make a character, serve a picture.
+//!
+//! Nothing else crosses. That is what keeps a restart from taking the login
+//! page down with it.
+
+use std::sync::Arc;
+
+use crate::config::Config;
+use crate::db::object::Dbref;
+use crate::ipc::link::WorldEars;
+use crate::ipc::protocol::{Call, Client, Reply, SessionEvent};
+use crate::net::Shared;
+
+/// The world's end of the wire.
+pub struct Service {
+    pub hub: Shared,
+    pub config: Arc<Config>,
+}
+
+impl Service {
+    pub fn new(hub: Shared, config: Arc<Config>) -> Arc<Service> {
+        Arc::new(Service { hub, config })
+    }
+}
+
+impl WorldEars for Service {
+    fn heard(&self, session: u64, event: SessionEvent) {
+        let Ok(mut hub) = self.hub.lock() else { return };
+        match event {
+            SessionEvent::Opened { client, host, who } => match (client, who) {
+                // A browser has already proved who it is with a cookie the
+                // gate checked; a terminal has not, and is put through the
+                // login prompt.
+                (Client::Browser, Some(who)) => {
+                    hub.browser_opened(session, who, &host, &self.config)
+                }
+                (Client::Browser, None) => {
+                    tracing::warn!(session, "a browser arrived without a character");
+                }
+                (Client::Telnet, _) => hub.opened(session, &host, &self.config.server.name),
+            },
+            SessionEvent::Rejoined { host, who, .. } => hub.rejoined(session, who, &host),
+            SessionEvent::Input { line } => {
+                if !hub.input(session, &line) {
+                    // The world has decided this connection is over — `quit`
+                    // at the prompt, or too many wrong passwords. It cannot
+                    // close a socket itself, so it asks.
+                    hub.close_session(session);
+                }
+            }
+            SessionEvent::Message { body } => hub.message(session, *body),
+            SessionEvent::Closed => hub.closed(session),
+        }
+    }
+
+    fn asked(&self, call: Call) -> Reply {
+        match call {
+            Call::Authenticate {
+                name,
+                password,
+                host,
+            } => {
+                let Ok(mut hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                match hub.authenticate(&name, &password, &host) {
+                    Ok(who) => named(&hub, who),
+                    Err(e) => {
+                        hub.record_failed_login(&name, &host);
+                        // The message does not say which half was wrong, so
+                        // this cannot be used to find out which characters
+                        // exist.
+                        Reply::Refused {
+                            message: e.to_string(),
+                        }
+                    }
+                }
+            }
+            Call::CreateCharacter {
+                name,
+                password,
+                host,
+            } => {
+                let Ok(mut hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                match hub.create_character(&name, &password, &host) {
+                    Ok(who) => named(&hub, who),
+                    Err(e) => Reply::Refused {
+                        message: e.to_string(),
+                    },
+                }
+            }
+            Call::GuestLogin { host } => {
+                let Ok(mut hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                match hub.guest_login(&host) {
+                    Ok(who) => named(&hub, who),
+                    Err(e) => Reply::Refused {
+                        message: e.to_string(),
+                    },
+                }
+            }
+            Call::Splash => {
+                let Ok(hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::pictures::answer_splash(&hub, &self.config)
+            }
+            Call::Picture {
+                viewer,
+                target,
+                thumb,
+            } => {
+                let Ok(hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::pictures::answer_picture(&hub, viewer, target, thumb)
+            }
+            Call::Upload {
+                who,
+                target,
+                which,
+                bytes,
+            } => crate::net::pictures::answer_upload(
+                &self.hub,
+                &self.config,
+                who,
+                target,
+                &which,
+                bytes,
+            ),
+        }
+    }
+}
+
+/// A character that has just been let in, with the name to log.
+fn named(hub: &crate::net::Hub, who: Dbref) -> Reply {
+    Reply::LoggedIn {
+        who,
+        name: hub.world.get(who).map(|o| o.name.clone()).unwrap_or_default(),
+    }
+}
+
+/// Run both halves in one process, joined by an in-memory pipe.
+///
+/// The frames are serialized, the handshake happens, and neither half touches
+/// the other's state — the only thing this shares with the split version is
+/// the address space. That is what makes it a fair rehearsal: the next step
+/// replaces `duplex` with a Unix socket and a child process, and nothing else
+/// about the arrangement changes.
+///
+/// Returns the gate's end of the wire, and the gate itself.
+pub fn couple(
+    hub: Shared,
+    config: Arc<Config>,
+) -> (
+    Arc<crate::ipc::link::WorldLink>,
+    Arc<crate::net::gate::Gate>,
+) {
+    use crate::ipc::link::{GateEars, WorldEars, WorldLink, run_gate_side, run_world_side};
+
+    let (gate, to_gate, frames) = crate::net::gate::Gate::new();
+    hub.lock().expect("hub lock").attach_gate(to_gate.clone());
+    let (link, outbound) = WorldLink::new();
+
+    // Generously sized. A room pushed to twenty people is twenty frames at
+    // once, and a pipe that filled would stall the world mid-command.
+    let (gate_end, world_end) = tokio::io::duplex(256 * 1024);
+
+    tokio::spawn(run_gate_side(
+        Arc::clone(&link),
+        Arc::clone(&gate) as Arc<dyn GateEars>,
+        gate_end,
+        outbound,
+    ));
+    tokio::spawn(run_world_side(
+        Service::new(hub, config) as Arc<dyn WorldEars>,
+        world_end,
+        to_gate,
+        frames,
+    ));
+
+    (link, gate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+    use crate::db::world::World;
+    use crate::net::Hub;
+    use std::sync::Mutex;
+
+    fn world_and_config() -> (Shared, Arc<Config>) {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        (Arc::new(Mutex::new(Hub::new(w))), Arc::new(Config::default()))
+    }
+
+    #[tokio::test]
+    async fn the_two_halves_shake_hands_and_a_question_gets_an_answer() {
+        let (hub, config) = world_and_config();
+        let (link, _gate) = couple(hub, config);
+        assert!(
+            link.wait_until_present(std::time::Duration::from_secs(5)).await,
+            "the halves never greeted each other"
+        );
+        let reply = link
+            .ask(Call::Authenticate {
+                name: "God".into(),
+                password: "opensesame".into(),
+                host: "10.0.0.1".into(),
+            })
+            .await;
+        assert!(
+            matches!(reply, Reply::LoggedIn { .. }),
+            "the world would not answer: {reply:?}"
+        );
+    }
+}

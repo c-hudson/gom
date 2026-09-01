@@ -32,10 +32,6 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -43,7 +39,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::db::blob::BlobHash;
 use crate::db::object::{Dbref, ObjType};
 use crate::media::{self, Purpose};
-use crate::net::http::{AppState, requester};
+use crate::ipc::protocol::Reply;
 use crate::perm;
 
 /// `?as=` — what the picture is meant to be, when the object's own type is not
@@ -56,6 +52,28 @@ pub enum As {
     Icon,
     Picture,
     Background,
+}
+
+impl As {
+    /// Read the `?as=` a gate passed along. Anything unrecognised is the
+    /// object's own idea of what a picture is for, which is the safe default.
+    pub fn parse(word: &str) -> As {
+        match word.trim().to_lowercase().as_str() {
+            "icon" => As::Icon,
+            "picture" => As::Picture,
+            "background" => As::Background,
+            _ => As::Default,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            As::Default => "default",
+            As::Icon => "icon",
+            As::Picture => "picture",
+            As::Background => "background",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -100,102 +118,75 @@ struct Allowed {
     purpose: Purpose,
 }
 
-fn refuse(status: StatusCode, why: impl Into<String>) -> Response {
-    let why = why.into();
-    (
-        status,
-        axum::Json(serde_json::json!({ "ok": false, "error": why })),
-    )
-        .into_response()
-}
 
-pub async fn upload(
-    State(state): State<AppState>,
-    Path(dbref): Path<i64>,
-    Query(query): Query<UploadQuery>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(who) = requester(&state, &headers) else {
-        return refuse(StatusCode::UNAUTHORIZED, "You are not connected.");
-    };
-    let target = Dbref::new(dbref);
-
-    // Everything that can be decided without looking at the picture is decided
-    // here, under a lock that is taken and released before any real work.
+/// Take a picture somebody has dropped on an object.
+///
+/// The world's half of `/upload/<n>`. Runs on a blocking task — decoding and
+/// re-encoding a photograph is real work — so it may take the lock, and does
+/// so twice with the slow part in between: everything that can be decided
+/// without looking at the picture is decided first, the picture is prepared
+/// off the lock, and what came out is stored under it again.
+pub fn answer_upload(
+    hub: &crate::net::Shared,
+    config: &crate::config::Config,
+    who: Dbref,
+    target: Dbref,
+    which: &str,
+    bytes: Vec<u8>,
+) -> Reply {
+    let which = As::parse(which);
     let allowed = {
-        let Ok(hub) = state.hub.lock() else {
-            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "The world is busy.");
+        let Ok(hub) = hub.lock() else {
+            return Reply::Away;
         };
         let world = &hub.world;
 
         if !perm::may_run(world, who, "@upload") {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                "You are not allowed to upload pictures.",
-            );
+            return refused("You are not allowed to upload pictures.");
         }
         let Some(object) = world.get(target) else {
-            return refuse(StatusCode::NOT_FOUND, format!("There is no object {target}."));
+            return refused(format!("There is no object {target}."));
         };
         if !perm::can(world, who, target, perm::Access::Write) {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                format!("You do not control {}.", object.name),
-            );
+            return refused(format!("You do not control {}.", object.name));
         }
-        let (attribute, purpose) = match destination(object.otype, query.which) {
+        let (attribute, purpose) = match destination(object.otype, which) {
             Ok(pair) => pair,
-            Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+            Err(why) => return refused(why),
         };
 
         // The limit on pictures waiting to be approved. Anyone who can approve
         // has none, since a queue they can empty themselves needs no bound.
         if !perm::may_moderate(world, who) {
-            let most = state.config.world.pending_pictures_per_player;
+            let most = config.world.pending_pictures_per_player;
             let waiting = pending_for(world, who);
             // Replacing the picture on something that is already waiting does
             // not add to the queue, so it stays allowed at the limit.
-            let replacing =
-                object.attr_value("_PIC_STATE").unwrap_or_default() == "pending"
-                    && object.attr_value("_PIC_BY").unwrap_or_default() == who.to_string();
+            let replacing = object.attr_value("_PIC_STATE").unwrap_or_default() == "pending"
+                && object.attr_value("_PIC_BY").unwrap_or_default() == who.to_string();
             if waiting >= most && !replacing {
-                return refuse(
-                    StatusCode::FORBIDDEN,
-                    format!(
-                        "You already have {waiting} picture{} waiting to be approved, \
-                         and {most} at a time is the limit. Once one of them is \
-                         approved or removed you can upload another.",
-                        if waiting == 1 { "" } else { "s" }
-                    ),
-                );
+                return refused(format!(
+                    "You already have {waiting} picture{} waiting to be approved, \
+                     and {most} at a time is the limit. Once one of them is \
+                     approved or removed you can upload another.",
+                    if waiting == 1 { "" } else { "s" }
+                ));
             }
         }
 
         Allowed { attribute, purpose }
     };
 
-    // The slow part, off the lock and off the async runtime's worker threads.
-    let limits = state.config.media_limits();
-    let purpose = allowed.purpose;
-    let raw = body.to_vec();
-    let derived = match tokio::task::spawn_blocking(move || media::derive(&raw, purpose, &limits))
-        .await
-    {
-        Ok(Ok(derived)) => derived,
-        Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
-        Err(_) => {
-            return refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "That picture could not be prepared.",
-            );
-        }
+    // The slow part, off the lock.
+    let derived = match media::derive(&bytes, allowed.purpose, &config.media_limits()) {
+        Ok(derived) => derived,
+        Err(e) => return refused(e.to_string()),
     };
 
     // Back under the lock, briefly, to store what came out.
     let outcome = {
-        let Ok(mut hub) = state.hub.lock() else {
-            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "The world is busy.");
+        let Ok(mut hub) = hub.lock() else {
+            return Reply::Away;
         };
         hub.world.set_actor(who);
         match keep(&mut hub.world, target, who, allowed.attribute, &derived) {
@@ -203,18 +194,26 @@ pub async fn upload(
                 hub.push_views();
                 state
             }
-            Err(why) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, why),
+            Err(why) => return refused(why),
         }
     };
 
-    axum::Json(serde_json::json!({
-        "ok": true,
-        "dbref": target.as_i64(),
-        "state": outcome,
-        "width": derived.width,
-        "height": derived.height,
-    }))
-    .into_response()
+    Reply::Uploaded {
+        body: serde_json::json!({
+            "ok": true,
+            "dbref": target.as_i64(),
+            "state": outcome,
+            "width": derived.width,
+            "height": derived.height,
+        })
+        .to_string(),
+    }
+}
+
+fn refused(message: impl Into<String>) -> Reply {
+    Reply::Refused {
+        message: message.into(),
+    }
 }
 
 /// Store the three sizes and hang the picture on the object.
@@ -311,119 +310,91 @@ fn served_to(
 }
 
 /// Serve an object's picture, or the blurred stand-in for it.
-pub async fn picture(
-    State(state): State<AppState>,
-    Path(dbref): Path<i64>,
-    headers: HeaderMap,
-) -> Response {
-    serve(state, Dbref::new(dbref), false, headers)
-}
-
-/// Serve an object's thumbnail, or the blurred stand-in for it.
-pub async fn thumbnail(
-    State(state): State<AppState>,
-    Path(dbref): Path<i64>,
-    headers: HeaderMap,
-) -> Response {
-    serve(state, Dbref::new(dbref), true, headers)
-}
-
-fn serve(state: AppState, target: Dbref, want_thumb: bool, headers: HeaderMap) -> Response {
-    // Pictures are not public. Requiring a session means an unapproved picture
-    // cannot be fetched by anyone who merely guessed the address.
-    let Some(viewer) = requester(&state, &headers) else {
-        return refuse(StatusCode::UNAUTHORIZED, "You are not connected.");
-    };
-
-    let found = {
-        let Ok(hub) = state.hub.lock() else {
-            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "The world is busy.");
-        };
-        let Some((hash, content_type)) = served_to(&hub.world, viewer, target, want_thumb) else {
-            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
-        };
-        // Read while the lock is held: the store is a directory of small
-        // immutable files, so this is a read of a few tens of kilobytes.
-        match hub.world.blobs().map(|store| store.get(&hash)) {
-            Some(Ok(Some(bytes))) => (hash, content_type, bytes),
-            _ => return refuse(StatusCode::NOT_FOUND, "That picture is no longer here."),
-        }
-    };
-    let (hash, content_type, bytes) = found;
-
-    // The tag is the hash of what is actually being sent. A viewer who was
-    // seeing the blur and is now allowed the real picture gets a different tag
-    // and so a fresh copy, without anything having to remember to invalidate
-    // anything.
-    let etag = format!("\"{hash}\"");
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|sent| sent == etag)
-    {
-        return StatusCode::NOT_MODIFIED.into_response();
-    }
-
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type.to_string()),
-            (header::ETAG, etag),
-            // Private, because what comes back depends on who asked. A shared
-            // cache holding one answer and handing it to the next person would
-            // undo the rule above.
-            (
-                header::CACHE_CONTROL,
-                "private, max-age=300, must-revalidate".to_string(),
-            ),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
-/// Serve an object's picture to somebody who has not connected.
 ///
-/// Only used for the login page's backdrop, and deliberately narrow: an
-/// **approved** picture only, and never the blurred stand-in, because a
+/// The world's half of `/picture/<n>`: it decides *what bytes*, and the gate
+/// decides what an HTTP response looks like. That division is the whole point
+/// of the split — the rule about who may see an unapproved picture is asserted
+/// on bytes here, in the process that holds the world, and cannot be undone by
+/// anything the gate does or fails to do.
+pub fn answer_picture(hub: &crate::net::Hub, viewer: Dbref, target: Dbref, thumb: bool) -> Reply {
+    let Some((hash, content_type)) = served_to(&hub.world, viewer, target, thumb) else {
+        return Reply::NotFound;
+    };
+    match hub.world.blobs().map(|store| store.get(&hash)) {
+        Some(Ok(Some(bytes))) => Reply::Bytes {
+            content_type: content_type.to_string(),
+            // The tag is the hash of what is actually being sent. A viewer who
+            // was seeing the blur and is now allowed the real picture gets a
+            // different tag and so a fresh copy, without anything having to
+            // remember to invalidate anything.
+            etag: format!("\"{hash}\""),
+            bytes,
+        },
+        _ => Reply::NotFound,
+    }
+}
+
+/// The picture behind the login page.
+///
+/// Deliberately narrow, and the narrowness is the point: an **approved**
+/// picture only, never the blurred stand-in, and only ever the master room's.
+/// This is the one thing served to somebody with no session at all, and a
 /// picture nobody has looked at yet has no business being the first thing a
 /// stranger sees of this world.
-pub fn serve_public(state: &AppState, target: Dbref) -> Response {
-    let found = {
-        let Ok(hub) = state.hub.lock() else {
-            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "The world is busy.");
+pub fn answer_splash(hub: &crate::net::Hub, config: &crate::config::Config) -> Reply {
+    let background = hub
+        .world
+        .attr_value(Dbref::MASTER, "BACKGROUND")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if background.is_empty() {
+        return Reply::NotFound;
+    }
+
+    // An uploaded picture, rather than a file that shipped with the server.
+    if let Some(rest) = background.strip_prefix("/picture/") {
+        let Ok(target) = rest.split('/').next().unwrap_or_default().parse::<Dbref>() else {
+            return Reply::NotFound;
         };
         let Some(object) = hub.world.get(target) else {
-            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+            return Reply::NotFound;
         };
         if object.attr_value("_PIC_STATE").unwrap_or_default() != "approved" {
-            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+            return Reply::NotFound;
         }
         let Some(hash) = BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()) else {
-            return refuse(StatusCode::NOT_FOUND, "There is no picture there.");
+            return Reply::NotFound;
         };
         let content_type = match object.attr_value("_PIC_TYPE").unwrap_or_default() {
             "image/png" => "image/png",
             _ => "image/jpeg",
         };
-        match hub.world.blobs().map(|store| store.get(&hash)) {
-            Some(Ok(Some(bytes))) => (hash, content_type, bytes),
-            _ => return refuse(StatusCode::NOT_FOUND, "That picture is no longer here."),
-        }
+        return match hub.world.blobs().map(|store| store.get(&hash)) {
+            Some(Ok(Some(bytes))) => Reply::Bytes {
+                content_type: content_type.to_string(),
+                etag: format!("\"{hash}\""),
+                bytes,
+            },
+            _ => Reply::NotFound,
+        };
+    }
+
+    // Otherwise a file that shipped with the server. Read here rather than by
+    // the gate, so that `Splash` has one answer shape and the gate never has to
+    // learn what a `BACKGROUND` looks like.
+    let Some(relative) = crate::net::http::safe_path(&background) else {
+        return Reply::NotFound;
     };
-    let (hash, content_type, bytes) = found;
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type.to_string()),
-            (header::ETAG, format!("\"{hash}\"")),
-            // Public, unlike every other picture this server serves: the same
-            // bytes go to everybody, connected or not.
-            (header::CACHE_CONTROL, "public, max-age=300".to_string()),
-        ],
-        bytes,
-    )
-        .into_response()
+    let path = config.web.root.join(&relative);
+    match std::fs::read(&path) {
+        Ok(bytes) => Reply::Bytes {
+            content_type: crate::net::http::content_type(&relative).to_string(),
+            etag: String::new(),
+            bytes,
+        },
+        Err(_) => Reply::NotFound,
+    }
 }
 
 /// Everything waiting to be approved, newest first.

@@ -3,7 +3,8 @@
 pub mod http;
 pub mod map;
 pub mod gate;
-mod mux;
+pub mod mux;
+pub mod service;
 pub mod panel;
 pub mod pictures;
 pub mod ws;
@@ -109,6 +110,12 @@ pub struct Hub {
     /// socket becomes a relay and nothing about a connection lives in the half
     /// that gets replaced.
     stages: HashMap<u64, Stage>,
+    /// Where each connection came from.
+    ///
+    /// Remembered when it opens rather than carried on every line: the gate
+    /// knows the host once, and repeating it on every keystroke would put it in
+    /// the one frame that travels most.
+    hosts: HashMap<u64, String>,
     /// Which sessions have a socket on the other end.
     ///
     /// The two maps this replaced doubled as this set. It is kept rather than
@@ -197,6 +204,7 @@ impl Hub {
             spoken: HashMap::new(),
             gate: None,
             stages: HashMap::new(),
+            hosts: HashMap::new(),
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -230,7 +238,7 @@ impl Hub {
     pub fn opened(&mut self, session: u64, host: &str, server_name: &str) {
         self.attach(session);
         self.stages.insert(session, Stage::Login { attempts: 0 });
-        let _ = host;
+        self.hosts.insert(session, host.to_string());
         self.to_gate(ToGate::Send {
             session,
             wire: Wire::Text(telnet::login_banner(server_name)),
@@ -248,6 +256,7 @@ impl Hub {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn rejoined(&mut self, session: u64, who: Dbref, host: &str) {
         self.attach(session);
+        self.hosts.insert(session, host.to_string());
         self.presence.connect_with_id(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
     }
@@ -258,6 +267,7 @@ impl Hub {
     /// through the login prompt, while a browser has already proved who it is.
     pub fn browser_opened(&mut self, session: u64, who: Dbref, host: &str, config: &Config) {
         self.attach(session);
+        self.hosts.insert(session, host.to_string());
         self.log_in_as(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
 
@@ -386,7 +396,9 @@ impl Hub {
     /// Returns whether the connection should stay open. `false` is `quit`
     /// before anyone has logged in, and too many failed attempts — the two
     /// cases where the world ends a connection nobody is on yet.
-    pub fn input(&mut self, session: u64, line: &str, host: &str) -> bool {
+    pub fn input(&mut self, session: u64, line: &str) -> bool {
+        let host = self.hosts.get(&session).cloned().unwrap_or_default();
+        let host = host.as_str();
         let trimmed = line.trim().to_string();
         let stage = self.stages.get(&session).cloned();
         match stage {
@@ -438,6 +450,7 @@ impl Hub {
 
     /// A connection has gone.
     pub fn closed(&mut self, session: u64) {
+        self.hosts.remove(&session);
         match self.stages.remove(&session) {
             Some(Stage::Playing { who }) => {
                 // Only if this call is what ended it: a booted connection has
@@ -526,6 +539,16 @@ impl Hub {
                 "\"{other}\" is not something you can do before connecting. Try help."
             )),
         }
+    }
+
+    /// Ask the gate to close one connection.
+    ///
+    /// The world cannot close a socket — it does not have one — so ending a
+    /// connection is always a request. `quit` at the login prompt and too many
+    /// wrong passwords both come through here.
+    pub fn close_session(&mut self, session: u64) {
+        self.to_gate(ToGate::Close { session });
+        self.closed(session);
     }
 
     /// Say one line to one connection, whoever is on it.
@@ -1468,7 +1491,7 @@ pub type Shared = Arc<Mutex<Hub>>;
 
 /// Bind the configured address and accept connections until asked to stop.
 pub async fn listen(
-    hub: Shared,
+    link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
     config: Arc<Config>,
     certificates: Arc<tls::Certificates>,
@@ -1485,19 +1508,29 @@ pub async fn listen(
         tls = certificates.ready(),
         "listening — telnet, http and tls share this port"
     );
-    serve_listener(hub, gate, config, listener, certificates).await
+    serve_listener(link, gate, config, listener, certificates).await
 }
 
 /// Accept connections on an already-bound listener.
 ///
 /// Separate from [`listen`] so tests can bind port 0 and get a real socket.
 pub async fn serve_listener(
-    hub: Shared,
+    link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
     config: Arc<Config>,
     listener: TcpListener,
     certificates: Arc<tls::Certificates>,
 ) -> Result<()> {
+    // Nothing is accepted until the world has said hello. The very first
+    // request would otherwise race the handshake and be told the world is
+    // away — true for about a millisecond, and baffling to whoever got it.
+    if !link
+        .wait_until_present(std::time::Duration::from_secs(30))
+        .await
+    {
+        tracing::error!("no world answered; serving anyway, and saying so");
+    }
+
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -1507,14 +1540,14 @@ pub async fn serve_listener(
                 continue;
             }
         };
-        let hub = Arc::clone(&hub);
+        let link = Arc::clone(&link);
         let config = Arc::clone(&config);
         let gate = Arc::clone(&gate);
         // Asked for per connection rather than captured once, which is what
         // lets a reloaded certificate take effect on the very next handshake.
         let acceptor = certificates.acceptor();
         tokio::spawn(async move {
-            if let Err(e) = serve(hub, gate, stream, peer, config, acceptor).await {
+            if let Err(e) = serve(link, gate, stream, peer, config, acceptor).await {
                 tracing::debug!(%peer, error = %e, "connection ended");
             }
         });
@@ -1537,7 +1570,7 @@ pub enum Stage {
 
 /// Work out what a connection is speaking, and hand it to the right handler.
 async fn serve(
-    hub: Shared,
+    link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
     stream: TcpStream,
     peer: SocketAddr,
@@ -1555,7 +1588,7 @@ async fn serve(
     tracing::debug!(%host, ?protocol, "connection classified");
 
     match protocol {
-        Protocol::Telnet => serve_telnet(hub, gate, reader, writer, host, config).await,
+        Protocol::Telnet => serve_telnet(link, gate, reader, writer, host, config).await,
         Protocol::Http => {
             // hyper wants one stream, so the halves are rejoined and the
             // peeked request line replayed on top.
@@ -1563,7 +1596,7 @@ async fn serve(
             let rejoined = read_half
                 .reunite(writer)
                 .map_err(|e| anyhow::anyhow!("rejoining the socket: {e}"))?;
-            serve_http(mux::PeekStream::new(rejoined, peeked), hub, gate, config, false).await
+            serve_http(mux::PeekStream::new(rejoined, peeked), link, gate, config, false).await
         }
         Protocol::Tls => {
             let Some(acceptor) = acceptor else {
@@ -1593,10 +1626,10 @@ async fn serve(
                     let rejoined = read_half.unsplit(writer);
                     // `secure` is true here, so the login cookie may be marked
                     // Secure — which is only correct over TLS.
-                    serve_http(mux::PeekStream::new(rejoined, peeked), hub, gate, config, true)
+                    serve_http(mux::PeekStream::new(rejoined, peeked), link, gate, config, true)
                         .await
                 }
-                _ => serve_telnet(hub, gate, reader, writer, host, config).await,
+                _ => serve_telnet(link, gate, reader, writer, host, config).await,
             }
         }
     }
@@ -1609,7 +1642,7 @@ async fn serve(
 /// were consumed by classification and are being replayed.
 async fn serve_http<S>(
     stream: S,
-    hub: Shared,
+    link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
     config: Arc<Config>,
     secure: bool,
@@ -1620,7 +1653,12 @@ where
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
 
-    let app = http::router(AppState { hub, gate, config, secure });
+    let app = http::router(AppState {
+        link,
+        gate,
+        config,
+        secure,
+    });
     let service = TowerToHyperService::new(app);
 
     hyper::server::conn::http1::Builder::new()
@@ -1639,7 +1677,7 @@ where
 /// lives in the world, where the passwords are and where it can be told to a
 /// replacement world after a restart.
 async fn serve_telnet<R, W>(
-    hub: Shared,
+    link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
     reader: R,
     mut writer: W,
@@ -1676,10 +1714,15 @@ where
     // restart, so the gate names it.
     let session = gate.next_session();
     gate.attach(session, tx.clone(), Some(closer));
-    {
-        let mut h = hub.lock().expect("hub lock");
-        h.opened(session, &host, &config.server.name);
-    }
+    let _ = &config;
+    link.session(
+        session,
+        crate::ipc::protocol::SessionEvent::Opened {
+            client: crate::ipc::protocol::Client::Telnet,
+            host: host.clone(),
+            who: None,
+        },
+    );
 
     let mut lines = telnet::LineReader::new(reader);
     loop {
@@ -1692,19 +1735,13 @@ where
             // never come.
             _ = &mut closed => break,
         };
-        let carry_on = {
-            let mut h = hub.lock().expect("hub lock");
-            h.input(session, &line, &host)
-        };
-        if !carry_on {
-            break;
-        }
+        link.session(
+            session,
+            crate::ipc::protocol::SessionEvent::Input { line },
+        );
     }
 
-    {
-        let mut h = hub.lock().expect("hub lock");
-        h.closed(session);
-    }
+    link.session(session, crate::ipc::protocol::SessionEvent::Closed);
     gate.detach(session);
     tracing::info!(%host, session, "telnet connection ended");
 
@@ -2051,10 +2088,8 @@ mod tests {
                 Some(prepared) => tls::Certificates::from_config(Arc::clone(&config), prepared),
                 None => tls::Certificates::load(Arc::clone(&config)),
             };
-            let (gate, to_gate, frames) = gate::Gate::new();
-            shared.lock().expect("hub lock").attach_gate(to_gate);
-            tokio::spawn(gate::run(Arc::clone(&gate), frames));
-            let _ = serve_listener(shared, gate, config, listener, certificates).await;
+            let (link, gate) = service::couple(shared, Arc::clone(&config));
+            let _ = serve_listener(link, gate, config, listener, certificates).await;
         });
         TestServer { addr, cert_pem }
     }
@@ -2088,16 +2123,25 @@ mod tests {
     }
 
     /// Read whatever arrives within a short window.
+    /// Read until the far end goes quiet.
+    ///
+    /// Two different waits, because they are two different questions. Waiting
+    /// for the server to *start* answering may mean waiting for the world —
+    /// which is a process away now, behind a password check that is slow on
+    /// purpose. Waiting for *more* of an answer that has already begun is a
+    /// gap in a stream, and a short one means it is finished. One timeout for
+    /// both meant either a slow first byte looked like an empty reply, or every
+    /// test that reads to the end paid the long wait.
     async fn read_available<S: AsyncRead + Unpin>(stream: &mut S) -> String {
         let mut out = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
-            match tokio::time::timeout(
-                std::time::Duration::from_millis(250),
-                stream.read(&mut chunk),
-            )
-            .await
-            {
+            let patience = if out.is_empty() {
+                std::time::Duration::from_secs(5)
+            } else {
+                std::time::Duration::from_millis(250)
+            };
+            match tokio::time::timeout(patience, stream.read(&mut chunk)).await {
                 Ok(Ok(0)) | Err(_) => break,
                 Ok(Ok(n)) => out.extend_from_slice(&chunk[..n]),
                 Ok(Err(_)) => break,
@@ -2340,7 +2384,7 @@ mod tests {
             ),
         )
         .await;
-        let cookie = header_value(&login, "set-cookie").unwrap();
+        let cookie = header_value(&login, "set-cookie").expect("no cookie was set");
         let token = cookie.split(';').next().unwrap();
 
         let response = http_request(
@@ -2427,10 +2471,8 @@ mod tests {
         let serving = Arc::clone(&shared);
         tokio::spawn(async move {
             let certificates = tls::Certificates::load(Arc::clone(&config));
-            let (gate, to_gate, frames) = gate::Gate::new();
-            serving.lock().expect("hub lock").attach_gate(to_gate);
-            tokio::spawn(gate::run(Arc::clone(&gate), frames));
-            let _ = serve_listener(serving, gate, config, listener, certificates).await;
+            let (link, gate) = service::couple(serving, Arc::clone(&config));
+            let _ = serve_listener(link, gate, config, listener, certificates).await;
         });
 
         let body = "name=God&password=wrong";
@@ -3074,7 +3116,7 @@ mod tests {
         // had to be moved between the two. One name for one connection.
         let (mut h, mut rx) = wired();
         h.opened(7, "10.0.0.1", "GOM");
-        assert!(h.input(7, "connect God opensesame", "10.0.0.1"));
+        assert!(h.input(7, "connect God opensesame"));
 
         let sessions = h.presence.sessions_for(Dbref::GOD);
         assert_eq!(sessions.len(), 1);
@@ -3087,9 +3129,9 @@ mod tests {
     fn a_command_typed_after_logging_in_runs_against_the_world() {
         let (mut h, mut rx) = wired();
         h.opened(3, "10.0.0.1", "GOM");
-        h.input(3, "connect God opensesame", "10.0.0.1");
+        h.input(3, "connect God opensesame");
         let _ = lines(&mut rx);
-        h.input(3, "say hello", "10.0.0.1");
+        h.input(3, "say hello");
         let said = lines(&mut rx).join("\n");
         assert!(said.contains("hello"), "{said}");
     }
@@ -3100,7 +3142,7 @@ mod tests {
         h.opened(1, "10.0.0.1", "GOM");
         let mut last = true;
         for _ in 0..MAX_LOGIN_ATTEMPTS {
-            last = h.input(1, "connect God wrong", "10.0.0.1");
+            last = h.input(1, "connect God wrong");
         }
         assert!(!last, "the connection was left open after every attempt failed");
         let said = lines(&mut rx).join("\n");
@@ -3111,7 +3153,7 @@ mod tests {
     fn quit_before_connecting_ends_the_connection() {
         let (mut h, _rx) = wired();
         h.opened(1, "10.0.0.1", "GOM");
-        assert!(!h.input(1, "quit", "10.0.0.1"));
+        assert!(!h.input(1, "quit"));
     }
 
     #[test]
@@ -3120,9 +3162,9 @@ mod tests {
         let (mut h, _rx) = wired();
         h.opened(1, "10.0.0.1", "GOM");
         for _ in 0..MAX_LOGIN_ATTEMPTS * 2 {
-            assert!(h.input(1, "   ", "10.0.0.1"));
+            assert!(h.input(1, "   "));
         }
-        assert!(h.input(1, "connect God opensesame", "10.0.0.1"));
+        assert!(h.input(1, "connect God opensesame"));
     }
 
     #[test]
@@ -3130,14 +3172,14 @@ mod tests {
         // The gate may still have had bytes in hand when a connection was
         // closed. Not an error, and certainly not a panic.
         let (mut h, _rx) = wired();
-        assert!(h.input(999, "look", "10.0.0.1"));
+        assert!(h.input(999, "look"));
     }
 
     #[test]
     fn closing_a_connection_announces_the_departure_once() {
         let (mut h, mut rx) = wired();
         h.opened(1, "10.0.0.1", "GOM");
-        h.input(1, "connect God opensesame", "10.0.0.1");
+        h.input(1, "connect God opensesame");
         let _ = lines(&mut rx);
         h.closed(1);
         assert!(!h.presence.is_connected(Dbref::GOD));
@@ -3153,7 +3195,7 @@ mod tests {
         let (mut h, mut rx) = wired();
         let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         h.opened(1, "10.0.0.1", "GOM");
-        h.input(1, "connect God opensesame", "10.0.0.1");
+        h.input(1, "connect God opensesame");
         let _ = lines(&mut rx);
 
         h.rejoined(2, alice, "10.0.0.2");
@@ -3165,7 +3207,7 @@ mod tests {
         );
 
         // And she is playing, not sitting at a login prompt.
-        h.input(2, "say hello", "10.0.0.2");
+        h.input(2, "say hello");
         let heard = lines(&mut rx).join("\n");
         assert!(heard.contains("hello"), "she was put back at the prompt: {heard}");
     }

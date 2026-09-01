@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::db::object::Dbref;
+use crate::ipc::protocol::{Client, SessionEvent};
 use crate::net::http::{AppState, requester};
-use crate::net::{Shared, Wire};
+use crate::net::Wire;
 
 /// What a browser can say.
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
@@ -66,19 +67,20 @@ pub async fn handler(
     };
     let host = crate::net::http::client_host(&headers);
     upgrade.on_upgrade(move |socket| {
-        run(socket, state.hub, state.gate, state.config, who, host)
+        run(socket, state.link, state.gate, state.config, who, host)
     })
 }
 
 /// Serve one browser for as long as it stays connected.
 async fn run(
     socket: WebSocket,
-    hub: Shared,
+    link: std::sync::Arc<crate::ipc::link::WorldLink>,
     gate: std::sync::Arc<crate::net::gate::Gate>,
     config: std::sync::Arc<crate::config::Config>,
     who: Dbref,
     host: String,
 ) {
+    let _ = config;
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
 
@@ -109,13 +111,14 @@ async fn run(
     // one, and then each was sent the other's room.
     let session_id = gate.next_session();
     gate.attach(session_id, tx.clone(), Some(closer));
-    {
-        let mut h = match hub.lock() {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-        h.browser_opened(session_id, who, &host, &config);
-    }
+    link.session(
+        session_id,
+        SessionEvent::Opened {
+            client: Client::Browser,
+            host: host.clone(),
+            who: Some(who),
+        },
+    );
 
     tracing::info!(%host, player = %who, "browser connected");
 
@@ -134,13 +137,12 @@ async fn run(
                 // malformed frame is the page's bug and is answered on the
                 // spot, and the world only ever sees frames it can act on.
                 match serde_json::from_str::<ClientMessage>(&text) {
-                    Ok(message) => {
-                        let mut h = match hub.lock() {
-                            Ok(h) => h,
-                            Err(_) => break,
-                        };
-                        h.message(session_id, message);
-                    }
+                    Ok(message) => link.session(
+                        session_id,
+                        SessionEvent::Message {
+                            body: Box::new(message),
+                        },
+                    ),
                     Err(e) => {
                         let _ = tx.send(Wire::Event(json!({
                             "type": "error",
@@ -156,14 +158,8 @@ async fn run(
         }
     }
 
-    {
-        let mut h = match hub.lock() {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-        h.closed(session_id);
-    }
-    // The world has forgotten the session; the gate lets go of the socket.
+    link.session(session_id, SessionEvent::Closed);
+    // The world is told the session is over; the gate lets go of the socket.
     gate.detach(session_id);
     tracing::info!(%host, player = %who, "browser disconnected");
 

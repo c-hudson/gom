@@ -141,12 +141,11 @@ impl Gate {
     }
 }
 
-/// Carry frames from the world to the connections until the world stops.
-pub async fn run(gate: Arc<Gate>, mut frames: mpsc::UnboundedReceiver<ToGate>) {
-    while let Some(frame) = frames.recv().await {
-        gate.deliver(frame);
+/// The gate hears the world through the link, which hands every frame here.
+impl crate::ipc::link::GateEars for Gate {
+    fn heard(&self, frame: ToGate) {
+        self.deliver(frame);
     }
-    tracing::debug!("the world stopped talking to the gate");
 }
 
 #[cfg(test)]
@@ -267,28 +266,4 @@ mod tests {
         assert!(heard.try_recv().is_err(), "a detached connection was still sent to");
     }
 
-    #[tokio::test]
-    async fn frames_are_carried_in_the_order_they_were_sent() {
-        // Views are compared before being sent and the world assumes what it
-        // sent last is what arrived last; a channel that reordered would show
-        // up as a desktop stuck on the room before this one.
-        let (gate, tx, rx) = Gate::new();
-        let (out, mut heard) = mpsc::unbounded_channel();
-        gate.attach(1, out, None);
-        let pump = tokio::spawn(run(Arc::clone(&gate), rx));
-
-        for n in 0..20 {
-            tx.send(ToGate::Send {
-                session: 1,
-                wire: Wire::Text(n.to_string()),
-            })
-            .unwrap();
-        }
-        drop(tx);
-        pump.await.unwrap();
-
-        for n in 0..20 {
-            assert_eq!(heard.recv().await.unwrap(), Wire::Text(n.to_string()));
-        }
-    }
 }

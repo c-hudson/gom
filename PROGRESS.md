@@ -159,7 +159,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.5 The cookies move to the gate
 - [x] 17.6 A browser connection becomes a relay too
 - [x] 17.7 The wire, driven from both ends
-- [ ] 17.8 The gate becomes a process, and `@restart`
+- [x] 17.8 The halves stop touching: everything crosses the wire
+- [ ] 17.9 The gate becomes a process, and `@restart`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1708,6 +1709,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   channel as ordinary output. Two of the six are deliberately slow — argon2,
   and decoding a photograph — and answering them inline would stop the world
   hearing anything anyone typed while a password was being checked.
+- 17.8: The gate no longer holds a `Hub` at all. `AppState` carries a
+  `WorldLink` instead, and the six things HTTP cannot answer alone — checking a
+  password, making a character, a guest, the splash, a picture, an upload —
+  became calls over the wire. Everything else the gate serves by itself, which
+  is what keeps a restart from taking the login page down with it.
+- 17.8: `pictures.rs` stopped importing axum. That is the clearest sign the
+  seam is in the right place: the half that holds the world now decides *which
+  bytes*, and the half that holds the socket decides what an HTTP response
+  looks like, and neither needs the other's vocabulary.
+- 17.8: `requester` is the cookie alone now. It runs on every request including
+  every static file, and asking the world each time would put a round trip in
+  front of the stylesheet. A cookie for a character who no longer exists is not
+  left lying about either: the world says `ForgetLogins` when it turns somebody
+  out.
+- 17.8: **Twenty-seven tests failed on a 250ms timeout.** `read_available`
+  waited the same short time for the *first* byte as for *more* bytes, and with
+  a password check now behind a round trip the first byte crossed it. Those are
+  two different questions — how long the server may take to start answering,
+  and how long a gap means it has finished — and they now have two different
+  answers. One timeout for both was always wrong; it only started showing.
+- 17.8: Nothing is accepted until the world has said hello. The very first
+  request would otherwise race the handshake and be told the world is away,
+  which is true for about a millisecond and baffling to whoever gets it.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

@@ -72,6 +72,25 @@ impl WorldLink {
         }
     }
 
+    /// Wait for a world to finish saying hello.
+    ///
+    /// Called once, before the first connection is accepted. Without it the
+    /// very first request races the handshake and is told the world is away —
+    /// which is true for about a millisecond and utterly baffling to whoever
+    /// gets it. Giving up after the timeout rather than waiting for ever, so a
+    /// world that will never arrive does not leave the gate silent: it will
+    /// serve, and say the world is away, which is at least an answer.
+    pub async fn wait_until_present(&self, patience: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + patience;
+        while !self.present() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        true
+    }
+
     /// Tell the world something about a connection. Nothing comes back.
     pub fn session(&self, session: u64, event: SessionEvent) {
         let _ = self.outbound.send(ToWorld::Session { session, event });
