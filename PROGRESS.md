@@ -1772,6 +1772,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   a handover and not a crash. It backs off after a crash and does not after a
   restart, and getting that wrong would make every restart slower than it needs
   to be.
+- 18.1: **Measured, and the answer is not to build it.** Five hundred scripts
+  all looping flat out cost **0.26 ms** of a 100 ms tick in a release build,
+  and 1.76 ms unoptimised — 11.6 million statements a second either way. The
+  `max_ops_per_tick` cap of twenty thousand statements is reached long before
+  the CPU is: twenty thousand statements is **1.7 ms**, so the scheduler is
+  bounded at under two per cent of one core *by design*, however many scripts
+  exist and however many cores the machine has.
+- 18.1: So threads would parallelise a sixtieth of one core, and they would do
+  it by contending on the world mutex — which is shared with every command from
+  every player, and is the thing that would actually get slower. `CPUS` is not
+  landed either: a knob that does nothing is a promise the server does not
+  keep.
+- 18.1: If script load ever does become the problem, the number to raise first
+  is `script.max_ops_per_tick`, not the number of threads. The measurement is
+  kept as a test so the next person asking this question has an answer rather
+  than an intuition.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

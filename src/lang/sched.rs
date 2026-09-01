@@ -473,6 +473,64 @@ mod tests {
 
     // ---- Budgets ----
 
+    /// What a tick actually costs, before anything is made parallel.
+    ///
+    /// Measured before making anything parallel, and the answer was: do not.
+    /// Five hundred scripts all looping flat out cost **0.26 ms** of a 100 ms
+    /// tick in a release build, and 1.8 ms unoptimised. The cap in
+    /// `max_ops_per_tick` — twenty thousand statements — is reached first
+    /// either way, which bounds the scheduler at under two per cent of one
+    /// core *by design*, however many scripts exist and however many cores the
+    /// machine has. Threads would parallelise a sixtieth of a core.
+    ///
+    /// The assertion is deliberately loose. A tight one would fail whenever
+    /// somebody else was compiling, and a test that fails for that is a test
+    /// nobody trusts; this one catches a catastrophic regression and nothing
+    /// smaller. The numbers are for reading, with
+    /// `cargo test --bin gom what_a_tick_costs -- --nocapture`.
+    #[test]
+    fn what_a_tick_costs() {
+        use std::time::Instant;
+
+        for count in [1i64, 10, 100, 500] {
+            let mut sched = Scheduler::default();
+            // A script that never stops, which is the honest worst case: every
+            // process wants its whole slice on every tick.
+            for object in 0..count {
+                spawn(&mut sched, object, 5, "repeat\n say \"x\"\nend repeat");
+            }
+            let mut host = Recorder::default();
+
+            let start = Instant::now();
+            let mut ticks = 0u64;
+            let mut statements = 0u64;
+            while start.elapsed() < std::time::Duration::from_millis(400) {
+                let report = sched.tick(&mut host);
+                statements += report.statements as u64;
+                ticks += 1;
+                // The recorder keeps every line; over thousands of ticks that
+                // is the measurement's own memory, not the scheduler's.
+                host.said.clear();
+            }
+            let elapsed = start.elapsed();
+            let per_tick = elapsed.as_secs_f64() * 1000.0 / ticks as f64;
+            println!(
+                "{count:>4} scripts: {per_tick:>7.3} ms/tick, \
+                 {:>9.0} statements/second",
+                statements as f64 / elapsed.as_secs_f64()
+            );
+            assert!(ticks > 0, "nothing ran at all");
+            assert!(statements > 0, "the scripts were scheduled but never ran");
+            // Two hundred times the measured cost in a release build, and
+            // roughly thirty times it unoptimised. Crossing this does not mean
+            // "slower than it was"; it means something has gone very wrong.
+            assert!(
+                per_tick < 50.0,
+                "{count} scripts took {per_tick:.1} ms of a 100 ms tick"
+            );
+        }
+    }
+
     #[test]
     fn a_priority_buys_a_number_of_statements() {
         // The plan's arithmetic: 1 is fastest at ten a tick, 10 is slowest at one.
