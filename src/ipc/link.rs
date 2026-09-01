@@ -1,0 +1,526 @@
+//! The wire, driven from both ends.
+//!
+//! [`protocol`](super::protocol) says what may be sent and
+//! [`frame`](super::frame) says how it is written down. This is the part that
+//! actually keeps two halves talking: a task at each end, a way for the gate to
+//! ask the world a question and be answered, and — the part that matters — a
+//! definite answer when there is no world at all, because there are moments
+//! when there is not and a browser waiting for ever is worse than a browser
+//! told to come back.
+//!
+//! Both ends are written against `AsyncRead + AsyncWrite`, so the tests below
+//! run the whole protocol over `tokio::io::duplex` in one process and the
+//! server runs it over a Unix socket between two. Nothing here knows which.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot};
+
+use super::frame;
+use super::protocol::{Call, Hello, Reply, SessionEvent, ToGate, ToWorld};
+
+/// How long the gate waits for the world to answer a question.
+///
+/// Generous, because verifying a password is argon2 and deliberately slow. Not
+/// unbounded, because a world that has wedged would otherwise pile up every
+/// browser that asked it anything.
+pub const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The gate's end of the wire.
+///
+/// Holds no socket: it puts frames on a channel and a task does the writing, so
+/// nothing that wants to talk to the world ever waits on a socket while holding
+/// a lock.
+pub struct WorldLink {
+    outbound: mpsc::UnboundedSender<ToWorld>,
+    /// Questions asked and not yet answered, by call id.
+    pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
+    next_call: AtomicU64,
+    /// Whether a world is attached and has finished its handshake.
+    present: AtomicBool,
+}
+
+impl WorldLink {
+    pub fn new() -> (Arc<WorldLink>, mpsc::UnboundedReceiver<ToWorld>) {
+        let (outbound, rx) = mpsc::unbounded_channel();
+        (
+            Arc::new(WorldLink {
+                outbound,
+                pending: Mutex::new(HashMap::new()),
+                next_call: AtomicU64::new(1),
+                present: AtomicBool::new(false),
+            }),
+            rx,
+        )
+    }
+
+    /// Whether there is a world to talk to.
+    pub fn present(&self) -> bool {
+        self.present.load(Ordering::Acquire)
+    }
+
+    pub fn set_present(&self, present: bool) {
+        self.present.store(present, Ordering::Release);
+        if !present {
+            // Everybody waiting is told, rather than left waiting for a world
+            // that is not coming back. A page that gets an answer can say what
+            // happened; a page that gets nothing can only spin.
+            self.fail_everything_pending();
+        }
+    }
+
+    /// Tell the world something about a connection. Nothing comes back.
+    pub fn session(&self, session: u64, event: SessionEvent) {
+        let _ = self.outbound.send(ToWorld::Session { session, event });
+    }
+
+    /// Ask the world a question and wait for the answer.
+    ///
+    /// Answers [`Reply::Away`] rather than waiting when there is no world —
+    /// during a restart, or before the first one has finished starting. That
+    /// is the whole reason this returns a `Reply` instead of an `Option`:
+    /// every caller has to say something to somebody, and "come back in a
+    /// moment" is a better thing to say than nothing at all.
+    pub async fn ask(&self, call: Call) -> Reply {
+        if !self.present() {
+            return Reply::Away;
+        }
+        let id = self.next_call.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        match self.pending.lock() {
+            Ok(mut pending) => {
+                pending.insert(id, tx);
+            }
+            Err(_) => return Reply::Away,
+        }
+        if self.outbound.send(ToWorld::Ask { id, call }).is_err() {
+            self.forget(id);
+            return Reply::Away;
+        }
+        match tokio::time::timeout(ANSWER_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => reply,
+            // The world answered nothing, or went away mid-question.
+            Ok(Err(_)) => Reply::Away,
+            Err(_) => {
+                self.forget(id);
+                tracing::warn!(id, "the world did not answer in time");
+                Reply::Away
+            }
+        }
+    }
+
+    /// Hand an answer to whoever asked for it.
+    fn answer(&self, id: u64, reply: Reply) {
+        if let Ok(mut pending) = self.pending.lock()
+            && let Some(waiting) = pending.remove(&id)
+        {
+            let _ = waiting.send(reply);
+        }
+    }
+
+    fn forget(&self, id: u64) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(&id);
+        }
+    }
+
+    fn fail_everything_pending(&self) {
+        let waiting: Vec<oneshot::Sender<Reply>> = match self.pending.lock() {
+            Ok(mut pending) => pending.drain().map(|(_, tx)| tx).collect(),
+            Err(_) => return,
+        };
+        for tx in waiting {
+            let _ = tx.send(Reply::Away);
+        }
+    }
+}
+
+/// What the gate does with a frame that is not an answer.
+///
+/// A trait rather than a concrete type so the tests below can watch the wire
+/// without building a gate, and so `gate::Gate` does not have to know this
+/// module exists.
+pub trait GateEars: Send + Sync + 'static {
+    fn heard(&self, frame: ToGate);
+}
+
+/// Run the gate's end until the world goes away.
+///
+/// Returns `Ok(true)` when the world said goodbye on purpose and `Ok(false)`
+/// when the socket simply ended — the difference between a restart handing
+/// over and a world that has crashed, which the caller does different things
+/// about.
+pub async fn run_gate_side<S>(
+    link: Arc<WorldLink>,
+    ears: Arc<dyn GateEars>,
+    stream: S,
+    mut outbound: mpsc::UnboundedReceiver<ToWorld>,
+) -> std::io::Result<bool>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+
+    // The handshake, before anything else is written: a peer speaking another
+    // version is refused plainly rather than muddled through.
+    frame::write(&mut writer, &ToWorld::Hello(Hello::gate()).encode()?).await?;
+
+    let writing = tokio::spawn(async move {
+        while let Some(message) = outbound.recv().await {
+            let Ok(parts) = message.encode() else { continue };
+            if frame::write(&mut writer, &parts).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut greeted = false;
+    let mut deliberate = false;
+    let outcome = loop {
+        let parts = match frame::read(&mut reader).await {
+            Ok(Some(parts)) => parts,
+            // Between messages: the far end finished cleanly.
+            Ok(None) => break Ok(deliberate),
+            Err(e) => break Err(e),
+        };
+        let Ok(message) = ToGate::decode(parts) else {
+            tracing::warn!("the world sent something this build cannot read");
+            continue;
+        };
+        match message {
+            ToGate::Hello(hello) => match hello.check() {
+                Ok(()) => {
+                    greeted = true;
+                    link.set_present(true);
+                    tracing::info!("the world is here");
+                }
+                Err(why) => {
+                    tracing::error!(why, "refusing to talk to this world");
+                    break Ok(false);
+                }
+            },
+            ToGate::Answer { id, reply } => link.answer(id, reply),
+            ToGate::GoingDown { reason } => {
+                tracing::info!(reason, "the world is going down on purpose");
+                deliberate = true;
+            }
+            other => {
+                if !greeted {
+                    tracing::warn!("the world spoke before saying hello");
+                }
+                ears.heard(other);
+            }
+        }
+    };
+
+    link.set_present(false);
+    writing.abort();
+    outcome
+}
+
+/// One side of the world's end: what to do with a frame that has arrived.
+///
+/// The world half is a trait too, so that the dispatcher can be tested without
+/// a `Hub` and so that `ipc` does not have to know what a `Hub` is.
+pub trait WorldEars: Send + Sync + 'static {
+    fn heard(&self, session: u64, event: SessionEvent);
+    /// Answer a question. Runs on the world's task, so it may take the lock.
+    fn asked(&self, call: Call) -> Reply;
+}
+
+/// Run the world's end until the gate goes away.
+pub async fn run_world_side<S>(
+    ears: Arc<dyn WorldEars>,
+    stream: S,
+    outbound: mpsc::UnboundedSender<ToGate>,
+    mut to_write: mpsc::UnboundedReceiver<ToGate>,
+) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    frame::write(&mut writer, &ToGate::Hello(Hello::world()).encode()?).await?;
+
+    let writing = tokio::spawn(async move {
+        while let Some(message) = to_write.recv().await {
+            let Ok(parts) = message.encode() else { continue };
+            if frame::write(&mut writer, &parts).await.is_err() {
+                break;
+            }
+        }
+        // Whatever the world said last is written before this end goes quiet,
+        // which is what makes a goodbye actually arrive.
+    });
+
+    let outcome = loop {
+        let parts = match frame::read(&mut reader).await {
+            Ok(Some(parts)) => parts,
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        };
+        let Ok(message) = ToWorld::decode(parts) else {
+            tracing::warn!("the gate sent something this build cannot read");
+            continue;
+        };
+        match message {
+            ToWorld::Hello(hello) => {
+                if let Err(why) = hello.check() {
+                    tracing::error!(why, "refusing to talk to this gate");
+                    break Ok(());
+                }
+                tracing::info!("the gate is here");
+            }
+            ToWorld::Session { session, event } => ears.heard(session, event),
+            ToWorld::Ask { id, call } => {
+                // Off the reading task. Two of these calls are deliberately
+                // slow — argon2, and decoding a photograph — and doing them
+                // here would stop the world hearing anything anyone typed
+                // while a password was being checked.
+                let ears = Arc::clone(&ears);
+                let outbound = outbound.clone();
+                tokio::task::spawn_blocking(move || {
+                    let reply = ears.asked(call);
+                    // Back on the same channel as everything else, so an answer
+                    // cannot overtake output that was produced before it.
+                    let _ = outbound.send(ToGate::Answer { id, reply });
+                });
+            }
+        }
+    };
+
+    writing.abort();
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::object::Dbref;
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct Deaf {
+        count: AtomicUsize,
+    }
+
+    impl GateEars for Deaf {
+        fn heard(&self, _frame: ToGate) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_with_no_world_is_answered_at_once() {
+        // The property everything else depends on: a browser is never left
+        // waiting for a world that is not there. "Come back in a moment" is a
+        // better thing to say than nothing.
+        let (link, _outbound) = WorldLink::new();
+        assert!(!link.present());
+        let reply = link.ask(Call::Splash).await;
+        assert_eq!(reply, Reply::Away);
+    }
+
+    #[tokio::test]
+    async fn a_question_reaches_the_world_and_the_answer_comes_back() {
+        let (link, mut outbound) = WorldLink::new();
+        link.set_present(true);
+
+        let asking = {
+            let link = Arc::clone(&link);
+            tokio::spawn(async move {
+                link.ask(Call::GuestLogin {
+                    host: "10.0.0.1".into(),
+                })
+                .await
+            })
+        };
+
+        let ToWorld::Ask { id, call } = outbound.recv().await.expect("nothing was sent") else {
+            panic!("that is not a question");
+        };
+        assert!(matches!(call, Call::GuestLogin { .. }));
+        link.answer(
+            id,
+            Reply::LoggedIn {
+                who: Dbref::new(9),
+                name: "Helium_Guest".into(),
+            },
+        );
+
+        assert_eq!(
+            asking.await.unwrap(),
+            Reply::LoggedIn {
+                who: Dbref::new(9),
+                name: "Helium_Guest".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_world_that_goes_away_mid_question_does_not_leave_anyone_waiting() {
+        // What a restart does to whoever was mid-request. They get an answer
+        // saying so, and the page can retry; without this they would hang
+        // until the timeout, which is half a minute of nothing.
+        let (link, mut outbound) = WorldLink::new();
+        link.set_present(true);
+        let asking = {
+            let link = Arc::clone(&link);
+            tokio::spawn(async move { link.ask(Call::Splash).await })
+        };
+        let _ = outbound.recv().await.expect("nothing was sent");
+
+        link.set_present(false);
+        assert_eq!(asking.await.unwrap(), Reply::Away);
+    }
+
+    #[tokio::test]
+    async fn two_questions_at_once_get_their_own_answers() {
+        // Call ids exist for exactly this: two browsers asking different
+        // things must not be handed each other's answers.
+        let (link, mut outbound) = WorldLink::new();
+        link.set_present(true);
+
+        let first = {
+            let link = Arc::clone(&link);
+            tokio::spawn(async move { link.ask(Call::Splash).await })
+        };
+        let ToWorld::Ask { id: one, .. } = outbound.recv().await.unwrap() else {
+            panic!()
+        };
+        let second = {
+            let link = Arc::clone(&link);
+            tokio::spawn(async move {
+                link.ask(Call::GuestLogin {
+                    host: "h".into(),
+                })
+                .await
+            })
+        };
+        let ToWorld::Ask { id: two, .. } = outbound.recv().await.unwrap() else {
+            panic!()
+        };
+        assert_ne!(one, two, "two questions were given one name");
+
+        // Answered out of order, which is allowed and has to work.
+        link.answer(two, Reply::NotFound);
+        link.answer(
+            one,
+            Reply::Bytes {
+                content_type: "image/jpeg".into(),
+                etag: "e".into(),
+                bytes: vec![1, 2, 3],
+            },
+        );
+        assert!(matches!(first.await.unwrap(), Reply::Bytes { .. }));
+        assert_eq!(second.await.unwrap(), Reply::NotFound);
+    }
+
+    #[tokio::test]
+    async fn the_gate_refuses_a_world_that_speaks_another_version() {
+        // Two halves out of step is a real failure mode, not a hypothetical:
+        // they are replaced separately, which is the whole point.
+        let (mine, theirs) = tokio::io::duplex(4096);
+        let (link, outbound) = WorldLink::new();
+        let ears: Arc<dyn GateEars> = Arc::new(Deaf::default());
+
+        let gate = tokio::spawn(run_gate_side(Arc::clone(&link), ears, mine, outbound));
+
+        let (mut reader, mut writer) = tokio::io::split(theirs);
+        // Read the gate's hello, then answer with a version from the future.
+        let _ = frame::read(&mut reader).await.unwrap().unwrap();
+        let wrong = ToGate::Hello(Hello {
+            version: super::super::protocol::VERSION + 1,
+            who: "world".into(),
+        });
+        frame::write(&mut writer, &wrong.encode().unwrap())
+            .await
+            .unwrap();
+
+        assert!(
+            !gate.await.unwrap().unwrap(),
+            "a refused handshake looked like a deliberate goodbye"
+        );
+        assert!(!link.present(), "it started talking to a world it cannot read");
+    }
+
+    #[tokio::test]
+    async fn a_deliberate_goodbye_is_told_apart_from_a_crash() {
+        // The gate does different things about each: one is a restart to wait
+        // out, the other is a world that fell over.
+        let (mine, theirs) = tokio::io::duplex(4096);
+        let (link, outbound) = WorldLink::new();
+        let ears: Arc<dyn GateEars> = Arc::new(Deaf::default());
+        let gate = tokio::spawn(run_gate_side(Arc::clone(&link), ears, mine, outbound));
+
+        let (mut reader, mut writer) = tokio::io::split(theirs);
+        let _ = frame::read(&mut reader).await.unwrap().unwrap();
+        for message in [
+            ToGate::Hello(Hello::world()),
+            ToGate::GoingDown {
+                reason: "@restart".into(),
+            },
+        ] {
+            frame::write(&mut writer, &message.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        drop(writer);
+        drop(reader);
+
+        assert!(gate.await.unwrap().unwrap(), "a restart looked like a crash");
+    }
+
+    #[tokio::test]
+    async fn a_world_that_simply_stops_looks_like_a_crash() {
+        let (mine, theirs) = tokio::io::duplex(4096);
+        let (link, outbound) = WorldLink::new();
+        let ears: Arc<dyn GateEars> = Arc::new(Deaf::default());
+        let gate = tokio::spawn(run_gate_side(Arc::clone(&link), ears, mine, outbound));
+
+        let (mut reader, mut writer) = tokio::io::split(theirs);
+        let _ = frame::read(&mut reader).await.unwrap().unwrap();
+        frame::write(&mut writer, &ToGate::Hello(Hello::world()).encode().unwrap())
+            .await
+            .unwrap();
+        drop(writer);
+        drop(reader);
+
+        assert!(!gate.await.unwrap().unwrap(), "a crash looked like a restart");
+    }
+
+    #[tokio::test]
+    async fn output_for_a_connection_is_handed_to_the_gate() {
+        let (mine, theirs) = tokio::io::duplex(4096);
+        let (link, outbound) = WorldLink::new();
+        let deaf = Arc::new(Deaf::default());
+        let ears: Arc<dyn GateEars> = deaf.clone();
+        let gate = tokio::spawn(run_gate_side(Arc::clone(&link), ears, mine, outbound));
+
+        let (mut reader, mut writer) = tokio::io::split(theirs);
+        let _ = frame::read(&mut reader).await.unwrap().unwrap();
+        for message in [
+            ToGate::Hello(Hello::world()),
+            ToGate::Send {
+                session: 1,
+                wire: crate::net::Wire::Text("Limbo".into()),
+            },
+            ToGate::Close { session: 1 },
+        ] {
+            frame::write(&mut writer, &message.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        drop(writer);
+        drop(reader);
+        let _ = gate.await.unwrap();
+
+        assert_eq!(
+            deaf.count.load(Ordering::Relaxed),
+            2,
+            "the gate was not given both frames"
+        );
+    }
+}

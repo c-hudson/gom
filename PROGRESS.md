@@ -158,7 +158,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.4 A telnet connection becomes a relay; the world holds the stage
 - [x] 17.5 The cookies move to the gate
 - [x] 17.6 A browser connection becomes a relay too
-- [ ] 17.7 The gate becomes a process, and `@restart`
+- [x] 17.7 The wire, driven from both ends
+- [ ] 17.8 The gate becomes a process, and `@restart`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1689,6 +1690,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 17.6: A malformed frame is still answered by the socket rather than the
   world. It is the page's bug, not the player's, and the world should only ever
   see frames it can act on.
+- 17.7: Both ends are written against `AsyncRead + AsyncWrite`, so the whole
+  protocol is tested over `tokio::io::duplex` in one process and runs over a
+  Unix socket between two. Nothing in the link knows which, which is what lets
+  the process split be tested before it exists.
+- 17.7: **`ask` answers `Away` rather than waiting when there is no world.**
+  That is the property everything else leans on: during a restart every browser
+  mid-request gets a definite answer and can retry, instead of hanging for the
+  thirty-second timeout. A page that is told something can say what happened; a
+  page told nothing can only spin.
+- 17.7: A world that says `GoingDown` is told apart from one whose socket
+  simply ended. One is a restart to wait out and the other is a world that fell
+  over, and the gate does different things about each — which is why the frame
+  codec bothered to distinguish end-of-stream from a truncated read back in
+  17.1.
+- 17.7: Calls are answered on a blocking task and sent back on the *same*
+  channel as ordinary output. Two of the six are deliberately slow — argon2,
+  and decoding a photograph — and answering them inline would stop the world
+  hearing anything anyone typed while a password was being checked.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this
