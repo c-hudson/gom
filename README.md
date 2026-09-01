@@ -348,6 +348,10 @@ hanging. Only six things cross the wire — checking a password, making a
 character, taking a guest, the login backdrop, a picture, an upload — and
 everything else the gate does alone, which is what keeps the front door up.
 
+After a restart the gate is still running the binary it started with — you can
+see it, `/proc/<pid>/exe` reading `(deleted)` — while the world runs the new
+one. That is the arrangement working, and it is also the limitation:
+
 **The limitation worth knowing:** the *gate* cannot be replaced this way. It is
 the process holding the sockets, so changing gate code needs a real restart that
 drops everyone. It is kept deliberately small for that reason — and it is why a
@@ -411,7 +415,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1198 of them. Most reach into a module directly, which is the right way to test a
+1202 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

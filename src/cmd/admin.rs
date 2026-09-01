@@ -570,8 +570,12 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 
 /// Run the binary that would replace this world, and see whether it starts.
 fn check_replacement() -> Result<(), String> {
-    let binary = std::env::current_exe()
-        .map_err(|e| format!("cannot find the server binary ({e})."))?;
+    // The path taken at startup, not `current_exe`. Rebuilding is the whole
+    // reason anybody types `@restart`, and a rebuild unlinks the running
+    // binary — after which `current_exe` names a file that no longer exists
+    // and this check refuses every restart, which is the one moment it must
+    // not.
+    let binary = crate::exe::path();
     let output = std::process::Command::new(&binary)
         .arg("--check")
         .arg("--config")

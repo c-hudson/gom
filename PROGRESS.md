@@ -1873,6 +1873,25 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 19.5: Tested through a real `@restart`, because the upgrade runs when a world
   is *loaded* — which is the path a live database takes and a fresh test world
   never does. That is exactly where the last three of these hid.
+- 19.6: **`@restart` refused every restart that mattered.** `current_exe` reads
+  `/proc/self/exe`, which names the *inode* a process started from — and a
+  rebuild unlinks it, after which the path comes back as
+  `.../gom (deleted)`. That is the one moment `@restart` exists for: you build,
+  then you restart to load what you built. It checked a file that no longer
+  existed and refused.
+- 19.6: The supervisor had it worse and quieter. `spawn_world` used the same
+  call, so a gate that had been running across a rebuild could never start a
+  world again — eight failures, a backoff, and then giving up, with nothing in
+  the message to suggest the path was the problem.
+- 19.6: The path is taken once at startup, while the file is still the file,
+  and that path is where a new build lands. The `" (deleted)"` suffix is
+  stripped too, for a process started from a path that had already been
+  replaced.
+- 19.6: Verified by doing it: started a server, `cargo build` underneath it —
+  `/proc/<gate>/exe` duly read `(deleted)` — then `@restart`, which worked. The
+  two processes afterwards say the whole design in one line: the gate still on
+  the old, deleted binary because it holds the sockets, and a new world on the
+  new one.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

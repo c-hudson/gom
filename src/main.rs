@@ -7,6 +7,7 @@
 mod cmd;
 mod config;
 mod db;
+mod exe;
 mod lang;
 mod media;
 mod ipc;
@@ -239,6 +240,11 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
+    // Before anything else, and before anybody can rebuild underneath us: this
+    // is the path a replacement world is started from, and the path `@restart`
+    // checks. Asked for later it comes back with " (deleted)" on the end.
+    exe::remember();
+
     let args = match parse_args(std::env::args().skip(1))? {
         Parsed::Exit(text) => {
             print!("{text}");

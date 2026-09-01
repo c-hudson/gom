@@ -204,8 +204,11 @@ async fn wait_for_world(listener: &UnixListener) -> Option<UnixStream> {
 
 fn spawn_world(config_path: &Path, socket: &Path) -> std::io::Result<Child> {
     // Whatever binary is on disk *now*, which is the point: `@restart` is how
-    // a new one gets loaded, and it gets loaded by being run.
-    let binary = std::env::current_exe()?;
+    // a new one gets loaded, and it gets loaded by being run. The path is the
+    // one taken at startup rather than `current_exe` — after a rebuild that
+    // comes back with " (deleted)" on the end, and this gate would then never
+    // manage to start a world again.
+    let binary = crate::exe::path();
     tracing::info!(binary = %binary.display(), "starting a world");
     Command::new(binary)
         .arg("world")
