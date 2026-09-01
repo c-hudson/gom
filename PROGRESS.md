@@ -162,9 +162,30 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.8 The halves stop touching: everything crosses the wire
 - [x] 17.9 Two processes: `gom` is the gate, `gom world --gate` is the world
 - [x] 17.10 `@restart`
-- [ ] 17.4 Web sessions move to the gate; the six calls
-- [ ] 17.5 `@restart`
-- [ ] 17.6 What happens while the world is away
+- [x] 17.11 `@restart` says when it finished, and what it loaded
+
+## Phase 19 — Repairs
+- [x] 19.1 Attributes added since a world was made now appear on it
+- [x] 19.2 The ordinary player's upload, proved and documented
+- [x] 19.3 `@reload`
+- [x] 19.4 `@restart` actually restarted — it had been announcing and stopping
+- [x] 19.5 Built-in profiles gain commands the server has added
+- [x] 19.6 The binary to run is the one taken at startup
+- [x] 19.7 A test pinning the direction of shortcut visibility
+- [x] 19.8 An approved picture unblurs where you are standing
+- [x] 19.9 Two windows: `who` lists both, and the room is told which happened
+- [x] 19.10 A sleeper leaves the room, but not the world
+- [x] 19.12 `go home`
+
+## Phase 20 — A picture at the top, and two small applications
+- [x] 20.1 `ZOOM`, `FOCUS_X`, `FOCUS_Y`, and framing that travels
+- [x] 20.2 The picture at the top of the properties window
+- [x] 20.3 An editor is an event
+- [x] 20.4 The picture editor, and changes the page makes quietly
+- [x] 20.5a `POST /tokenise`, served by the gate
+- [x] 20.5b The script editor, with colour, line numbers and saving
+- [ ] 20.6 Compile errors marked on the line they happened on
+- [ ] 20.7 The two applications, as objects you double-click
 
 ---
 
