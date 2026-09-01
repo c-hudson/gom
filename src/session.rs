@@ -38,14 +38,22 @@ impl Presence {
         Presence::default()
     }
 
-    /// Take an id without creating a session.
+    /// Record a connection whose id was decided elsewhere.
     ///
-    /// A connection that has not logged in yet still needs somewhere to send
-    /// the banner and its error messages, so it is addressed by an id that
-    /// belongs to no player.
-    pub fn reserve_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+    /// Session ids are the gate's to hand out: it accepts the socket, and it
+    /// keeps the socket across a restart, so it is the only half that can name
+    /// a connection consistently for the connection's whole life. `next_id` is
+    /// kept above whatever arrives so that an id minted here later cannot
+    /// collide with one already in use.
+    pub fn connect_with_id(&mut self, who: Dbref, host: impl Into<String>, id: u64) {
+        self.next_id = self.next_id.max(id);
+        let at = OffsetDateTime::now_utc();
+        self.sessions.entry(who).or_default().push(Session {
+            id,
+            connected_at: at,
+            last_active: at,
+            host: host.into(),
+        });
     }
 
     /// Record a new connection, returning its id.
@@ -204,14 +212,19 @@ mod tests {
     }
 
     #[test]
-    fn a_reserved_id_belongs_to_nobody_and_is_never_reused() {
+    fn an_id_from_outside_is_kept_and_never_handed_out_again() {
+        // Connections are named by the gate, which is the only half that sees
+        // one from end to end — the world is replaced in the middle of it. An
+        // id minted here afterwards must not collide with one already in use,
+        // which is what bit the browser and the terminal being given the same
+        // name and each then seeing the other's room.
         let mut p = Presence::new();
-        let pre_login = p.reserve_id();
-        let real = p.connect(ALICE, "host");
-        assert_ne!(pre_login, real);
-        assert_eq!(p.count(), 1);
-        // The reserved id names no session.
-        assert!(p.sessions_for(ALICE).iter().all(|s| s.id != pre_login));
+        p.connect_with_id(ALICE, "10.0.0.1", 40);
+        assert!(p.is_connected(ALICE));
+        assert_eq!(p.sessions_for(ALICE)[0].id, 40);
+
+        let next = p.connect(BOB, "10.0.0.2");
+        assert!(next > 40, "an id was handed out that is already in use");
     }
 
     #[test]

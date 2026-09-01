@@ -104,6 +104,12 @@ pub struct Hub {
     /// `None` before a gate is attached, which is how every test that only
     /// asks questions of the world gets to skip setting one up.
     gate: Option<mpsc::UnboundedSender<ToGate>>,
+    /// What each connection is doing: still at the login prompt, or playing.
+    ///
+    /// This used to be a local in the telnet task. It moved here so that the
+    /// socket becomes a relay and nothing about a connection lives in the half
+    /// that gets replaced.
+    stages: HashMap<u64, Stage>,
     /// Which sessions have a socket on the other end.
     ///
     /// The two maps this replaced doubled as this set. It is kept rather than
@@ -192,6 +198,7 @@ impl Hub {
             fetcher: None,
             spoken: HashMap::new(),
             gate: None,
+            stages: HashMap::new(),
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -213,6 +220,193 @@ impl Hub {
     pub fn detach(&mut self, session_id: u64) {
         self.live.remove(&session_id);
         self.forget_views(session_id);
+    }
+
+    // ---- What a connection does, from the world's side --------------------
+    //
+    // A socket is a relay now: it reports that a connection opened, hands over
+    // whatever was typed, and says when it went away. Everything about what
+    // those mean is here, in the half that holds the world.
+
+    /// A connection has arrived. Nobody has logged in on it yet.
+    pub fn opened(&mut self, session: u64, host: &str, server_name: &str) {
+        self.attach(session);
+        self.stages.insert(session, Stage::Login { attempts: 0 });
+        let _ = host;
+        self.to_gate(ToGate::Send {
+            session,
+            wire: Wire::Text(telnet::login_banner(server_name)),
+        });
+    }
+
+    /// A connection that was already here before the world was replaced.
+    ///
+    /// Called by the gate in 17.6, once there is a world to replace.
+    ///
+    /// Deliberately not `opened`: no banner, no login prompt, and no
+    /// announcement — this player never went away, and telling the room they
+    /// have just arrived would turn a restart into a storm of greetings for
+    /// arrivals nobody made.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn rejoined(&mut self, session: u64, who: Dbref, host: &str) {
+        self.attach(session);
+        self.presence.connect_with_id(who, host, session);
+        self.stages.insert(session, Stage::Playing { who });
+    }
+
+    /// A line typed at a terminal.
+    ///
+    /// Returns whether the connection should stay open. `false` is `quit`
+    /// before anyone has logged in, and too many failed attempts — the two
+    /// cases where the world ends a connection nobody is on yet.
+    pub fn input(&mut self, session: u64, line: &str, host: &str) -> bool {
+        let trimmed = line.trim().to_string();
+        let stage = self.stages.get(&session).cloned();
+        match stage {
+            Some(Stage::Playing { who }) => {
+                // `quit` is a command like any other, so this stage has nothing
+                // special to say about it: the dispatcher answers it and the
+                // hub asks the gate to close the connection. A word that worked
+                // at a terminal and not in a browser was exactly the drift one
+                // command table exists to prevent.
+                self.run_command(who, line);
+                true
+            }
+            Some(Stage::Login { attempts }) => {
+                if trimmed.eq_ignore_ascii_case("quit") {
+                    return false;
+                }
+                if trimmed.is_empty() {
+                    return true;
+                }
+                match self.try_login(&trimmed, host) {
+                    Ok(Some(who)) => {
+                        self.log_in_as(who, host, session);
+                        self.stages.insert(session, Stage::Playing { who });
+                        self.announce_presence(who, "has connected.");
+                        self.show_surroundings(who);
+                        self.push_views();
+                        tracing::info!(%host, player = %who, "connected");
+                        true
+                    }
+                    // Handled without logging anyone in: `who`, `help`.
+                    Ok(None) => true,
+                    Err(message) => {
+                        let attempts = attempts + 1;
+                        self.stages.insert(session, Stage::Login { attempts });
+                        self.say_to_session(session, &message);
+                        if attempts >= MAX_LOGIN_ATTEMPTS {
+                            self.say_to_session(session, "Too many attempts.");
+                            return false;
+                        }
+                        true
+                    }
+                }
+            }
+            // A line on a connection the world has forgotten. Not an error:
+            // the gate may still have been holding bytes when it was closed.
+            None => true,
+        }
+    }
+
+    /// A connection has gone.
+    pub fn closed(&mut self, session: u64) {
+        match self.stages.remove(&session) {
+            Some(Stage::Playing { who }) => {
+                // Only if this call is what ended it: a booted connection has
+                // already been announced, and saying it twice is worse than
+                // not saying it at all.
+                if self.log_out(who, session) && !self.presence.is_connected(who) {
+                    self.announce_presence(who, "has disconnected.");
+                    self.push_views();
+                }
+            }
+            _ => self.detach(session),
+        }
+        self.detach(session);
+    }
+
+    /// Handle a line typed before anyone has connected.
+    ///
+    /// `Ok(Some(who))` logged someone in, `Ok(None)` did something else, and
+    /// `Err` carries the message to show. A method now rather than a free
+    /// function reaching for the lock: the caller already holds the world,
+    /// because the caller *is* the world.
+    fn try_login(&mut self, line: &str, host: &str) -> Result<Option<Dbref>, String> {
+        let mut words = line.split_whitespace();
+        let verb = words.next().unwrap_or_default().to_lowercase();
+        let name = words.next().unwrap_or_default().to_string();
+        let pass = words.next().unwrap_or_default().to_string();
+
+        match verb.as_str() {
+            // `connect guest` is what somebody who has used a MUD before will
+            // type, so it means the same thing here as the `guest` verb rather
+            // than failing on a character nobody has made.
+            "guest" | "gu" => match self.guest_login(host) {
+                Ok(who) => {
+                    let named = self.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
+                    tracing::info!(%host, guest = %named, "a guest connected");
+                    Ok(Some(who))
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            "connect" | "co" if name.eq_ignore_ascii_case("guest") && pass.is_empty() => {
+                self.try_login("guest", host)
+            }
+            "connect" | "co" => {
+                if name.is_empty() || pass.is_empty() {
+                    return Err("Usage: connect <name> <password>".to_string());
+                }
+                match self.authenticate(&name, &pass, host) {
+                    Ok(who) => Ok(Some(who)),
+                    Err(e) => {
+                        self.record_failed_login(&name, host);
+                        tracing::info!(%host, name = %name, "failed login");
+                        Err(e.to_string())
+                    }
+                }
+            }
+            "create" | "cr" => {
+                if name.is_empty() || pass.is_empty() {
+                    return Err("Usage: create <name> <password>".to_string());
+                }
+                match self.create_character(&name, &pass, host) {
+                    Ok(who) => {
+                        tracing::info!(%host, name = %name, "character created");
+                        Ok(Some(who))
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            "who" => {
+                let names: Vec<String> = self
+                    .presence
+                    .connected()
+                    .into_iter()
+                    .filter_map(|d| self.world.get(d).map(|o| o.name.clone()))
+                    .collect();
+                Err(if names.is_empty() {
+                    "Nobody is connected.".to_string()
+                } else {
+                    format!("Connected: {}", names.join(", "))
+                })
+            }
+            "help" | "h" => Err(
+                "connect <name> <password> | create <name> <password> | guest | who | quit"
+                    .to_string(),
+            ),
+            other => Err(format!(
+                "\"{other}\" is not something you can do before connecting. Try help."
+            )),
+        }
+    }
+
+    /// Say one line to one connection, whoever is on it.
+    fn say_to_session(&self, session: u64, text: &str) {
+        self.to_gate(ToGate::Send {
+            session,
+            wire: Wire::Text(text.to_string()),
+        });
     }
 
     /// Put one frame on the wire to the gate.
@@ -420,8 +614,31 @@ impl Hub {
     ///
     /// Returns the session id, which is how this connection is addressed from
     /// then on.
+    /// Log somebody in on a connection of the world's own naming.
+    ///
+    /// Every real connection is named by the gate and goes through
+    /// [`Hub::log_in_as`]; this is what a test uses when there is no gate.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn log_in(&mut self, who: Dbref, host: &str) -> u64 {
         let session_id = self.presence.connect(who, host);
+        self.settle_login(who, host, session_id);
+        session_id
+    }
+
+    /// Log somebody in on a connection the gate has already named.
+    ///
+    /// The id stays the same for the life of the connection. It used to
+    /// change the moment somebody logged in — a connection had one name before
+    /// and another after, and the socket had to be moved between them — which
+    /// was only ever an artefact of the world minting the id. The gate accepts
+    /// the socket and keeps it across a restart, so the gate names it.
+    pub fn log_in_as(&mut self, who: Dbref, host: &str, session_id: u64) {
+        self.presence.connect_with_id(who, host, session_id);
+        self.settle_login(who, host, session_id);
+    }
+
+    fn settle_login(&mut self, who: Dbref, host: &str, session_id: u64) {
+        let _ = session_id;
 
         let stamp = now();
         let _ = self.world.set_attr_internal(who, "_LAST_HOST", host);
@@ -445,7 +662,6 @@ impl Hub {
         }
         let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
         cmd::movement::mark_visited(&mut self.world, who, here);
-        session_id
     }
 
     /// Force the next `push_views` to resend, whatever it last sent.
@@ -1179,11 +1395,17 @@ pub async fn serve_listener(
 }
 
 /// What a connection is doing.
-enum Stage {
+///
+/// Held by the world rather than by the socket, because the world is the half
+/// that knows the passwords — and because a connection that survives a restart
+/// has to be told what it was doing, which is only possible if that is a thing
+/// one half can say to the other.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stage {
     /// Nobody has connected on it yet.
     Login { attempts: u32 },
     /// A character is on it.
-    Playing { who: Dbref, session_id: u64 },
+    Playing { who: Dbref },
 }
 
 /// Work out what a connection is speaking, and hand it to the right handler.
@@ -1283,6 +1505,12 @@ where
 }
 
 /// Serve one telnet connection from banner to hangup.
+///
+/// A relay, and nothing more. It reads lines off a socket and hands them to the
+/// world; it writes back whatever the world sends. Everything about what a line
+/// *means* — the login prompt, the attempt count, who is on the connection —
+/// lives in the world, where the passwords are and where it can be told to a
+/// replacement world after a restart.
 async fn serve_telnet<R, W>(
     hub: Shared,
     gate: Arc<gate::Gate>,
@@ -1295,9 +1523,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-
     // Output goes through a channel so that a slow client can never stall a
-    // command: the hub sends and moves on, and this task does the waiting.
+    // command: the world sends and moves on, and this task does the waiting.
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
     let pump = tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
@@ -1315,25 +1542,19 @@ where
 
     // How the world asks this connection to close itself.
     let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
-    let mut closer = Some(closer);
 
-    // A pre-login connection still needs somewhere to send the banner, so it
-    // gets a session id before anyone has authenticated. The socket is
-    // registered with the gate and only the id is told to the world, which is
-    // the whole shape of the split: the world names connections, the gate
-    // holds them.
-    let pre_login_id = {
+    // Named by the gate and named once. The id used to change the moment
+    // somebody logged in, and the socket had to be moved between the two — an
+    // artefact of the world minting it. The gate holds the socket across a
+    // restart, so the gate names it.
+    let session = gate.next_session();
+    gate.attach(session, tx.clone(), Some(closer));
+    {
         let mut h = hub.lock().expect("hub lock");
-        let id = h.presence.reserve_id();
-        h.attach(id);
-        id
-    };
-    gate.attach(pre_login_id, tx.clone(), closer.take());
-    let _ = tx.send(Wire::Text(telnet::login_banner(&config.server.name)));
+        h.opened(session, &host, &config.server.name);
+    }
 
     let mut lines = telnet::LineReader::new(reader);
-    let mut stage = Stage::Login { attempts: 0 };
-
     loop {
         let line = tokio::select! {
             read = lines.next_line() => match read? {
@@ -1344,167 +1565,25 @@ where
             // never come.
             _ = &mut closed => break,
         };
-        let trimmed = line.trim().to_string();
-
-        match &mut stage {
-            Stage::Login { attempts } => {
-                if trimmed.eq_ignore_ascii_case("quit") {
-                    break;
-                }
-                if trimmed.is_empty() {
-                    continue;
-                }
-                match handle_login(&hub, &trimmed, &host) {
-                    Ok(Some(who)) => {
-                        let session_id = {
-                            let mut h = hub.lock().expect("hub lock");
-                            let id = h.log_in(who, &host);
-                            // Move the connection onto the real session id.
-                            h.detach(pre_login_id);
-                            h.attach(id);
-                            h.announce_presence(who, "has connected.");
-                            h.show_surroundings(who);
-                            h.push_views();
-                            id
-                        };
-                        // The socket moves with it, keeping the closer it was
-                        // given before anyone had logged in on it.
-                        gate.rename(pre_login_id, session_id);
-                        tracing::info!(%host, player = %who, "connected");
-                        stage = Stage::Playing { who, session_id };
-                    }
-                    Ok(None) => {
-                        // Handled without logging anyone in: `who`, `help`.
-                    }
-                    Err(message) => {
-                        *attempts += 1;
-                        let _ = tx.send(Wire::Text(message));
-                        if *attempts >= MAX_LOGIN_ATTEMPTS {
-                            let _ = tx.send(Wire::Text("Too many attempts.".to_string()));
-                            break;
-                        }
-                    }
-                }
-            }
-            Stage::Playing { who, .. } => {
-                // `quit` is a command like any other now, so this stage has
-                // nothing special to say about it: the dispatcher answers it,
-                // the hub closes the connection, and the `closed` arm above
-                // breaks this loop. A word that worked at a terminal and not
-                // in a browser was exactly the drift one command table exists
-                // to prevent.
-                let mut h = hub.lock().expect("hub lock");
-                h.run_command(*who, &line);
-            }
+        let carry_on = {
+            let mut h = hub.lock().expect("hub lock");
+            h.input(session, &line, &host)
+        };
+        if !carry_on {
+            break;
         }
     }
 
     {
         let mut h = hub.lock().expect("hub lock");
-        match stage {
-            Stage::Playing { who, session_id } => {
-                // Only if this call is what ended it: a booted connection has
-                // already been announced, and saying it twice is worse than
-                // not saying it at all.
-                if h.log_out(who, session_id) && !h.presence.is_connected(who) {
-                    h.announce_presence(who, "has disconnected.");
-                    h.push_views();
-                }
-                // Both halves let go. The world forgets the session; the gate
-                // forgets the socket. Telling only one of them would leave the
-                // other holding an entry for a connection that has gone.
-                gate.detach(session_id);
-                tracing::info!(%host, player = %who, "disconnected");
-            }
-            Stage::Login { .. } => {
-                h.detach(pre_login_id);
-                gate.detach(pre_login_id);
-            }
-        }
+        h.closed(session);
     }
+    gate.detach(session);
+    tracing::info!(%host, session, "telnet connection ended");
 
     drop(tx);
     let _ = pump.await;
     Ok(())
-}
-
-/// Handle a line typed before anyone has connected.
-///
-/// `Ok(Some(who))` logged someone in, `Ok(None)` did something else, and `Err`
-/// carries the message to show.
-fn handle_login(hub: &Shared, line: &str, host: &str) -> Result<Option<Dbref>, String> {
-    let mut words = line.split_whitespace();
-    let verb = words.next().unwrap_or_default().to_lowercase();
-    let name = words.next().unwrap_or_default().to_string();
-    let pass = words.next().unwrap_or_default().to_string();
-
-    match verb.as_str() {
-        // `connect guest` is what somebody who has used a MUD before will
-        // type, so it means the same thing here as the `guest` verb rather
-        // than failing on a character nobody has made.
-        "guest" | "gu" => {
-            let mut h = hub.lock().expect("hub lock");
-            match h.guest_login(host) {
-                Ok(who) => {
-                    let named = h.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
-                    tracing::info!(%host, guest = %named, "a guest connected");
-                    Ok(Some(who))
-                }
-                Err(e) => Err(e.to_string()),
-            }
-        }
-        "connect" | "co" if name.eq_ignore_ascii_case("guest") && pass.is_empty() => {
-            handle_login(hub, "guest", host)
-        }
-        "connect" | "co" => {
-            if name.is_empty() || pass.is_empty() {
-                return Err("Usage: connect <name> <password>".to_string());
-            }
-            let mut h = hub.lock().expect("hub lock");
-            match h.authenticate(&name, &pass, host) {
-                Ok(who) => Ok(Some(who)),
-                Err(e) => {
-                    h.record_failed_login(&name, host);
-                    tracing::info!(%host, name = %name, "failed login");
-                    Err(e.to_string())
-                }
-            }
-        }
-        "create" | "cr" => {
-            if name.is_empty() || pass.is_empty() {
-                return Err("Usage: create <name> <password>".to_string());
-            }
-            let mut h = hub.lock().expect("hub lock");
-            match h.create_character(&name, &pass, host) {
-                Ok(who) => {
-                    tracing::info!(%host, name = %name, "character created");
-                    Ok(Some(who))
-                }
-                Err(e) => Err(e.to_string()),
-            }
-        }
-        "who" => {
-            let h = hub.lock().expect("hub lock");
-            let names: Vec<String> = h
-                .presence
-                .connected()
-                .into_iter()
-                .filter_map(|d| h.world.get(d).map(|o| o.name.clone()))
-                .collect();
-            Err(if names.is_empty() {
-                "Nobody is connected.".to_string()
-            } else {
-                format!("Connected: {}", names.join(", "))
-            })
-        }
-        "help" | "h" => Err(
-            "connect <name> <password> | create <name> <password> | guest | who | quit"
-                .to_string(),
-        ),
-        other => Err(format!(
-            "\"{other}\" is not something you can do before connecting. Try help."
-        )),
-    }
 }
 
 #[cfg(test)]
@@ -2825,6 +2904,143 @@ mod tests {
             h.authenticate("Alice", "wrong", "10.0.0.1"),
             Err(LoginError::BadCredentials)
         );
+    }
+
+    // ---- A connection, from the world's side ----
+
+    /// A hub with a wire to a pretend gate, and nothing connected yet.
+    fn wired() -> (Hub, mpsc::UnboundedReceiver<ToGate>) {
+        let mut h = hub();
+        let (tx, rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        (h, rx)
+    }
+
+    fn lines(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                wire: Wire::Text(text),
+                ..
+            } = frame
+            {
+                out.push(text);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_new_connection_is_greeted_by_the_world_not_by_the_socket() {
+        // The banner used to be sent by the telnet task. It moved here with
+        // the rest of what a connection means, so that the socket is a relay
+        // and nothing about a connection lives in the half that is replaced.
+        let (mut h, mut rx) = wired();
+        h.opened(1, "10.0.0.1", "GOM");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("connect <name> <password>"), "{said}");
+    }
+
+    #[test]
+    fn a_connection_logs_in_and_keeps_the_name_the_gate_gave_it() {
+        // The id used to change the moment somebody logged in, and the socket
+        // had to be moved between the two. One name for one connection.
+        let (mut h, mut rx) = wired();
+        h.opened(7, "10.0.0.1", "GOM");
+        assert!(h.input(7, "connect God opensesame", "10.0.0.1"));
+
+        let sessions = h.presence.sessions_for(Dbref::GOD);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, 7, "the connection was renamed behind us");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("Limbo"), "no room was shown: {said}");
+    }
+
+    #[test]
+    fn a_command_typed_after_logging_in_runs_against_the_world() {
+        let (mut h, mut rx) = wired();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame", "10.0.0.1");
+        let _ = lines(&mut rx);
+        h.input(3, "say hello", "10.0.0.1");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("hello"), "{said}");
+    }
+
+    #[test]
+    fn too_many_wrong_passwords_ends_the_connection() {
+        let (mut h, mut rx) = wired();
+        h.opened(1, "10.0.0.1", "GOM");
+        let mut last = true;
+        for _ in 0..MAX_LOGIN_ATTEMPTS {
+            last = h.input(1, "connect God wrong", "10.0.0.1");
+        }
+        assert!(!last, "the connection was left open after every attempt failed");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("Too many attempts"), "{said}");
+    }
+
+    #[test]
+    fn quit_before_connecting_ends_the_connection() {
+        let (mut h, _rx) = wired();
+        h.opened(1, "10.0.0.1", "GOM");
+        assert!(!h.input(1, "quit", "10.0.0.1"));
+    }
+
+    #[test]
+    fn an_empty_line_at_the_prompt_is_not_a_failed_attempt() {
+        // Pressing return while reading the banner is not a wrong password.
+        let (mut h, _rx) = wired();
+        h.opened(1, "10.0.0.1", "GOM");
+        for _ in 0..MAX_LOGIN_ATTEMPTS * 2 {
+            assert!(h.input(1, "   ", "10.0.0.1"));
+        }
+        assert!(h.input(1, "connect God opensesame", "10.0.0.1"));
+    }
+
+    #[test]
+    fn a_line_on_a_connection_the_world_never_heard_of_is_ignored() {
+        // The gate may still have had bytes in hand when a connection was
+        // closed. Not an error, and certainly not a panic.
+        let (mut h, _rx) = wired();
+        assert!(h.input(999, "look", "10.0.0.1"));
+    }
+
+    #[test]
+    fn closing_a_connection_announces_the_departure_once() {
+        let (mut h, mut rx) = wired();
+        h.opened(1, "10.0.0.1", "GOM");
+        h.input(1, "connect God opensesame", "10.0.0.1");
+        let _ = lines(&mut rx);
+        h.closed(1);
+        assert!(!h.presence.is_connected(Dbref::GOD));
+        // And closing it again says nothing more.
+        h.closed(1);
+    }
+
+    #[test]
+    fn rejoining_restores_a_connection_without_announcing_an_arrival() {
+        // What a restart does for everybody who was connected. Saying "has
+        // connected" here would turn a restart into a storm of greetings for
+        // arrivals nobody made.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.opened(1, "10.0.0.1", "GOM");
+        h.input(1, "connect God opensesame", "10.0.0.1");
+        let _ = lines(&mut rx);
+
+        h.rejoined(2, alice, "10.0.0.2");
+        assert!(h.presence.is_connected(alice));
+        let said = lines(&mut rx).join("\n");
+        assert!(
+            !said.contains("has connected"),
+            "a restart announced an arrival: {said}"
+        );
+
+        // And she is playing, not sitting at a login prompt.
+        h.input(2, "say hello", "10.0.0.2");
+        let heard = lines(&mut rx).join("\n");
+        assert!(heard.contains("hello"), "she was put back at the prompt: {heard}");
     }
 
     // ---- Scripts answering events ----

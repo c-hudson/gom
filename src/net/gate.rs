@@ -40,6 +40,12 @@ struct Connection {
 #[derive(Default)]
 pub struct Gate {
     connections: Mutex<HashMap<u64, Connection>>,
+    /// The next session id.
+    ///
+    /// Handed out here rather than by the world, because a connection has to
+    /// keep one name for its whole life and only this half sees that life from
+    /// end to end — the world is replaced in the middle of it.
+    next: std::sync::atomic::AtomicU64,
 }
 
 impl Gate {
@@ -47,6 +53,13 @@ impl Gate {
     pub fn new() -> (Arc<Gate>, mpsc::UnboundedSender<ToGate>, mpsc::UnboundedReceiver<ToGate>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Arc::new(Gate::default()), tx, rx)
+    }
+
+    /// A name for a connection that is about to exist.
+    pub fn next_session(&self) -> u64 {
+        self.next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1)
     }
 
     /// Register a connection the moment it exists — before anybody has logged
@@ -60,21 +73,6 @@ impl Gate {
     ) {
         if let Ok(mut connections) = self.connections.lock() {
             connections.insert(session, Connection { out, closer });
-        }
-    }
-
-    /// Move a connection from one session id to another.
-    ///
-    /// A telnet connection is given an id before anyone has connected on it and
-    /// a second when somebody does, and both the banner and the way to close it
-    /// have to survive that. Moving the entry keeps the closer, which
-    /// re-attaching would drop — and a connection with no closer is one `@boot`
-    /// cannot end until the player happens to type something.
-    pub fn rename(&self, from: u64, to: u64) {
-        if let Ok(mut connections) = self.connections.lock()
-            && let Some(connection) = connections.remove(&from)
-        {
-            connections.insert(to, connection);
         }
     }
 
@@ -195,36 +193,6 @@ mod tests {
         let (gate, _heard, _closed) = gate_with_one();
         gate.deliver(ToGate::Close { session: 1 });
         gate.deliver(ToGate::Close { session: 1 });
-    }
-
-    #[test]
-    fn a_renamed_connection_keeps_the_way_to_close_it() {
-        // A telnet connection is renamed the moment somebody logs in on it.
-        // Re-attaching instead of moving would drop the closer, and a
-        // connection with no closer is one `@boot` cannot end until the player
-        // happens to type something.
-        let (gate, mut heard, mut closed) = gate_with_one();
-        gate.rename(1, 7);
-
-        gate.deliver(ToGate::Send {
-            session: 7,
-            wire: Wire::Text("Limbo".into()),
-        });
-        assert_eq!(heard.try_recv().unwrap(), Wire::Text("Limbo".into()));
-
-        gate.deliver(ToGate::Close { session: 7 });
-        assert!(closed.try_recv().is_ok(), "the closer was lost in the rename");
-    }
-
-    #[test]
-    fn a_renamed_connection_is_no_longer_at_its_old_id() {
-        let (gate, mut heard, _closed) = gate_with_one();
-        gate.rename(1, 7);
-        gate.deliver(ToGate::Send {
-            session: 1,
-            wire: Wire::Text("stale".into()),
-        });
-        assert!(heard.try_recv().is_err(), "the old id still reaches it");
     }
 
     #[test]

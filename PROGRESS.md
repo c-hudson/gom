@@ -155,7 +155,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.1 The protocol the gate and the world speak, and its frame codec
 - [x] 17.2 A certificate found rather than configured, and re-read on demand
 - [x] 17.3 The world's output becomes gate frames; the gate holds the sockets
-- [ ] 17.4 The gate becomes a process: `gom world --gate <path>`
+- [x] 17.4 A telnet connection becomes a relay; the world holds the stage
+- [ ] 17.5 The gate becomes a process: `gom world --gate <path>`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1649,6 +1650,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   meant the gate kept an entry for every connection that had ever ended. Both
   halves let go now — the world forgets the session, the gate forgets the
   socket — and telling only one of them was exactly the bug.
+- 17.4: The login state machine moved off the telnet task and onto the `Hub`.
+  A socket is a relay now — it reports that a connection opened, hands over
+  what was typed, and says when it went away — and everything about what those
+  *mean* lives in the half that holds the passwords. That is also the half that
+  can be told, after a restart, what a surviving connection was doing.
+- 17.4: **One name for one connection.** The session id used to change the
+  moment somebody logged in, and the socket had to be moved between the two —
+  an artefact of the world minting it. The gate names connections, because the
+  gate is the only half that sees one from end to end; the world is replaced in
+  the middle of it. `Gate::rename` was deleted along with its reason.
+- 17.4: That change bit immediately, and the end-to-end tests caught it: for a
+  few minutes the gate and `Presence` were *both* handing out ids from 1, so a
+  browser and a terminal were given the same name and each was sent the other's
+  room. `connect_with_id` now keeps `next_id` above anything handed to it, and
+  a test says so.
+- 17.4: `rejoined` is deliberately not `opened`: no banner, no prompt, no "has
+  connected". A restart that announced everybody would fill every room with
+  greetings for arrivals nobody made.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

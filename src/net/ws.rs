@@ -104,18 +104,19 @@ async fn run(
     // How the world asks this browser to close itself, for `@boot`.
     let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
 
-    let session_id = {
+    // Named by the gate, like every other connection. Two authorities handing
+    // out session ids meant a browser and a terminal could be given the same
+    // one, and then each was sent the other's room.
+    let session_id = gate.next_session();
+    gate.attach(session_id, tx.clone(), Some(closer));
+    {
         let mut h = match hub.lock() {
             Ok(h) => h,
             Err(_) => return,
         };
-        let id = h.log_in(who, &host);
-        h.attach(id);
-        id
-    };
-    // The socket is the gate's; the world is only told that a connection by
-    // this name exists.
-    gate.attach(session_id, tx.clone(), Some(closer));
+        h.log_in_as(who, &host, session_id);
+        h.attach(session_id);
+    }
 
     {
         let mut h = match hub.lock() {
