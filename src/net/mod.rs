@@ -5,6 +5,7 @@ pub mod map;
 pub mod gate;
 pub mod mux;
 pub mod service;
+pub mod supervise;
 pub mod panel;
 pub mod pictures;
 pub mod ws;
@@ -788,7 +789,14 @@ impl Hub {
     }
 
     fn settle_login(&mut self, who: Dbref, host: &str, session_id: u64) {
-        let _ = session_id;
+        // The gate is told who is on the connection. It has no use for this
+        // while the world is running — but after a restart it is the only
+        // thing that can say who was on which socket, because the new world
+        // has never seen any of them log in.
+        self.to_gate(ToGate::Identified {
+            session: session_id,
+            who,
+        });
 
         let stamp = now();
         let _ = self.world.set_attr_internal(who, "_LAST_HOST", host);
@@ -1713,7 +1721,15 @@ where
     // artefact of the world minting it. The gate holds the socket across a
     // restart, so the gate names it.
     let session = gate.next_session();
-    gate.attach(session, tx.clone(), Some(closer));
+    gate.attach(
+        session,
+        tx.clone(),
+        Some(closer),
+        crate::ipc::protocol::Client::Telnet,
+        &host,
+        // Nobody yet. The world says who, once somebody has proved it.
+        None,
+    );
     let _ = &config;
     link.session(
         session,

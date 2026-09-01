@@ -20,16 +20,27 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::ipc::protocol::ToGate;
-use crate::net::Wire;
-
-#[cfg(test)]
 use crate::db::object::Dbref;
+use crate::ipc::protocol::{Client, SessionEvent, ToGate};
+use crate::net::Wire;
 
 /// Everything the gate knows about one connection.
 struct Connection {
     /// Where its output goes.
     out: mpsc::UnboundedSender<Wire>,
+    /// Whether it is a terminal or a browser, and where it came from.
+    ///
+    /// Kept because a replacement world has to be told: it never saw the
+    /// connection arrive, and a browser it mistook for a terminal would be
+    /// sent a login banner it has nowhere to put.
+    client: Client,
+    host: String,
+    /// Who is on it, once somebody is.
+    ///
+    /// The gate does not run the login prompt and has no business knowing this
+    /// — except that after a restart it is the only thing that *can* say who
+    /// was on which socket. The new world has never seen any of them.
+    who: Option<Dbref>,
     /// How to ask it to close.
     ///
     /// Dropping the output channel ends the writing half but leaves the reading
@@ -59,10 +70,21 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// Build a gate and the channel the world talks to it on.
+    /// Build a gate and the channel the world talks to it on. Used by
+    /// [`crate::net::service::couple`], which is how the tests run both halves.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new() -> (Arc<Gate>, mpsc::UnboundedSender<ToGate>, mpsc::UnboundedReceiver<ToGate>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Arc::new(Gate::default()), tx, rx)
+    }
+
+    /// A gate with nothing on the other end yet, and the link a supervisor
+    /// will point at each world in turn.
+    pub fn start() -> (Arc<Gate>, Arc<crate::ipc::link::WorldLink>) {
+        (
+            Arc::new(Gate::default()),
+            crate::ipc::link::WorldLink::detached(),
+        )
     }
 
     /// The cookie store, for the routes that mint and check them.
@@ -85,10 +107,53 @@ impl Gate {
         session: u64,
         out: mpsc::UnboundedSender<Wire>,
         closer: Option<oneshot::Sender<()>>,
+        client: Client,
+        host: &str,
+        who: Option<Dbref>,
     ) {
         if let Ok(mut connections) = self.connections.lock() {
-            connections.insert(session, Connection { out, closer });
+            connections.insert(
+                session,
+                Connection {
+                    out,
+                    closer,
+                    client,
+                    host: host.to_string(),
+                    who,
+                },
+            );
         }
+    }
+
+    /// Everything a replacement world needs in order to pick up where the last
+    /// one left off.
+    ///
+    /// A connection somebody is logged in on comes back as `Rejoined` — no
+    /// banner, no prompt, no announcement, because that player never went
+    /// away. One still at the login prompt comes back as `Opened`: nobody was
+    /// on it, so starting it again costs nothing but a second banner.
+    pub fn to_reintroduce(&self) -> Vec<(u64, SessionEvent)> {
+        let Ok(connections) = self.connections.lock() else {
+            return Vec::new();
+        };
+        connections
+            .iter()
+            .map(|(&session, c)| {
+                let event = match c.who {
+                    Some(who) => SessionEvent::Rejoined {
+                        client: c.client,
+                        host: c.host.clone(),
+                        who,
+                    },
+                    None => SessionEvent::Opened {
+                        client: c.client,
+                        host: c.host.clone(),
+                        who: None,
+                    },
+                };
+                (session, event)
+            })
+            .collect()
     }
 
     pub fn detach(&self, session: u64) {
@@ -123,6 +188,14 @@ impl Gate {
                 // it here would throw away the very message telling somebody
                 // why they are being turned out.
             }
+            ToGate::Identified { session, who } => {
+                // The world has said who is on a connection. Remembered for
+                // one purpose only: telling the next world, which will never
+                // have seen this person log in.
+                if let Some(connection) = connections.get_mut(&session) {
+                    connection.who = Some(who);
+                }
+            }
             ToGate::ForgetLogins { who } => {
                 // The world has turned somebody out. Closing their sockets is
                 // not enough: a page whose socket closes asks for another one
@@ -133,9 +206,8 @@ impl Gate {
                     tracing::info!(player = %who, sessions = forgotten, "web sessions ended");
                 }
             }
-            // `Identified` is read in 17.6, when there is a world to replace
-            // and a reason to remember who was on what. `Answer` in 17.6 too,
-            // with the calls; `GoingDown` in 17.7.
+            // `Hello`, `Answer` and `GoingDown` are the link's business and
+            // never reach here.
             _ => {}
         }
     }
@@ -157,7 +229,7 @@ mod tests {
         let (gate, _tx, _rx) = Gate::new();
         let (out, heard) = mpsc::unbounded_channel();
         let (closer, closed) = oneshot::channel();
-        gate.attach(1, out, Some(closer));
+        gate.attach(1, out, Some(closer), Client::Telnet, "10.0.0.1", None);
         (gate, heard, closed)
     }
 

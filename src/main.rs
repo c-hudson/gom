@@ -91,15 +91,31 @@ struct StandbyArgs {
 
 enum Parsed {
     Run(Args),
+    /// The half that holds the world, talking to a gate over a socket.
+    ///
+    /// Not something an operator types. The gate starts it, and starts another
+    /// when `@restart` replaces this one — which is the whole reason the two
+    /// halves are separate processes: a thread cannot be replaced with new
+    /// machine code, and a process can.
+    World(WorldArgs),
     Restore(RestoreArgs),
     Standby(StandbyArgs),
     /// Print this text and exit successfully.
     Exit(String),
 }
 
+/// Where the world half finds its gate.
+#[derive(Debug, Clone, PartialEq)]
+struct WorldArgs {
+    config: PathBuf,
+    gate: PathBuf,
+}
+
 fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
     let mut config = PathBuf::from(DEFAULT_CONFIG);
     let mut check_only = false;
+    let mut world = false;
+    let mut gate: Option<PathBuf> = None;
     let mut restoring = false;
     let mut following = false;
     let mut to: Option<String> = None;
@@ -115,6 +131,14 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             // an option's value, because values are consumed as they are seen.
             "restore" => restoring = true,
             "standby" | "follow" => following = true,
+            "world" => world = true,
+            "--gate" => {
+                gate = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--gate requires a socket path"))?
+                        .into(),
+                );
+            }
             "-h" | "--help" => return Ok(Parsed::Exit(USAGE.to_string())),
             "-V" | "--version" => {
                 return Ok(Parsed::Exit(format!("gom {}", env!("CARGO_PKG_VERSION"))));
@@ -157,6 +181,17 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             other => anyhow::bail!("unrecognized argument: {other}\n\n{USAGE}"),
         }
     }
+
+    if world {
+        let gate = gate.ok_or_else(|| {
+            anyhow::anyhow!("`gom world` is started by the gate and needs --gate <SOCKET>")
+        })?;
+        return Ok(Parsed::World(WorldArgs { config, gate }));
+    }
+    anyhow::ensure!(
+        gate.is_none(),
+        "--gate belongs to `gom world`, which the gate starts for you\n\n{USAGE}"
+    );
 
     if restoring && following {
         anyhow::bail!("restore and standby are different things; ask for one of them");
@@ -217,6 +252,10 @@ async fn run() -> Result<()> {
             init_tracing();
             return run_standby(args).await;
         }
+        Parsed::World(args) => {
+            init_tracing();
+            return run_world(args).await;
+        }
         Parsed::Run(args) => args,
     };
 
@@ -260,6 +299,57 @@ async fn run() -> Result<()> {
         );
     }
 
+    let config = Arc::new(config);
+
+    // The gate holds no world at all. It binds the port, terminates TLS, keeps
+    // the cookies, and starts a world to talk to — which it will start again
+    // when `@restart` replaces the one it has.
+    let (gate, link) = net::gate::Gate::start();
+
+    let certificates = net::tls::Certificates::load(Arc::clone(&config));
+    let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
+
+    let supervisor = tokio::spawn(net::supervise::run(
+        Arc::clone(&link),
+        Arc::clone(&gate),
+        Arc::clone(&config),
+        args.config.clone(),
+    ));
+
+    tokio::select! {
+        result = net::listen(
+            Arc::clone(&link),
+            Arc::clone(&gate),
+            Arc::clone(&config),
+            certificates,
+        ) => result?,
+        signal = shutdown_signal() => tracing::info!(signal, "shutting down"),
+    }
+
+    reloader.abort();
+    // The world is asked to stop rather than killed, so it gets to write its
+    // journal and take its snapshot. A gate that exited first would leave a
+    // world serving nobody.
+    supervisor.abort();
+    net::supervise::stop_world().await;
+    Ok(())
+}
+
+/// The half that holds the world.
+///
+/// Started by the gate, and replaced by it. Everything that makes GOM a MUD
+/// lives here: the database, the journal, the scheduler, the commands. It has
+/// no listener and no certificate, because it has no sockets — the only thing
+/// it talks to is the gate.
+async fn run_world(args: WorldArgs) -> Result<()> {
+    let config = Config::load(&args.config)?;
+    config.validate()?;
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        gate = %args.gate.display(),
+        "world starting"
+    );
+
     let mut world = World::new();
     boot_world(&mut world, &config)?;
     // After booting, not inside it: a world loaded from disk gets a store from
@@ -289,10 +379,7 @@ async fn run() -> Result<()> {
         Arc::clone(&hub),
         config.db.journal_flush_secs,
     ));
-    let dumper = tokio::spawn(dump_daily(
-        Arc::clone(&hub),
-        Arc::clone(&config),
-    ));
+    let dumper = tokio::spawn(dump_daily(Arc::clone(&hub), Arc::clone(&config)));
     {
         // Scripts reach outside through a task of their own, so a slow far end
         // delays only the script that asked for it.
@@ -304,40 +391,27 @@ async fn run() -> Result<()> {
         tokio::spawn(crate::lang::net::run(requests, answers, limits));
         hub.lock().expect("hub lock").attach_fetcher(fetcher);
     }
-
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
 
-    // The two halves, and the wire between them.
-    //
-    // Still one process: the transport is an in-memory pipe rather than a Unix
-    // socket, but everything else is real — the frames are serialized, the
-    // handshake happens, and neither half touches the other's state. What is
-    // left for the next step is the process, and only the process.
-    let (link, gate) = net::service::couple(Arc::clone(&hub), Arc::clone(&config));
-
-    // Prepared now, so a certificate problem is reported at startup rather than
-    // surprising the first person who connects over TLS — but held rather than
-    // baked into the accept loop, so a renewed one can be picked up without
-    // stopping. Built here rather than inside `listen` so that whoever needs
-    // to ask for a reload has something to ask.
-    let certificates = net::tls::Certificates::load(Arc::clone(&config));
-    let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
-
-    tokio::select! {
-        result = net::listen(
-            Arc::clone(&link),
-            Arc::clone(&gate),
+    // Two ways this ends, and both are orderly. The socket closing is the
+    // ordinary one — the gate has gone, or is replacing this world. SIGTERM is
+    // the operator's, and without listening for it the default action would
+    // stop the process here, between a change and the journal it belongs in.
+    let outcome = tokio::select! {
+        result = net::service::serve_gate(
+            Arc::clone(&hub),
             Arc::clone(&config),
-            certificates,
-        ) => result?,
-        signal = shutdown_signal() => tracing::info!(signal, "shutting down"),
-    }
+            &args.gate,
+        ) => result,
+        signal = shutdown_signal() => {
+            tracing::info!(signal, "world shutting down");
+            Ok(())
+        }
+    };
 
     flusher.abort();
     dumper.abort();
     ticker.abort();
-    reloader.abort();
-
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -352,7 +426,7 @@ async fn run() -> Result<()> {
         ),
         Err(e) => tracing::error!(error = %e, "could not write the final snapshot"),
     }
-    Ok(())
+    outcome
 }
 
 /// Reconstruct the world at a past moment and report what was found.

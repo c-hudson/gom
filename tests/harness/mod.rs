@@ -193,7 +193,8 @@ impl Server {
         let out = fs::File::create(&log).expect("creating the server log");
         let errors = out.try_clone().expect("cloning the log handle");
 
-        let child = Command::new(env!("CARGO_BIN_EXE_gom"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gom"));
+        command
             .arg("-c")
             .arg(&config)
             .current_dir(root)
@@ -201,9 +202,17 @@ impl Server {
             .env("RUST_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
-            .stderr(Stdio::from(errors))
-            .spawn()
-            .expect("starting gom");
+            .stderr(Stdio::from(errors));
+        // Its own process group, so that a hard kill can take the world with
+        // the gate. GOM is two processes now, and a test that killed only the
+        // one holding the sockets would leave the one holding the database
+        // running against a directory the next test is about to open.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().expect("starting gom");
 
         let deadline = Instant::now() + Duration::from_secs(30);
         let port = bound_port(&log, deadline).unwrap_or_else(|| {
@@ -285,8 +294,10 @@ impl Server {
             return;
         };
         if gracefully {
-            // SIGTERM, so the shutdown path runs. Child::kill would be SIGKILL,
-            // which is what the crash test wants and this one does not.
+            // SIGTERM to the gate alone, so its shutdown path runs and it asks
+            // the world to stop rather than the world being signalled behind
+            // its back. Child::kill would be SIGKILL, which is what the crash
+            // test wants and this one does not.
             let _ = Command::new("kill")
                 .args(["-TERM", &child.id().to_string()])
                 .status();
@@ -299,6 +310,13 @@ impl Server {
                 }
             }
         }
+        // The whole group, because GOM is two processes: the gate holds the
+        // sockets and the world holds the database. Killing only the gate
+        // would leave a world running against the same data directory, which
+        // the next test in this file then starts a second server on.
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .status();
         let _ = child.kill();
         let _ = child.wait();
     }

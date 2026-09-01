@@ -154,7 +154,61 @@ fn named(hub: &crate::net::Hub, who: Dbref) -> Reply {
     }
 }
 
+/// Connect to the gate and serve it until it goes away.
+///
+/// The world's whole outside. It has no listener and no certificate — the only
+/// thing it talks to is the gate, over the socket the gate named when it
+/// started this process.
+pub async fn serve_gate(
+    hub: Shared,
+    config: Arc<Config>,
+    socket: &std::path::Path,
+) -> anyhow::Result<()> {
+    use crate::ipc::link::{WorldEars, run_world_side};
+
+    // Tried more than once: the gate binds the socket before starting this
+    // process, but on a loaded machine the two can still race, and a world
+    // that gave up on the first refused connection would be a restart that
+    // failed for no reason.
+    let mut stream = None;
+    for attempt in 0..50u32 {
+        match tokio::net::UnixStream::connect(socket).await {
+            Ok(connected) => {
+                stream = Some(connected);
+                break;
+            }
+            Err(e) if attempt == 49 => {
+                return Err(anyhow::anyhow!(
+                    "could not reach the gate at {}: {e}",
+                    socket.display()
+                ));
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+    let stream = stream.expect("the loop above either connects or returns");
+    tracing::info!(socket = %socket.display(), "connected to the gate");
+
+    let (to_gate, frames) = tokio::sync::mpsc::unbounded_channel();
+    hub.lock().expect("hub lock").attach_gate(to_gate.clone());
+
+    run_world_side(
+        Service::new(hub, config) as Arc<dyn WorldEars>,
+        stream,
+        to_gate,
+        frames,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("talking to the gate: {e}"))
+}
+
 /// Run both halves in one process, joined by an in-memory pipe.
+///
+/// Not how the server runs — it runs two processes, which is the point — but
+/// how most of the tests do. A test that wanted to prove a room is pushed to a
+/// browser should not have to spawn a binary to do it, and this arrangement is
+/// the same code either way: the frames are serialized, the handshake happens,
+/// and neither half touches the other's state.
 ///
 /// The frames are serialized, the handshake happens, and neither half touches
 /// the other's state — the only thing this shares with the split version is
@@ -163,6 +217,7 @@ fn named(hub: &crate::net::Hub, who: Dbref) -> Reply {
 /// about the arrangement changes.
 ///
 /// Returns the gate's end of the wire, and the gate itself.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn couple(
     hub: Shared,
     config: Arc<Config>,

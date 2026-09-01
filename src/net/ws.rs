@@ -110,7 +110,14 @@ async fn run(
     // out session ids meant a browser and a terminal could be given the same
     // one, and then each was sent the other's room.
     let session_id = gate.next_session();
-    gate.attach(session_id, tx.clone(), Some(closer));
+    gate.attach(
+        session_id,
+        tx.clone(),
+        Some(closer),
+        Client::Browser,
+        &host,
+        Some(who),
+    );
     link.session(
         session_id,
         SessionEvent::Opened {

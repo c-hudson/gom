@@ -160,7 +160,8 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 17.6 A browser connection becomes a relay too
 - [x] 17.7 The wire, driven from both ends
 - [x] 17.8 The halves stop touching: everything crosses the wire
-- [ ] 17.9 The gate becomes a process, and `@restart`
+- [x] 17.9 Two processes: `gom` is the gate, `gom world --gate` is the world
+- [ ] 17.10 `@restart`
 - [ ] 17.4 Web sessions move to the gate; the six calls
 - [ ] 17.5 `@restart`
 - [ ] 17.6 What happens while the world is away
@@ -1732,6 +1733,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 17.8: Nothing is accepted until the world has said hello. The very first
   request would otherwise race the handshake and be told the world is away,
   which is true for about a millisecond and baffling to whoever gets it.
+- 17.9: **GOM is two processes now.** `gom` binds the port, terminates TLS and
+  keeps the cookies; `gom world --gate <socket>` holds the database, the
+  journal and the scheduler. An operator still types `gom`; the gate starts the
+  other and will start another when `@restart` replaces it.
+- 17.9: `WorldLink`'s outbound channel is replaced rather than the link being
+  rebuilt, so every connection and every HTTP handler keeps the same link
+  across a restart and simply finds it working again.
+- 17.9: The gate remembers who is on each socket — `ToGate::Identified` — for
+  one purpose only: after a restart it is the only thing that *can* say, since
+  the new world never saw anybody log in. Everyone logged in is reintroduced
+  with `Rejoined`; anyone still at the prompt gets a fresh `Opened`, which
+  costs a second banner and nothing else.
+- 17.9: A crash backs off and a deliberate restart does not, and the failure
+  count resets on a deliberate one — an operator may restart as often as they
+  like without the gate deciding the world is broken. After eight failures in a
+  row it stops trying and keeps serving, because a gate that exited too would
+  drop every connection it exists to hold.
+- 17.9: Two things this step exposed, both real. The world had no SIGTERM
+  handler, so `stop_world` would have killed it between a change and the
+  journal entry for it. And the harness's hard kill stopped only the gate,
+  leaving a world running against a data directory the next test was about to
+  open — the test suite now spawns into its own process group so a hard kill
+  takes both.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

@@ -35,7 +35,12 @@ pub const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 /// nothing that wants to talk to the world ever waits on a socket while holding
 /// a lock.
 pub struct WorldLink {
-    outbound: mpsc::UnboundedSender<ToWorld>,
+    /// Where frames go, when there is a world to send them to.
+    ///
+    /// Replaced rather than rebuilt when a world is: everything holding a link
+    /// — every connection, every HTTP handler — keeps the same one across a
+    /// restart, and simply finds it working again.
+    outbound: Mutex<Option<mpsc::UnboundedSender<ToWorld>>>,
     /// Questions asked and not yet answered, by call id.
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     next_call: AtomicU64,
@@ -44,17 +49,36 @@ pub struct WorldLink {
 }
 
 impl WorldLink {
+    /// A link with no world on the other end yet.
+    pub fn detached() -> Arc<WorldLink> {
+        Arc::new(WorldLink {
+            outbound: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            next_call: AtomicU64::new(1),
+            present: AtomicBool::new(false),
+        })
+    }
+
+    /// A link with a channel already on it, for tests and for one process.
     pub fn new() -> (Arc<WorldLink>, mpsc::UnboundedReceiver<ToWorld>) {
-        let (outbound, rx) = mpsc::unbounded_channel();
-        (
-            Arc::new(WorldLink {
-                outbound,
-                pending: Mutex::new(HashMap::new()),
-                next_call: AtomicU64::new(1),
-                present: AtomicBool::new(false),
-            }),
-            rx,
-        )
+        let (tx, rx) = mpsc::unbounded_channel();
+        let link = WorldLink::detached();
+        link.attach(tx);
+        (link, rx)
+    }
+
+    /// Point the link at a world that has just started.
+    pub fn attach(&self, outbound: mpsc::UnboundedSender<ToWorld>) {
+        if let Ok(mut held) = self.outbound.lock() {
+            *held = Some(outbound);
+        }
+    }
+
+    fn send(&self, message: ToWorld) -> bool {
+        match self.outbound.lock() {
+            Ok(held) => held.as_ref().is_some_and(|tx| tx.send(message).is_ok()),
+            Err(_) => false,
+        }
     }
 
     /// Whether there is a world to talk to.
@@ -93,7 +117,11 @@ impl WorldLink {
 
     /// Tell the world something about a connection. Nothing comes back.
     pub fn session(&self, session: u64, event: SessionEvent) {
-        let _ = self.outbound.send(ToWorld::Session { session, event });
+        // Dropped when there is no world. A line typed during a restart is
+        // lost, which is the honest outcome: the world that would have run it
+        // is gone and the one replacing it never heard it. The player sees
+        // nothing happen and types it again.
+        self.send(ToWorld::Session { session, event });
     }
 
     /// Ask the world a question and wait for the answer.
@@ -115,7 +143,7 @@ impl WorldLink {
             }
             Err(_) => return Reply::Away,
         }
-        if self.outbound.send(ToWorld::Ask { id, call }).is_err() {
+        if !self.send(ToWorld::Ask { id, call }) {
             self.forget(id);
             return Reply::Away;
         }
