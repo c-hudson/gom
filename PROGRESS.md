@@ -149,6 +149,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 16.4 The map is one size, in the grid and out of it
 - [x] 16.5 A Logout shortcut, and `quit` for everyone
 - [x] 16.6 Properties means properties, and the script verb is `quit`
+- [x] 16.7 The map at three quarters
 
 ---
 
@@ -1578,6 +1579,9 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   which no longer parses — so `seed_admin_tools` replaces that script the way
   it replaced Admin's, and only when it still matches what the server shipped.
   A Logout somebody has rewritten is theirs.
+- 16.7: 240px was too big; 180px, three quarters of it. The column's floor came
+  down with it — a floor above `--map-width` would make the column wider than
+  the dragged panel, which is the two sizes disagreeing again by another route.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

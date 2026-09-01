@@ -71,7 +71,7 @@
      out was worse — a size measured once while it was already collapsed was
      then kept for ever, and the map came back a few pixels wide with a single
      square in it. */
-  --map-width: 240px;
+  --map-width: 180px;
 
   /* The text window's size. Dragged by the grip at its top-left corner, kept
      on the character so it follows a player between machines. */
@@ -226,7 +226,7 @@ html, body {
   padding: var(--gap);
   gap: var(--gap);
   /* icons | middle | map */
-  grid-template-columns: minmax(90px, 130px) 1fr minmax(160px, var(--map-width));
+  grid-template-columns: minmax(90px, 130px) 1fr minmax(130px, var(--map-width));
   /* The empty row between the shortcuts and the text window is deliberate:
      it is where the room shows through, and it absorbs whatever height the
      text window is not using. */
