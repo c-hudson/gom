@@ -235,6 +235,16 @@ pub fn room_view_with(
         // themselves; a DARK object hides always.
         .filter(|o| (!dark || o.id == viewer) && !o.has_flag("DARK"))
         .filter(|o| matches!(o.otype, ObjType::Player | ObjType::Thing))
+        // A character nobody is connected to is not in the room. Their body is
+        // still there — `examine` on the room shows it, and it is still
+        // somewhere to walk back into — but a room full of sleepers is a room
+        // that looks busy and is empty, and standing among people who are not
+        // there is worse than standing alone.
+        //
+        // The viewer is always drawn: you are here whatever anybody else is.
+        .filter(|o| {
+            o.id == viewer || o.otype != ObjType::Player || presence.is_connected(o.id)
+        })
         .map(|o| IconView {
             dbref: o.id.as_i64(),
             name: o.name.clone(),
@@ -952,16 +962,34 @@ mod tests {
     }
 
     #[test]
-    fn a_disconnected_character_stays_in_the_room_but_is_shown_asleep() {
-        // Their body does not vanish when they close the window, so the icon
-        // stays; it is dimmed instead.
+    fn a_character_nobody_is_connected_to_is_not_on_the_desktop() {
+        // Their body is still there — `examine` on the room shows it, and it
+        // is somewhere to come back to — but a room full of sleeping icons is
+        // a room that looks busy and is empty.
         let (w, mut p, alice) = scene();
         p.disconnect_all(Dbref::GOD);
 
         let v = room_view(&w, &p, alice).unwrap();
-        let god = v.contents.iter().find(|c| c.name == "God").unwrap();
-        assert!(!god.connected, "God should be shown asleep");
+        assert!(
+            !v.contents.iter().any(|c| c.name == "God"),
+            "a sleeper was drawn: {:?}",
+            v.contents.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+        // And you are always drawn: you are here whatever anybody else is.
         assert!(v.contents.iter().find(|c| c.name == "Alice").unwrap().connected);
+    }
+
+    #[test]
+    fn you_are_drawn_even_when_your_own_connection_has_gone() {
+        // The moment between a window closing and the world hearing about it,
+        // and the case of somebody looking at a room they are standing in
+        // through a connection that has just dropped. Drawing everybody except
+        // the viewer would be a room with a hole where they are.
+        let (w, mut p, alice) = scene();
+        p.disconnect_all(alice);
+        let v = room_view(&w, &p, alice).unwrap();
+        assert!(v.contents.iter().any(|c| c.name == "Alice"), "{:?}",
+            v.contents.iter().map(|c| &c.name).collect::<Vec<_>>());
     }
 
     #[test]

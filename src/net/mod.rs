@@ -2956,11 +2956,14 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        let alice = contents
-            .iter()
-            .find(|c| c["name"] == "Alice")
-            .expect("Alice's body should still be in the room");
-        assert_eq!(alice["connected"], false, "she should be shown asleep");
+        // Gone from the room, not dimmed in it. Her body is still there —
+        // `examine` on the room shows it, and it is somewhere to come back to
+        // — but a desktop that drew everybody who had ever stood here would be
+        // a room that looked busy and was empty.
+        assert!(
+            !contents.iter().any(|c| c["name"] == "Alice"),
+            "she is still drawn after closing her window: {contents:?}"
+        );
     }
 
     #[tokio::test]

@@ -415,7 +415,7 @@ would be worse than none, because it would look ready.
 cargo test
 ```
 
-1217 of them. Most reach into a module directly, which is the right way to test a
+1221 of them. Most reach into a module directly, which is the right way to test a
 rule. The suites in `tests/` do the opposite: they start the real binary, talk to
 it over a real socket, and never link against its internals — because "one port
 serves four protocols" and "a browser gets a desktop" are claims about the

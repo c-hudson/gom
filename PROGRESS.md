@@ -1941,6 +1941,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 19.9: That is the *ordinary* way a window closes, not an exotic one — which
   is why the two-window test could not see a partial disconnection until it was
   fixed. The test that found it drops a socket with output pending on purpose.
+- 19.10: A character nobody is connected to is no longer listed by `look` or
+  drawn on the desktop. Their body is still there — it has to be, or there
+  would be nothing to come back to — but a room full of sleepers is a room that
+  looks busy and is empty.
+- 19.10: **`examine` is the exception, and it needed no change at all.** It
+  already listed everything a place holds, without asking who is at a keyboard,
+  because that is what somebody who owns a place needs. The rule and its
+  exception turned out to be the difference that was already there between
+  looking around and asking.
+- 19.10: The viewer is always drawn, even when their own connection has gone —
+  the moment between a window closing and the world hearing about it would
+  otherwise be a room with a hole where you are standing.
+- 19.10: Left alone deliberately: resolving somebody by *name*. `give sword to
+  Ada` still finds her while she sleeps, and `page` always could. "Not in the
+  room" is about what is listed; making it about what can be named would break
+  handing things to somebody who has stepped away, which is not what was asked
+  for.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

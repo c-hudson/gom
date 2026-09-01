@@ -141,6 +141,13 @@ pub fn show_room(ctx: &mut Ctx<'_>, room: Dbref) {
             .filter(|c| **c != actor)
             .filter_map(|c| ctx.world.get(*c))
             .filter(|c| !c.has_flag("DARK"))
+            // A character nobody is connected to is not in the room. Their
+            // body is still there and `examine` on the room shows it — an
+            // owner has to be able to see what is actually in a place — but
+            // looking around should not list people who are not present.
+            .filter(|c| {
+                c.otype != ObjType::Player || ctx.presence.is_connected(c.id)
+            })
             .map(|c| c.name.clone())
             .collect()
     };
@@ -192,8 +199,28 @@ mod tests {
     }
 
     fn run(world: &mut World, actor: Dbref, line: &str) -> Vec<String> {
-        let presence = Presence::new();
-        let mut ctx = Ctx::new(world, &presence, actor);
+        // Everybody in the world is connected unless a test says otherwise: a
+        // room lists who is *present*, so a presence nobody is in would make
+        // every room look empty and every one of these tests say nothing.
+        let mut presence = Presence::new();
+        let everyone: Vec<Dbref> = world
+            .iter()
+            .filter(|o| o.otype == ObjType::Player)
+            .map(|o| o.id)
+            .collect();
+        for who in everyone {
+            presence.connect(who, "test");
+        }
+        run_with(world, &presence, actor, line)
+    }
+
+    fn run_with(
+        world: &mut World,
+        presence: &Presence,
+        actor: Dbref,
+        line: &str,
+    ) -> Vec<String> {
+        let mut ctx = Ctx::new(world, presence, actor);
         dispatch(&mut ctx, crate::cmd::commands(), line);
         ctx.out
             .lines_for(actor)
@@ -223,6 +250,41 @@ mod tests {
         assert!(seen.contains(&"Contents:".to_string()), "{seen:?}");
         assert!(seen.contains(&"God".to_string()), "{seen:?}");
         assert!(!seen.contains(&"Alice".to_string()), "you see yourself");
+    }
+
+    #[test]
+    fn a_character_nobody_is_connected_to_is_not_in_the_room() {
+        // Their body is still there — it has to be, or there would be nothing
+        // to come back to — but a room full of sleepers is a room that looks
+        // busy and is empty.
+        let (mut w, alice, _) = scene();
+        let mut presence = Presence::new();
+        presence.connect(alice, "test");
+
+        let seen = run_with(&mut w, &presence, alice, "look");
+        assert!(
+            !seen.contains(&"God".to_string()),
+            "somebody nobody is connected to was listed: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn examining_a_room_shows_everything_that_is_actually_in_it() {
+        // The exception, and the reason for it: whoever owns a place has to be
+        // able to see what is in it, whether or not anybody is at the keyboard.
+        let (mut w, alice, _) = scene();
+        let mut presence = Presence::new();
+        presence.connect(alice, "test");
+
+        let seen = run_with(&mut w, &presence, alice, "examine here").join("\n");
+        assert!(
+            seen.contains("Holding:"),
+            "a room examined should say what it holds: {seen}"
+        );
+        assert!(
+            seen.contains("God"),
+            "examine hid a body that is really there: {seen}"
+        );
     }
 
     #[test]

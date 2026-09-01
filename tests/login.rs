@@ -175,16 +175,14 @@ fn a_guest_can_look_around_without_making_a_character() {
     assert!(status(&reply).contains("303"), "{}", status(&reply));
     assert!(cookie(&reply).is_some(), "no session was started:\n{reply}");
 
-    // The character is real and standing in Limbo, where God can see it.
-    // Not `who`: a web session becomes a *connection* when the browser opens
-    // its socket, so a cookie alone is nobody being connected yet — which is
-    // true of an ordinary login too.
+    // The character is real and standing in Limbo. `examine` rather than
+    // `look`, and the difference is the point: a cookie is not a connection —
+    // a web session becomes one when the browser opens its socket — and
+    // looking around lists who is *present*. Examining a room lists what is
+    // actually in it, which is what an owner needs and is exactly this case.
     let mut god = server.as_god();
-    let here = god.send("look");
-    assert!(
-        here.contains("_Guest"),
-        "no guest arrived in Limbo:\n{here}"
-    );
+    let holding = god.send("examine here");
+    assert!(holding.contains("_Guest"), "no guest was made:\n{holding}");
     server.stop();
 }
 

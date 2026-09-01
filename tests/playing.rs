@@ -175,3 +175,35 @@ fn a_closed_socket_is_noticed_by_the_server() {
     );
     server.stop();
 }
+
+
+#[test]
+fn a_sleeper_leaves_the_room_but_not_the_world() {
+    // Somebody nobody is connected to is not in the room: `look` does not list
+    // them. Their body is still there, though, and examining the room says so
+    // — which is the exception that makes the rule safe, because whoever owns
+    // a place has to be able to see what is actually in it.
+    let server = Server::start("sleepers");
+    let mut watcher = server.as_god();
+
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    says(&watcher.read(), "Ada has connected.");
+    says(&watcher.send("look"), "Ada");
+
+    ada.send_only("quit");
+    let gone = watcher.read_for(Duration::from_secs(10));
+    says(&gone, "Ada has disconnected.");
+
+    let looked = watcher.send("look");
+    assert!(!looked.contains("Ada"), "a sleeper was listed:\n{looked}");
+
+    // But she has not left the world, and the room can be asked what it holds.
+    let held = watcher.send("examine here");
+    assert!(
+        held.contains("Ada"),
+        "examine hid a body that is really there:\n{held}"
+    );
+    server.stop();
+}
