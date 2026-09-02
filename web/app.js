@@ -1289,6 +1289,42 @@
   });
 
   /**
+   * Does this picture use its alpha channel, or merely have one?
+   *
+   * Asked of the pixels rather than of the file's name or type, because those
+   * do not answer it: plenty of PNGs are perfectly opaque, and a WebP or a GIF
+   * may be see-through. It is the same question the server asks before
+   * deciding what to write, asked here for the same reason.
+   *
+   * Sampled small, which cannot miss transparency that matters: scaling
+   * averages the alpha, so any real see-through region still comes back under
+   * 255. A single stray pixel might be missed, and a single stray pixel is not
+   * what anybody means by a transparent background.
+   */
+  function usesAlpha(bitmap) {
+    const edge = 128;
+    const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    let pixels;
+    try {
+      pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    } catch (e) {
+      // A canvas that cannot be read back. It should not arise for a file
+      // somebody chose themselves, but of the two guesses available when it
+      // does, this is the one that costs bytes rather than a picture.
+      return true;
+    }
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] !== 255) return true;
+    }
+    return false;
+  }
+
+  /**
    * Shrink a picture until it will fit, and say what that took.
    *
    * A photograph off a phone is several megabytes, and refusing it would be a
@@ -1310,15 +1346,27 @@
       // than re-encoding it for no reason.
       if (file.size <= most && pixels <= limits.maxPixels) {
         bitmap.close && bitmap.close();
-        return { blob: file, scaled: false };
+        return { blob: file, scaled: false, type: file.type };
       }
+
+      // What comes out has to be able to carry what went in. JPEG has no alpha
+      // channel at all, so a picture with a transparent background re-encoded
+      // as one does not come back: the see-through parts are filled in with
+      // whatever colour was hiding under them — often white, sometimes black,
+      // never nothing — and the cut-out is gone for good. PNG costs more
+      // bytes. It is the only one of the two that can hold the picture.
+      const transparent = usesAlpha(bitmap);
+      const type = transparent ? "image/png" : "image/jpeg";
 
       const canvas = document.createElement("canvas");
       const context = canvas.getContext("2d");
 
       // Quality first, then size: a slightly softer picture at full size beats
-      // a crisp one that has been shrunk further than it needed to be.
-      const qualities = [0.82, 0.7, 0.6];
+      // a crisp one that has been shrunk further than it needed to be. PNG is
+      // lossless and has no quality to give, so for a transparent picture size
+      // is the only thing there is to give up — which is why it is a list, and
+      // why for PNG the list has one entry in it.
+      const qualities = transparent ? [undefined] : [0.82, 0.7, 0.6];
       let edge = Math.min(longest, limits.largestEdge);
       // …unless there are simply too many pixels, in which case the size has
       // to come down whatever the quality.
@@ -1328,16 +1376,18 @@
 
       function attempt(step) {
         const scale = edge / Math.max(bitmap.width, bitmap.height);
+        // Setting either dimension clears the canvas to transparent black, so
+        // an attempt never draws over the one before it.
         canvas.width = Math.max(1, Math.round(bitmap.width * scale));
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
 
         return new Promise(function (resolve) {
-          canvas.toBlob(resolve, "image/jpeg", qualities[step]);
+          canvas.toBlob(resolve, type, qualities[step]);
         }).then(function (blob) {
           if (blob && blob.size <= most) {
             bitmap.close && bitmap.close();
-            return { blob: blob, scaled: true, width: canvas.width };
+            return { blob: blob, scaled: true, width: canvas.width, type: type };
           }
           if (step + 1 < qualities.length) return attempt(step + 1);
           // Out of quality to give up, so give up size — but never below a
@@ -1347,7 +1397,13 @@
             return attempt(0);
           }
           bitmap.close && bitmap.close();
-          return { blob: blob, scaled: true, width: canvas.width, stubborn: true };
+          return {
+            blob: blob,
+            scaled: true,
+            width: canvas.width,
+            type: type,
+            stubborn: true,
+          };
         });
       }
 
@@ -1389,7 +1445,12 @@
           method: "POST",
           body: made.blob,
           credentials: "same-origin",
-          headers: { "Content-Type": made.scaled ? "image/jpeg" : file.type },
+          // What was actually made, which is not always a JPEG: a picture
+          // with a transparent background is re-encoded as PNG so it keeps
+          // one. The server sniffs the bytes and does not take this on trust,
+          // but saying something untrue here would be a lie waiting to be
+          // believed by whatever reads it next.
+          headers: { "Content-Type": made.type || file.type },
         });
       })
       .then(function (response) {

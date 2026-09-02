@@ -397,6 +397,23 @@ mod tests {
             read(&made.full).color().has_alpha(),
             "an icon with a cut-out background must keep it"
         );
+        // The thumbnail as well, and not as an afterthought: the thumbnail is
+        // what the desktop actually draws. A full-size picture that kept its
+        // transparency and a thumbnail that did not would look like the bug
+        // was only fixed where nobody was looking.
+        assert!(
+            read(&made.thumb).color().has_alpha(),
+            "the thumbnail lost the cut-out the full size kept"
+        );
+        // And the alpha is genuinely still there, not merely a channel full of
+        // 255s that `has_alpha` would report just the same.
+        for (name, bytes) in [("full", &made.full), ("thumb", &made.thumb)] {
+            let seen = read(bytes).to_rgba8();
+            assert!(
+                seen.pixels().any(|p| p.0[3] != u8::MAX),
+                "the {name} has an alpha channel but nothing see-through in it"
+            );
+        }
     }
 
     #[test]

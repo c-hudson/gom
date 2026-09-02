@@ -514,6 +514,25 @@ removes — a class rather than an inline style, so a page whose script never
 runs shows the desktop rather than a permanent blank, and a connection that
 fails takes the box away so the reason can be read.
 
+## Transparent pictures
+
+A picture with a see-through background keeps it. The page checks the actual
+pixels before re-encoding an oversized upload — a PNG is not the same thing as
+a transparent picture, and most PNGs are perfectly opaque — and encodes as PNG
+only when there is alpha to preserve. The server asks the same question again
+of what arrives, and writes PNG for the full size and the thumbnail alike;
+everything else becomes JPEG, which is several times smaller.
+
+The blurred stand-in shown for a picture awaiting approval is always opaque, on
+purpose: leaking the shape of a cut-out through its transparency would defeat
+the point of blurring it.
+
+One consequence worth knowing: PNG is lossless, so a transparent picture has no
+quality to give up on its way under the size limit — only size. A *photograph*
+with an alpha channel may therefore end up smaller on screen than an opaque one
+would. A cut-out, which is what transparency is usually for, compresses well
+enough that this rarely comes up.
+
 ## Two windows onto one character
 
 A character may be connected from a terminal and a browser at once, and the two

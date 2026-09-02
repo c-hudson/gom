@@ -2283,3 +2283,31 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   by a test that reads both. Two statements of one rule, and only one of them
   refuses a bad value: a slider that went lower would let somebody drag to a
   number rejected on save, which looks like the editor losing their work.
+- 22.7: `shrinkToFit` re-encoded every oversized picture as JPEG, and JPEG has
+  no alpha channel at all — so a cut-out went in and a rectangle came out,
+  filled with whatever colour had been hiding under the transparency. The
+  server then stored exactly what it was given, correctly, and nothing
+  downstream could tell it had ever been see-through. Found while answering a
+  question about a white background that turned out not to be this bug.
+- 22.7: Transparency is decided by reading the pixels, not by the file's type.
+  A PNG is not the same thing as a picture with a transparent background —
+  most PNGs are perfectly opaque, and re-encoding those as PNG would cost
+  several times what a JPEG does for nothing. Sampled at 128px, which cannot
+  miss transparency that matters: scaling averages the alpha, so any real
+  see-through region still reads under 255.
+- 22.7: PNG is lossless and has no quality to give up, so for a transparent
+  picture size is the only thing there is to give. The quality ladder becomes
+  a single rung and the existing shrink-and-retry does the rest. In practice
+  this rarely bites — a cut-out is flat colour and large empty regions, which
+  is what PNG is best at — but a *photograph* with an alpha channel will end
+  up smaller on screen than an opaque one would, because it has to fit in the
+  same two megabytes with no lossy step available.
+- 22.7: The upload's `Content-Type` now says what was actually made. The
+  server sniffs the bytes and never took it on trust, so nothing depended on
+  it — but an untrue header is a lie waiting to be believed by whatever reads
+  it next.
+- 22.7: The media test now asserts the *thumbnail* keeps its transparency too,
+  and that the alpha is genuinely used rather than a channel full of 255s that
+  `has_alpha` would report just the same. The thumbnail is what the desktop
+  actually draws, so a fix proven only on the full size would have been a fix
+  where nobody was looking.

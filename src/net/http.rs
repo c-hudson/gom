@@ -1037,6 +1037,74 @@ mod tests {
     }
 
     #[test]
+    fn a_transparent_picture_is_not_re_encoded_into_something_that_cannot_hold_it() {
+        // The bug: every picture too large to send as it came was re-encoded
+        // as JPEG, and JPEG has no alpha channel at all. A cut-out went in and
+        // a rectangle came out, filled with whatever colour had been hiding
+        // under the transparency — and the server, sniffing the bytes it was
+        // given, stored exactly that. Nothing downstream could tell.
+        let js = asset("app.js");
+        assert!(js.contains("function usesAlpha"), "nothing looks for transparency");
+        let shrink = js
+            .split("function shrinkToFit(file)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no shrinkToFit");
+        assert!(
+            shrink.contains("usesAlpha(bitmap)"),
+            "the encoder is chosen without asking:\n{shrink}"
+        );
+        assert!(
+            shrink.contains("\"image/png\"") && shrink.contains("\"image/jpeg\""),
+            "only one format is ever produced:\n{shrink}"
+        );
+        // And the format is asked for by name rather than assumed.
+        assert!(
+            shrink.contains("canvas.toBlob(resolve, type"),
+            "the blob is still made as a fixed type:\n{shrink}"
+        );
+    }
+
+    #[test]
+    fn transparency_is_decided_by_the_pixels_not_by_the_file_name() {
+        // A PNG is not the same thing as a picture with a transparent
+        // background: most PNGs are perfectly opaque, and re-encoding those as
+        // PNG would cost several times what a JPEG does for no gain at all.
+        let js = asset("app.js");
+        let looking = js
+            .split("function usesAlpha(bitmap)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no usesAlpha");
+        assert!(
+            looking.contains("getImageData"),
+            "transparency is guessed rather than looked at:\n{looking}"
+        );
+        assert!(
+            !looking.contains("file.type") && !looking.contains(".name"),
+            "the file's own description is being trusted:\n{looking}"
+        );
+    }
+
+    #[test]
+    fn an_upload_declares_what_was_actually_made() {
+        // It used to say `image/jpeg` for anything it had touched, which
+        // stopped being true the moment it could also make a PNG. The server
+        // sniffs the bytes and does not take the header on trust — but an
+        // untrue header is a lie waiting to be believed by whatever reads it
+        // next.
+        let js = asset("app.js");
+        assert!(
+            js.contains("\"Content-Type\": made.type || file.type"),
+            "the upload still announces a fixed type"
+        );
+        assert!(
+            !js.contains("made.scaled ? \"image/jpeg\""),
+            "the old assumption is still there"
+        );
+    }
+
+    #[test]
     fn the_login_backdrop_is_not_painted_over_by_the_page() {
         // `html, body` paint an opaque `--backdrop` across the whole viewport,
         // and a negative z-index child paints *below* its parent's background
