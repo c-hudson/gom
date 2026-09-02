@@ -270,6 +270,32 @@
     image.src = url;
   }
 
+  /**
+   * The open folder under a point, if there is one worth dropping into.
+   *
+   * Only a window showing a folder, only one whose owner has said this person
+   * may change it, and never the folder that is already showing the thing
+   * being dragged — dropping something into the window it came out of is a
+   * move to where it already is.
+   */
+  function folderUnder(x, y, dragging) {
+    for (const panel of document.querySelectorAll(".detail.detail-folder")) {
+      if (panel.dataset.mine !== "1") continue;
+      if (String(panel.dataset.dbref) === String(dragging)) continue;
+      const box = panel.getBoundingClientRect();
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+        return panel;
+      }
+    }
+    return null;
+  }
+
+  function clearFolderTargets() {
+    for (const panel of document.querySelectorAll(".detail.drop-into")) {
+      panel.classList.remove("drop-into");
+    }
+  }
+
   /** Put a panel where it was dragged, or hand it back to the layout. */
   function place(panel, at) {
     if (at) {
@@ -985,6 +1011,10 @@
       event.preventDefault();
       cell.style.left = Math.max(0, event.clientX - from.dx) + "px";
       cell.style.top = Math.max(0, event.clientY - from.dy) + "px";
+      // Say where it would land before it lands there.
+      const folder = folderUnder(event.clientX, event.clientY, dbref);
+      clearFolderTargets();
+      if (folder) folder.classList.add("drop-into");
     });
     const drop = function (event) {
       if (!from) return;
@@ -995,6 +1025,21 @@
         cell.releasePointerCapture(event.pointerId);
       }
       if (!moved) return;
+      // Dropped on an open folder, which means put it in there rather than
+      // leave it where the pointer stopped. Worked out from where the *pointer*
+      // is, not the icon: an icon is a good deal bigger than the point
+      // somebody aimed with, and a corner of it overlapping a window is not
+      // the same as meaning to drop it there.
+      const folder = folderUnder(event.clientX, event.clientY, dbref);
+      clearFolderTargets();
+      if (folder) {
+        send({ type: "put_in", dbref: dbref, into: Number(folder.dataset.dbref) });
+        // Where it was is not where it is, so its old position is forgotten
+        // rather than kept for a thing that is no longer on the desktop.
+        delete geometry.icons[dbref];
+        saveGeometry();
+        return;
+      }
       const box = cell.getBoundingClientRect();
       rememberIconAt(dbref, { x: box.left, y: box.top });
       saveGeometry();
@@ -1840,6 +1885,11 @@
     });
     made.panel.dataset.dbref = view.dbref;
     made.panel.dataset.name = view.name;
+    // What it is and whether it is yours, so a drag can tell without asking.
+    if (kind === "folder" || kind === "gallery") {
+      made.panel.classList.add("detail-folder");
+    }
+    made.panel.dataset.mine = view.mine ? "1" : "0";
 
     switch (view.kind) {
       case "picture":

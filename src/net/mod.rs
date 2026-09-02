@@ -364,6 +364,9 @@ impl Hub {
                 None
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
+            ClientMessage::PutIn { dbref, into } => {
+                self.put_in(who, Dbref::new(dbref), Dbref::new(into))
+            }
             ClientMessage::PanelAction {
                 id,
                 button,
@@ -1297,6 +1300,71 @@ impl Hub {
         }
 
         self.push_views();
+    }
+
+    /// Move something into something else, because somebody dragged it there.
+    ///
+    /// Both ends are checked, and they are different questions. Moving a thing
+    /// away from where it is is a change to *that thing*, so its owner's
+    /// permission is needed; putting it somewhere is a change to *that place*,
+    /// so its owner's is too. Somebody who may do one and not the other may
+    /// not do this — which is the whole of what makes a folder somebody's own
+    /// rather than a hole anybody can post things into.
+    fn put_in(&mut self, who: Dbref, what: Dbref, into: Dbref) -> Option<serde_json::Value> {
+        let complain = |text: String| Some(serde_json::json!({"type": "error", "text": text}));
+
+        let (Some(moving), Some(place)) = (self.world.get(what), self.world.get(into)) else {
+            return complain("That is no longer there.".to_string());
+        };
+        let (moving_name, place_name) = (moving.name.clone(), place.name.clone());
+
+        // A person is not luggage. Nothing about the permission rules would
+        // stop God putting a player in a box, and the rules are not the place
+        // to say why that is a bad idea.
+        if moving.otype == ObjType::Player {
+            return complain(format!("{moving_name} is not yours to carry about."));
+        }
+        if moving.otype == ObjType::Room || moving.otype == ObjType::Exit {
+            return complain(format!("{moving_name} does not go in things."));
+        }
+
+        if !perm::can(&self.world, who, what, perm::Access::Write) {
+            return complain(format!("You do not control {moving_name}."));
+        }
+        if !perm::can(&self.world, who, into, perm::Access::Write) {
+            return complain(format!("You do not control {place_name}."));
+        }
+        if self.world.get(what).map(|o| o.location) == Some(into) {
+            // Already there. Not an error — a drag that landed where it began
+            // is a drag somebody thought better of.
+            return None;
+        }
+
+        if let Err(e) = self.world.move_to(what, into) {
+            return complain(e.to_string());
+        }
+        self.send_text(who, &format!("You put {moving_name} in {place_name}."));
+        // Whoever is looking at either end sees it move: the room it left, the
+        // window onto the thing it went into.
+        self.push_views();
+        self.reopen(who, into);
+        None
+    }
+
+    /// Send somebody the window for an object they already have open.
+    ///
+    /// A folder's contents are a snapshot taken when it was opened, so a thing
+    /// arriving in it changes nothing on screen until it is asked for again.
+    fn reopen(&mut self, who: Dbref, target: Dbref) {
+        let Some(event) = view::object_event(&self.world, &self.presence, who, target) else {
+            return;
+        };
+        for session in self.presence.sessions_for(who) {
+            self.to_gate(ToGate::Send {
+                session: session.id,
+                wire: Wire::Event(event.clone()),
+            });
+        }
     }
 
     /// Offer a word nobody built in answers to whatever is standing here.
@@ -3666,6 +3734,139 @@ mod tests {
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // ---- Dragging one thing into another ----
+
+    fn two_owners() -> (Hub, Dbref, Dbref) {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        let mut h = Hub::new(w);
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        let bob = h.create_character("Bob", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.world.move_to(bob, Dbref::LIMBO).unwrap();
+        h.log_in_as(ada, "10.0.0.1", 20);
+        h.attach(20);
+        (h, ada, bob)
+    }
+
+    fn thing(h: &mut Hub, name: &str, owner: Dbref) -> Dbref {
+        let id = h.world.create(ObjType::Thing, name, owner).unwrap();
+        h.world.move_to(id, Dbref::LIMBO).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_thing_can_be_put_into_a_folder_you_own() {
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let box_ = thing(&mut h, "Box", ada);
+
+        assert!(h.put_in(ada, lamp, box_).is_none(), "it was refused");
+        assert_eq!(h.world.get(lamp).unwrap().location, box_);
+    }
+
+    #[test]
+    fn you_cannot_move_what_is_not_yours() {
+        // Moving a thing away from where it is is a change to that thing.
+        let (mut h, ada, bob) = two_owners();
+        let theirs = thing(&mut h, "Their Lamp", bob);
+        let mine = thing(&mut h, "My Box", ada);
+
+        let refused = h.put_in(ada, theirs, mine).expect("it should be refused");
+        assert!(
+            refused["text"].as_str().unwrap_or("").contains("do not control Their Lamp"),
+            "{refused}"
+        );
+        assert_eq!(h.world.get(theirs).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn you_cannot_put_things_into_what_is_not_yours() {
+        // And putting a thing somewhere is a change to that place — a
+        // different question from the one above, which is why both are asked.
+        let (mut h, ada, bob) = two_owners();
+        let mine = thing(&mut h, "My Lamp", ada);
+        let theirs = thing(&mut h, "Their Box", bob);
+
+        let refused = h.put_in(ada, mine, theirs).expect("it should be refused");
+        assert!(
+            refused["text"].as_str().unwrap_or("").contains("do not control Their Box"),
+            "{refused}"
+        );
+        assert_eq!(h.world.get(mine).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn a_person_is_not_luggage() {
+        // Nothing in the permission rules would stop God putting a player in a
+        // box, and the rules are not the place to say why that is a bad idea.
+        let (mut h, _ada, bob) = two_owners();
+        let box_ = thing(&mut h, "Box", Dbref::GOD);
+        let refused = h.put_in(Dbref::GOD, bob, box_).expect("it should be refused");
+        assert!(
+            refused["text"].as_str().unwrap_or("").contains("not yours to carry about"),
+            "{refused}"
+        );
+        assert_eq!(h.world.get(bob).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn a_thing_cannot_be_put_inside_itself_or_its_own_contents() {
+        let (mut h, ada, _bob) = two_owners();
+        let outer = thing(&mut h, "Outer", ada);
+        let inner = thing(&mut h, "Inner", ada);
+        h.put_in(ada, inner, outer);
+        assert_eq!(h.world.get(inner).unwrap().location, outer);
+
+        assert!(h.put_in(ada, outer, outer).is_some(), "into itself");
+        assert!(h.put_in(ada, outer, inner).is_some(), "into its own contents");
+        assert_eq!(h.world.get(outer).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn dropping_something_back_where_it_already_is_says_nothing() {
+        // A drag that landed where it began is a drag somebody thought better
+        // of, not a mistake to be told about.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let box_ = thing(&mut h, "Box", ada);
+        h.put_in(ada, lamp, box_);
+        assert!(h.put_in(ada, lamp, box_).is_none());
+        assert_eq!(h.world.get(lamp).unwrap().location, box_);
+    }
+
+    #[test]
+    fn the_folder_it_went_into_is_sent_again() {
+        // A folder's contents are a snapshot taken when it was opened, so
+        // without this the thing arrives and the window goes on showing what
+        // was there before.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let box_ = thing(&mut h, "Box", ada);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+
+        h.put_in(ada, lamp, box_);
+        let mut windows = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { wire: Wire::Event(event), .. } = frame
+                && event.get("type").and_then(|t| t.as_str()) == Some("window")
+            {
+                windows.push(event);
+            }
+        }
+        let sent = windows
+            .iter()
+            .find(|w| w["dbref"] == box_.as_i64())
+            .unwrap_or_else(|| panic!("the folder was not sent again: {windows:?}"));
+        let holding: Vec<&str> = sent["contents"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|c| c["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(holding.contains(&"Lamp"), "{holding:?}");
     }
 
     // ---- Maintenance from outside ----

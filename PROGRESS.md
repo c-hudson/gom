@@ -2611,3 +2611,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 24.2: `--file` and `--value` are exclusive. Two sources for one value is an
   instruction with two answers, and guessing which was meant is how the wrong
   one gets written.
+- 24.3: An icon dragged onto an open folder puts the thing inside it. Both ends
+  are checked and they are two different questions: moving a thing away from
+  where it is is a change to *that thing*, and putting it somewhere is a change
+  to *that place*. Asking only one would make a folder a hole anybody could
+  post things into, or make somebody's things anybody's to take away.
+- 24.3: Refused whatever the permissions say: a person is not luggage, and a
+  room or an exit does not go in a box. Nothing in `perm::can` would stop God
+  putting a player in a box, and the permission rules are not the place to say
+  why that is a bad idea. Containment loops were already refused by `move_to`,
+  so that rule is not restated either.
+- 24.3: The drop is aimed with the *pointer*, not the icon's box. An icon is a
+  good deal bigger than the point somebody aimed with, and a corner of it
+  overlapping a window is not the same as meaning to drop it there.
+- 24.3: The folder is sent again afterwards. Its contents are a snapshot taken
+  when it was opened, so without that the thing arrives and the window goes on
+  showing what was there before.
+- 24.3: A drag that lands where it began says nothing at all. It is somebody
+  thinking better of it, not a mistake to be told about.

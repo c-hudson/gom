@@ -2118,6 +2118,50 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_can_be_dragged_into_an_open_folder() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("function folderUnder"), "nothing finds a folder to drop into");
+        assert!(js.contains("\"put_in\""), "nothing asks for the move");
+        // Marked on the window, so a drag can tell what it is over without
+        // asking the server in the middle of a gesture.
+        assert!(js.contains("detail-folder"), "a folder window does not say it is one");
+        assert!(css.contains(".detail.drop-into"), "no sign of where it would land");
+    }
+
+    #[test]
+    fn only_a_folder_you_may_change_is_a_target() {
+        // The page's half of the rule. The world asks it again and is the one
+        // that decides — this is so the outline does not promise something
+        // that will then be refused.
+        let js = asset("app.js");
+        let finder = js
+            .split("function folderUnder(x, y, dragging)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  function ").next())
+            .expect("app.js has no folderUnder");
+        assert!(finder.contains("dataset.mine"), "any folder is a target:\n{finder}");
+        assert!(
+            finder.contains("detail-folder"),
+            "any window is a target:\n{finder}"
+        );
+        // And not the window the thing is already being shown in.
+        assert!(finder.contains("dragging"), "{finder}");
+    }
+
+    #[test]
+    fn the_drop_is_aimed_with_the_pointer_not_the_icon() {
+        // An icon is a good deal bigger than the point somebody aimed with,
+        // and a corner of it overlapping a window is not the same as meaning
+        // to drop it there.
+        let js = asset("app.js");
+        assert!(
+            js.contains("folderUnder(event.clientX, event.clientY, dbref)"),
+            "the drop is worked out from the icon's box"
+        );
+    }
+
+    #[test]
     fn a_picture_can_be_dropped_onto_something() {
         let js = asset("app.js");
         let css = asset("desktop.css");

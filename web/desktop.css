@@ -578,6 +578,15 @@ html, body {
 /* While dragging, the pointer must not select text under it. */
 #desktop.resizing { user-select: none; cursor: nwse-resize; }
 
+/* A folder an icon is about to be dropped into. The same outline a picture
+   being dropped on something gets, for the same reason: it has to read at a
+   glance and it must not move anything, or the target would slip out from
+   under the drop. */
+.detail.drop-into {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+}
+
 /* ---- Corner grips ----
  *
  * One on each corner of anything resizable. Big enough to hit without care and

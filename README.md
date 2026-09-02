@@ -174,6 +174,22 @@ and omitting them clears them, so the window sends back the ones the object
 already had — otherwise correcting a typo would silently cost a lamp every word
 it answered to but one.
 
+## Moving things by dragging them
+
+Open a folder — anything with `VIEW` set to `folder` — and drag an icon onto
+its window, and the thing goes inside it. The window outlines itself while the
+pointer is over it, so where it would land is visible before it lands.
+
+Both ends are checked, and they are different questions. Moving a thing away
+from where it is is a change to *that thing*, so its owner's permission is
+needed; putting it somewhere is a change to *that place*, so its owner's is
+too. Somebody who may do one and not the other may not do this, which is what
+makes a folder somebody's own rather than a hole anybody can post things into.
+
+A person is not luggage and a room does not go in a box, whatever the
+permissions say. Nothing can be put inside itself or inside something it
+already contains.
+
 ## Going inside things
 
 ```

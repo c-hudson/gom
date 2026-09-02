@@ -50,6 +50,13 @@ pub enum ClientMessage {
     PanelOpen { id: String, item: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
+    /// An icon dragged onto an open folder window.
+    ///
+    /// Two objects, and the person doing it has to control both of them: what
+    /// is being moved, because moving somebody's thing away from them is a
+    /// change to their thing, and where it is going, because putting things
+    /// into somebody's box is a change to their box.
+    PutIn { dbref: i64, into: i64 },
     /// The properties control on a window's title bar.
     ///
     /// Deliberately not `Open`: that fires the object's own `double_click`
