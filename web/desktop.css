@@ -226,6 +226,13 @@ html, body {
 
 /* ---- Desktop ---- */
 
+/* Hidden until the world has answered, so the desktop is not seen assembling
+   itself: an empty icon column and a blank map arriving one at a time look
+   like a fault rather than like loading. A *class*, put on by the document and
+   taken off by the script, so a page whose script never runs shows the desktop
+   rather than nothing at all. */
+#desktop.loading { visibility: hidden; }
+
 #desktop {
   display: grid;
   height: 100%;

@@ -2204,3 +2204,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   step's work onto the unformatted originals, so the diff is the change and
   nothing else. Not worth adopting a `rustfmt.toml` mid-phase; worth knowing
   before anyone runs it again.
+- 22.4: The art shipped at 2560px while `media::BACKGROUND_EDGE` scales every
+  *upload* to 1440 — so the server's own rule was stricter than what it served.
+  `fetch-art --reshape` re-encodes in place rather than re-downloading: 3.75 MB
+  to 1.42 MB, and the largest single file from 1149 KB to 351 KB. Measured
+  before anything was built, which is what said the JPEGs were the problem and
+  the JavaScript was not.
+- 22.4: Static files gzip if they are text and the browser asked, and carry an
+  `ETag` from length and mtime with `Cache-Control: no-cache` — which means
+  keep it and revalidate, not refuse to keep it. Pictures are left alone: a
+  JPEG gains nothing from gzip and pays for it twice.
+- 22.4: The loading box is styled in `index.html` rather than in
+  `desktop.css`. Putting it in the stylesheet would have made it appear only
+  once the 48 KB stylesheet had arrived — that is, only after the part of the
+  wait it exists to cover.
+- 22.4: The desktop is hidden by `class="loading"` that the script removes,
+  never by an inline style. The failure mode of a class is a desktop shown too
+  early; the failure mode of an inline style is a page that shows nothing at
+  all if the script does not run, and those are not the same size of mistake.
+  For the same reason the socket's `close` handler reveals it too — otherwise a
+  connection that cannot be made leaves a box saying "connecting" on top of the
+  message explaining why.
+- 22.4: The backdrop is fetched into a detached `Image` and painted on `load`,
+  and the desktop is revealed on the first `room` rather than on the picture.
+  Waiting for the backdrop would have put the seconds straight back; it was
+  always the largest thing on the page by an order of magnitude.

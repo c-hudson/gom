@@ -4,10 +4,56 @@
 <title>GOM</title>
 <link rel="stylesheet" href="/desktop.css">
 
+<!-- Shown until the desktop has something to draw, and then taken away.
+     Inline rather than in the stylesheet, so it is on screen while the
+     stylesheet is still arriving: a page that shows nothing for a second
+     looks broken, and the one thing worth spending bytes in the document
+     itself on is telling somebody that it is not.
+
+     The desktop below is hidden by the stylesheet and revealed by the script
+     once the world has answered — hidden with a class rather than a style,
+     so that a page whose script never runs still shows the desktop rather
+     than a permanent blank. -->
+<div id="loading" role="status" aria-live="polite">
+  <p id="loading-title">GOM</p>
+  <div id="loading-track"><div id="loading-bar"></div></div>
+  <p id="loading-step">Connecting…</p>
+</div>
+<style>
+  #loading {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 0.9rem;
+    background: #14161a;
+    color: #d8dee9;
+    font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
+    z-index: 2147483000;
+  }
+  #loading-title { margin: 0; font-size: 2.4rem; letter-spacing: 0.22em; }
+  #loading-step { margin: 0; opacity: 0.7; font-size: 0.85rem; }
+  #loading-track {
+    width: 14rem;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+  #loading-bar {
+    width: 20%;
+    height: 100%;
+    border-radius: 2px;
+    background: #4d9fff;
+    transition: width 0.25s ease;
+  }
+</style>
+
 <!-- The desktop shell. Its panels are filled in by later steps: the icon
      column and room background in 3.6, the map in 3.7. What is here now is
      the frame and the text window, which is the part that must never close. -->
-<div id="desktop">
+<div id="desktop" class="loading">
   <aside id="icons" aria-label="Objects here"></aside>
 
   <header id="shortcuts" aria-label="Shortcuts"></header>

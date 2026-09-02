@@ -206,7 +206,7 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     } else {
         "login.html"
     };
-    serve_from_root(&state.config, page).await
+    serve_from_root(&state.config, page, &headers).await
 }
 
 #[derive(Deserialize)]
@@ -331,11 +331,11 @@ pub fn client_host(headers: &HeaderMap) -> String {
 }
 
 /// Serve anything else out of the web root.
-async fn static_file(State(state): State<AppState>, uri: Uri) -> Response {
+async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(relative) = safe_path(uri.path()) else {
         return (StatusCode::BAD_REQUEST, "Bad path").into_response();
     };
-    serve_from_root(&state.config, &relative).await
+    serve_from_root(&state.config, &relative, &headers).await
 }
 
 /// Turn a request path into a relative path that cannot escape the web root.
@@ -366,21 +366,123 @@ pub fn safe_path(path: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-async fn serve_from_root(config: &Config, relative: &str) -> Response {
+/// Serve a file from the web root, as cheaply as the request allows.
+///
+/// Three things, and the middle one matters most.
+///
+/// **A tag, and a 304.** The page and its stylesheet are read from disk on
+/// every request — which is what lets a new `app.js` reach an open browser
+/// without restarting anything — and were therefore *sent* on every request
+/// too: a hundred and forty kilobytes of text on every reload of a page whose
+/// files had not changed. They now carry an `ETag`, and a browser that already
+/// has that version gets an empty answer saying so. `no-cache` rather than a
+/// lifetime, because "ask me every time, but I will usually say you already
+/// have it" is exactly the arrangement wanted here: correct the instant a file
+/// changes, and almost free when it has not.
+///
+/// **Compression**, for the text. Ninety kilobytes of JavaScript is nine over
+/// the wire, and the work is a few milliseconds on a file this size.
+///
+/// The tag is the file's length and modification time rather than a digest of
+/// its contents: it has to be computed on every request, and hashing a
+/// megabyte to answer "has this changed?" would cost more than the answer
+/// saves.
+async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -> Response {
     let path: PathBuf = config.web.root.join(relative);
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => (
-            [(header::CONTENT_TYPE, content_type(relative))],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => (
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
             format!("{relative} not found"),
         )
-            .into_response(),
+            .into_response();
+    };
+
+    let tag = tokio::fs::metadata(&path)
+        .await
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| format!("\"{}-{:x}\"", bytes.len(), since.as_millis()))
+        .unwrap_or_default();
+
+    if !tag.is_empty()
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|sent| sent.split(',').any(|one| one.trim() == tag))
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [(header::ETAG, tag), (header::CACHE_CONTROL, NO_CACHE.into())],
+            (),
+        )
+            .into_response();
     }
+
+    let kind = content_type(relative);
+    let mut response = if compressible(kind) && accepts_gzip(headers) {
+        let Some(squeezed) = gzip(&bytes) else {
+            return plain(kind, bytes);
+        };
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, kind.to_string()),
+                (header::CONTENT_ENCODING, "gzip".to_string()),
+                // Caches keyed on the URL alone would otherwise hand a
+                // compressed answer to a client that cannot read one.
+                (header::VARY, "Accept-Encoding".to_string()),
+            ],
+            squeezed,
+        )
+            .into_response()
+    } else {
+        plain(kind, bytes)
+    };
+
+    if !tag.is_empty()
+        && let Ok(value) = HeaderValue::from_str(&tag)
+    {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(NO_CACHE));
+    response
+}
+
+/// "Ask me every time, and I will usually say you already have it."
+const NO_CACHE: &str = "no-cache";
+
+fn plain(kind: &'static str, bytes: Vec<u8>) -> Response {
+    ([(header::CONTENT_TYPE, kind)], bytes).into_response()
+}
+
+/// Worth compressing. Pictures and fonts are already compressed, and running
+/// them through again spends time to make them very slightly larger.
+fn compressible(kind: &str) -> bool {
+    kind.starts_with("text/")
+        || kind.starts_with("application/javascript")
+        || kind.starts_with("application/json")
+        || kind.starts_with("image/svg")
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|one| one.trim().starts_with("gzip")))
+}
+
+fn gzip(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    // Fast rather than smallest: this runs on every uncached request, and the
+    // difference between the two on a file of this size is a few per cent of
+    // size for several times the work.
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    out.write_all(bytes).ok()?;
+    out.finish().ok()
 }
 
 /// Content type from a file's extension.
@@ -959,6 +1061,108 @@ mod tests {
             .and_then(|rest| rest.split('}').next())
             .expect("desktop.css has no .splash rule");
         assert!(card.contains("z-index"), "the login card has no place in the stack");
+    }
+
+    #[test]
+    fn something_is_on_screen_before_the_desktop_is() {
+        // The complaint this answers: several seconds of nothing, which reads
+        // as a page that has hung rather than one that is loading.
+        let html = asset("index.html");
+        assert!(html.contains("id=\"loading\""), "no loading box:\n{html}");
+        assert!(
+            html.contains("id=\"loading-bar\""),
+            "the box has no progress in it"
+        );
+        // Its style is *in the document*. A box that waited for the stylesheet
+        // to arrive before it could be drawn would be showing nothing for
+        // exactly the part of the wait it exists to cover.
+        let head = html.split("<div id=\"desktop\"").next().unwrap_or_default();
+        assert!(
+            head.contains("#loading {"),
+            "the loading box waits for the stylesheet:\n{head}"
+        );
+        assert!(
+            head.contains("background: #14161a"),
+            "the loading box has no ground of its own:\n{head}"
+        );
+    }
+
+    #[test]
+    fn the_desktop_is_hidden_until_it_has_something_to_show() {
+        // Hidden by a *class* the script removes, rather than by an inline
+        // style: a page whose script never runs must end up showing the
+        // desktop, not a permanent blank.
+        let html = asset("index.html");
+        assert!(
+            html.contains("id=\"desktop\" class=\"loading\""),
+            "the desktop starts visible and assembles itself in public"
+        );
+        let css = asset("desktop.css");
+        assert!(
+            css.contains("#desktop.loading { visibility: hidden; }"),
+            "nothing hides the loading desktop"
+        );
+        let js = asset("app.js");
+        assert!(
+            js.contains("desktop.classList.remove(\"loading\")"),
+            "nothing ever shows the desktop again"
+        );
+    }
+
+    #[test]
+    fn the_loading_box_goes_away_even_when_the_world_does_not_answer() {
+        // The failure that would be worst: a box saying "connecting" left over
+        // a page that cannot connect, hiding the message explaining why.
+        let js = asset("app.js");
+        let close = js
+            .split("socket.addEventListener(\"close\"")
+            .nth(1)
+            .and_then(|rest| rest.split("});").next())
+            .expect("app.js has no close handler");
+        assert!(
+            close.contains("ready();"),
+            "a lost connection leaves the loading box up:\n{close}"
+        );
+    }
+
+    #[test]
+    fn the_backdrop_does_not_hold_the_desktop_up() {
+        // It is the largest thing on the page by a wide margin — a few hundred
+        // kilobytes against a few dozen for everything else — so it is fetched
+        // behind the desktop and painted when it arrives.
+        let js = asset("app.js");
+        assert!(js.contains("function showBackdrop"), "nothing defers the backdrop");
+        let load = js
+            .split("function showBackdrop")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("showBackdrop has no body");
+        assert!(load.contains("new Image()"), "the backdrop is still painted straight on:\n{load}");
+        assert!(
+            load.contains("backdropWanted !== url"),
+            "a slow backdrop for a room you have left could still paint itself"
+        );
+        // And the desktop is revealed on the room, not on the picture.
+        let room = js
+            .split("case \"room\":")
+            .nth(1)
+            .and_then(|rest| rest.split("break;").next())
+            .expect("app.js does not handle a room");
+        assert!(room.contains("ready();"), "{room}");
+    }
+
+    #[test]
+    fn there_is_a_solid_ground_under_everything() {
+        // "A solid colour until the load completes" — which the themes already
+        // provide, so what matters is that the body actually paints it rather
+        // than leaving the viewport to whatever is behind the page.
+        let css = asset("desktop.css");
+        let body = css
+            .split("html, body {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("desktop.css does not paint the page");
+        assert!(body.contains("var(--backdrop)"), "{body}");
     }
 
     #[test]

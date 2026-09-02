@@ -476,6 +476,38 @@ uploader can finally see their own picture.
 Set `GOM_KEEP_TEST_DIRS=1` to keep the scratch directories and read the server's
 own log after a failure.
 
+## Getting on screen
+
+A cold load used to be a second or two of nothing, which reads as a page that
+has hung rather than one that is loading. Four things, in the order they
+matter:
+
+* **The pictures were twice the size they needed to be.** The shipped art was
+  encoded at 2560 pixels while the server has always scaled *uploads* to 1440.
+  `cargo run --bin fetch-art -- --reshape` re-encodes what is already there:
+  3.75 MB became 1.42 MB, and the worst room went from 1149 KB to 351 KB.
+* **The text is compressed.** `app.js` and `desktop.css` are 140 KB between
+  them and gzip to a fraction of it. Pictures are not — a JPEG re-compresses to
+  nothing and costs time at both ends.
+* **Nothing is fetched twice.** Static files carry an `ETag` from their length
+  and modification time and `Cache-Control: no-cache`, which is not "do not
+  cache": it means keep it, and ask. A reload after a restart is a handful of
+  304s.
+* **The desktop does not wait for its backdrop.** The room is drawn on the
+  theme's own solid ground and the picture — still the largest thing on the
+  page — is fetched into a detached `Image` and painted when it arrives. A
+  backdrop for a room you have since left is dropped rather than painted over
+  the one you are standing in.
+
+Until the world answers, the page shows a small box that says so, with a
+progress bar that moves at connect, at the greeting and at the first room. It
+is styled *in the document* rather than in the stylesheet, because a box that
+waited for a 48 KB stylesheet would be missing for exactly the part of the wait
+it exists to cover. The desktop underneath is hidden by a class the script
+removes — a class rather than an inline style, so a page whose script never
+runs shows the desktop rather than a permanent blank, and a connection that
+fails takes the box away so the reason can be read.
+
 ## Room art
 
 Five public-domain and CC0 paintings and photographs ship in

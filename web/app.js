@@ -224,6 +224,43 @@
     );
   }
 
+  /**
+   * Load the room's backdrop without making anybody wait for it.
+   *
+   * The image is fetched into a detached `Image`, and only painted once the
+   * browser has it — so the desktop never shows a half-drawn photograph, and
+   * never delays for one either. Until then the desktop keeps its own solid
+   * ground, which is a colour the theme already defines.
+   */
+  let backdropWanted = null;
+  function showBackdrop(view) {
+    const url = view.background;
+    if (!url) {
+      paint(desktop, "", view);
+      backdropWanted = null;
+      return;
+    }
+    // Already showing it: reframe, which is free, and fetch nothing.
+    if (backdropWanted === url) {
+      paint(desktop, url, view);
+      return;
+    }
+    backdropWanted = url;
+    const image = new Image();
+    image.addEventListener("load", function () {
+      // Somewhere else by now — a slow picture for a room you have left must
+      // not paint itself over the one you are standing in.
+      if (backdropWanted !== url) return;
+      paint(desktop, url, view);
+    });
+    // A backdrop that will not load leaves the desktop on its plain ground,
+    // which is a perfectly good room to stand in.
+    image.addEventListener("error", function () {
+      if (backdropWanted === url) paint(desktop, "", view);
+    });
+    image.src = url;
+  }
+
   /** Put a panel where it was dragged, or hand it back to the layout. */
   function place(panel, at) {
     if (at) {
@@ -370,12 +407,14 @@
 
   function connect() {
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    progress("Connecting…", 0.2);
     socket = new WebSocket(scheme + "//" + location.host + "/ws");
 
     socket.addEventListener("open", function () {
       retryIn = 500;
       input.disabled = false;
       input.focus();
+      progress("Entering the world…", 0.5);
     });
 
     socket.addEventListener("message", function (event) {
@@ -390,6 +429,10 @@
 
     socket.addEventListener("close", function () {
       input.disabled = true;
+      // Whatever went wrong, it is not going to be explained from behind a
+      // box saying "connecting". Show the desktop so the message below — and
+      // anything the server managed to say on the way out — can be read.
+      ready();
       // Logged out rather than cut off. The cookie is already gone, so there
       // is nothing to reconnect to: the login page is where this ends.
       if (goodbye) {
@@ -431,6 +474,7 @@
         goodbye = true;
         break;
       case "hello":
+        progress("Looking around…", 0.75);
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
         if (Array.isArray(message.themes) && message.themes.length) {
@@ -449,6 +493,10 @@
         break;
       case "room":
         drawRoom(message);
+        // There is a room to stand in, so there is something worth showing.
+        // Not waited on any longer than this: the backdrop is still arriving,
+        // and waiting for it is what made the page slow in the first place.
+        ready();
         break;
       case "map":
         drawMap(message);
@@ -493,7 +541,13 @@
 
     // The background is cropped from the centre: the text window covers the
     // middle, and the detail that matters is at the edges.
-    paint(desktop, view.background, view);
+    //
+    // Fetched *behind* the desktop rather than in front of it. It is the
+    // largest thing on the page by a wide margin — a few hundred kilobytes
+    // against a few dozen for everything else — and a desktop that waited for
+    // it was a desktop that took seconds to appear. The room shows on its
+    // plain ground and the picture arrives underneath a moment later.
+    showBackdrop(view);
 
     drawIcons(view.contents);
     if (view.crowd) icons.appendChild(makeCrowd(view.crowd));
@@ -1038,6 +1092,45 @@
   function draggingFiles(event) {
     const types = event.dataTransfer && event.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
+  }
+
+  // ---- Getting started ----
+  //
+  // The desktop is hidden until the world has answered. What somebody sees
+  // until then is a box saying so — because the alternative is a page that
+  // shows nothing for a second or two and looks broken, which is exactly what
+  // it did.
+
+  const loading = document.getElementById("loading");
+  const loadingBar = document.getElementById("loading-bar");
+  const loadingStep = document.getElementById("loading-step");
+
+  function progress(step, portion) {
+    if (loadingStep && step) loadingStep.textContent = step;
+    if (loadingBar) loadingBar.style.width = Math.round(portion * 100) + "%";
+  }
+
+  /**
+   * Show the desktop and take the box away.
+   *
+   * Called once the first room has arrived — not once everything has, because
+   * the background is the largest thing on the page by a wide margin and
+   * waiting for it would put the seconds back. It loads behind the desktop and
+   * fades in when it is ready.
+   */
+  let started = false;
+  function ready() {
+    if (started) return;
+    started = true;
+    progress("Ready", 1);
+    desktop.classList.remove("loading");
+    if (loading) {
+      loading.style.opacity = "0";
+      loading.style.transition = "opacity 0.2s ease";
+      setTimeout(function () {
+        loading.remove();
+      }, 220);
+    }
   }
 
   /**

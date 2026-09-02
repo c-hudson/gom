@@ -27,9 +27,14 @@ const OUT_DIR: &str = "web/assets/backgrounds";
 /// Widest a background is stored at.
 ///
 /// The page crops from the centre and these are backdrops, not exhibits, so
-/// there is nothing to gain from a 4000-pixel original and several megabytes
-/// per room to lose.
-const MAX_WIDTH: u32 = 2560;
+/// there is nothing to gain from a large original and megabytes per room to
+/// lose. This was 2560 and gave the same argument for not being 4000 — while
+/// the server resizes every *uploaded* background to 1440, which meant the art
+/// that shipped was larger than anything a player was allowed to send.
+///
+/// Kept equal to `media::BACKGROUND_EDGE` by hand: this is a separate binary
+/// with no library between them to share a constant through.
+const MAX_WIDTH: u32 = 1440;
 
 /// JPEG quality. High enough that flat wall tones do not band.
 const QUALITY: u8 = 82;
@@ -102,6 +107,12 @@ struct Credit {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let force = std::env::args().any(|a| a == "--force");
+    // Re-encode what is already here, without asking a museum for it again.
+    // For when the size or the quality above changes: the art does not need
+    // fetching a second time, it needs shrinking.
+    if std::env::args().any(|a| a == "--reshape") {
+        return reshape(&PathBuf::from(OUT_DIR));
+    }
     let out = PathBuf::from(OUT_DIR);
     std::fs::create_dir_all(&out)?;
 
@@ -154,6 +165,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Decode, shrink if oversized, and write as JPEG.
+/// Shrink every background already on disk to the current size and quality.
+fn reshape(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    for slot in SLOTS {
+        let path = dir.join(format!("{}.jpg", slot.slug));
+        let Ok(bytes) = std::fs::read(&path) else {
+            println!("{}: not here, skipping", slot.slug);
+            continue;
+        };
+        let before = bytes.len();
+        let (width, height) = save_scaled(&bytes, &path)?;
+        let after = std::fs::metadata(&path)?.len() as usize;
+        println!(
+            "{}: {}x{}, {} KB -> {} KB",
+            slot.slug,
+            width,
+            height,
+            before / 1024,
+            after / 1024
+        );
+    }
+    Ok(())
+}
+
 fn save_scaled(bytes: &[u8], path: &Path) -> Result<(u32, u32), Box<dyn std::error::Error>> {
     let image = image::load_from_memory(bytes)?;
     let (width, height) = (image.width(), image.height());
