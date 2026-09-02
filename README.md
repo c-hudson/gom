@@ -667,6 +667,38 @@ wrong anyway, it is wrong cheaply — an HTTP request line arriving at the login
 prompt closes the connection in silence rather than answering it with MUD text,
 which is something a browser recovers from at once.
 
+## Maintenance on a running server
+
+A script long enough to keep in a file is one nobody wants to retype a line at
+a time at a prompt, and taking the server down to edit the database is no
+answer when people are connected to it. Two subcommands work over the server's
+own port, as a character that would be allowed to do it by hand:
+
+```
+export GOM_PASSWORD=…                       # never an argument; ps is public
+gom show 18 --user God                      # who is #18?
+gom program 18 --file game.gom --user God   # replace its script
+```
+
+`show` only looks. It says the object's name, kind, owner and how big its
+script is, and whether you would be allowed to change it — so you find that out
+before writing rather than by trying.
+
+`program` prints the same and then asks before writing, because a dbref is four
+characters and the difference between the right object and somebody else's is
+one of them. For scripts there is `--expect "Connect Four"`, which refuses
+unless the name matches, and `--yes`, which needs `--expect` to be there — a
+`--yes` on its own would write to whatever number it was handed, which is the
+mistake all of this exists to prevent.
+
+Nothing here invents a permission. Looking asks exactly what looking at an
+object asks and writing asks exactly what `@program` asks, in the process that
+holds the world — so a rule cannot come out differently depending on which door
+was used. A script that does not compile is refused rather than written: a
+server people are connected to is the worst place to leave a broken script,
+because it fails later, on somebody else's click, as a line in a log nobody is
+reading.
+
 ## Seeded objects keep up
 
 The Admin folder, Logout, the two editors, the Approval Gallery and Connect

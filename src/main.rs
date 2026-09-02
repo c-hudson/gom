@@ -39,6 +39,8 @@ USAGE:
     gom [OPTIONS]
     gom restore --to <TIMESTAMP> [--out <DIR>]
     gom standby --from <JOURNAL DIR> [--out <DIR>] [--every <SECONDS>]
+    gom show <DBREF> --user <NAME> [--server <URL>]
+    gom program <DBREF> --file <PATH> --user <NAME> [--server <URL>] [--expect <NAME>]
 
 OPTIONS:
     -c, --config <PATH>    Configuration file [default: gom.toml]
@@ -64,6 +66,24 @@ STANDBY:
         --from <DIR>       The primary's journal directory
         --out <DIR>        Where to keep the copy [default: standby]
         --every <SECONDS>  How often to look for new changes [default: 30]
+
+SHOW and PROGRAM:
+    Maintenance on a server that is running, over its own port, as a
+    character that would be allowed to do it by hand. The password is read
+    from GOM_PASSWORD rather than taken on the command line, where it would
+    be visible to anybody who can list processes.
+
+    `show` says who an object is and changes nothing. `program` replaces its
+    script with a file, and prints the same before asking to go ahead — a
+    dbref is four characters and the difference between the right object and
+    somebody else's is one of them.
+
+        <DBREF>            The object, as #18 or 18
+        --file <PATH>      The script to upload; - reads standard input
+        --user <NAME>      Who to connect as
+        --server <URL>     Where it is [default: http://127.0.0.1:4201]
+        --expect <NAME>    Refuse unless the object is called this
+        --yes              Do not ask; for scripts, and needs --expect
 ";
 
 /// Parsed command line.
@@ -79,6 +99,20 @@ struct RestoreArgs {
     to: String,
     /// Where to write the result. Without it, nothing is written.
     out: Option<PathBuf>,
+}
+
+/// `gom show` and `gom program`, which work on a server that is running.
+struct RemoteArgs {
+    /// The object to look at or write to.
+    dbref: i64,
+    /// The script to upload. `None` for `show`, which only looks.
+    file: Option<PathBuf>,
+    user: String,
+    server: String,
+    /// Refuse unless the object is called this.
+    expect: Option<String>,
+    /// Go ahead without asking. Only with `--expect`, which is then the check.
+    yes: bool,
 }
 
 /// `gom standby`, which keeps a copy of another world current.
@@ -101,8 +135,19 @@ enum Parsed {
     World(WorldArgs),
     Restore(RestoreArgs),
     Standby(StandbyArgs),
+    Remote(RemoteArgs),
     /// Print this text and exit successfully.
     Exit(String),
+}
+
+/// `#18` or `18`, and nothing else — so a mistyped option is still reported as
+/// one rather than being swallowed as an object number.
+fn parse_dbref(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.starts_with('-') {
+        return None;
+    }
+    text.strip_prefix('#').unwrap_or(text).parse().ok()
 }
 
 /// Where the world half finds its gate.
@@ -123,6 +168,13 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
     let mut out: Option<PathBuf> = None;
     let mut from: Option<PathBuf> = None;
     let mut every: Option<u64> = None;
+    let mut remote: Option<bool> = None;
+    let mut file: Option<PathBuf> = None;
+    let mut user: Option<String> = None;
+    let mut server: Option<String> = None;
+    let mut expect: Option<String> = None;
+    let mut yes = false;
+    let mut dbref: Option<i64> = None;
     let mut it = argv.into_iter();
 
     while let Some(arg) = it.next() {
@@ -133,6 +185,38 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             "restore" => restoring = true,
             "standby" | "follow" => following = true,
             "world" => world = true,
+            "show" => remote = Some(false),
+            "program" => remote = Some(true),
+            "--file" => {
+                file = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--file requires a path"))?
+                        .into(),
+                );
+            }
+            "--user" => {
+                user = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--user requires a name"))?,
+                );
+            }
+            "--server" => {
+                server = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--server requires a URL"))?,
+                );
+            }
+            "--expect" => {
+                expect = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--expect requires a name"))?,
+                );
+            }
+            "--yes" => yes = true,
+            // A bare `#18` or `18`, once a maintenance word has been seen.
+            other if remote.is_some() && dbref.is_none() && parse_dbref(other).is_some() => {
+                dbref = parse_dbref(other);
+            }
             "--gate" => {
                 gate = Some(
                     it.next()
@@ -181,6 +265,35 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             }
             other => anyhow::bail!("unrecognized argument: {other}\n\n{USAGE}"),
         }
+    }
+
+    if let Some(writing) = remote {
+        let what = if writing { "program" } else { "show" };
+        let dbref = dbref.ok_or_else(|| {
+            anyhow::anyhow!("`gom {what}` needs an object, as #18 or 18\n\n{USAGE}")
+        })?;
+        let user = user.ok_or_else(|| {
+            anyhow::anyhow!("`gom {what}` needs --user <NAME>\n\n{USAGE}")
+        })?;
+        if writing && file.is_none() {
+            anyhow::bail!("`gom program` needs --file <PATH>\n\n{USAGE}");
+        }
+        if !writing && file.is_some() {
+            anyhow::bail!("`gom show` only looks; --file belongs to `gom program`");
+        }
+        // Without a name to check against there is nothing for `--yes` to be
+        // sure of, and being sure is the whole point of it.
+        if yes && expect.is_none() {
+            anyhow::bail!("--yes needs --expect <NAME>, or there is nothing it is agreeing to");
+        }
+        return Ok(Parsed::Remote(RemoteArgs {
+            dbref,
+            file: if writing { file } else { None },
+            user,
+            server: server.unwrap_or_else(|| "http://127.0.0.1:4201".to_string()),
+            expect,
+            yes,
+        }));
     }
 
     if world {
@@ -239,6 +352,177 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Maintenance on a server that is running.
+///
+/// Over its own port, as a character that would be allowed to do this by hand
+/// — so there is no second set of rules about who may change what, and nothing
+/// here can be done that could not be done from a prompt. What it adds is a
+/// whole file at once and a look before the leap.
+async fn run_remote(args: RemoteArgs) -> Result<()> {
+    let password = std::env::var("GOM_PASSWORD").map_err(|_| {
+        anyhow::anyhow!(
+            "set GOM_PASSWORD to the password for {}.\n\
+             It is read from the environment rather than taken as an argument, \
+             where anybody who can list processes could read it.",
+            args.user
+        )
+    })?;
+
+    let base = args.server.trim_end_matches('/').to_string();
+    // Redirects are not followed: logging in answers with one, and the cookie
+    // that comes with it is the thing being collected. Followed, the cookie
+    // would be spent on a page nobody asked for and lost.
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("building an HTTP client")?;
+
+    // The same login a browser makes, so the same checks happen: a wrong
+    // password, a host that is not allowed, a character that may not connect.
+    let form = format!(
+        "name={}&password={}",
+        urlencode(&args.user),
+        urlencode(&password)
+    );
+    let login = http
+        .post(format!("{base}/login"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form)
+        .send()
+        .await
+        .with_context(|| format!("reaching {base}"))?;
+    let session = login
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| v.split(';').next())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not connect as {}: the server answered {} and gave no session",
+                args.user,
+                login.status()
+            )
+        })?;
+
+    // Look first, always — for `show` because that is all it does, and for
+    // `program` because writing to the wrong object is the mistake this exists
+    // to prevent.
+    let looked = http
+        .get(format!("{base}/api/object/{}", args.dbref))
+        .header(reqwest::header::COOKIE, &session)
+        .send()
+        .await
+        .context("asking about the object")?;
+    let status = looked.status();
+    let body = looked.text().await.unwrap_or_default();
+    anyhow::ensure!(status.is_success(), "{}", complaint(&body, status));
+    let about: serde_json::Value =
+        serde_json::from_str(&body).context("the server's answer was not JSON")?;
+
+    let name = about["name"].as_str().unwrap_or("");
+    println!("#{}  {}", about["dbref"], name);
+    println!("  a {} owned by {}", about["kind"].as_str().unwrap_or("?"),
+             about["owner"].as_str().unwrap_or("?"));
+    println!(
+        "  script: {} lines, {} bytes",
+        about["script_lines"], about["script_bytes"]
+    );
+    if !about["may_change"].as_bool().unwrap_or(false) {
+        println!("  (you cannot change this)");
+    }
+
+    let Some(path) = args.file else {
+        return Ok(());
+    };
+
+    if let Some(wanted) = &args.expect {
+        anyhow::ensure!(
+            name.eq_ignore_ascii_case(wanted.trim()),
+            "#{} is called {name:?}, not {wanted:?}. Nothing was written.",
+            args.dbref
+        );
+    }
+
+    let source = if path == std::path::Path::new("-") {
+        use std::io::Read;
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading the script from standard input")?;
+        text
+    } else {
+        std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?
+    };
+
+    if !args.yes && !confirm(&format!("Replace the script on #{} ({name})?", args.dbref))? {
+        println!("Nothing was written.");
+        return Ok(());
+    }
+
+    let sent = http
+        .post(format!("{base}/api/script/{}", args.dbref))
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header(reqwest::header::COOKIE, &session)
+        .body(source)
+        .send()
+        .await
+        .context("uploading the script")?;
+    let status = sent.status();
+    let body = sent.text().await.unwrap_or_default();
+    anyhow::ensure!(status.is_success(), "{}", complaint(&body, status));
+    let done: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    println!(
+        "Wrote {} lines to #{} ({}).",
+        done["lines"], args.dbref, name
+    );
+    Ok(())
+}
+
+/// Percent-encode a form value.
+///
+/// Spelled out rather than pulled in: this encodes two fields, and a password
+/// is exactly the kind of text — spaces, ampersands, anything at all — that
+/// would arrive as something else if it were pasted in raw.
+fn urlencode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// What the server said went wrong, or the bare status if it did not say.
+fn complaint(body: &str, status: reqwest::StatusCode) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("the server answered {status}"))
+}
+
+/// Ask on the terminal, and take silence for no.
+///
+/// Anything but `y` is no, including a closed input: a maintenance tool run
+/// from a script with nowhere to answer from should do nothing rather than
+/// everything.
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush().ok();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return Ok(false);
+    }
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
+}
+
 async fn run() -> Result<()> {
     // Before anything else, and before anybody can rebuild underneath us: this
     // is the path a replacement world is started from, and the path `@restart`
@@ -262,6 +546,7 @@ async fn run() -> Result<()> {
             init_tracing();
             return run_world(args).await;
         }
+        Parsed::Remote(args) => return run_remote(args).await,
         Parsed::Run(args) => args,
     };
 
@@ -800,6 +1085,95 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    fn parse(line: &str) -> Result<Parsed> {
+        parse_args(line.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn maintenance_takes_an_object_either_way_it_is_written() {
+        for spelling in ["#18", "18"] {
+            let Ok(Parsed::Remote(args)) =
+                parse(&format!("show {spelling} --user God"))
+            else {
+                panic!("{spelling} was not read as an object");
+            };
+            assert_eq!(args.dbref, 18);
+        }
+    }
+
+    #[test]
+    fn a_mistyped_option_is_not_swallowed_as_an_object() {
+        // The object is a bare word, so it must not be able to absorb one.
+        assert!(parse("show --usr God 18").is_err());
+        assert!(parse("show -18 --user God").is_err());
+    }
+
+    #[test]
+    fn showing_only_looks() {
+        let Ok(Parsed::Remote(args)) = parse("show 18 --user God --file x.gom") else {
+            // Asking `show` to write is a mistake worth reporting rather than
+            // quietly ignoring: somebody meant `program`.
+            assert!(parse("show 18 --user God --file x.gom").is_err());
+            return;
+        };
+        panic!("show accepted a file: {:?}", args.file);
+    }
+
+    #[test]
+    fn programming_needs_something_to_write() {
+        assert!(parse("program 18 --user God").is_err());
+    }
+
+    #[test]
+    fn maintenance_needs_somebody_to_be() {
+        // There is no anonymous way in: every rule about who may change what
+        // is asked of a character.
+        assert!(parse("show 18").is_err());
+        assert!(parse("program 18 --file x.gom").is_err());
+    }
+
+    #[test]
+    fn going_ahead_unasked_needs_something_to_be_sure_of() {
+        // `--yes` without `--expect` is a tool that will write to whatever
+        // number it was given, which is the mistake all of this exists to
+        // prevent.
+        assert!(parse("program 18 --file x.gom --user God --yes").is_err());
+        assert!(parse("program 18 --file x.gom --user God --yes --expect Lamp").is_ok());
+    }
+
+    #[test]
+    fn the_server_defaults_to_the_one_on_this_machine() {
+        let Ok(Parsed::Remote(args)) = parse("show 18 --user God") else {
+            panic!("did not parse");
+        };
+        assert!(args.server.contains("127.0.0.1"), "{}", args.server);
+        let Ok(Parsed::Remote(args)) =
+            parse("show 18 --user God --server https://example.com:9000")
+        else {
+            panic!("did not parse");
+        };
+        assert_eq!(args.server, "https://example.com:9000");
+    }
+
+    #[test]
+    fn a_password_is_never_an_argument() {
+        // It is read from the environment, so it cannot be read out of `ps` by
+        // anybody who happens to be on the same machine.
+        assert!(!USAGE.contains("--password"));
+        assert!(USAGE.contains("GOM_PASSWORD"));
+        assert!(parse("show 18 --user God --password hunter2000").is_err());
+    }
+
+    #[test]
+    fn a_form_value_survives_being_sent() {
+        // A password is exactly the kind of text that arrives as something
+        // else if it is pasted in raw.
+        assert_eq!(urlencode("plain"), "plain");
+        assert_eq!(urlencode("a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(urlencode("~-_."), "~-_.");
+        assert_eq!(urlencode("é"), "%C3%A9");
+    }
     use super::*;
 
     fn args(v: &[&str]) -> Result<Parsed> {

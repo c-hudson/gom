@@ -2564,3 +2564,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 23.4: The empty-square test was checking whether a dot appeared *anywhere* in
   the output, which the message beside the board ends with — so it was passing
   on the wrong half of an `||`. It now walks every square of every row.
+- 24.1: `gom show` and `gom program` — maintenance on a server that is running,
+  over its own port, as a character that would be allowed to do it by hand.
+  Two subcommands rather than one with a flag, because looking is not changing
+  and the whole point is to look first.
+- 24.1: Nothing invents a permission. `describe` asks what looking at an object
+  asks and `program` asks what `@program` asks, both `perm::can` in the process
+  that holds the world — so a second door into the database is not a second set
+  of rules. A test drives the refusal end to end: a player who does not own an
+  object is told so and the script is untouched.
+- 24.1: A script that does not compile is refused rather than written. A server
+  people are connected to is the worst place to leave a broken script: it fails
+  later, on somebody else's click, as a line in a log nobody is reading. The
+  one already there goes on working.
+- 24.1: The password is read from `GOM_PASSWORD`. On a command line it would be
+  readable by anybody who can list processes, and a maintenance tool is exactly
+  the thing that gets run on a shared machine. A test asserts `--password` is
+  refused and is not in the usage text, so it cannot quietly come back.
+- 24.1: `--yes` requires `--expect <NAME>`. On its own it would write to
+  whatever number it was handed, which is the mistake the whole design is
+  guarding against — so it is not a shortcut past the check, it is a way to
+  make the check machine-readable.
+- 24.1: No cookie jar and no form encoder pulled in for two fields: the session
+  cookie is taken from the login's `Set-Cookie` and redirects are turned off so
+  it is not spent on a page nobody asked for. The percent-encoder is nine lines
+  and has a test, because a password is exactly the kind of text that arrives
+  as something else if it is pasted in raw.

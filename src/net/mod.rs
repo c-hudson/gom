@@ -7,6 +7,7 @@ pub mod mux;
 pub mod service;
 pub mod supervise;
 pub mod panel;
+pub mod maintenance;
 pub mod pictures;
 pub mod ws;
 pub mod telnet;
@@ -3666,6 +3667,105 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
     }
+
+    // ---- Maintenance from outside ----
+
+    /// Send a request exactly as written and hand back the whole answer.
+    ///
+    /// Spelled out rather than through a client, because what is being checked
+    /// here includes the parts a client would fill in for you.
+    async fn raw_request(addr: SocketAddr, request: &str) -> String {
+        let mut socket = TcpStream::connect(addr).await.expect("connect");
+        socket.write_all(request.as_bytes()).await.expect("write");
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            socket.read_to_end(&mut answer),
+        )
+        .await;
+        String::from_utf8_lossy(&answer).to_string()
+    }
+
+    #[tokio::test]
+    async fn maintenance_needs_a_session_like_everything_else() {
+        // A second door into the database must not be an easier one. Without
+        // a session there is nobody to check permissions against, so there is
+        // nothing to do but refuse.
+        let addr = running_server().await.addr;
+        for path in ["/api/object/1", "/api/script/1"] {
+            let answer = raw_request(addr, &format!(
+                "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(
+                answer.contains("401") || answer.contains("405"),
+                "{path} answered without a session: {answer:.120}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn looking_at_an_object_says_who_it_is() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let answer = raw_request(
+            addr,
+            &format!(
+                "GET /api/object/0 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(answer.contains("200 OK"), "{answer:.200}");
+        assert!(answer.contains("\"name\":\"Master Room\""), "{answer:.400}");
+        assert!(answer.contains("\"may_change\":true"), "{answer:.400}");
+    }
+
+    #[tokio::test]
+    async fn a_script_can_be_uploaded_and_read_back() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let source = "on arrive\n  say \"welcome\"\nend arrive";
+        let answer = raw_request(
+            addr,
+            &format!(
+                "POST /api/script/0 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+                 Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{source}",
+                source.len()
+            ),
+        )
+        .await;
+        assert!(answer.contains("200 OK"), "{answer:.300}");
+        assert!(answer.contains("\"lines\":3"), "{answer:.300}");
+
+        // And looking again reports what was written.
+        let looked = raw_request(
+            addr,
+            &format!(
+                "GET /api/object/0 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(looked.contains("\"script_lines\":3"), "{looked:.400}");
+    }
+
+    #[tokio::test]
+    async fn a_script_that_does_not_compile_is_refused_over_the_wire_too() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let bad = "on arrive\n  repeat with i = 1 to\nend arrive";
+        let answer = raw_request(
+            addr,
+            &format!(
+                "POST /api/script/0 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+                 Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad}",
+                bad.len()
+            ),
+        )
+        .await;
+        assert!(answer.contains("403"), "{answer:.300}");
+        assert!(answer.contains("Line 2"), "{answer:.300}");
+    }
+
 
     // ---- Connect Four, played for real ----
     //

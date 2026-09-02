@@ -141,6 +141,11 @@ pub fn router(state: AppState) -> Router {
         .route("/tokenise", post(tokenise))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
+        // Maintenance on a running server. Looking and changing are two
+        // routes because they are two acts: a dbref is four characters, and
+        // the way to be sure of one is to look before writing.
+        .route("/api/object/{dbref}", get(describe_object))
+        .route("/api/script/{dbref}", post(set_script))
         .route("/picture/{dbref}", get(picture))
         .route("/picture/{dbref}/thumb", get(thumbnail))
         .route(
@@ -762,6 +767,76 @@ async fn serve_picture(
 }
 
 /// Take a picture dropped onto an object.
+/// Who an object is, for a tool about to write to it.
+async fn describe_object(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    answer_json(
+        state
+            .link
+            .ask(Call::Describe {
+                viewer: who,
+                target: Dbref::new(dbref),
+            })
+            .await,
+    )
+}
+
+/// Replace an object's script with the body of the request.
+///
+/// The whole script at once, which is the difference between this and
+/// `@program`: a file arriving in one piece is not the same shape as a line
+/// typed at a prompt, and a half-applied file is worse than either.
+async fn set_script(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    if body.len() > MAX_SCRIPT {
+        return picture_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!("A script may be {MAX_SCRIPT} bytes at most."),
+        );
+    }
+    answer_json(
+        state
+            .link
+            .ask(Call::Program {
+                who,
+                target: Dbref::new(dbref),
+                source: body,
+            })
+            .await,
+    )
+}
+
+/// Turn the world's answer into a response, the same way for both routes.
+fn answer_json(reply: Reply) -> Response {
+    match reply {
+        Reply::Uploaded { body } => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Reply::Refused { message } => picture_error(StatusCode::FORBIDDEN, &message),
+        Reply::NotFound => picture_error(StatusCode::NOT_FOUND, "There is no such object."),
+        _ => picture_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The world is restarting. Try that again in a moment.",
+        ),
+    }
+}
+
 async fn upload(
     State(state): State<AppState>,
     UrlPath(dbref): UrlPath<i64>,

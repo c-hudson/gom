@@ -132,6 +132,22 @@ impl WorldEars for Service {
                 };
                 crate::net::pictures::answer_picture(&hub, viewer, target, thumb, review)
             }
+            Call::Describe { viewer, target } => {
+                let Ok(hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::maintenance::describe(&hub, viewer, target)
+            }
+            Call::Program {
+                who,
+                target,
+                source,
+            } => {
+                let Ok(mut hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::maintenance::program(&mut hub, who, target, &source)
+            }
             Call::Upload {
                 who,
                 target,

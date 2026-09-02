@@ -151,6 +151,22 @@ pub enum Call {
         #[serde(default)]
         review: bool,
     },
+    /// Who an object is, for somebody about to change it.
+    ///
+    /// Its own call rather than a corner of `Upload`, because looking is not
+    /// changing: this is what makes it possible to check that `#18` is the
+    /// object you meant *before* writing over its script.
+    Describe { viewer: Dbref, target: Dbref },
+    /// Replace an object's script wholesale.
+    ///
+    /// The same permission `@program` asks and the same attribute it writes.
+    /// A separate call only because a file arriving in one piece is not the
+    /// same shape as a line typed at a prompt.
+    Program {
+        who: Dbref,
+        target: Dbref,
+        source: String,
+    },
     Upload {
         who: Dbref,
         target: Dbref,
