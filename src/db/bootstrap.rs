@@ -471,9 +471,19 @@ fn write_connect_four(world: &mut World, id: Dbref) {
         "DESC",
         "A game of Connect Four for two. Double-click it, pick somebody who is \
          here, and they get to accept or decline. The board shows in a window \
-         for both players and in the room for everyone watching.",
+         for both players and in the room for everyone watching. From a \
+         terminal: CHALLENGE <name>, ACCEPT, and PLAY <column>.",
     );
     let _ = world.set_attr_internal(id, "STATE", "idle");
+    // A challenge waiting for an answer, kept apart from the game being
+    // played: a game in progress must survive an offer that is declined, and
+    // must not be thrown away until one is accepted.
+    let _ = world.set_attr_internal(id, "OFFERO", "");
+    let _ = world.set_attr_internal(id, "OFFERX", "");
+    // The column somebody asked for, handed from whichever way they asked —
+    // a square pressed in the window, or `play 4` typed at a prompt — to the
+    // one handler that knows the rules of a move.
+    let _ = world.set_attr_internal(id, "ASKED", "0");
     let _ = world.set_attr_internal(id, "SCRIPT", CONNECT_FOUR);
 }
 
@@ -481,14 +491,17 @@ fn write_connect_four(world: &mut World, id: Dbref) {
 pub const CONNECT_FOUR: &str = r#"
 
 on double_click
-  put the STATE of me into state
-  if state is "playing" then
+  if the STATE of me is "playing" then
     send "draw" to me
     exit double_click
   end if
-  if state is "offered" then
+  send "challenge" to me
+end double_click
+
+on challenge
+  if the OFFERX of me is not "" then
     tell the actor "A challenge is already waiting to be answered."
-    exit double_click
+    exit challenge
   end if
   put things(here) into everyone
   put 0 into found
@@ -503,11 +516,11 @@ on double_click
   end repeat
   if found is 0 then
     tell the actor "There is nobody else here to play against."
-    exit double_click
+    exit challenge
   end if
   button "challenge" "Challenge"
   show panel to the actor
-end double_click
+end challenge
 
 on panel_action pressed picked
   if pressed is "challenge" then
@@ -515,9 +528,8 @@ on panel_action pressed picked
       tell the actor "Pick somebody to play against."
       exit panel_action
     end if
-    set the PLAYO of me to the actor
-    set the PLAYX of me to word(1, picked)
-    set the STATE of me to "offered"
+    set the OFFERO of me to the actor
+    set the OFFERX of me to word(1, picked)
     new panel "Connect Four"
     add "who" (name(the actor) && "has challenged you to Connect Four.")
     button "accept" "Accept"
@@ -525,19 +537,26 @@ on panel_action pressed picked
     show panel to word(1, picked)
     tell the actor "Challenge sent. Waiting for an answer."
     emit name(the actor) && "challenges" && name(word(1, picked)) && "to Connect Four."
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
     exit panel_action
   end if
   if pressed is "decline" then
     emit name(the actor) && "declines the game."
-    send "reset" to me
+    set the OFFERO of me to ""
+    set the OFFERX of me to ""
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
     exit panel_action
   end if
   if pressed is "accept" then
     send "begin" to me
     exit panel_action
   end if
-  if pressed is "again" then
-    send "reset" to me
+  if pressed is "again" or pressed is "restart" then
+    send "challenge" to me
     exit panel_action
   end if
 
@@ -545,24 +564,29 @@ on panel_action pressed picked
 end panel_action
 
 on panel_open place
-  put number(place) into col
+  set the ASKED of me to number(place)
+  send "drop" to me
+end panel_open
+
+on drop
+  put the ASKED of me into col
   if col < 1 or col > 8 then
-    exit panel_open
+    exit drop
   end if
   if the STATE of me is not "playing" then
     tell the actor "No game is going on."
-    exit panel_open
+    exit drop
   end if
   put the TURN of me into turn
   put the PLAYO of me into po
   put the PLAYX of me into px
   if turn is "O" and the actor is not po then
     tell the actor "It is not your turn."
-    exit panel_open
+    exit drop
   end if
   if turn is "X" and the actor is not px then
     tell the actor "It is not your turn."
-    exit panel_open
+    exit drop
   end if
 
   put the BOARD of me into b
@@ -575,7 +599,7 @@ on panel_open place
   end repeat
   if landed is 0 then
     tell the actor "That column is full."
-    exit panel_open
+    exit drop
   end if
 
   put (landed - 1) * 8 + col into spot
@@ -631,17 +655,21 @@ on panel_open place
     else
       if turn is "O" then
         set the TURN of me to "X"
-        set the MSG of me to name(px) && "to play."
+        set the MSG of me to name(px) && "(X) to play."
       else
         set the TURN of me to "O"
-        set the MSG of me to name(po) && "to play."
+        set the MSG of me to name(po) && "(O) to play."
       end if
     end if
   end if
   send "draw" to me
-end panel_open
+end drop
 
 on begin
+  set the PLAYO of me to the OFFERO of me
+  set the PLAYX of me to the OFFERX of me
+  set the OFFERO of me to ""
+  set the OFFERX of me to ""
   put "" into b
   repeat with i = 1 to 64
     put b && "." into b
@@ -651,22 +679,21 @@ on begin
   set the MOVES of me to 0
   set the TURN of me to "O"
   set the STATE of me to "playing"
-  set the MSG of me to name(the PLAYO of me) && "to play."
+  set the MSG of me to name(the PLAYO of me) && "(O) to play."
   emit "Connect Four:" && name(the PLAYO of me) && "(O) against" && name(the PLAYX of me) && "(X)."
   send "draw" to me
 end begin
-
-on reset
-  set the STATE of me to "idle"
-  set the WIN of me to ""
-  set the MSG of me to ""
-end reset
 
 on draw
   put the BOARD of me into b
   put the WIN of me into win
   put the PLAYO of me into po
   put the PLAYX of me into px
+  put the TURN of me into turn
+  put po into mover
+  if turn is "X" then
+    put px into mover
+  end if
   emit "    ---------------    -----------------------------------"
   repeat with r = 1 to 8
     put "|" into line
@@ -702,7 +729,11 @@ on draw
     if v is 2 then
       put px into who
     end if
-    new panel "Connect Four"
+    put "Connect Four:" && the MSG of me into heading
+    if the STATE of me is "playing" and who is mover then
+      put "Connect Four: your turn" into heading
+    end if
+    new panel heading
     arrange "thumbnails"
     columns 8
     choose "none"
@@ -718,12 +749,77 @@ on draw
     repeat with i = 1 to words(win)
       highlight number(word(i, win))
     end repeat
-    if the STATE of me is not "playing" then
+    if the STATE of me is "playing" then
+      repeat with c = 1 to 8
+        add c c
+      end repeat
+    end if
+    if the STATE of me is "playing" then
+      button "restart" "Restart"
+    else
       button "again" "New game"
     end if
     show panel to who
   end repeat
 end draw
+
+on command_challenge who
+  if who is "" then
+    tell the actor "Challenge whom? Try: challenge Ada"
+    exit command_challenge
+  end if
+  if the OFFERX of me is not "" then
+    tell the actor "A challenge is already waiting to be answered."
+    exit command_challenge
+  end if
+  put here into room
+  put things(room) into everyone
+  put "" into found
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into someone
+    if the kind of someone is "player" and name(someone) is who then
+      put someone into found
+    end if
+  end repeat
+  if found is "" then
+    tell the actor "There is nobody here called" && who & "."
+    exit command_challenge
+  end if
+  if found is the actor then
+    tell the actor "You cannot play against yourself."
+    exit command_challenge
+  end if
+  if the connected of found is no then
+    tell the actor name(found) && "is asleep."
+    exit command_challenge
+  end if
+  set the OFFERO of me to the actor
+  set the OFFERX of me to found
+  tell the actor "Challenge sent. Waiting for an answer."
+  tell found name(the actor) && "challenges you to Connect Four. Type ACCEPT to play."
+  emit name(the actor) && "challenges" && name(found) && "to Connect Four."
+end command_challenge
+
+on command_accept ignored
+  if the OFFERX of me is "" then
+    tell the actor "Nobody has challenged you."
+    exit command_accept
+  end if
+  if the actor is not the OFFERX of me then
+    tell the actor "That challenge is not yours to accept."
+    exit command_accept
+  end if
+  send "begin" to me
+end command_accept
+
+on command_play where
+  if where is "" then
+    tell the actor "Play which column? Try: play 4"
+    exit command_play
+  end if
+  set the ASKED of me to number(where)
+  send "drop" to me
+end command_play
 "#;
 
 fn write_gallery(world: &mut World, gallery: Dbref) {

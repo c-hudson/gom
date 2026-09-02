@@ -2504,3 +2504,36 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 23.2: The challenge shows a line of words, not the challenger. A row built
   from a person carries that person's picture, which is right for a gallery and
   wrong for a question: what is being asked is whether to play.
+- 23.3: The board says whose turn it is in its own title, and says it
+  differently to the two players: "your turn" to the one who must move, and
+  who they are waiting for to the other. The message names the symbol as well
+  as the person, because "Bob to play" is no use on a board of O and X if you
+  have forgotten which one you are.
+- 23.3: The column buttons went back, *inside* the grid rather than under it —
+  a ninth row of eight, so they fall under their columns square by square with
+  nothing to line up. A row outside the grid could not be made to line up:
+  every panel gets a Cancel, so eight buttons are always nine.
+- 23.3: Restart asks who to play next without ending what is going on. The
+  offer is held in `OFFERO`/`OFFERX`, apart from the game in `PLAYO`/`PLAYX`,
+  so a challenge that is declined costs nobody their board and accepting one
+  is the moment the old game ends. `STATE` lost its "offered" value: a game
+  and an offer are two things, and one attribute could not be both.
+- 23.3: **Objects can answer typed commands.** A script with an
+  `on command_<word>` handler is offered that word typed by anyone in the room
+  or carrying it. Only what the builtins did not take — they are matched first
+  — so nothing can take `say` or `look` from anybody. And only under the
+  `command_` prefix, so a handler for something the world does *to* an object,
+  like `arrive`, does not quietly become a word people can type.
+- 23.3: A move is one handler now, `on drop`, reached from a pressed square and
+  from `play 4` alike. The column is handed over in an attribute, which is the
+  only way a script can pass anything to itself — and it means the rules of a
+  move cannot drift apart between the two ways of asking for one.
+- 23.3: Windows resize from all four corners. The browser's own `resize` is the
+  bottom-right and nothing else, so these are four grips of our own, shared by
+  panel windows and the world window. The size is clamped *before* the corner
+  is worked out: the other way round, a window held at its smallest goes on
+  sliding across the screen as the pointer keeps moving.
+- 23.3: The docked world window keeps only its top-left grip. The layout pins
+  its bottom and right edges, so the other three corners have nowhere to take
+  it and the grip would slide away from the pointer. They appear once it has
+  been dragged out and carries its own position.

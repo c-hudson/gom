@@ -314,9 +314,90 @@
 
   // ---- Resizing ----
   //
-  // The window's bottom and right edges are pinned by the layout, so it grows
-  // upward and to the left. That is why the grip is at the top-left corner:
-  // dragging it away from the corner makes the window bigger.
+  // Four corners, because a window you can only take hold of in one place has
+  // to be moved before it can be made bigger in the direction you wanted.
+  //
+  // The world window is the exception, and only while it is *docked*: the
+  // layout pins its bottom and right edges, so the top-left is the only corner
+  // with anywhere to go. Dragging any other one would move the grip away from
+  // the pointer. Dragged out of the grid it carries its own position, and then
+  // all four work — which is why the other three are only shown once it is
+  // floating.
+
+  /** Which way each corner grows, as signs on x and y. */
+  const CORNERS = [
+    { at: "nw", x: -1, y: -1 },
+    { at: "ne", x: 1, y: -1 },
+    { at: "sw", x: -1, y: 1 },
+    { at: "se", x: 1, y: 1 },
+  ];
+
+  /**
+   * Let an element be resized by dragging any of its corners.
+   *
+   * `onSize(width, height, left, top)` is handed the whole new box rather than
+   * a delta: a corner that moves the top-left changes the position as well as
+   * the size, and working that out in one place keeps the two from disagreeing
+   * — which is what makes a window appear to jump as it is resized.
+   */
+  function resizeByCorners(element, least, onSize) {
+    for (const corner of CORNERS) {
+      const hold = document.createElement("div");
+      hold.className = "grip grip-" + corner.at;
+      hold.dataset.corner = corner.at;
+      element.appendChild(hold);
+
+      let from = null;
+      hold.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const box = element.getBoundingClientRect();
+        from = {
+          x: event.clientX,
+          y: event.clientY,
+          width: box.width,
+          height: box.height,
+          left: box.left,
+          top: box.top,
+        };
+        hold.setPointerCapture(event.pointerId);
+        desktop.classList.add("resizing");
+      });
+      hold.addEventListener("pointermove", function (event) {
+        if (!from) return;
+        // Clamped first, then the corner worked out from the size that was
+        // actually allowed. The other way round, a window held at its minimum
+        // would go on sliding as the pointer kept moving.
+        const width = Math.max(
+          least.width,
+          from.width + (event.clientX - from.x) * corner.x
+        );
+        const height = Math.max(
+          least.height,
+          from.height + (event.clientY - from.y) * corner.y
+        );
+        const left = corner.x < 0 ? from.left + (from.width - width) : from.left;
+        const top = corner.y < 0 ? from.top + (from.height - height) : from.top;
+        onSize(Math.round(width), Math.round(height), Math.round(left), Math.round(top));
+      });
+      const done = function (event) {
+        if (!from) return;
+        from = null;
+        desktop.classList.remove("resizing");
+        if (event && event.pointerId !== undefined) {
+          try {
+            hold.releasePointerCapture(event.pointerId);
+          } catch (e) {
+            // Already released, which is not worth caring about.
+          }
+        }
+        if (onSize.finished) onSize.finished();
+      };
+      hold.addEventListener("pointerup", done);
+      hold.addEventListener("pointercancel", done);
+    }
+  }
 
   let drag = null;
 
@@ -368,6 +449,19 @@
 
   grip.addEventListener("pointerup", endDrag);
   grip.addEventListener("pointercancel", endDrag);
+
+  // The other three. Shown only once the window is floating — see the note
+  // above — and driven through the same geometry the top-left grip writes, so
+  // there is one idea of how big this window is however it was made that size.
+  const worldSize = function (width, height, left, top) {
+    const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
+    geometry.width = Math.max(MIN_WIDTH, width);
+    geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
+    if (geometry.textAt) geometry.textAt = { x: left, y: top };
+    applyGeometry();
+  };
+  worldSize.finished = saveGeometry;
+  resizeByCorners(textwindow, { width: MIN_WIDTH, height: MIN_HEIGHT }, worldSize);
 
   // The grip is focusable, so the keyboard can resize too.
   grip.addEventListener("keydown", function (event) {
@@ -2340,6 +2434,16 @@
     const offset = (windows.size % 6) * 18;
     panel.style.top = 60 + offset + "px";
     panel.style.left = 120 + offset + "px";
+
+    // Resizable from any corner. A window that could only be taken hold of at
+    // the bottom right — which is all the browser's own `resize` offers — has
+    // to be moved before it can be made bigger upwards or to the left.
+    resizeByCorners(panel, { width: 200, height: 120 }, function (width, height, left, top) {
+      panel.style.width = width + "px";
+      panel.style.height = height + "px";
+      panel.style.left = left + "px";
+      panel.style.top = top + "px";
+    });
 
     const bar = document.createElement("div");
     bar.className = "detail-bar";

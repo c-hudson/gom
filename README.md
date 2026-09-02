@@ -236,8 +236,29 @@ it connects, so it can never disagree with the server about them.
 
 A game for two in room 2, written in GOMTalk like anything anybody else would
 build. Double-click it, pick somebody who is in the room, and they get a window
-asking whether they want to play. Then **press the square you mean** and a disc
-falls down that column. The winning four are highlighted.
+asking whether they want to play. Then **press the square you mean** — or the
+number under its column — and a disc falls down it. The window's title says
+whose turn it is, and says "your turn" to the one who has to move. The winning
+four are highlighted.
+
+**Restart** asks who to play next without ending what is going on: the offer is
+kept apart from the game, so a challenge that is declined costs nobody their
+board, and accepting one is the moment the old game ends.
+
+From a terminal it plays the same, with three words:
+
+```
+challenge Ada      # ask somebody in the room
+accept             # answer one
+play 4             # drop a disc down column four
+```
+
+Those work because an object may answer words nobody built in answers to: a
+script with an `on command_play` handler is offered `play` typed by anyone in
+the room. Only what the builtins did not take, so nothing can take `say` or
+`look` away from anybody, and only under that prefix, so a handler for
+something the world *does* to an object — `arrive`, `double_click` — does not
+quietly become a word people can type.
 
 The board shows in a window for both players and in the room as text for
 everyone watching, so a browser and a telnet client can play each other:

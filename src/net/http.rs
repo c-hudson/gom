@@ -1023,6 +1023,72 @@ mod tests {
     }
 
     #[test]
+    fn a_window_can_be_resized_from_any_corner() {
+        // One corner means moving a window before it can be made bigger in the
+        // direction you actually wanted. The browser's own `resize` is the
+        // bottom right and nothing else, so this is four grips of our own.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("function resizeByCorners"), "nothing resizes by corner");
+        for corner in ["nw", "ne", "sw", "se"] {
+            assert!(
+                js.contains(&format!("at: \"{corner}\"")),
+                "no {corner} corner"
+            );
+            assert!(css.contains(&format!(".grip-{corner}")), "{corner} is not styled");
+        }
+        // Every panel window gets them, not only the world window.
+        assert!(
+            js.contains("resizeByCorners(panel,"),
+            "panel windows are not resizable by corner"
+        );
+        assert!(
+            js.contains("resizeByCorners(textwindow,"),
+            "the world window is not resizable by corner"
+        );
+        // And the browser's own is gone, or the two would fight over the same
+        // bottom-right corner.
+        assert!(
+            !css.contains("resize: both"),
+            "the browser's own resize is still on"
+        );
+    }
+
+    #[test]
+    fn the_size_is_clamped_before_the_corner_is_worked_out() {
+        // The other way round, a window held at its smallest goes on sliding
+        // across the screen as the pointer keeps moving — it stops changing
+        // size but the corner that moves the position does not stop moving.
+        let js = asset("app.js");
+        let body = js
+            .split("function resizeByCorners(element, least, onSize)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  let drag").next())
+            .expect("app.js has no resizeByCorners");
+        let clamp = body.find("Math.max(\n          least.width").expect("no clamp");
+        let corner = body.find("corner.x < 0 ? from.left").expect("no corner");
+        assert!(clamp < corner, "the position is worked out before the size is limited");
+    }
+
+    #[test]
+    fn a_docked_world_window_keeps_the_one_corner_that_can_move_it() {
+        // Its bottom and right edges are pinned by the layout, so the other
+        // three corners would have nowhere to take it and the grip would slide
+        // away from the pointer. They appear once it is floating.
+        let css = asset("desktop.css");
+        assert!(
+            css.contains("#desktop.text-floating #textwindow > .grip-se"),
+            "the extra corners are never shown"
+        );
+        let hidden = css
+            .split("#textwindow > .grip-ne,")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the extra corners are not hidden while docked");
+        assert!(hidden.contains("display: none"), "{hidden}");
+    }
+
+    #[test]
     fn the_text_window_has_no_way_to_close_it() {
         // The whole point: it may be made small but never dismissed, because
         // it is how the world speaks to you.
@@ -2310,7 +2376,9 @@ mod tests {
         assert!(js.contains("detail-min"), "no minimise on a window");
         assert!(js.contains("collapsed"), "nothing rolls a window up");
         assert!(css.contains(".detail.collapsed .detail-body"), "rolling up hides nothing");
-        assert!(css.contains("resize: both"), "windows still cannot be resized");
+        // Resized by grips of our own rather than by the browser's, which
+        // only ever offers the bottom-right corner.
+        assert!(css.contains(".grip-se"), "windows still cannot be resized");
     }
 
     #[test]

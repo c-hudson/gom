@@ -1223,7 +1223,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (out, moved, spoke, kill) = {
+        let (mut out, moved, spoke, kill, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -1247,10 +1247,24 @@ impl Hub {
                 moved,
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
+                outcome,
             )
         };
         if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
+        }
+        // Nothing built in answers to this, so offer it to whatever is
+        // standing here. An object with an `on command_<word>` handler answers
+        // words typed at it, which is how something written in GOMTalk gets a
+        // way in from a terminal rather than only from a window.
+        //
+        // *After* the builtins, always: an object cannot take `say` or `look`
+        // away from anybody, because those never reach here. And under a
+        // prefix, so that a handler an object already has for something the
+        // world does to it — `arrive`, `double_click` — does not silently
+        // become a word people can type.
+        if matches!(outcome, cmd::Outcome::NotFound) && self.offer_to_the_room(who, line) {
+            out.hush(who);
         }
         // Said before anyone is turned out, and that order is the whole point:
         // `deliver` routes through `presence`, so a message sent after the
@@ -1282,6 +1296,59 @@ impl Hub {
         }
 
         self.push_views();
+    }
+
+    /// Offer a word nobody built in answers to whatever is standing here.
+    ///
+    /// `true` when something took it, so the "I do not understand" that the
+    /// dispatcher already wrote can be dropped. The object is *not* asked
+    /// whether it succeeded — a script runs later, on its own budget, and
+    /// waiting for it would hold the world. Answering at all is the promise.
+    ///
+    /// Only objects in the room and things being carried: a game in one room
+    /// must not answer words typed in another.
+    fn offer_to_the_room(&mut self, who: Dbref, line: &str) -> bool {
+        let mut words = line.trim().splitn(2, char::is_whitespace);
+        let verb = words.next().unwrap_or_default().to_lowercase();
+        if verb.is_empty() {
+            return false;
+        }
+        let rest = words.next().unwrap_or_default().trim().to_string();
+        let event = format!("command_{verb}");
+
+        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        let mut nearby: Vec<Dbref> = self
+            .world
+            .get(here)
+            .map(|room| room.contents.clone())
+            .unwrap_or_default();
+        if let Some(person) = self.world.get(who) {
+            nearby.extend(person.contents.iter().copied());
+        }
+
+        let mut taken = false;
+        for object in nearby {
+            if object == who {
+                continue;
+            }
+            let fired = crate::lang::script::fire(
+                &self.world,
+                &mut self.scripts,
+                &mut self.scheduler,
+                object,
+                who,
+                &event,
+                &[Value::text(rest.clone())],
+            );
+            match fired {
+                crate::lang::script::Fired::Nothing => {}
+                crate::lang::script::Fired::Broken(why) => {
+                    tracing::info!(%object, event, why, "a script will not compile");
+                }
+                _ => taken = true,
+            }
+        }
+        taken
     }
 
     /// Offer an event to everything in a room.
@@ -3697,10 +3764,13 @@ mod tests {
         assert!(ids.contains(&bob.to_string()), "Bob was not offered: {ids:?}");
         assert!(!ids.contains(&ada.to_string()), "Ada was offered herself");
 
-        // She challenges Bob. Nothing is being played yet.
+        // She challenges Bob. The offer is out, and nothing is being played:
+        // the offer is kept apart from the game precisely so that a game
+        // already going on survives one that is never answered.
         let id = panel["id"].as_str().unwrap().to_string();
         press(&mut h, 20, &id, "challenge", &[&bob.to_string()]);
-        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "offered");
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "idle");
 
         // Bob is asked, and accepting is what starts it.
         let asked = last_panel(&mut rx, 21).expect("Bob was never asked");
@@ -3892,7 +3962,7 @@ mod tests {
         // Row-major, so the first eight are columns 1 to 8 and so is every
         // row after them.
         assert_eq!(&keys[..8], &["1", "2", "3", "4", "5", "6", "7", "8"]);
-        assert_eq!(&keys[56..], &["1", "2", "3", "4", "5", "6", "7", "8"]);
+        assert_eq!(&keys[56..64], &["1", "2", "3", "4", "5", "6", "7", "8"]);
 
         // Pressing the *top* square of column 6 drops to the bottom of it.
         play(&mut h, &mut rx, &mut watch, 20, "6");
@@ -3978,6 +4048,365 @@ mod tests {
             "the names are not beside the board: {side}"
         );
         assert!(side.contains("Ada"));
+        let _ = game;
+    }
+
+    #[test]
+    fn the_column_buttons_sit_under_their_columns() {
+        // In the same grid as the board, which is what makes them line up:
+        // eight to a row means the ninth row falls directly under the eighth,
+        // square by square. A row of buttons *outside* the grid has to be
+        // lined up with it by hand, and was not — every panel gets a Cancel,
+        // so nine buttons spread across eight columns and the one under a
+        // column was its neighbour.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let watch = playing(&mut h, &mut rx, game, ada, bob);
+        let board = &watch.boards[&20];
+
+        assert_eq!(board["columns"], 8, "the board is not eight to a row");
+        let items = board["items"].as_array().unwrap();
+        assert_eq!(items.len(), 72, "64 squares and a row of eight beneath");
+
+        // The last row is the numbers, each keyed to the column above it.
+        for c in 0..8 {
+            let button = &items[64 + c];
+            assert_eq!(button["label"], (c + 1).to_string());
+            assert_eq!(button["key"], (c + 1).to_string());
+            // Directly above it, the bottom square of the same column.
+            assert_eq!(items[56 + c]["key"], button["key"]);
+        }
+
+        // And nothing is left in the row underneath that has to line up with
+        // anything: Restart and the way out, neither of which names a column.
+        let buttons: Vec<&str> = board["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(buttons, vec!["restart", "cancel"], "{buttons:?}");
+        let _ = (game, &mut rx);
+    }
+
+    #[test]
+    fn pressing_the_number_under_a_column_plays_that_column() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "7");
+        assert_eq!(cells(&h, game)[62], "O", "column 7 was not played");
+    }
+
+    #[test]
+    fn a_finished_board_offers_no_columns_to_play() {
+        // They would do nothing, and a control that does nothing when pressed
+        // is worse than one that is not there.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        for _ in 0..3 {
+            play(&mut h, &mut rx, &mut watch, 20, "1");
+            play(&mut h, &mut rx, &mut watch, 21, "2");
+        }
+        play(&mut h, &mut rx, &mut watch, 20, "1");
+        let items = watch.boards[&20]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 64, "the finished board still offers columns");
+        let buttons: Vec<&str> = watch.boards[&20]["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["key"].as_str().unwrap())
+            .collect();
+        assert!(buttons.contains(&"again"), "no way to start another: {buttons:?}");
+        let _ = game;
+    }
+
+    // ---- Playing from a terminal ----
+
+    /// Type a line as somebody at a prompt, and let the scripts run.
+    fn typed(h: &mut Hub, who: Dbref, session: u64, line: &str) {
+        h.run_command_from(who, line, session);
+        settle(h);
+    }
+
+    #[test]
+    fn a_game_can_be_played_entirely_by_typing() {
+        // The whole claim of a GUI app that also speaks: somebody at a telnet
+        // prompt is not a spectator.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = Watch::default();
+
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+        assert!(
+            watch.said.contains("challenges") && watch.said.contains("ACCEPT"),
+            "Bob was not told how to answer:\n{}",
+            watch.said
+        );
+
+        typed(&mut h, bob, 21, "accept");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+
+        typed(&mut h, ada, 20, "play 4");
+        assert_eq!(cells(&h, game)[59], "O", "the typed move did not land");
+        typed(&mut h, bob, 21, "play 4");
+        assert_eq!(cells(&h, game)[51], "X", "the second did not stack");
+    }
+
+    #[test]
+    fn typing_and_pressing_are_the_same_move() {
+        // One handler behind both, so the rules cannot drift apart.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "2");
+        typed(&mut h, bob, 21, "play 2");
+        absorb(&mut rx, &mut watch);
+        let board = cells(&h, game);
+        assert_eq!(board[57], "O");
+        assert_eq!(board[49], "X", "typing did not stack on pressing");
+        // And the window was redrawn for the person who typed.
+        assert!(watch.boards.contains_key(&21));
+    }
+
+    #[test]
+    fn typing_a_move_out_of_turn_is_refused_like_any_other() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        watch.said.clear();
+        typed(&mut h, bob, 21, "play 4");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("not your turn"), "{}", watch.said);
+        assert!(cells(&h, game).iter().all(|c| c == "."));
+    }
+
+    #[test]
+    fn challenging_somebody_who_is_not_here_says_so() {
+        let (mut h, mut rx, game, ada, _bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Nobody");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("nobody here called"), "{}", watch.said);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn accepting_a_challenge_meant_for_somebody_else_is_refused() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
+        let mut watch = Watch::default();
+        while rx.try_recv().is_ok() {}
+
+        typed(&mut h, ada, 20, "challenge Bob");
+        typed(&mut h, cara, 22, "accept");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("not yours to accept"), "{}", watch.said);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "idle");
+        let _ = bob;
+    }
+
+    #[test]
+    fn a_word_the_room_does_not_answer_is_still_not_understood() {
+        // The hook must not swallow the message that tells somebody they have
+        // typed something that does not exist.
+        let (mut h, mut rx, _game, ada, _bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "flurble the widget");
+        absorb(&mut rx, &mut watch);
+        assert!(
+            watch.said.contains("do not understand"),
+            "a mistyped word went quiet: {}",
+            watch.said
+        );
+    }
+
+    #[test]
+    fn an_object_cannot_take_a_builtin_word_away_from_anybody() {
+        // Objects are offered only what nothing built in answered, so a game
+        // in the room cannot stop somebody looking or speaking.
+        let (mut h, mut rx, game, ada, _bob) = a_game();
+        h.world
+            .set_attr_internal(
+                game,
+                "SCRIPT",
+                "on command_look ignored\n  emit \"hijacked\"\nend command_look",
+            )
+            .unwrap();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "look");
+        absorb(&mut rx, &mut watch);
+        assert!(!watch.said.contains("hijacked"), "{}", watch.said);
+        assert!(watch.said.contains("Limbo"), "look stopped working: {}", watch.said);
+    }
+
+    #[test]
+    fn restart_asks_who_to_play_without_ending_the_game() {
+        // The whole point of it: the offer might not be accepted, and a game
+        // thrown away for a challenge nobody answered is a game lost to a
+        // misclick.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        let board_before = cells(&h, game);
+
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "restart", &[]);
+        absorb(&mut rx, &mut watch);
+
+        // A chooser, and the game exactly as it was.
+        let chooser = &watch.boards[&20];
+        assert!(
+            chooser["buttons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["key"] == "challenge"),
+            "Restart did not ask who to play: {chooser}"
+        );
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+        assert_eq!(cells(&h, game), board_before, "the board was cleared");
+    }
+
+    #[test]
+    fn a_game_survives_a_challenge_that_is_refused() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+        let board_before = cells(&h, game);
+        let turn_before = h.world.attr_value(game, "TURN").unwrap_or_default().to_string();
+
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "restart", &[]);
+        absorb(&mut rx, &mut watch);
+        let chooser = watch.id(20);
+        press(&mut h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(&mut rx, &mut watch);
+        // Still the same game, with an offer out on top of it.
+        assert_eq!(cells(&h, game), board_before, "the board went early");
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+
+        let asked = watch.id(21);
+        press(&mut h, 21, &asked, "decline", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(cells(&h, game), board_before, "a refusal cost them the game");
+        assert_eq!(h.world.attr_value(game, "TURN").unwrap_or_default(), turn_before);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), "");
+        // And both of them have their board back.
+        assert!(watch.boards.contains_key(&20) && watch.boards.contains_key(&21));
+    }
+
+    #[test]
+    fn accepting_is_the_moment_the_old_game_ends() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "restart", &[]);
+        absorb(&mut rx, &mut watch);
+        let chooser = watch.id(20);
+        press(&mut h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(&mut rx, &mut watch);
+        let asked = watch.id(21);
+        press(&mut h, 21, &asked, "accept", &[]);
+        absorb(&mut rx, &mut watch);
+
+        assert!(
+            cells(&h, game).iter().all(|c| c == "."),
+            "the new game did not start from an empty board"
+        );
+        assert_eq!(h.world.attr_value(game, "TURN").unwrap_or_default(), "O");
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn one_challenge_at_a_time() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "restart", &[]);
+        absorb(&mut rx, &mut watch);
+        let chooser = watch.id(20);
+        press(&mut h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(&mut rx, &mut watch);
+
+        // Sending the challenge redraws the board, so Restart is there again.
+        // Pressing it while an offer is out says so rather than replacing it,
+        // which would leave the first person answering a question that had
+        // been withdrawn.
+        watch.said.clear();
+        let board = watch.id(20);
+        press(&mut h, 20, &board, "restart", &[]);
+        absorb(&mut rx, &mut watch);
+        assert!(
+            watch.said.contains("already waiting"),
+            "a second challenge was allowed: {}",
+            watch.said
+        );
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+        let _ = ada;
+    }
+
+    #[test]
+    fn each_board_says_whose_turn_it_is() {
+        // And says it differently to the two of them: the one who has to move
+        // wants to know that it is on them, and the one waiting wants to know
+        // what they are waiting for.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+
+        let ada_title = watch.boards[&20]["title"].as_str().unwrap().to_string();
+        let bob_title = watch.boards[&21]["title"].as_str().unwrap().to_string();
+        assert!(ada_title.contains("your turn"), "Ada plays first: {ada_title}");
+        assert!(
+            bob_title.contains("Ada") && bob_title.contains("play"),
+            "Bob is not told who he is waiting for: {bob_title}"
+        );
+
+        // And it changes hands with the turn.
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        let ada_title = watch.boards[&20]["title"].as_str().unwrap().to_string();
+        let bob_title = watch.boards[&21]["title"].as_str().unwrap().to_string();
+        assert!(bob_title.contains("your turn"), "{bob_title}");
+        assert!(
+            ada_title.contains("Bob") && !ada_title.contains("your turn"),
+            "{ada_title}"
+        );
+        let _ = game;
+    }
+
+    #[test]
+    fn the_board_says_which_symbol_somebody_is_playing() {
+        // "Bob to play" is no use on a board of O and X if you have forgotten
+        // which one you are.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let watch = playing(&mut h, &mut rx, game, ada, bob);
+        let waiting = watch.boards[&21]["title"].as_str().unwrap();
+        assert!(waiting.contains("(O)"), "which symbol is not said: {waiting}");
+        let _ = (game, &mut rx);
+    }
+
+    #[test]
+    fn a_finished_game_says_so_on_both_boards() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        for _ in 0..3 {
+            play(&mut h, &mut rx, &mut watch, 20, "1");
+            play(&mut h, &mut rx, &mut watch, 21, "2");
+        }
+        play(&mut h, &mut rx, &mut watch, 20, "1");
+        for session in [20, 21] {
+            let title = watch.boards[&session]["title"].as_str().unwrap();
+            assert!(title.contains("Ada"), "board {session}: {title}");
+            assert!(title.contains("won"), "board {session}: {title}");
+            assert!(
+                !title.contains("your turn"),
+                "the game is over and a board still asks for a move: {title}"
+            );
+        }
         let _ = game;
     }
 

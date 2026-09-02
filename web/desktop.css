@@ -578,6 +578,62 @@ html, body {
 /* While dragging, the pointer must not select text under it. */
 #desktop.resizing { user-select: none; cursor: nwse-resize; }
 
+/* ---- Corner grips ----
+ *
+ * One on each corner of anything resizable. Big enough to hit without care and
+ * invisible until the pointer is near, because four visible tabs on every
+ * window would be four pieces of furniture on a page that is mostly other
+ * people's pictures.
+ *
+ * Above the window's own contents, or a picture filling its window would take
+ * the corners away from it. */
+.grip {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  z-index: 5;
+  touch-action: none;
+}
+
+.grip-nw { top: -2px; left: -2px; cursor: nwse-resize; }
+.grip-ne { top: -2px; right: -2px; cursor: nesw-resize; }
+.grip-sw { bottom: -2px; left: -2px; cursor: nesw-resize; }
+.grip-se { bottom: -2px; right: -2px; cursor: nwse-resize; }
+
+/* A hint of the corner it holds, on hover and while dragging. */
+.detail:hover > .grip::after,
+#desktop.resizing .grip::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 2px solid var(--edge);
+  border-radius: 3px;
+}
+.grip-nw::after { border-right: none; border-bottom: none; }
+.grip-ne::after { border-left: none; border-bottom: none; }
+.grip-sw::after { border-right: none; border-top: none; }
+.grip-se::after { border-left: none; border-top: none; }
+.grip:hover::after { border-color: var(--accent); }
+
+/* The world window keeps its own top-left grip, which is drawn always because
+   it is also the thing that says the window can be resized at all. The other
+   three appear once it is floating: docked, the layout pins its bottom and
+   right edges and they would have nowhere to move it to. */
+#textwindow > .grip-nw { display: none; }
+#textwindow > .grip-ne,
+#textwindow > .grip-sw,
+#textwindow > .grip-se { display: none; }
+#desktop.text-floating #textwindow > .grip-ne,
+#desktop.text-floating #textwindow > .grip-sw,
+#desktop.text-floating #textwindow > .grip-se { display: block; }
+#desktop.text-floating #textwindow > .grip::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 2px solid var(--edge);
+  border-radius: 3px;
+}
+
 #textwindow-bar {
   display: flex;
   align-items: center;
@@ -657,7 +713,9 @@ html, body {
   /* Children clip to the corner radius. This is also what lets a picture fill
      the window without hand-rounding its own bottom corners. */
   overflow: hidden;
-  resize: both;
+  /* Not the browser's own resize: that is the bottom-right corner only, and
+     a window is resized from whichever corner is nearest what you want to
+     change. Four grips of our own instead — see `.grip`. */
   background: var(--window-bg);
   border: 1px solid var(--window-border);
   border-radius: var(--window-radius);
@@ -1201,6 +1259,21 @@ html, body {
 .panel-grid .panel-label {
   font-size: inherit;
   line-height: 1;
+}
+
+/* Every square of a panel that has nothing to choose from is something to
+   press — that is what a board is — so the whole grid reads as a control
+   rather than as a picture of one. */
+.panel-grid .panel-item {
+  cursor: pointer;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--surface);
+}
+
+.panel-grid .panel-item:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
 }
 
 /* Whatever the script called important. It has to read at a glance without
