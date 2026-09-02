@@ -2413,3 +2413,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   moves what a moderator sees, never what anybody else does.
 - 22.12: An approved picture carries no marker, so it is not fetched twice
   under two addresses.
+- 22.13: Reviewed the permission path after a report of renaming a room
+  without owning it, and found it sound. The chain is single: the window's
+  name field and every settings row are gated on `ObjectView.mine`, which is
+  `perm::can(.., Access::Write)`; `@name` and `@set` both go through
+  `target()` -> `controls()` -> the same `can`. There is no `NAME` attribute,
+  so a rename cannot go round `@name` through `@set`.
+- 22.13: The evidence in the live database: room #2 is owned by #1, and #1 is
+  God — `_PROFILES='god'`. `can` returns true for God before it looks at
+  anything else, by design. The other characters hold `player`, whose write
+  scope is `Own`. So the rename was God's, and correct.
+- 22.13: Written down as two tests rather than a conclusion, because "the
+  window should not offer it" and "the world should refuse it" are separate
+  promises and either alone is not enough. Both directions: a room somebody
+  else owns offers nothing and refuses the command, and a room you *do* own
+  still renames — a check that refused everything would pass the first test
+  and be useless.

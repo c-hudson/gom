@@ -1883,6 +1883,61 @@ mod tests {
     }
 
     #[test]
+    fn a_room_you_do_not_own_offers_you_nothing_to_change() {
+        // Reported as a hole: a room renamed by somebody who did not own it.
+        // Asserted end to end here — the window's own answer, the permission
+        // behind it, and the command itself — because "the window should not
+        // have offered it" and "the world should have refused it" are two
+        // separate promises and either one alone is not enough.
+        use crate::db::object::ObjType;
+        let (mut w, p, alice) = scene();
+        let hall = w.create(ObjType::Room, "Great Hall", Dbref::GOD).unwrap();
+        w.move_to(alice, hall).unwrap();
+
+        // The window offers no name field, because it is not hers to change.
+        assert!(!object_view(&w, &p, alice, hall).unwrap().mine);
+        // Nor does the desktop's own right-click, which opens the same room.
+        assert!(!room_view(&w, &p, alice).unwrap().mine);
+        // And the command refuses her whatever the page did or did not draw.
+        let said = {
+            let mut ctx = crate::cmd::Ctx::new(&mut w, &p, alice);
+            crate::cmd::dispatch(
+                &mut ctx,
+                crate::cmd::commands(),
+                &format!("@name #{}=Mine Now", hall.as_i64()),
+            );
+            ctx.out
+                .deliveries()
+                .iter()
+                .map(|d| d.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(said.contains("do not control"), "{said}");
+        assert_eq!(w.get(hall).unwrap().name, "Great Hall", "the room was renamed");
+    }
+
+    #[test]
+    fn a_room_you_do_own_is_yours_to_rename() {
+        // The other half. A check that refused everything would pass the test
+        // above and be useless.
+        use crate::db::object::ObjType;
+        let (mut w, p, alice) = scene();
+        let study = w.create(ObjType::Room, "Study", alice).unwrap();
+        w.move_to(alice, study).unwrap();
+        assert!(object_view(&w, &p, alice, study).unwrap().mine);
+        {
+            let mut ctx = crate::cmd::Ctx::new(&mut w, &p, alice);
+            crate::cmd::dispatch(
+                &mut ctx,
+                crate::cmd::commands(),
+                &format!("@name #{}=Reading Room", study.as_i64()),
+            );
+        }
+        assert_eq!(w.get(study).unwrap().name, "Reading Room");
+    }
+
+    #[test]
     fn a_window_carries_the_other_names_so_renaming_cannot_lose_them() {
         // The window offers a name field, and the command behind it takes the
         // name and the aliases together — omitting the aliases clears them.
