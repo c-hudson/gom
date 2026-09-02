@@ -32,15 +32,39 @@ use crate::db::world::{World, WorldError};
 use crate::perm;
 use crate::session::Presence;
 
+/// Who a line was meant for, which decides how many of somebody's connections
+/// see it.
+///
+/// A player may hold a telnet session and a browser at once, and the two are
+/// not one screen. What you typed is answered where you typed it; what the
+/// room heard, you hear from the room — on your other connections, in the
+/// room's words rather than your own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// Said to one person, in the second person. `You say "hello"`, `Set.`,
+    /// `You can't go that way.` Belongs on the connection that asked, and
+    /// nowhere else.
+    Personal,
+    /// What the room heard. Addressed to a bystander, who sees it on every
+    /// connection they hold, because they did not type anything anywhere.
+    Room,
+    /// What the room heard, addressed to somebody who was *left out* of it
+    /// because they got a personal line instead. Delivered only to that
+    /// person's other connections — the ones that did not ask — so a second
+    /// window shows `Adrick says "hello"` rather than a second `You say`.
+    Echo,
+}
+
 /// One line of output addressed to one object.
 ///
 /// Commands address players by dbref and never touch a socket. The session
-/// layer decides which connections a dbref currently maps to, so a player
-/// logged in from a telnet session and a browser at once sees both.
+/// layer decides which connections a dbref currently maps to, and — using
+/// [`Audience`] — which of them this particular line was for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
     pub to: Dbref,
     pub text: String,
+    pub audience: Audience,
 }
 
 /// Everything a command wants said, in the order it was said.
@@ -54,11 +78,25 @@ impl Output {
         Output::default()
     }
 
-    /// Say something to one object.
+    /// Say something to one object, in the second person.
     pub fn to(&mut self, who: Dbref, text: impl Into<String>) {
         self.deliveries.push(Delivery {
             to: who,
             text: text.into(),
+            audience: Audience::Personal,
+        });
+    }
+
+    /// Say something to one object as a bystander — it reaches every
+    /// connection they hold.
+    //
+    // `to_` means addressed to, not converted to, as with `to` and `to_room`.
+    #[allow(clippy::wrong_self_convention)]
+    fn to_bystander(&mut self, who: Dbref, text: impl Into<String>, audience: Audience) {
+        self.deliveries.push(Delivery {
+            to: who,
+            text: text.into(),
+            audience,
         });
     }
 
@@ -89,7 +127,27 @@ impl Output {
             None => return,
         };
         for who in listeners {
-            self.to(who, text.clone());
+            self.to_bystander(who, text.clone(), Audience::Room);
+        }
+
+        // The people who were left out got a personal line instead — but they
+        // may be watching from a second connection that did not ask for
+        // anything, and that connection is a bystander like any other. Recorded
+        // here rather than worked out later, because this is the only place
+        // that knows what the room actually heard.
+        //
+        // Only those actually in the room: `except` also names people who were
+        // never there to hear it.
+        let elsewhere: Vec<Dbref> = match world.get(room) {
+            Some(r) => except
+                .iter()
+                .copied()
+                .filter(|id| r.contents.contains(id) && world.is_type(*id, ObjType::Player))
+                .collect(),
+            None => Vec::new(),
+        };
+        for who in elsewhere {
+            self.to_bystander(who, text.clone(), Audience::Echo);
         }
     }
 
@@ -103,8 +161,13 @@ impl Output {
     /// For a change the page made on somebody's behalf: they did not type it,
     /// so the world confirming it back to them is noise — but the room being
     /// told something still happened, and should still hear it.
+    ///
+    /// Their *personal* lines only. A second connection they hold is a
+    /// bystander that asked for nothing, and what the room heard is exactly
+    /// what a bystander should hear.
     pub fn hush(&mut self, who: Dbref) {
-        self.deliveries.retain(|d| d.to != who);
+        self.deliveries
+            .retain(|d| d.to != who || d.audience != Audience::Personal);
     }
 
     /// Used by tests and by the WebSocket layer in step 3.4.
@@ -113,12 +176,17 @@ impl Output {
         self.deliveries.is_empty()
     }
 
-    /// Everything addressed to one object, in order. Mostly for tests.
+    /// Everything one object sees on the connection it acted from, in order.
+    /// Mostly for tests.
+    ///
+    /// The echo is left out: it is the same event in the room's words, meant
+    /// for a *different* connection, and counting it here would report every
+    /// speech twice.
     #[allow(dead_code)]
     pub fn lines_for(&self, who: Dbref) -> Vec<&str> {
         self.deliveries
             .iter()
-            .filter(|d| d.to == who)
+            .filter(|d| d.to == who && d.audience != Audience::Echo)
             .map(|d| d.text.as_str())
             .collect()
     }

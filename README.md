@@ -508,6 +508,48 @@ removes — a class rather than an inline style, so a page whose script never
 runs shows the desktop rather than a permanent blank, and a connection that
 fails takes the box away so the reason can be read.
 
+## Two windows onto one character
+
+A character may be connected from a terminal and a browser at once, and the two
+are not one screen shown twice:
+
+```
+telnet   > say hello
+telnet   < You say "hello"
+browser  < Alice says "hello"
+```
+
+What you typed is answered where you typed it — `look`, `who`, `Set.`, a
+refusal. What the *room* heard reaches every other window in the room's own
+words, because that is what those windows would have seen had somebody else
+said it. A bystander is a bystander everywhere: they typed nothing, so all
+their connections see everything. And output with no connection behind it — a
+script, a scheduled event — goes to every window, since there is no "the one
+you asked from".
+
+## A browser is not a telnet client that is being slow
+
+One port serving both means guessing, and the guess has a deadline
+(`server.protocol_detect_ms`, 2 seconds). It exists because a person at a raw
+telnet prompt sends nothing until they have seen the banner, and cannot know
+what to type until then — so silence has to mean telnet eventually.
+
+The trap is that browsers are silent too. They **preconnect**: a socket is
+opened while you are still typing an address and sits idle until you press
+enter. Take that for telnet, send it a banner, and the browser gets MUD text
+where an HTTP response should be — it discards the connection and retries,
+across its whole pool, which is seconds of nothing on the very first load. That
+was the entire "the page takes ten seconds" problem; the server was answering
+every request in milliseconds throughout.
+
+The deadline errs towards the browser because the two costs are not equal: a
+telnet user who types anything is served instantly and only waits for the
+banner, while a browser loses whole seconds to recovery. Raise it if you serve
+mostly telnet, lower it if you serve mostly browsers. And when the guess is
+wrong anyway, it is wrong cheaply — an HTTP request line arriving at the login
+prompt closes the connection in silence rather than answering it with MUD text,
+which is something a browser recovers from at once.
+
 ## Room art
 
 Five public-domain and CC0 paintings and photographs ship in

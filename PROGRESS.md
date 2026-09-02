@@ -2229,3 +2229,36 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   and the desktop is revealed on the first `room` rather than on the picture.
   Waiting for the backdrop would have put the seconds straight back; it was
   always the largest thing on the page by an order of magnitude.
+- 22.5: The page was never slow — the server was answering every request in
+  single-digit milliseconds the whole time. What was slow was a browser
+  *preconnect*: browsers open TCP connections speculatively, while somebody is
+  still typing an address, and send nothing on them until they have a request.
+  A connection quiet for longer than `protocol_detect_ms` was taken for telnet
+  and sent a MUD banner, so the browser's eventual request got MUD text where
+  an HTTP response should have been, threw the connection away and retried —
+  across the whole six-connection pool, on the first load, which is exactly
+  when the pool is cold and the speculation heaviest.
+- 22.5: Silence cannot be told from silence, so the deadline cannot be removed
+  — a real telnet client sends nothing on connect either, verified rather than
+  assumed. The default went 250ms to 2s, which errs towards the browser
+  because the two costs are not equal: a telnet user who types anything is
+  served instantly and only waits for the *banner*, while a browser that gets
+  this wrong loses whole seconds to recovery.
+- 22.5: And when it is wrong anyway, it is wrong cheaply: an HTTP request line
+  arriving at the login prompt closes the connection in silence instead of
+  answering it with MUD text. A clean close is something a browser recovers
+  from at once, on a fresh connection that will classify correctly. The match
+  is the whole request line — method, target and version — so `get lamp` and
+  `connect God secret` stay perfectly ordinary things to type.
+- 22.5: Two connections onto one character are two windows, not one screen
+  shown twice. `Delivery` carries an `Audience`: `Personal` goes only to the
+  connection that typed, `Room` to every connection a bystander holds, and
+  `Echo` — what the room heard, addressed to somebody left out of it — to the
+  actor's *other* windows. So `say hello` in a terminal puts `You say "hello"`
+  there and `Alice says "hello"` in the browser.
+- 22.5: `to_room` records the echo itself, because it is the only place that
+  knows what the room actually heard, and only for people genuinely in that
+  room — `except` also names people who were never there. With no origin
+  connection — a script, a scheduler tick — every line goes to every window,
+  since there is no "the one you asked from" and picking one would hide half
+  of what the world says.

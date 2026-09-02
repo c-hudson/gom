@@ -27,7 +27,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::net::http::AppState;
 use tokio::sync::mpsc;
 
-use crate::cmd::{self, Ctx, Output};
+use crate::cmd::{self, Audience, Ctx, Output};
 use crate::config::Config;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::journal::Journal;
@@ -361,7 +361,7 @@ impl Hub {
                 // The same dispatcher, the same command table, the same world.
                 // `quiet` changes nothing about what happens — only whether
                 // the confirmation is echoed to somebody who did not type it.
-                self.run_command_maybe_quietly(who, &line, quiet);
+                self.run_command_maybe_quietly(who, &line, quiet, Some(session));
                 None
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
@@ -469,7 +469,7 @@ impl Hub {
                 // hub asks the gate to close the connection. A word that worked
                 // at a terminal and not in a browser was exactly the drift one
                 // command table exists to prevent.
-                self.run_command(who, line);
+                self.run_command_from(who, line, session);
                 true
             }
             Some(Stage::Login { attempts }) => {
@@ -478,6 +478,18 @@ impl Hub {
                 }
                 if trimmed.is_empty() {
                     return true;
+                }
+                // A browser that arrived here by accident. Closed at once and
+                // in silence, rather than answered with MUD text: what it is
+                // waiting for is an HTTP response, and anything else is a
+                // protocol error it will spend time recovering from. A clean
+                // close it recovers from immediately, on a fresh connection
+                // that will be classified correctly.
+                //
+                // Nobody types this at a login prompt on purpose.
+                if looks_like_http(&trimmed) {
+                    tracing::debug!(%host, "an HTTP request reached the login prompt; closing");
+                    return false;
                 }
                 match self.try_login(&trimmed, host) {
                     Ok(Some(who)) => {
@@ -702,22 +714,83 @@ impl Hub {
 
     /// Route everything a command produced to the connections that should see it.
     ///
-    /// A player holding two connections gets each line on both.
+    /// Nothing typed this, so there is no connection to prefer: a script or a
+    /// scheduled event speaks to every connection its audience holds.
     pub fn deliver(&self, out: &Output) {
+        self.deliver_from(out, Dbref::NOTHING, None);
+    }
+
+    /// Route a command's output, knowing who ran it and where they typed it.
+    ///
+    /// Two connections are two people as far as the world is concerned, and
+    /// the difference shows up in a single command:
+    ///
+    /// ```text
+    /// telnet   > say hello
+    /// telnet   < You say "hello"
+    /// browser  < Adrick says "hello"
+    /// ```
+    ///
+    /// The second person line goes to the connection that asked for it, and
+    /// nowhere else — a window you were not typing in should not claim you
+    /// just said something. Everything the *room* heard reaches every other
+    /// connection, in the room's words, because that is what it would have
+    /// seen had somebody else said it.
+    ///
+    /// With no origin — a script, a scheduler tick, a `@boot` — every line
+    /// goes to every connection, since there is no "the one you asked from".
+    fn deliver_from(&self, out: &Output, actor: Dbref, origin: Option<u64>) {
         for delivery in out.deliveries() {
-            self.send_text(delivery.to, &delivery.text);
+            match delivery.audience {
+                // What the room heard, meant for the actor's *other* windows.
+                // Dropped entirely when nothing was typed, or the person would
+                // be told twice.
+                Audience::Echo => {
+                    let Some(origin) = origin else { continue };
+                    if delivery.to != actor {
+                        continue;
+                    }
+                    self.send_text_except(delivery.to, &delivery.text, Some(origin));
+                }
+                // Addressed to somebody who asked for nothing: all their
+                // connections, exactly as before.
+                Audience::Room => self.send_text(delivery.to, &delivery.text),
+                // Second person. Only where it was asked for — unless it was
+                // not asked for anywhere, or this is somebody other than the
+                // person who typed, who is being told something about
+                // themselves and should hear it wherever they are.
+                Audience::Personal => match origin {
+                    Some(origin) if delivery.to == actor => {
+                        self.send_text_to_session(origin, &delivery.text)
+                    }
+                    _ => self.send_text(delivery.to, &delivery.text),
+                },
+            }
         }
     }
 
     /// Send one line to every connection a player holds.
     pub fn send_text(&self, who: Dbref, text: &str) {
+        self.send_text_except(who, text, None);
+    }
+
+    /// Send one line to every connection a player holds but one.
+    fn send_text_except(&self, who: Dbref, text: &str, skip: Option<u64>) {
         for session in self.presence.sessions_for(who) {
-            if self.live.contains(&session.id) {
-                self.to_gate(ToGate::Send {
-                    session: session.id,
-                    wire: Wire::Text(text.to_string()),
-                });
+            if Some(session.id) == skip {
+                continue;
             }
+            self.send_text_to_session(session.id, text);
+        }
+    }
+
+    /// Send one line to one connection, if it is still there.
+    fn send_text_to_session(&self, session: u64, text: &str) {
+        if self.live.contains(&session) {
+            self.to_gate(ToGate::Send {
+                session,
+                wire: Wire::Text(text.to_string()),
+            });
         }
     }
 
@@ -1108,8 +1181,18 @@ impl Hub {
     }
 
     /// Run one line of input and send out everything it produced.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn run_command(&mut self, who: Dbref, line: &str) {
-        self.run_command_maybe_quietly(who, line, false);
+        self.run_command_maybe_quietly(who, line, false, None);
+    }
+
+    /// Run a command somebody typed, on the connection they typed it at.
+    ///
+    /// The connection is carried through so the answer can go back where the
+    /// question came from. Two windows onto one character are two windows, not
+    /// one screen shown twice.
+    pub fn run_command_from(&mut self, who: Dbref, line: &str, session: u64) {
+        self.run_command_maybe_quietly(who, line, false, Some(session));
     }
 
     /// Run a command whose ordinary confirmation nobody asked to see.
@@ -1127,10 +1210,16 @@ impl Hub {
     /// invisible to the room.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn run_command_quietly(&mut self, who: Dbref, line: &str) {
-        self.run_command_maybe_quietly(who, line, true);
+        self.run_command_maybe_quietly(who, line, true, None);
     }
 
-    fn run_command_maybe_quietly(&mut self, who: Dbref, line: &str, quiet: bool) {
+    fn run_command_maybe_quietly(
+        &mut self,
+        who: Dbref,
+        line: &str,
+        quiet: bool,
+        origin: Option<u64>,
+    ) {
         self.presence.touch(who);
         // So the change log says who did each thing, not merely what was done.
         self.world.set_actor(who);
@@ -1169,7 +1258,7 @@ impl Hub {
         // `deliver` routes through `presence`, so a message sent after the
         // sessions are gone reaches nobody. `@boot`'s "You have been
         // disconnected." and `quit`'s "Goodbye." were both going nowhere.
-        self.deliver(&out);
+        self.deliver_from(&out, who, origin);
         if let Some(booted) = kill.1 {
             // Completely: closing the socket while the cookie is still good
             // puts a browser straight back where it was, since a page whose
@@ -1797,6 +1886,35 @@ pub enum Stage {
     Login { attempts: u32 },
     /// A character is on it.
     Playing { who: Dbref },
+}
+
+/// Is this line the opening of an HTTP request rather than something a person
+/// typed?
+///
+/// Used at the login prompt, where a browser can arrive by accident: a socket
+/// it opened speculatively and left quiet long enough to be taken for telnet.
+/// Recognising it is worth doing because the alternative — answering a browser
+/// with MUD text — costs it a connection and a retry, and it is those retries
+/// that turn a fast server into a slow-looking page.
+///
+/// Deliberately strict: the method, a target, and the version, which is the
+/// whole request line and not merely a word that happens to match. `GET` on
+/// its own stays a perfectly good thing to type at a MUD.
+fn looks_like_http(line: &str) -> bool {
+    let mut parts = line.split(' ');
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    const METHODS: &[&str] = &[
+        "GET", "POST", "PUT", "HEAD", "DELETE", "OPTIONS", "PATCH", "TRACE", "CONNECT",
+    ];
+    METHODS.contains(&method)
+        && (target.starts_with('/') || target.starts_with("http"))
+        && version.starts_with("HTTP/")
 }
 
 /// Work out what a connection is speaking, and hand it to the right handler.
@@ -2450,6 +2568,36 @@ mod tests {
         assert!(banner.contains("connect <name> <password>"), "{banner}");
     }
 
+    #[test]
+    fn a_browser_that_wanders_into_the_login_prompt_is_recognised() {
+        // The whole request line, not a word. A browser preconnects — opens a
+        // socket while somebody is still typing an address and sends nothing —
+        // and a socket quiet for longer than the detection deadline is taken
+        // for telnet. This is how the mistake is noticed afterwards.
+        assert!(looks_like_http("GET / HTTP/1.1"));
+        assert!(looks_like_http("POST /login HTTP/1.1"));
+        assert!(looks_like_http("GET /app.js HTTP/1.0"));
+        assert!(looks_like_http("CONNECT http://x/ HTTP/1.1"));
+    }
+
+    #[test]
+    fn what_a_person_types_at_a_mud_is_not_mistaken_for_a_browser() {
+        // `get` is an ordinary MUD verb and `connect` is *the* login verb, so
+        // matching on the first word alone would break the prompt for
+        // everybody to fix it for browsers.
+        for typed in [
+            "get lamp",
+            "GET",
+            "connect God secret",
+            "CONNECT guest",
+            "get the HTTP/1.1 thing from the shelf",
+            "say GET / HTTP/1.1",
+            "",
+        ] {
+            assert!(!looks_like_http(typed), "{typed:?} was taken for a browser");
+        }
+    }
+
     #[tokio::test]
     async fn the_peeked_request_line_reaches_the_http_handler_intact() {
         let addr = running_server().await.addr;
@@ -3005,11 +3153,34 @@ mod tests {
         let mut ws = WsClient::connect(addr, Some(&cookie)).await.unwrap();
         ws.drain().await;
 
-        // Typing in one window is heard in the other: one player, two views.
+        // One character, two windows — and they are two windows. What the
+        // browser asked for is answered in the browser: a terminal that typed
+        // nothing is not told "Solar created."
         ws.send(r#"{"type":"cmd","line":"@dig Solar=east"}"#).await;
+        let answered = ws.drain().await.join("\n");
+        assert!(
+            answered.contains("Solar created"),
+            "the window that asked was not answered: {answered}"
+        );
+        let quiet = read_available(&mut telnet).await;
+        assert!(
+            !quiet.contains("Solar created"),
+            "a private answer leaked into the other window: {quiet}"
+        );
+
+        // What the room heard is a different matter: the terminal hears it,
+        // in the room's words rather than in the first person.
+        ws.send(r#"{"type":"cmd","line":"say hello"}"#).await;
         ws.drain().await;
-        let seen = read_available(&mut telnet).await;
-        assert!(seen.contains("Solar created"), "{seen}");
+        let heard = read_available(&mut telnet).await;
+        assert!(
+            heard.contains("God says") && heard.contains("hello"),
+            "the other window did not hear the room: {heard}"
+        );
+        assert!(
+            !heard.contains("You say"),
+            "a window nobody typed in claimed to have spoken: {heard}"
+        );
     }
 
     // ---- The room, as the desktop sees it ----
@@ -3385,6 +3556,131 @@ mod tests {
     }
 
     // ---- What a room is told about connections ----
+
+    /// Everything sent, kept with the connection it was sent to.
+    fn lines_by_session(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<(u64, String)> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                session,
+                wire: Wire::Text(text),
+            } = frame
+            {
+                out.push((session, text));
+            }
+        }
+        out
+    }
+
+    fn on_session(said: &[(u64, String)], session: u64) -> String {
+        said.iter()
+            .filter(|(id, _)| *id == session)
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // ---- Two windows onto one character ----
+
+    #[test]
+    fn what_you_say_is_answered_where_you_said_it() {
+        // Both connections used to get every line, so speaking in a terminal
+        // put "You say" in a browser window that had not been typed in — and
+        // typing anything at all echoed the answer into the other session.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(alice, "10.0.0.2", 21);
+        h.attach(20);
+        h.attach(21);
+        let _ = lines_by_session(&mut rx);
+
+        h.run_command_from(alice, "say hello", 20);
+        let said = lines_by_session(&mut rx);
+        let typed_at = on_session(&said, 20);
+        let other = on_session(&said, 21);
+
+        assert!(typed_at.contains("You say"), "the speaker was not answered: {typed_at}");
+        assert!(
+            !other.contains("You say"),
+            "a window nobody typed in claimed to have spoken: {other}"
+        );
+        // And it is not silent there either: it hears what the room heard.
+        assert!(
+            other.contains("Alice says"),
+            "the other window heard nothing: {other}"
+        );
+    }
+
+    #[test]
+    fn a_private_answer_stays_on_the_connection_that_asked() {
+        // `look`, `who`, a refusal — none of it is the room's business, and
+        // none of it belongs in a window that asked nothing.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(alice, "10.0.0.2", 21);
+        h.attach(20);
+        h.attach(21);
+        let _ = lines_by_session(&mut rx);
+
+        h.run_command_from(alice, "look", 20);
+        let said = lines_by_session(&mut rx);
+        assert!(!on_session(&said, 20).is_empty(), "the asker was not answered");
+        assert!(
+            on_session(&said, 21).is_empty(),
+            "a look leaked into the other window: {}",
+            on_session(&said, 21)
+        );
+    }
+
+    #[test]
+    fn a_bystander_hears_it_in_every_window_they_hold() {
+        // The rule only splits the *actor's* connections. Somebody who typed
+        // nothing is a bystander everywhere they are looking from.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let bob = h.create_character("Bob", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(bob, "10.0.0.2", 30);
+        h.log_in_as(bob, "10.0.0.3", 31);
+        for id in [20, 30, 31] {
+            h.attach(id);
+        }
+        let _ = lines_by_session(&mut rx);
+
+        h.run_command_from(alice, "say hello", 20);
+        let said = lines_by_session(&mut rx);
+        for id in [30, 31] {
+            assert!(
+                on_session(&said, id).contains("Alice says"),
+                "Bob's window {id} missed it: {}",
+                on_session(&said, id)
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_with_no_connection_behind_it_still_reaches_every_window() {
+        // Nothing was typed, so there is no connection to prefer, and picking
+        // one would silently hide half of what the world says.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 20);
+        h.log_in_as(alice, "10.0.0.2", 21);
+        h.attach(20);
+        h.attach(21);
+        let _ = lines_by_session(&mut rx);
+
+        h.send_text(alice, "The clock strikes twelve.");
+        let said = lines_by_session(&mut rx);
+        for id in [20, 21] {
+            assert!(
+                on_session(&said, id).contains("clock"),
+                "window {id} missed it"
+            );
+        }
+    }
 
     #[test]
     fn a_second_window_reconnects_rather_than_connecting_again() {

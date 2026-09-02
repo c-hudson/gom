@@ -37,10 +37,22 @@ pub struct Server {
     /// How long to wait for a new connection to reveal which protocol it
     /// speaks before assuming telnet.
     ///
-    /// A browser and a TLS client both announce themselves immediately, but a
-    /// person at a raw telnet prompt sends nothing until they type — and cannot
-    /// know what to type until the banner arrives. Too short risks
-    /// misclassifying a slow browser; too long makes every telnet user wait.
+    /// A TLS client announces itself immediately. A browser does *not*: it
+    /// opens connections speculatively — when you begin typing an address,
+    /// before you have finished — and sends nothing on them until it has a
+    /// request to make. A person at a raw telnet prompt also sends nothing,
+    /// and cannot know what to type until the banner arrives.
+    ///
+    /// So the two cases are indistinguishable and the only dial is patience,
+    /// with a real cost on each side. Too short and the server sends a MUD
+    /// banner down a browser's waiting connection, which the browser must then
+    /// throw away and retry — and a page that looks slow to load is usually
+    /// this, not bytes. Too long and every telnet user waits that long to be
+    /// greeted.
+    ///
+    /// The default errs towards the browser, because a telnet user who types
+    /// anything at all is served instantly — only the banner waits — while a
+    /// browser that gets this wrong loses whole seconds to recovery.
     pub protocol_detect_ms: u64,
 }
 
@@ -50,7 +62,7 @@ impl Default for Server {
             bind: IpAddr::from([0, 0, 0, 0]),
             port: 4201,
             name: "GOM".to_string(),
-            protocol_detect_ms: 250,
+            protocol_detect_ms: 2_000,
         }
     }
 }
