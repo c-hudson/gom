@@ -2429,3 +2429,46 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   else owns offers nothing and refuses the command, and a room you *do* own
   still renames — a check that refused everything would pass the first test
   and be useless.
+- 23.1: **A real GOMTalk bug, found by writing something big enough to hit it.**
+  Every counted loop stored its limit in one hidden variable called
+  `repeat limit`, so a loop inside another wrote its own limit into the shared
+  slot. The outer loop then finished against the inner one's number — and
+  because an inner limit is usually the *smaller*, the outer loop ended early
+  and silently, having decided it was done. Nothing errored. A handler drawing
+  a board for each of two players drew one board and reported success.
+- 23.1: The fix is a numbered hidden name per compiled loop. The space in
+  `repeat limit 3` is what keeps it out of a script's reach, and the number is
+  what keeps loops out of each other's. Nesting to any depth now works, and
+  four tests say so — including the exact shape that found it, an inner loop
+  whose limit is zero.
+- 23.1: The per-script budget went from ten statements a tick to a hundred.
+  Ten was chosen out of caution before anything had been measured; the
+  measurement in 18.1 says `max_ops_per_tick` bounds the whole scheduler at
+  under two per cent of one core *whatever this number is*, so the cap is what
+  protects the server and this only decides how much of it one script may take
+  at a time. At ten, anything that had to draw something took seconds to do it.
+- 23.1: Raising it exposed that the tick cap was only checked *between* slices,
+  so one script could carry a tick past it by most of a slice. Invisible while
+  a slice was a statement or two, and the whole point of the cap once a slice
+  is a hundred. A slice is now clamped to what the tick has left, and a
+  squeezed slice costs a script nothing on the next tick.
+- 23.1: `columns` and `highlight` on panels. Both general: a fixed number of
+  items to a row, and an item the script has marked as standing out. Neither
+  knows anything about Connect Four.
+- 23.1: The game is GOMTalk. Its board is sixty-four cells in one attribute
+  rather than eight rows in eight, because GOMTalk cannot name an attribute
+  from a variable — `the R4 of me` is fixed when the script is read, so a loop
+  over rows could not reach them.
+- 23.1: Nine tests play it: a challenge that has to be accepted, a decline that
+  leaves the board alone, a disc falling to the bottom, a second stacking on
+  it, playing out of turn, a full column refused without costing a turn, four
+  in a column, four across, and the room being told in text. They drive the
+  panels the way a person does, so if the script is wrong they fail — which is
+  the point of testing a script rather than testing that a script exists.
+- 23.1: Writing them found that every move opens a *new* window: the script
+  redraws by showing a fresh panel, and pressing a button closes the old one.
+  A test that remembered the first id pressed a window that was no longer
+  there, and the game quietly refused every move after the first.
+- 23.1: Six existing tests counted seeded objects and broke on the seventh.
+  Rewritten to count what was seeded, or to look for the thing they care about
+  by name, so the next object added is not also a failing test.

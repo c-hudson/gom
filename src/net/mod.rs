@@ -2358,8 +2358,17 @@ mod tests {
         let mut h = hub();
         h.record_failed_login("Nobody", "10.0.0.1");
         // The three founding objects plus the seeded shortcuts; nothing was
-        // made for a name that does not exist.
-        assert_eq!(h.world.len(), 8);
+        // made for a name that does not exist. Counted rather than written
+        // down, so seeding another tool is not also a failing test.
+        let seeded = h
+            .world
+            .iter()
+            .filter(|o| {
+                o.attr_value(crate::db::bootstrap::TOOL_ATTR)
+                    .is_some_and(|v| !v.is_empty())
+            })
+            .count();
+        assert_eq!(h.world.len(), 3 + seeded);
     }
 
     #[test]
@@ -3194,11 +3203,15 @@ mod tests {
         let rooms = ws.drain_of_type("room").await;
         assert_eq!(rooms.len(), 1, "{rooms:?}");
         assert_eq!(rooms[0]["name"], "Limbo");
-        // God is standing there and gets an icon, flagged as the viewer.
+        // God is standing there and gets an icon, flagged as the viewer. Found
+        // by name rather than by position: the room also holds whatever has
+        // been seeded into it, and which of them comes first is not the point.
         let contents = rooms[0]["contents"].as_array().unwrap();
-        assert_eq!(contents.len(), 1);
-        assert_eq!(contents[0]["name"], "God");
-        assert_eq!(contents[0]["is_self"], true);
+        let god = contents
+            .iter()
+            .find(|c| c["name"] == "God")
+            .unwrap_or_else(|| panic!("God is not in the room: {contents:?}"));
+        assert_eq!(god["is_self"], true);
     }
 
     #[tokio::test]
@@ -3578,6 +3591,365 @@ mod tests {
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // ---- Connect Four, played for real ----
+    //
+    // The game is a GOMTalk script, so these drive it the way a person does:
+    // double-click, press buttons, and read what comes back. Nothing here
+    // knows how the game is written — if the script is wrong these fail, which
+    // is the point of testing a script rather than testing that a script
+    // exists.
+
+    /// A world with the seeded game in it, two people, and a wire to watch.
+    fn a_game() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, Dbref) {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        crate::db::bootstrap::seed_admin_tools(&mut w);
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(crate::db::bootstrap::TOOL_ATTR).unwrap_or_default()
+                == "connect-four")
+            .map(|o| o.id)
+            .expect("no game was seeded");
+
+        let mut h = Hub::new(w);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        let bob = h.create_character("Bob", "hunter2000", "10.0.0.1").unwrap();
+        // Both in the room the game is in, and both at a keyboard.
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.world.move_to(bob, Dbref::LIMBO).unwrap();
+        // As browsers, so the sessions have a stage and panel presses reach
+        // the world — which is how the game is actually played.
+        let config = Config::default();
+        h.browser_opened(20, ada, "10.0.0.1", &config);
+        h.browser_opened(21, bob, "10.0.0.2", &config);
+        while rx.try_recv().is_ok() {}
+        (h, rx, game, ada, bob)
+    }
+
+    /// Let every script run itself out, as the server does between commands.
+    fn settle(h: &mut Hub) {
+        for _ in 0..200 {
+            h.run_scripts();
+        }
+    }
+
+    /// The last panel each connection was sent.
+    ///
+    /// Everything at once, because reading the channel empties it — a helper
+    /// that answered for one session would swallow the other's panel on the
+    /// way past, which is a thing this test learned the hard way.
+    fn panels(
+        rx: &mut mpsc::UnboundedReceiver<ToGate>,
+    ) -> std::collections::HashMap<u64, serde_json::Value> {
+        let mut found = std::collections::HashMap::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { session, wire: Wire::Event(event) } = frame
+                && event.get("type").and_then(|t| t.as_str()) == Some("panel")
+            {
+                found.insert(session, event);
+            }
+        }
+        found
+    }
+
+    fn last_panel(rx: &mut mpsc::UnboundedReceiver<ToGate>, session: u64) -> Option<serde_json::Value> {
+        panels(rx).remove(&session)
+    }
+
+    fn press(h: &mut Hub, session: u64, id: &str, button: &str, picked: &[&str]) {
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::PanelAction {
+                id: id.to_string(),
+                button: button.to_string(),
+                selection: picked.iter().map(|s| s.to_string()).collect(),
+            },
+        );
+        settle(h);
+    }
+
+    #[test]
+    fn a_challenge_has_to_be_accepted_before_anybody_plays() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+
+        // Ada opens the game and is offered the people who are here.
+        h.double_clicked(ada, game);
+        settle(&mut h);
+        let panel = last_panel(&mut rx, 20).expect("no panel reached Ada");
+        let ids: Vec<String> = panel["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect();
+        assert!(ids.contains(&bob.to_string()), "Bob was not offered: {ids:?}");
+        assert!(!ids.contains(&ada.to_string()), "Ada was offered herself");
+
+        // She challenges Bob. Nothing is being played yet.
+        let id = panel["id"].as_str().unwrap().to_string();
+        press(&mut h, 20, &id, "challenge", &[&bob.to_string()]);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "offered");
+
+        // Bob is asked, and accepting is what starts it.
+        let asked = last_panel(&mut rx, 21).expect("Bob was never asked");
+        let asked_id = asked["id"].as_str().unwrap().to_string();
+        press(&mut h, 21, &asked_id, "accept", &[]);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+        assert_eq!(h.world.attr_value(game, "TURN").unwrap_or_default(), "O");
+    }
+
+    #[test]
+    fn declining_leaves_the_board_alone() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        h.double_clicked(ada, game);
+        settle(&mut h);
+        let id = last_panel(&mut rx, 20).unwrap()["id"].as_str().unwrap().to_string();
+        press(&mut h, 20, &id, "challenge", &[&bob.to_string()]);
+        let asked = last_panel(&mut rx, 21).expect("Bob was never asked");
+        let asked_id = asked["id"].as_str().unwrap().to_string();
+        press(&mut h, 21, &asked_id, "decline", &[]);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "idle");
+    }
+
+    /// The board each player is looking at.
+    ///
+    /// A map rather than two ids because every move opens a *new* window: the
+    /// script redraws by showing a fresh panel, and the old one is closed the
+    /// moment its button is pressed. A test that remembered the first id would
+    /// press a window that is no longer there, and the game would quietly
+    /// refuse every move after the first.
+    #[derive(Default)]
+    struct Watch {
+        /// The panel each connection is looking at now.
+        boards: std::collections::HashMap<u64, serde_json::Value>,
+        /// Everything said to anybody, in order.
+        said: String,
+    }
+
+    impl Watch {
+        fn id(&self, session: u64) -> String {
+            self.boards
+                .get(&session)
+                .unwrap_or_else(|| panic!("session {session} has no board"))["id"]
+                .as_str()
+                .expect("a panel id")
+                .to_string()
+        }
+    }
+
+    /// Take everything waiting on the wire and file it.
+    ///
+    /// One pass, because reading the channel empties it: a helper that
+    /// answered one question would swallow the answer to the next.
+    fn absorb(rx: &mut mpsc::UnboundedReceiver<ToGate>, watch: &mut Watch) {
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::Send { session, wire: Wire::Event(event) } => {
+                    if event.get("type").and_then(|t| t.as_str()) == Some("panel") {
+                        watch.boards.insert(session, event);
+                    }
+                }
+                ToGate::Send { wire: Wire::Text(text), .. } => {
+                    watch.said.push_str(&text);
+                    watch.said.push('\n');
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Get to a game in progress, with both boards on screen.
+    fn playing(
+        h: &mut Hub,
+        rx: &mut mpsc::UnboundedReceiver<ToGate>,
+        game: Dbref,
+        ada: Dbref,
+        bob: Dbref,
+    ) -> Watch {
+        let mut watch = Watch::default();
+        h.double_clicked(ada, game);
+        settle(h);
+        absorb(rx, &mut watch);
+        let chooser = watch.id(20);
+        press(h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(rx, &mut watch);
+        let asked = watch.id(21);
+        press(h, 21, &asked, "accept", &[]);
+        absorb(rx, &mut watch);
+        assert!(watch.boards.contains_key(&20), "Ada got no board");
+        assert!(watch.boards.contains_key(&21), "Bob got no board");
+        let _ = game;
+        watch.said.clear();
+        watch
+    }
+
+    /// Drop a disc into a column, on whichever board that player has now.
+    fn play(
+        h: &mut Hub,
+        rx: &mut mpsc::UnboundedReceiver<ToGate>,
+        watch: &mut Watch,
+        session: u64,
+        column: &str,
+    ) {
+        let id = watch.id(session);
+        press(h, session, &id, column, &[]);
+        absorb(rx, watch);
+    }
+
+    /// The board as sixty-four cells, so a test can say where a disc is.
+    fn cells(h: &Hub, game: Dbref) -> Vec<String> {
+        h.world
+            .attr_value(game, "BOARD")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_disc_falls_to_the_bottom_of_the_column() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+
+        // Row 8 is the bottom, so column 4 of row 8 is cell 60 — index 59.
+        let board = cells(&h, game);
+        assert_eq!(board.len(), 64, "the board is not 64 cells");
+        assert_eq!(board[59], "O", "the disc did not land at the bottom");
+        assert_eq!(board[51], ".", "something is stacked above it");
+        assert_eq!(h.world.attr_value(game, "TURN").unwrap_or_default(), "X");
+    }
+
+    #[test]
+    fn a_second_disc_stacks_on_the_first() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+        let board = cells(&h, game);
+        assert_eq!(board[59], "O", "the first disc moved");
+        assert_eq!(board[51], "X", "the second did not stack on it");
+    }
+
+    #[test]
+    fn you_cannot_play_out_of_turn() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        // Bob goes first, and it is not his turn.
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+        assert!(
+            cells(&h, game).iter().all(|c| c == "."),
+            "a disc was played out of turn"
+        );
+        assert_eq!(h.world.attr_value(game, "TURN").unwrap_or_default(), "O");
+    }
+
+    #[test]
+    fn four_in_a_column_wins_and_the_four_are_marked() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+
+        // Ada builds a column at 1 while Bob answers at 2.
+        for round in 0..3 {
+            play(&mut h, &mut rx, &mut watch, 20, "1");
+            play(&mut h, &mut rx, &mut watch, 21, "2");
+            assert_eq!(
+                h.world.attr_value(game, "STATE").unwrap_or_default(),
+                "playing",
+                "the game ended early, in round {round}"
+            );
+        }
+        play(&mut h, &mut rx, &mut watch, 20, "1");
+
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "over");
+        let win = h.world.attr_value(game, "WIN").unwrap_or_default().to_string();
+        let mut won: Vec<i64> = win
+            .split_whitespace()
+            .map(|c| c.parse().expect("a cell number"))
+            .collect();
+        won.sort_unstable();
+        // Column 1 of rows 5, 6, 7 and 8.
+        assert_eq!(won, vec![33, 41, 49, 57], "the winning four are wrong: {win}");
+        assert!(
+            h.world.attr_value(game, "MSG").unwrap_or_default().contains("Ada"),
+            "the winner is not named"
+        );
+
+        // And the board that went out has exactly those four marked.
+        let marked: Vec<String> = watch.boards[&20]["items"]
+            .as_array()
+            .expect("a board has items")
+            .iter()
+            .filter(|i| i["mark"].as_bool().unwrap_or(false))
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(marked.len(), 4, "marked cells: {marked:?}");
+        for cell in [33, 41, 49, 57] {
+            assert!(marked.contains(&format!("cell{cell}")), "{marked:?}");
+        }
+    }
+
+    #[test]
+    fn four_across_wins_too() {
+        // A different direction, because a win check that only looked down
+        // would pass every test above.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        for column in ["1", "2", "3"] {
+            play(&mut h, &mut rx, &mut watch, 20, column);
+            play(&mut h, &mut rx, &mut watch, 21, "8");
+        }
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "over");
+        let mut won: Vec<i64> = h
+            .world
+            .attr_value(game, "WIN")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|c| c.parse().expect("a cell number"))
+            .collect();
+        won.sort_unstable();
+        assert_eq!(won, vec![57, 58, 59, 60]);
+    }
+
+    #[test]
+    fn a_full_column_is_refused_rather_than_losing_a_turn() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        // Eight discs into column 5 fills it, alternating.
+        for n in 0..8 {
+            let session = if n % 2 == 0 { 20 } else { 21 };
+            play(&mut h, &mut rx, &mut watch, session, "5");
+        }
+        assert_eq!(cells(&h, game).iter().filter(|c| *c != ".").count(), 8);
+        let turn_before = h.world.attr_value(game, "TURN").unwrap_or_default().to_string();
+        let session = if turn_before == "O" { 20 } else { 21 };
+        play(&mut h, &mut rx, &mut watch, session, "5");
+        assert_eq!(cells(&h, game).iter().filter(|c| *c != ".").count(), 8, "a ninth disc went in");
+        assert_eq!(
+            h.world.attr_value(game, "TURN").unwrap_or_default(),
+            turn_before,
+            "a refused move cost somebody their turn"
+        );
+    }
+
+    #[test]
+    fn the_room_is_told_what_is_happening() {
+        // A GUI app that only spoke to browsers would leave a terminal out of
+        // a game going on in front of it.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+
+        let said = &watch.said;
+        let _ = game;
+        assert!(said.contains("1 2 3 4 5 6 7 8"), "no board reached the room:\n{said}");
+        assert!(said.contains('O'), "no discs in the room's board:\n{said}");
     }
 
     // ---- Two windows onto one character ----

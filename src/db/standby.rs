@@ -298,7 +298,13 @@ mod tests {
             standby.catch_up().unwrap();
         }
         same_world(standby.world(), &primary.world);
-        assert_eq!(standby.world().get(Dbref::LIMBO).unwrap().contents.len(), 2);
+        // Whatever the primary has, rather than a number written down here:
+        // seeding a new object into room 2 is not a replication failure.
+        assert_eq!(
+            standby.world().get(Dbref::LIMBO).unwrap().contents,
+            primary.world.get(Dbref::LIMBO).unwrap().contents
+        );
+        assert!(standby.world().get(Dbref::LIMBO).unwrap().contents.contains(&lamp));
     }
 
     #[test]

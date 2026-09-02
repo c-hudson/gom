@@ -1180,6 +1180,39 @@ html, body {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+/* A fixed number of items to a row, for a script that is drawing something
+   with a shape rather than listing things. The column count itself comes from
+   the panel, as an inline style: it is data, not design. */
+.panel-grid {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: stretch;
+}
+
+.panel-grid .panel-item {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-grid .panel-label {
+  font-size: inherit;
+  line-height: 1;
+}
+
+/* Whatever the script called important. It has to read at a glance without
+   moving anything — a cell that grew when it was marked would shift the whole
+   board on the last move of a game. */
+.panel-item.marked {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  font-weight: 700;
+}
+
 .panel-art {
   display: block;
   width: 100%;

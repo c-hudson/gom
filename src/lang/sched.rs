@@ -24,15 +24,41 @@ pub type Pid = u64;
 
 /// Slowest priority, and the number a budget is subtracted from.
 ///
-/// A priority of 1 buys `11 - 1 = 10` statements a tick; a priority of 10 buys
-/// one. The arithmetic is here rather than spelled out at the call site so
-/// there is one place to look when someone asks what a priority means.
+/// The arithmetic is here rather than spelled out at the call site so there is
+/// one place to look when someone asks what a priority means.
 pub const SLOWEST: u8 = 10;
 
+/// What the best priority is worth per 100 ms tick.
+///
+/// This was ten, and ten was picked out of caution rather than out of
+/// measurement. The measurement, when it was finally taken, said the caution
+/// was misplaced: five hundred scripts looping flat out cost **0.26 ms** of a
+/// 100 ms tick, and `max_ops_per_tick` — twenty thousand statements, about
+/// 1.7 ms — bounds the whole scheduler at under two per cent of one core
+/// whatever this number is. The cap is what protects the server; this only
+/// decides how much of that cap a single script may take at a time.
+///
+/// At ten, a script could do a hundred statements a second, and anything that
+/// had to *draw* something — a board of sixty-four squares, a list of any
+/// length — took seconds to do it. That is not a language limit, it is this
+/// constant, and it was costing far more than it was buying.
+///
+/// Raising it does not raise the ceiling, so it cannot make the server slower
+/// in the worst case. Under heavy load it trades breadth for depth: fewer
+/// scripts get a slice each tick, and each does more with it. Round-robin
+/// means everybody still moves forward, and total throughput is unchanged.
+pub const TOP_SPEED: u32 = 100;
+
 /// How many statements a priority is worth per tick.
+///
+/// Priority 1 gets [`TOP_SPEED`], priority 10 a tenth of it, and the rest in
+/// between — the same shape the numbers have always had, ten times larger.
+/// Never zero: a priority that bought nothing would be a script that never
+/// ran, which is not what the slowest setting is supposed to mean.
 pub fn budget_for(priority: u8) -> u32 {
-    let priority = priority.clamp(1, SLOWEST);
-    (SLOWEST + 1 - priority) as u32
+    let priority = priority.clamp(1, SLOWEST) as u32;
+    let share = (SLOWEST as u32 + 1 - priority) * TOP_SPEED / SLOWEST as u32;
+    share.max(1)
 }
 
 /// What a process is doing.
@@ -338,8 +364,17 @@ impl Scheduler {
 
             process.state = State::Ready;
             let before = process.vm.statements_used();
+            // Never more than the tick has left. Without this the cap is only
+            // checked *between* slices, so one script could carry a tick past
+            // it by most of a slice — invisible while a slice was a statement
+            // or two, and the whole point of the cap once a slice is a
+            // hundred. The script keeps its priority's budget; it simply
+            // cannot spend more of this tick than the tick has.
+            let room = self.limits.statements_per_tick.saturating_sub(statements);
+            let full = process.vm.cap_next_slice(room);
             host.enter(process.object, process.owner, process.actor);
             let outcome = process.vm.run(host);
+            process.vm.restore_slice(full);
             let used = (process.vm.statements_used() - before) as u32;
             statements += used;
             report.ran += 1;
@@ -534,16 +569,24 @@ mod tests {
     #[test]
     fn a_priority_buys_a_number_of_statements() {
         // The plan's arithmetic: 1 is fastest at ten a tick, 10 is slowest at one.
-        assert_eq!(budget_for(1), 10);
-        assert_eq!(budget_for(2), 9);
-        assert_eq!(budget_for(5), 6);
-        assert_eq!(budget_for(10), 1);
+        assert_eq!(budget_for(1), TOP_SPEED);
+        assert_eq!(budget_for(2), TOP_SPEED * 9 / 10);
+        assert_eq!(budget_for(5), TOP_SPEED * 6 / 10);
+        assert_eq!(budget_for(10), TOP_SPEED / 10);
+        // The shape is what matters, not the size: better priority, more
+        // statements, and never nothing at all.
+        for p in 1..=SLOWEST {
+            assert!(budget_for(p) >= 1, "priority {p} bought nothing");
+            if p > 1 {
+                assert!(budget_for(p - 1) > budget_for(p), "priority {p} is not ordered");
+            }
+        }
     }
 
     #[test]
     fn a_priority_outside_the_range_is_brought_back_into_it() {
-        assert_eq!(budget_for(0), 10);
-        assert_eq!(budget_for(200), 1);
+        assert_eq!(budget_for(0), TOP_SPEED);
+        assert_eq!(budget_for(200), TOP_SPEED / 10);
     }
 
     #[test]
@@ -560,8 +603,8 @@ mod tests {
         host.said.clear();
         sched.tick(&mut host);
 
-        assert_eq!(host.from(Dbref(7)).len(), 10);
-        assert_eq!(host.from(Dbref(8)).len(), 1);
+        assert_eq!(host.from(Dbref(7)).len(), budget_for(1) as usize);
+        assert_eq!(host.from(Dbref(8)).len(), budget_for(10) as usize);
     }
 
     #[test]
@@ -594,10 +637,51 @@ mod tests {
 
         assert!(!host.from(Dbref(8)).is_empty(), "the second script never ran");
         // Each spends one statement of its first tick entering the loop, and
-        // its whole budget on every tick after that. Priority 1 is allowed ten
-        // statements a tick; priority 10, one.
-        assert_eq!(host.from(Dbref(8)).len(), 10 * ticks - 1);
-        assert_eq!(host.from(Dbref(7)).len(), ticks - 1);
+        // its whole budget on every tick after that.
+        assert_eq!(host.from(Dbref(8)).len(), budget_for(1) as usize * ticks - 1);
+        assert_eq!(host.from(Dbref(7)).len(), budget_for(10) as usize * ticks - 1);
+    }
+
+    #[test]
+    fn one_script_cannot_carry_a_tick_past_its_cap() {
+        // The cap used to be checked only *between* slices, so a script could
+        // take a tick past it by most of a slice. That was invisible while a
+        // slice was a statement or two and became the whole point of the cap
+        // once a slice was a hundred: the cap is what bounds the scheduler at
+        // a couple of per cent of a core, and a bound that can be exceeded by
+        // ten times is not one.
+        let mut sched = Scheduler::new(TickLimits {
+            statements_per_tick: 5,
+            ..TickLimits::default()
+        });
+        // One script, best priority, wanting far more than the tick allows.
+        spawn(&mut sched, 1, 1, "repeat\n say \"x\"\nend repeat");
+
+        let mut host = Recorder::default();
+        let report = sched.tick(&mut host);
+        assert!(
+            report.statements <= 5,
+            "one slice ran {} statements in a tick capped at 5",
+            report.statements
+        );
+    }
+
+    #[test]
+    fn a_squeezed_slice_does_not_cost_a_script_its_priority() {
+        // Clamping is about this tick, not about the script: the next tick
+        // hands back the whole budget its priority buys.
+        let mut sched = Scheduler::new(TickLimits {
+            statements_per_tick: 2,
+            ..TickLimits::default()
+        });
+        spawn(&mut sched, 1, 1, "repeat\n say \"x\"\nend repeat");
+        let mut host = Recorder::default();
+        sched.tick(&mut host);
+        // Room again, and the whole budget is available.
+        sched.limits.statements_per_tick = TickLimits::default().statements_per_tick;
+        host.said.clear();
+        sched.tick(&mut host);
+        assert_eq!(host.from(Dbref(1)).len(), budget_for(1) as usize);
     }
 
     #[test]

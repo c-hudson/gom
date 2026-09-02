@@ -149,6 +149,24 @@ pub struct Vm {
 }
 
 impl Vm {
+    /// Run at most this many statements in the next slice, whatever the
+    /// priority allows, and give back what it was.
+    ///
+    /// For the scheduler, which has a budget for the whole tick as well as one
+    /// per script: a slice that ignored the tick's remaining room would carry
+    /// it past its cap. Narrow on purpose — the limits themselves stay the
+    /// VM's own business.
+    pub fn cap_next_slice(&mut self, most: u32) -> u32 {
+        let was = self.limits.statements_per_slice;
+        self.limits.statements_per_slice = was.min(most).max(1);
+        was
+    }
+
+    /// Put back what `cap_next_slice` returned.
+    pub fn restore_slice(&mut self, was: u32) {
+        self.limits.statements_per_slice = was;
+    }
+
     /// Start a handler.
     ///
     /// `arguments` are bound to its parameters; any it does not declare are
@@ -526,6 +544,73 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_loop_inside_a_loop_runs_all_the_way_round() {
+        // Every counted loop used to share one hidden slot called
+        // `repeat limit`, so a loop inside another wrote its own limit into
+        // it. The outer loop then finished against the inner one's number —
+        // and since an inner limit is usually smaller, the outer loop stopped
+        // early and *silently*, having decided it was done. A script drawing a
+        // board for each of two players drew one board.
+        let (said, _) = run("\
+  repeat with outer = 1 to 3\n\
+    repeat with inner = 1 to 2\n\
+      say \"in\"\n\
+    end repeat\n\
+    say \"out\" && outer\n\
+  end repeat\n\
+");
+        let outs: Vec<&String> = said.iter().filter(|s| s.starts_with("say(out")).collect();
+        assert_eq!(outs.len(), 3, "the outer loop ran {} times: {said:?}", outs.len());
+        assert_eq!(said.iter().filter(|s| *s == "say(in)").count(), 6);
+    }
+
+    #[test]
+    fn an_empty_inner_loop_does_not_end_the_one_around_it() {
+        // The exact shape that found this: the inner loop's limit was zero, so
+        // the outer loop's `<= limit` was false the moment it was checked.
+        let (said, _) = run("\
+  repeat with outer = 1 to 3\n\
+    repeat with inner = 1 to 0\n\
+      say \"never\"\n\
+    end repeat\n\
+    say \"round\"\n\
+  end repeat\n\
+");
+        assert_eq!(said.iter().filter(|s| *s == "say(round)").count(), 3, "{said:?}");
+        assert!(!said.iter().any(|s| s == "say(never)"));
+    }
+
+    #[test]
+    fn loops_of_different_kinds_do_not_share_a_counter_either() {
+        // `repeat 3 times` has a hidden counter of its own, and it had the
+        // same problem for the same reason.
+        let (said, _) = run("\
+  repeat with outer = 1 to 2\n\
+    repeat 2 times\n\
+      say \"tick\"\n\
+    end repeat\n\
+    say \"round\"\n\
+  end repeat\n\
+");
+        assert_eq!(said.iter().filter(|s| *s == "say(round)").count(), 2, "{said:?}");
+        assert_eq!(said.iter().filter(|s| *s == "say(tick)").count(), 4, "{said:?}");
+    }
+
+    #[test]
+    fn three_deep_is_no_different_from_two() {
+        let (said, _) = run("\
+  repeat with a = 1 to 2\n\
+    repeat with b = 1 to 2\n\
+      repeat with c = 1 to 2\n\
+        say \"leaf\"\n\
+      end repeat\n\
+    end repeat\n\
+  end repeat\n\
+");
+        assert_eq!(said.iter().filter(|s| *s == "say(leaf)").count(), 8, "{said:?}");
+    }
     use super::*;
     use crate::lang::compiler::build;
 

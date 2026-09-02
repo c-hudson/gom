@@ -229,6 +229,18 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // Not in the master room: a game is somewhere you go, not something on
+    // everybody's desktop. Room 2 is where people arrive.
+    if existing(world, "connect-four").is_none()
+        && world.exists(Dbref::LIMBO)
+        && let Ok(id) = world.create(ObjType::Thing, "Connect Four", god)
+    {
+        added += 1;
+        world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
+        let _ = world.set_attr_internal(id, TOOL_ATTR, "connect-four");
+        write_connect_four(world, id);
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // Written when approving said "1 picture(s) approve d." and
@@ -440,6 +452,260 @@ end double_click
     );
 }
 
+/// Connect Four, written in GOMTalk like anything anybody else would build.
+///
+/// The point of it is that it is not special. It stores its board in its own
+/// attributes, draws itself with the same `panel` verbs the Approval Gallery
+/// uses, and talks to the room with `emit` — so it plays in a browser and at a
+/// telnet prompt at the same time, and somebody who wants a different game can
+/// read this one and write theirs.
+///
+/// The board is sixty-four cells in one attribute, `.` for empty, read with
+/// `word(i, board)` where `i` is `(row - 1) * 8 + column` and row 1 is the top.
+/// One attribute rather than eight rows because GOMTalk has no way to name an
+/// attribute from a variable — `the R4 of me` is fixed when the script is
+/// read, so a loop over rows could not reach them.
+fn write_connect_four(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "A game of Connect Four for two. Double-click it, pick somebody who is \
+         here, and they get to accept or decline. The board shows in a window \
+         for both players and in the room for everyone watching.",
+    );
+    let _ = world.set_attr_internal(id, "STATE", "idle");
+    let _ = world.set_attr_internal(id, "SCRIPT", CONNECT_FOUR);
+}
+
+/// The game, as a script somebody could have typed.
+pub const CONNECT_FOUR: &str = r#"
+on double_click
+  put the STATE of me into state
+  if state is "playing" then
+    send "draw" to me
+    exit double_click
+  end if
+  if state is "offered" then
+    tell the actor "A challenge is already waiting to be answered."
+    exit double_click
+  end if
+  put things(here) into everyone
+  put 0 into found
+  new panel "Connect Four"
+  choose "one"
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into who
+    if the kind of who is "player" and the connected of who and who is not the actor then
+      add who
+      put found + 1 into found
+    end if
+  end repeat
+  if found is 0 then
+    tell the actor "There is nobody else here to play against."
+    exit double_click
+  end if
+  button "challenge" "Challenge"
+  show panel to the actor
+end double_click
+
+on panel_action pressed picked
+  if pressed is "challenge" then
+    if words(picked) is 0 then
+      tell the actor "Pick somebody to play against."
+      exit panel_action
+    end if
+    set the PLAYO of me to the actor
+    set the PLAYX of me to word(1, picked)
+    set the STATE of me to "offered"
+    new panel "Connect Four"
+    add the actor "has challenged you to a game."
+    button "accept" "Accept"
+    button "decline" "Decline"
+    show panel to word(1, picked)
+    tell the actor "Challenge sent. Waiting for an answer."
+    emit name(the actor) && "challenges" && name(word(1, picked)) && "to Connect Four."
+    exit panel_action
+  end if
+  if pressed is "decline" then
+    emit name(the actor) && "declines the game."
+    send "reset" to me
+    exit panel_action
+  end if
+  if pressed is "accept" then
+    send "begin" to me
+    exit panel_action
+  end if
+  if pressed is "again" then
+    send "reset" to me
+    exit panel_action
+  end if
+
+  put number(pressed) into col
+  if col < 1 or col > 8 then
+    exit panel_action
+  end if
+  if the STATE of me is not "playing" then
+    tell the actor "No game is going on."
+    exit panel_action
+  end if
+  put the TURN of me into turn
+  put the PLAYO of me into po
+  put the PLAYX of me into px
+  if turn is "O" and the actor is not po then
+    tell the actor "It is not your turn."
+    exit panel_action
+  end if
+  if turn is "X" and the actor is not px then
+    tell the actor "It is not your turn."
+    exit panel_action
+  end if
+
+  put the BOARD of me into b
+  put 0 into landed
+  repeat with k = 1 to 8
+    put 9 - k into r
+    if landed is 0 and word((r - 1) * 8 + col, b) is "." then
+      put r into landed
+    end if
+  end repeat
+  if landed is 0 then
+    tell the actor "That column is full."
+    exit panel_action
+  end if
+
+  put (landed - 1) * 8 + col into spot
+  put "" into nb
+  repeat with i = 1 to 64
+    if i is spot then
+      put nb && turn into nb
+    else
+      put nb && word(i, b) into nb
+    end if
+  end repeat
+  set the BOARD of me to nb
+  set the MOVES of me to the MOVES of me + 1
+
+  set the WIN of me to ""
+  put "0 1 1 0 1 1 1 -1" into dirs
+  repeat with d = 1 to 4
+    put number(word(d * 2 - 1, dirs)) into dr
+    put number(word(d * 2, dirs)) into dc
+    put "" into line
+    put 0 into run
+    repeat with s = 1 to 7
+      put landed + dr * (s - 4) into rr
+      put col + dc * (s - 4) into cc
+      put 0 into ok
+      if rr >= 1 and rr <= 8 and cc >= 1 and cc <= 8 then
+        if word((rr - 1) * 8 + cc, nb) is turn then
+          put 1 into ok
+        end if
+      end if
+      if ok is 1 then
+        put line && ((rr - 1) * 8 + cc) into line
+        put run + 1 into run
+      else
+        put "" into line
+        put 0 into run
+      end if
+      if run >= 4 and the WIN of me is "" then
+        set the WIN of me to line
+      end if
+    end repeat
+  end repeat
+
+  if the WIN of me is not "" then
+    set the STATE of me to "over"
+    set the MSG of me to "*** " & name(the actor) & " won the game! ***"
+    emit "*** " & name(the actor) & " won the game! ***"
+  else
+    if the MOVES of me >= 64 then
+      set the STATE of me to "over"
+      set the MSG of me to "The board is full. A draw."
+      emit "Connect Four: the board is full. A draw."
+    else
+      if turn is "O" then
+        set the TURN of me to "X"
+        set the MSG of me to name(px) && "to play."
+      else
+        set the TURN of me to "O"
+        set the MSG of me to name(po) && "to play."
+      end if
+    end if
+  end if
+  send "draw" to me
+end panel_action
+
+on begin
+  put "" into b
+  repeat with i = 1 to 64
+    put b && "." into b
+  end repeat
+  set the BOARD of me to b
+  set the WIN of me to ""
+  set the MOVES of me to 0
+  set the TURN of me to "O"
+  set the STATE of me to "playing"
+  set the MSG of me to name(the PLAYO of me) && "to play."
+  emit "Connect Four:" && name(the PLAYO of me) && "(O) against" && name(the PLAYX of me) && "(X)."
+  send "draw" to me
+end begin
+
+on reset
+  set the STATE of me to "idle"
+  set the WIN of me to ""
+  set the MSG of me to ""
+end reset
+
+on draw
+  put the BOARD of me into b
+  put the WIN of me into win
+  put the PLAYO of me into po
+  put the PLAYX of me into px
+  emit "  --------------------------------"
+  repeat with r = 1 to 8
+    put "" into line
+    repeat with c = 1 to 8
+      put line & "|" & word((r - 1) * 8 + c, b) into line
+    end repeat
+    emit "  " & line & "|"
+  end repeat
+  emit "  --------------------------------"
+  emit "   1 2 3 4 5 6 7 8"
+  emit "  O:" && name(po) & "   X:" && name(px)
+  emit "  " & the MSG of me
+  repeat with v = 1 to 2
+    put po into who
+    if v is 2 then
+      put px into who
+    end if
+    new panel "Connect Four"
+    arrange "thumbnails"
+    columns 8
+    choose "none"
+    repeat with i = 1 to 64
+      add ("cell" & i) word(i, b)
+    end repeat
+    repeat with i = 1 to words(win)
+      highlight ("cell" & word(i, win))
+    end repeat
+    if the STATE of me is "playing" then
+      button "1" "1"
+      button "2" "2"
+      button "3" "3"
+      button "4" "4"
+      button "5" "5"
+      button "6" "6"
+      button "7" "7"
+      button "8" "8"
+    else
+      button "again" "New game"
+    end if
+    show panel to who
+  end repeat
+end draw
+"#;
+
 fn write_gallery(world: &mut World, gallery: Dbref) {
     let _ = world.set_attr_internal(
         gallery,
@@ -500,6 +766,76 @@ end panel_open
 
 #[cfg(test)]
 mod tests {
+
+    /// Every script this server ships must compile, and the message must name
+    /// the line when one does not.
+    ///
+    /// A seeded script that does not parse is the worst kind of broken: it is
+    /// written into every new world, it fails only when somebody touches the
+    /// object, and it fails as a log line nobody is reading. The Logout
+    /// shortcut shipped in exactly that state once, saying `logout the actor`
+    /// after the verb had become `quit`.
+    #[test]
+    fn every_script_this_server_ships_compiles() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        seed_admin_tools(&mut w);
+
+        let mut checked = 0;
+        for object in w.iter() {
+            let source = object.attr_value("SCRIPT").unwrap_or_default();
+            if source.trim().is_empty() {
+                continue;
+            }
+            checked += 1;
+            if let Some(fault) = crate::lang::compiler::check(source) {
+                let line = source
+                    .lines()
+                    .nth(fault.line.saturating_sub(1) as usize)
+                    .unwrap_or("")
+                    .trim();
+                panic!(
+                    "{}'s script does not compile at line {}: {}\n  {line}",
+                    object.name, fault.line, fault.message
+                );
+            }
+        }
+        assert!(checked >= 4, "only {checked} scripts were checked");
+    }
+
+    #[test]
+    fn the_game_is_in_room_two_and_belongs_to_nobody_in_particular() {
+        // Where people arrive, rather than on everybody's desktop: a game is
+        // somewhere you go.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed_admin_tools(&mut w);
+
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "connect-four")
+            .expect("no Connect Four was seeded");
+        assert_eq!(game.location, Dbref::LIMBO);
+        assert_eq!(game.owner, Dbref::GOD);
+        assert_eq!(game.attr_value("STATE").unwrap_or_default(), "idle");
+    }
+
+    #[test]
+    fn seeding_twice_does_not_make_two_games() {
+        // `seed_admin_tools` runs on every start, which is what lets an older
+        // world catch up — and would make a second board every boot if the
+        // marker were not looked for first.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed_admin_tools(&mut w);
+        seed_admin_tools(&mut w);
+        let games = w
+            .iter()
+            .filter(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "connect-four")
+            .count();
+        assert_eq!(games, 1);
+    }
     use super::*;
 
     #[test]
@@ -515,8 +851,8 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 5,
-            "Admin, Logout, the two editors and the Approval Gallery"
+            seeded, 6,
+            "Admin, Logout, the two editors, the Approval Gallery and Connect Four"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -728,8 +1064,13 @@ mod tests {
             assert!(w.destroy(id).is_err(), "{id} was destructible");
         }
         // The seeded shortcuts are ordinary objects and are not protected —
-        // only the world itself is.
-        assert_eq!(w.len(), 8);
+        // only the world itself is. Counted from what was seeded rather than
+        // written down, so adding a seventh tool is not also a failing test.
+        let seeded = w
+            .iter()
+            .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
+            .count();
+        assert_eq!(w.len(), 3 + seeded);
     }
 
     #[test]
@@ -869,16 +1210,27 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .map(|o| o.id)
             .collect();
-        assert_eq!(tools.len(), 5, "Admin, Logout, two editors and the Gallery");
+        assert_eq!(
+            tools.len(),
+            6,
+            "Admin, Logout, two editors, the Gallery and Connect Four"
+        );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 5, "all of them should come back");
-        assert!(w.iter().any(|o| o.name == "Admin"));
-        assert!(w.iter().any(|o| o.name == "Logout"));
-        assert!(w.iter().any(|o| o.name == "Approval Gallery"));
+        assert_eq!(seed_admin_tools(&mut w), 6, "all of them should come back");
+        for name in [
+            "Admin",
+            "Logout",
+            "Picture Editor",
+            "Script Editor",
+            "Approval Gallery",
+            "Connect Four",
+        ] {
+            assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
+        }
     }
 
     #[test]

@@ -20,6 +20,12 @@ use crate::lang::vm::Host;
 use crate::perm;
 use crate::session::Presence;
 
+/// The widest a panel may be told to lay itself out.
+///
+/// A board with more columns than this is not a board anybody can read on a
+/// screen, and a script asking for a thousand is a script with a bug in it.
+const MOST_COLUMNS: u32 = 24;
+
 /// The world, as a running script sees it.
 pub struct WorldHost<'a> {
     pub world: &'a mut World,
@@ -300,6 +306,7 @@ impl<'a> WorldHost<'a> {
                     String::new()
                 },
                 sub: Self::text_of(args, 2),
+                mark: false,
             });
         }
 
@@ -316,6 +323,7 @@ impl<'a> WorldHost<'a> {
             label,
             image: String::new(),
             sub: Self::text_of(args, 2),
+            mark: false,
         })
     }
 
@@ -703,6 +711,31 @@ impl Host for WorldHost<'_> {
             "add" => {
                 let item = self.item_from(args)?;
                 self.draft_mut()?.add_item(item)?;
+                Ok(Value::Nothing)
+            }
+            "columns" => {
+                let wanted = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                if !(1.0..=MOST_COLUMNS as f64).contains(&wanted) {
+                    return Err(format!(
+                        "a panel can be 1 to {MOST_COLUMNS} columns wide: columns 8"
+                    ));
+                }
+                self.draft_mut()?.columns = wanted as u32;
+                Ok(Value::Nothing)
+            }
+            "highlight" => {
+                let key = Self::text_of(args, 0);
+                if key.trim().is_empty() {
+                    return Err("highlight which one? highlight \"4-8\"".into());
+                }
+                // Silent when nothing matches. A script marking the winning
+                // four does not want to be stopped because one of them was
+                // never added — it wants the other three drawn.
+                for item in &mut self.draft_mut()?.items {
+                    if item.key == key {
+                        item.mark = true;
+                    }
+                }
                 Ok(Value::Nothing)
             }
             "button" | "danger" => {

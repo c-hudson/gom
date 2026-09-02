@@ -232,6 +232,29 @@ it is sent** rather than refused, which costs nothing in the stored result
 since the server was going to scale it anyway. The page is told the limits when
 it connects, so it can never disagree with the server about them.
 
+## Connect Four
+
+A game for two in room 2, written in GOMTalk like anything anybody else would
+build. Double-click it, pick somebody who is in the room, and they get a window
+asking whether they want to play. The board shows in a window for both players
+and in the room as text for everyone watching, so a browser and a telnet client
+can play each other. The winning four are highlighted.
+
+It is not special, and that is the point of it. The board is sixty-four cells
+in one of its own attributes, it draws itself with the same `panel` verbs the
+Approval Gallery uses, and it talks to the room with `emit`. `@program
+"Connect Four"` prints the whole thing; somebody who wants a different game can
+read this one and write theirs.
+
+Two things were added to make it possible, both general:
+
+* `columns 8` lays a panel's items out a fixed number to a row, rather than as
+  many as fit. A gallery of pictures wants as many as fit; a board is eight
+  columns however wide the window is, or it is not a board.
+* `highlight "key"` marks an item as standing out. What "important" means is
+  the script's business — the winning four, the row that just changed, the one
+  that failed — and the page only knows to make it obvious.
+
 ## Two small applications
 
 Two objects sit in the master room and are on everybody's shortcut bar:
@@ -345,7 +368,8 @@ write, and a variable may be called `count`, `name`, or `repeat` without
 anything being swallowed.
 
 Scripts are **preemptively multitasked**. A profile carries a priority from 1 to
-10: priority 1 is allowed ten statements per 100 ms tick, priority 10 gets one.
+10: priority 1 is allowed a hundred statements per 100 ms tick, priority 10 a
+tenth of that.
 Nothing a script does can slow down connecting, talking, or moving, because
 those never enter the queue at all — they run straight against the world.
 

@@ -80,6 +80,13 @@ pub struct Item {
     /// A second line, smaller. Who uploaded it, when, that sort of thing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sub: String,
+    /// Drawn as standing out from the rest.
+    ///
+    /// Whatever "the important ones" means is the script's business — the
+    /// winning four in a row, the item that just changed, the one that failed.
+    /// The page only knows to make it obvious.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mark: bool,
 }
 
 /// One button along the bottom.
@@ -110,8 +117,19 @@ pub struct Panel {
     pub title: String,
     pub layout: Layout,
     pub select: Select,
+    /// Lay the items out this many to a row, rather than as many as fit.
+    ///
+    /// Zero means "as many as fit", which is what a gallery of pictures wants.
+    /// A board wants a fixed number: eight columns of Connect Four are eight
+    /// columns however wide the window is, or they are not a board.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub columns: u32,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn panel_kind() -> &'static str {
@@ -132,6 +150,7 @@ pub struct Draft {
     pub title: String,
     pub layout: Layout,
     pub select: Select,
+    pub columns: u32,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
 }
@@ -185,6 +204,7 @@ impl Draft {
             title: self.title,
             layout: self.layout,
             select: self.select,
+            columns: self.columns,
             items: self.items,
             buttons: self.buttons,
         }
@@ -213,6 +233,7 @@ mod tests {
             label: key.to_string(),
             image: String::new(),
             sub: String::new(),
+            mark: false,
         }
     }
 
@@ -341,6 +362,7 @@ mod tests {
                 label: "Lamp".into(),
                 image: "/picture/42/thumb".into(),
                 sub: "by Ada".into(),
+                mark: false,
             })
             .unwrap();
         draft

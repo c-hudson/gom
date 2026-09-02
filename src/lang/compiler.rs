@@ -91,6 +91,7 @@ fn compile_handler(handler: &ast::Handler) -> Result<Handler, CompileError> {
         chunk: Chunk::default(),
         loops: Vec::new(),
         line: handler.line,
+        hidden: 0,
     };
     compiler.body(&handler.body)?;
     // Every handler ends by leaving, whether or not the author said so.
@@ -115,6 +116,9 @@ struct Compiler {
     loops: Vec<Loop>,
     /// The line most recently seen, for error messages and statement markers.
     line: u32,
+    /// How many hidden variables have been handed out, so each loop gets one
+    /// nobody else is using.
+    hidden: usize,
 }
 
 type CResult<T> = Result<T, CompileError>;
@@ -258,6 +262,26 @@ impl Compiler {
         Ok(())
     }
 
+    /// A hidden variable of its own for one loop.
+    ///
+    /// Every counted loop used to share one slot called `repeat limit`, and a
+    /// loop inside another wrote its own limit into it. The outer loop then
+    /// finished against the inner one's number — and because the inner limit
+    /// was usually *smaller*, the outer loop ended early and silently, having
+    /// simply decided it was done. A script drawing a board inside a loop over
+    /// two players drew one board.
+    ///
+    /// The space in the name is what keeps these out of a script's reach:
+    /// `repeat` is a word, `repeat limit 3` is not something anybody can
+    /// write. The number is per compiled loop, so nesting to any depth is
+    /// fine, and a handler called again gets a fresh frame of variables and so
+    /// a fresh set of these.
+    fn hidden_name(&mut self, what: &str) -> usize {
+        let n = self.hidden;
+        self.hidden += 1;
+        self.chunk.intern(&format!("{what} {n}"))
+    }
+
     fn repeat(&mut self, kind: &RepeatKind, body: &[Statement]) -> CResult<()> {
         self.loops.push(Loop { breaks: Vec::new() });
 
@@ -302,8 +326,9 @@ impl Compiler {
 
     fn repeat_times(&mut self, times: &Expr, body: &[Statement]) -> CResult<()> {
         // A hidden counter, named so that no variable of a script's own can
-        // collide with it: `repeat` is spelled without a space.
-        let counter = self.chunk.intern("repeat counter");
+        // collide with it — `repeat` is spelled without a space — and numbered
+        // so that no *other loop* can either. See `hidden_name`.
+        let counter = self.hidden_name("repeat counter");
         self.expression(times)?;
         self.chunk.emit(Instruction::Store(counter));
         self.chunk.emit(Instruction::Pop);
@@ -331,8 +356,9 @@ impl Compiler {
     fn repeat_with(&mut self, name: &str, from: &Expr, to: &Expr, body: &[Statement]) -> CResult<()> {
         let variable = self.chunk.intern(name);
         // The limit is worked out once, so changing what it was computed from
-        // partway through does not move the finishing line.
-        let limit = self.chunk.intern("repeat limit");
+        // partway through does not move the finishing line. Numbered, so that
+        // a loop inside this one does not move it either.
+        let limit = self.hidden_name("repeat limit");
 
         self.expression(from)?;
         self.chunk.emit(Instruction::Store(variable));

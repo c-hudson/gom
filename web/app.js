@@ -2583,6 +2583,13 @@
     const items = document.createElement("div");
     items.className =
       view.layout === "thumbnails" ? "panel-thumbnails" : "panel-list";
+    // A fixed number to a row, when the script asked for one. A gallery wants
+    // as many as fit; a board is eight columns however wide the window is, or
+    // it is not a board.
+    if (view.columns) {
+      items.classList.add("panel-grid");
+      items.style.gridTemplateColumns = "repeat(" + view.columns + ", 1fr)";
+    }
 
     for (const entry of view.items || []) {
       const cell = document.createElement("div");
@@ -2596,6 +2603,7 @@
         paint(art, entry.image, entry);
         cell.appendChild(art);
       }
+      if (entry.mark) cell.classList.add("marked");
       const label = document.createElement("span");
       label.className = "panel-label";
       label.textContent = entry.label;
