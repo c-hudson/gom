@@ -231,6 +231,11 @@ ways: 100 fills it, 200 shows half the picture at twice the size, and 50 draws
 the picture at half size so all of it shows with room around it. Nothing is cut
 from or added to the picture itself — the framing is `background-size` and
 `background-position`, so any of it can be undone.
+
+Framing applies where a picture *stands in* for something: an icon, a
+thumbnail, the shortcut bar, a room's background. **Opening the picture itself
+ignores it** and shows the whole thing, because that is the one place somebody
+has asked to see the picture rather than a crop of it.
 | **Script Editor** | GOMTalk with colour, line numbers, and the compiler's errors on the line they happened |
 
 Each is an ordinary object with a two-line script, and that is worth saying

@@ -1037,6 +1037,61 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_picture_shows_all_of_the_picture() {
+        // Framing says how a picture survives being reduced to an icon. The
+        // window you open to *look* at the picture is the opposite request,
+        // and cropping it there made the one place somebody went to see a
+        // picture the one place they could not.
+        let js = asset("app.js");
+        assert!(js.contains("function showWhole"), "nothing shows a picture whole");
+        // The window's branch, not the editor's — both switch on a "picture"
+        // case, and the editor is *supposed* to frame what it is editing.
+        let window = js
+            .split("case \"picture\":\n        if (view.picture) {")
+            .nth(1)
+            .and_then(|rest| rest.split("break;").next())
+            .expect("app.js does not open a picture window");
+        assert!(
+            window.contains("showWhole(image, view.picture)"),
+            "the opened picture is still framed:\n{window}"
+        );
+        assert!(
+            !window.contains("paint("),
+            "the opened picture still goes through the framing draw:\n{window}"
+        );
+        // And it is `contain`, not `cover` — `cover` fills the box by cutting
+        // off whatever will not fit, which is the thing being fixed.
+        let whole = js
+            .split("function showWhole(element, url)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  //").next())
+            .expect("showWhole has no body");
+        assert!(whole.contains("\"contain\""), "{whole}");
+        assert!(!whole.contains("cover"), "{whole}");
+        assert!(!whole.contains("zoom"), "framing leaked back in:\n{whole}");
+    }
+
+    #[test]
+    fn an_icon_is_still_framed() {
+        // The other half of the same rule, and the half that is easy to break
+        // by fixing the first: zoom and centring exist *for* icons, and a
+        // change that stopped them applying anywhere would have thrown the
+        // feature away rather than narrowed it.
+        let js = asset("app.js");
+        for drawn in [
+            "paint(art, entry.icon, entry)",
+            "paint(mini, face.icon, face)",
+            "paint(art, entry.image, entry)",
+            "paint(shown, art, view)",
+        ] {
+            assert!(js.contains(drawn), "{drawn} no longer frames its picture");
+        }
+        // Including the editor's own preview, which would otherwise show
+        // something different from what it is editing.
+        assert!(js.contains("paint(stage, view.picture, frame)"));
+    }
+
+    #[test]
     fn a_transparent_picture_is_not_re_encoded_into_something_that_cannot_hold_it() {
         // The bug: every picture too large to send as it came was re-encoded
         // as JPEG, and JPEG has no alpha channel at all. A cut-out went in and
@@ -1630,18 +1685,21 @@ mod tests {
     }
 
     #[test]
-    fn every_picture_the_page_draws_goes_through_one_place() {
+    fn every_picture_the_page_draws_goes_through_one_of_two_places() {
         // Zoom and centring are `background-size` and `background-position`,
         // which is what icons already used — so framing is carried, not
         // implemented. The value of that only holds if every picture is drawn
-        // the same way: one that set `backgroundImage` directly would quietly
-        // ignore the framing on that one element.
+        // one of two deliberate ways: `paint`, which frames, and `showWhole`,
+        // which is the *considered* exception for the window you open to look
+        // at a picture. A third would be an element quietly ignoring framing
+        // by accident rather than on purpose, which is what this catches.
         let js = asset("app.js");
-        assert!(js.contains("function paint("), "there is no one place");
+        assert!(js.contains("function paint("), "there is no framing draw");
+        assert!(js.contains("function showWhole("), "there is no unframed draw");
         assert_eq!(
             js.matches("backgroundImage = \"url(").count(),
-            1,
-            "a picture is drawn somewhere other than in `paint`"
+            2,
+            "a picture is drawn somewhere other than `paint` or `showWhole`"
         );
         for part in ["backgroundSize", "backgroundPosition", "focus_x", "focus_y"] {
             assert!(js.contains(part), "`paint` does not use {part}");

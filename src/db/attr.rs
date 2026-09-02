@@ -195,11 +195,13 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         kind: AttrKind::Int { min: 25, max: 400 },
         default: "100",
         internal: false,
-        doc: "How large this object's picture is drawn, as a percentage of the \
-              size that just fills its frame. 100 fills it; 200 shows half of \
-              it, twice as large; 50 draws it at half size, so all of it shows \
-              with room around it. Nothing is cut from or added to the picture \
-              itself \u{2014} this only says how it is shown, so it can always \
+        doc: "How large this object's picture is drawn where it stands in for \
+              the object \u{2014} its icon, its thumbnail, a room's background \
+              \u{2014} as a percentage of the size that just fills that frame. \
+              100 fills it; 200 shows half of it, twice as large; 50 draws it \
+              at half size, so all of it shows with room around it. Opening \
+              the picture itself ignores this and shows the whole thing: \
+              nothing is cut from or added to the picture, so this can always \
               be changed back.",
     },
     AttrSpec {
@@ -208,9 +210,10 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         kind: AttrKind::Int { min: 0, max: 100 },
         default: "50",
         internal: false,
-        doc: "Where the picture sits in its frame, across: 0 is the left edge, \
-              100 the right. Above a ZOOM of 100 this chooses which part stays \
-              in view; below it, where the smaller picture sits.",
+        doc: "Where the picture sits in its icon or thumbnail, across: 0 is \
+              the left edge, 100 the right. Above a ZOOM of 100 this chooses \
+              which part stays in view; below it, where the smaller picture \
+              sits. Opening the picture itself ignores this.",
     },
     AttrSpec {
         name: "FOCUS_Y",

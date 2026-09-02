@@ -1197,6 +1197,32 @@
     });
   }
 
+  /**
+   * Show a whole picture, framed by nothing.
+   *
+   * Zoom and centring say how a picture survives being *reduced* — which part
+   * of it is worth keeping when it is shrunk into a small square, or spread
+   * across a room's background. Opening the picture itself is the opposite
+   * request: it asks to see the thing, and all of it. Cropping it here would
+   * make the one place somebody went to look at a picture the one place they
+   * could not see it.
+   *
+   * `contain` rather than `cover` for the same reason — `cover` fills the box
+   * by cutting off whatever does not fit, which is exactly what this must not
+   * do. A picture whose shape does not match the box gets space around it,
+   * which is the honest way to show a picture you have not been asked to crop.
+   */
+  function showWhole(element, url) {
+    if (!url) {
+      element.style.backgroundImage = "";
+      return;
+    }
+    element.style.backgroundImage = "url(" + CSS.escape(url) + ")";
+    element.style.backgroundSize = "contain";
+    element.style.backgroundPosition = "center";
+    element.style.backgroundRepeat = "no-repeat";
+  }
+
   // How large each picture actually is, once it is known.
   //
   // Needed only because zoom is a multiple of "just fills the frame", and
@@ -2336,13 +2362,13 @@
       case "picture":
         if (view.picture) {
           // A picture object is its picture. Nothing else belongs in the
-          // window — but it is framed like every other picture, so a portrait
-          // cropped to a face on the desktop is cropped to a face here too.
+          // window — and nothing is cropped out of it either: this is the one
+          // place somebody came to look at the whole thing.
           const image = document.createElement("div");
           image.className = "detail-art";
           image.setAttribute("role", "img");
           image.setAttribute("aria-label", view.name);
-          paint(image, view.picture, view);
+          showWhole(image, view.picture);
           made.body.appendChild(image);
         } else {
           made.body.appendChild(describe(view));

@@ -2311,3 +2311,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `has_alpha` would report just the same. The thumbnail is what the desktop
   actually draws, so a fix proven only on the full size would have been a fix
   where nobody was looking.
+- 22.8: Framing is for icons and thumbnails. Opening a picture now shows the
+  whole thing — `showWhole`, which is `contain` and no position at all. The
+  window you open to look at a picture was the one place the crop should never
+  have applied: it made the one place somebody went to see a picture the one
+  place they could not.
+- 22.8: `contain` rather than `cover`, which is the substantive half. `cover`
+  fills its box by cutting off whatever will not fit, so even at a zoom of 100
+  the opened picture was cropped to the window's 4/3 — the framing numbers were
+  only the visible part of it. A picture whose shape does not match the box now
+  gets space around it.
+- 22.8: Everything else still frames, and that is the half easy to break by
+  fixing the first: icons, the shortcut bar, list thumbnails, the properties
+  portrait, and the picture editor's own preview — which would otherwise show
+  something different from what it is editing. Asserted by name, so narrowing
+  the rule cannot quietly become throwing it away.
+- 22.8: The "every picture is drawn in one place" invariant became "one of
+  two", naming both. Weakening it to a range would have given up what it is
+  for; the point is that a *third* way to draw a picture is an element
+  ignoring framing by accident rather than on purpose.
