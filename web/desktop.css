@@ -1084,11 +1084,22 @@ html, body {
 /* A framed picture is a painted box rather than an <img>: zoom and centring
    are background-size and background-position, which an <img> cannot express
    without object-fit doing the same job under a different name. */
+/* The shape here is a fallback for a picture whose real size never arrives —
+   a broken address, a picture still being fetched. One that does arrive is
+   given its own width and height in pixels, which makes both of these stop
+   applying and lets the window take the picture's shape instead of the other
+   way round. */
 .detail-art {
   display: block;
   width: 100%;
   aspect-ratio: 4 / 3;
   background-repeat: no-repeat;
+}
+
+/* Centred, for the one case where the window is wider than the picture: a
+   picture too small to fill the width the title bar needs. */
+.detail-picture .detail-art {
+  margin-inline: auto;
 }
 
 /* ---- Dropping a picture onto something ----

@@ -125,11 +125,12 @@ impl WorldEars for Service {
                 viewer,
                 target,
                 thumb,
+                review,
             } => {
                 let Ok(hub) = self.hub.lock() else {
                     return Reply::Away;
                 };
-                crate::net::pictures::answer_picture(&hub, viewer, target, thumb)
+                crate::net::pictures::answer_picture(&hub, viewer, target, thumb, review)
             }
             Call::Upload {
                 who,

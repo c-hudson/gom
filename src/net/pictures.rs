@@ -284,6 +284,7 @@ fn served_to(
     viewer: Dbref,
     target: Dbref,
     want_thumb: bool,
+    review: bool,
 ) -> Option<(BlobHash, &'static str)> {
     let object = world.get(target)?;
     let state = object.attr_value("_PIC_STATE").unwrap_or_default();
@@ -291,10 +292,21 @@ fn served_to(
         return None;
     }
 
-    // Waiting to be approved, and this viewer cannot approve: they get the
-    // stand-in. Note this catches the thumbnail too — a clear thumbnail of an
-    // unapproved picture would show exactly what the blur is there to hide.
-    if state == "pending" && !perm::may_moderate(world, viewer) {
+    // Waiting to be approved: the stand-in, for everybody.
+    //
+    // Including whoever could approve it — which is the point. A moderator who
+    // saw every pending picture clear had no way to tell, looking at a room,
+    // that anything was waiting at all; the queue was only visible by opening
+    // the queue. Blurred, the desktop itself says what needs attention.
+    //
+    // The one exception is *reviewing* one, where seeing it is the entire
+    // purpose. That takes both: a request that says so, and a viewer who may
+    // actually approve. Neither alone is enough, and the second is checked
+    // here — in the world — so nothing a browser sends can grant it.
+    //
+    // This catches the thumbnail too: a clear thumbnail of an unapproved
+    // picture shows exactly what the blur is there to hide.
+    if state == "pending" && !(review && perm::may_moderate(world, viewer)) {
         let blur = BlobHash::parse(object.attr_value("_PIC_BLUR").unwrap_or_default())?;
         // The blur is always written opaque, so it is always a JPEG.
         return Some((blur, "image/jpeg"));
@@ -316,8 +328,14 @@ fn served_to(
 /// of the split — the rule about who may see an unapproved picture is asserted
 /// on bytes here, in the process that holds the world, and cannot be undone by
 /// anything the gate does or fails to do.
-pub fn answer_picture(hub: &crate::net::Hub, viewer: Dbref, target: Dbref, thumb: bool) -> Reply {
-    let Some((hash, content_type)) = served_to(&hub.world, viewer, target, thumb) else {
+pub fn answer_picture(
+    hub: &crate::net::Hub,
+    viewer: Dbref,
+    target: Dbref,
+    thumb: bool,
+    review: bool,
+) -> Reply {
+    let Some((hash, content_type)) = served_to(&hub.world, viewer, target, thumb, review) else {
         return Reply::NotFound;
     };
     match hub.world.blobs().map(|store| store.get(&hash)) {
@@ -650,9 +668,18 @@ mod tests {
         (dir, w, thing, ada, vera)
     }
 
-    /// What a viewer actually receives.
+    /// What a viewer actually receives when they open the object.
     fn bytes_for(w: &World, viewer: Dbref, thing: Dbref, thumb: bool) -> Vec<u8> {
-        let (hash, _) = served_to(w, viewer, thing, thumb).expect("something is served");
+        served(w, viewer, thing, thumb, false)
+    }
+
+    /// What a viewer receives when they ask to *review* it.
+    fn review_bytes(w: &World, viewer: Dbref, thing: Dbref, thumb: bool) -> Vec<u8> {
+        served(w, viewer, thing, thumb, true)
+    }
+
+    fn served(w: &World, viewer: Dbref, thing: Dbref, thumb: bool, review: bool) -> Vec<u8> {
+        let (hash, _) = served_to(w, viewer, thing, thumb, review).expect("something is served");
         w.blobs().unwrap().get(&hash).unwrap().expect("bytes")
     }
 
@@ -675,11 +702,48 @@ mod tests {
     }
 
     #[test]
-    fn god_and_admins_see_the_real_picture_while_it_waits() {
+    fn even_an_administrator_sees_the_blur_until_they_go_to_review_it() {
+        // A moderator who saw every pending picture clear had no way to tell,
+        // looking at a room, that anything was waiting at all — the queue was
+        // the only place it was visible. Blurred everywhere else, the desktop
+        // itself says what needs attention.
         let (_dir, w, thing, _ada, vera) = scene("pending");
-        assert_eq!(bytes_for(&w, Dbref::GOD, thing, false), b"the real picture");
-        assert_eq!(bytes_for(&w, vera, thing, false), b"the real picture");
-        assert_eq!(bytes_for(&w, vera, thing, true), b"a small real picture");
+        for viewer in [Dbref::GOD, vera] {
+            assert_eq!(
+                bytes_for(&w, viewer, thing, false),
+                b"a soft wash of nothing",
+                "an approver was shown a picture they had not approved"
+            );
+            assert_eq!(bytes_for(&w, viewer, thing, true), b"a soft wash of nothing");
+        }
+    }
+
+    #[test]
+    fn reviewing_it_is_the_one_way_to_see_it() {
+        // Otherwise there would be no way to approve anything.
+        let (_dir, w, thing, _ada, vera) = scene("pending");
+        assert_eq!(review_bytes(&w, Dbref::GOD, thing, false), b"the real picture");
+        assert_eq!(review_bytes(&w, vera, thing, false), b"the real picture");
+        assert_eq!(review_bytes(&w, vera, thing, true), b"a small real picture");
+    }
+
+    #[test]
+    fn asking_to_review_does_not_make_anybody_a_reviewer() {
+        // The flag rides in on a URL, so it is a request and never a
+        // permission. Somebody who cannot approve gets the blur however they
+        // ask for it — including the uploader, who has the most reason to try.
+        let (_dir, w, thing, ada, _vera) = scene("pending");
+        assert_eq!(review_bytes(&w, ada, thing, false), b"a soft wash of nothing");
+        assert_eq!(review_bytes(&w, ada, thing, true), b"a soft wash of nothing");
+    }
+
+    #[test]
+    fn an_approved_picture_is_the_picture_however_it_is_asked_for() {
+        let (_dir, w, thing, ada, vera) = scene("approved");
+        for viewer in [ada, vera, Dbref::GOD] {
+            assert_eq!(bytes_for(&w, viewer, thing, false), b"the real picture");
+            assert_eq!(review_bytes(&w, viewer, thing, false), b"the real picture");
+        }
     }
 
     #[test]
@@ -694,7 +758,7 @@ mod tests {
         // It is written opaque whatever the original was, so saying otherwise
         // would be a lie a browser might act on.
         let (_dir, w, thing, ada, _vera) = scene("pending");
-        let (_, content_type) = served_to(&w, ada, thing, false).unwrap();
+        let (_, content_type) = served_to(&w, ada, thing, false, false).unwrap();
         assert_eq!(content_type, "image/jpeg");
     }
 
@@ -702,7 +766,7 @@ mod tests {
     fn a_see_through_picture_keeps_its_type_once_approved() {
         let (_dir, mut w, thing, ada, _vera) = scene("approved");
         w.set_attr_internal(thing, "_PIC_TYPE", "image/png").unwrap();
-        let (_, content_type) = served_to(&w, ada, thing, false).unwrap();
+        let (_, content_type) = served_to(&w, ada, thing, false, false).unwrap();
         assert_eq!(content_type, "image/png");
     }
 
@@ -710,8 +774,8 @@ mod tests {
     fn an_object_with_no_picture_serves_nothing() {
         let (_dir, mut w, _thing, ada, _vera) = scene("approved");
         let bare = w.create(ObjType::Thing, "Rock", ada).unwrap();
-        assert!(served_to(&w, ada, bare, false).is_none());
-        assert!(served_to(&w, ada, Dbref::new(9999), false).is_none());
+        assert!(served_to(&w, ada, bare, false, false).is_none());
+        assert!(served_to(&w, ada, Dbref::new(9999), false, false).is_none());
     }
 
     #[test]
@@ -719,9 +783,9 @@ mod tests {
         // The tag sent to browsers is the hash of what is actually sent, so
         // this difference is also what makes a cached blur be replaced.
         let (_dir, mut w, thing, ada, _vera) = scene("pending");
-        let (before, _) = served_to(&w, ada, thing, false).unwrap();
+        let (before, _) = served_to(&w, ada, thing, false, false).unwrap();
         w.set_attr_internal(thing, "_PIC_STATE", "approved").unwrap();
-        let (after, _) = served_to(&w, ada, thing, false).unwrap();
+        let (after, _) = served_to(&w, ada, thing, false, false).unwrap();
         assert_ne!(before, after);
     }
 }

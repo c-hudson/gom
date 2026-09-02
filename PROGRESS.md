@@ -2372,3 +2372,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 22.10: The search is bounded by how many slots the window actually has. A
   covered desktop must not be searched for ever; past the end, icons stack in
   the corner as they did before any of this existed.
+- 22.11: A zoom just changed did not show until a hard reload. My own
+  regression from 22.6: framing needs the element's box to know which edge the
+  picture is held by, and an icon is painted while it is being *built* — before
+  it is on the desktop, when it has no box at all. `paint` gave up there and
+  left `cover`.
+- 22.11: It hid behind the first paint working. A picture the browser has not
+  got yet is measured in a load callback, by which time the element is on the
+  page; every paint afterwards reads a remembered size, answers synchronously,
+  and finds nothing to measure. So it worked once per picture and never again
+  — and a reload hard enough to empty the picture cache made it work once more,
+  which is exactly the shape of the report.
+- 22.11: Fixed by waiting for a box rather than giving up on one — a
+  `ResizeObserver` that disconnects as soon as it has applied the framing.
+  Every paint stamps the element, and a measurement whose stamp no longer
+  matches is dropped, so an answer arriving after the element has been
+  repainted cannot undo the newer drawing.
+- 22.11: A picture window is now the shape of its picture. It was `width: 100%`
+  and `aspect-ratio: 4/3`, so anything shaped differently got bars — the window
+  was a fixed shape and the picture had to fit it. Giving the picture a real
+  size gives the window one, since the window shrink-wraps its contents.
+  Capped at 40% of the viewport each way and never scaled *up*, so a small
+  picture keeps its own size and sits in the width the title bar needs. That is
+  the one case where a border is the right answer.

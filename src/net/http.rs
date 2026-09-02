@@ -663,26 +663,47 @@ async fn splash(State(state): State<AppState>) -> Response {
 }
 
 /// Serve an object's picture, or the blurred stand-in for it.
+/// Whether this request is somebody looking at a picture in order to judge it.
+///
+/// A flag on the request, not a permission: the world checks separately that
+/// the viewer may actually approve, and refuses otherwise. All this decides is
+/// which of two questions was asked — "show me this object", which gets the
+/// blur for anything unapproved, or "show me what I am being asked to approve".
+#[derive(Debug, Default, serde::Deserialize)]
+struct PictureQuery {
+    #[serde(default)]
+    review: Option<String>,
+}
+
+impl PictureQuery {
+    fn reviewing(&self) -> bool {
+        !matches!(self.review.as_deref(), None | Some("") | Some("0"))
+    }
+}
+
 async fn picture(
     State(state): State<AppState>,
     UrlPath(dbref): UrlPath<i64>,
+    Query(query): Query<PictureQuery>,
     headers: HeaderMap,
 ) -> Response {
-    serve_picture(state, Dbref::new(dbref), false, headers).await
+    serve_picture(state, Dbref::new(dbref), false, query.reviewing(), headers).await
 }
 
 async fn thumbnail(
     State(state): State<AppState>,
     UrlPath(dbref): UrlPath<i64>,
+    Query(query): Query<PictureQuery>,
     headers: HeaderMap,
 ) -> Response {
-    serve_picture(state, Dbref::new(dbref), true, headers).await
+    serve_picture(state, Dbref::new(dbref), true, query.reviewing(), headers).await
 }
 
 async fn serve_picture(
     state: AppState,
     target: Dbref,
     thumb: bool,
+    review: bool,
     headers: HeaderMap,
 ) -> Response {
     // Pictures are not public. Requiring a session means an unapproved picture
@@ -697,6 +718,7 @@ async fn serve_picture(
             viewer,
             target,
             thumb,
+            review,
         })
         .await
     {
@@ -1399,6 +1421,102 @@ mod tests {
             "the page's ceiling is not the attribute's {max}"
         );
         assert!(min < 100, "zoom cannot go out, only in");
+    }
+
+    #[test]
+    fn a_picture_window_takes_the_shape_of_its_picture() {
+        // The picture was told to be as wide as the window and four units by
+        // three, so anything shaped differently got bars above and below it:
+        // the window was a fixed shape and the picture had to fit it.
+        let js = asset("app.js");
+        assert!(js.contains("function sizeToPicture"), "nothing sizes the window");
+        let window_case = js
+            .split("case \"picture\":\n        if (view.picture) {")
+            .nth(1)
+            .and_then(|rest| rest.split("break;").next())
+            .expect("app.js does not open a picture window");
+        assert!(
+            window_case.contains("sizeToPicture(image, view.picture)"),
+            "the window is still a fixed shape:\n{window_case}"
+        );
+
+        let sizing = js
+            .split("function sizeToPicture(element, url)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  //").next())
+            .expect("app.js has no sizeToPicture");
+        // Capped, and never scaled up: a small picture keeps its own size and
+        // sits in the space the title bar needs rather than being blown up.
+        assert!(sizing.contains("PICTURE_SHARE"), "{sizing}");
+        assert!(
+            sizing.contains("Math.min(\n        1,"),
+            "a small picture would be enlarged to fill the cap:\n{sizing}"
+        );
+        // Both dimensions, so the stylesheet's fallback shape stops applying.
+        assert!(sizing.contains("style.width") && sizing.contains("style.height"));
+    }
+
+    #[test]
+    fn a_picture_window_is_capped_at_part_of_the_screen() {
+        let js = asset("app.js");
+        let share = js
+            .split("const PICTURE_SHARE = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("app.js does not cap a picture window");
+        let share: f64 = share.trim().parse().expect("the cap is not a number");
+        assert!(
+            share > 0.0 && share <= 0.5,
+            "a picture window may take {share} of the screen, which is not a window"
+        );
+    }
+
+    #[test]
+    fn a_framing_is_applied_even_though_the_icon_is_drawn_before_it_is_placed() {
+        // The regression this exists for: framing needs the element's box, and
+        // an icon is painted while it is being built — before it is put on the
+        // desktop, when it has no box at all. Giving up there left the picture
+        // at `cover`, and it hid behind the *first* paint working: the browser
+        // has to fetch a new picture, so that measurement happens late enough
+        // to find a box. Every paint afterwards read a remembered size,
+        // answered at once, and found nothing to measure — so a zoom that had
+        // just been changed did not show until a reload hard enough to empty
+        // the picture cache.
+        let js = asset("app.js");
+        assert!(js.contains("function watchForABox"), "nothing waits for a box");
+        assert!(
+            js.contains("ResizeObserver"),
+            "the wait is a poll rather than a notification"
+        );
+        let paint = js
+            .split("function paint(element, url, frame)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no paint");
+        assert!(
+            paint.contains("watchForABox(element, token, zoom, size)"),
+            "paint still gives up when there is no box:\n{paint}"
+        );
+    }
+
+    #[test]
+    fn a_late_measurement_cannot_undo_a_later_painting() {
+        // Waiting for a box means an answer can arrive after the element has
+        // been painted again with something else. Without a way to tell, the
+        // older framing would land second and win.
+        let js = asset("app.js");
+        assert!(js.contains("element.dataset.framing = token"), "nothing marks a paint");
+        let watch = js
+            .split("function watchForABox(element, token, zoom, size)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no watchForABox");
+        assert!(
+            watch.contains("dataset.framing !== String(token)"),
+            "a superseded framing is still applied:\n{watch}"
+        );
+        // And it stops watching, rather than leaving an observer per repaint.
+        assert!(watch.contains("watching.disconnect()"), "{watch}");
     }
 
     #[test]

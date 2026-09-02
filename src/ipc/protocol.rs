@@ -141,6 +141,15 @@ pub enum Call {
         viewer: Dbref,
         target: Dbref,
         thumb: bool,
+        /// Asked for in order to *judge* it, which is the only reason a
+        /// picture nobody has approved is ever sent unblurred.
+        ///
+        /// Not a permission — the world still checks that separately, and
+        /// nothing a browser sends can grant one. This says which of two
+        /// questions is being asked: "show me this object" or "show me what I
+        /// am being asked to approve".
+        #[serde(default)]
+        review: bool,
     },
     Upload {
         who: Dbref,

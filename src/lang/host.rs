@@ -271,13 +271,31 @@ impl<'a> WorldHost<'a> {
                     found.name.clone()
                 },
                 image: if has_picture {
+                    // A panel listing a picture nobody has approved, shown to
+                    // somebody who may approve it, is a queue of work — and
+                    // the work is looking at the picture. So this asks for it
+                    // unblurred, which is the only place that does.
+                    //
+                    // Everywhere else a pending picture is blurred for
+                    // everybody, moderators included, so that a room shows at
+                    // a glance that something is waiting rather than the queue
+                    // being the only place it is visible.
+                    //
+                    // The flag is a *request*, not a permission: the world
+                    // checks who is asking and refuses anybody who could not
+                    // approve it anyway. Adding it here for a viewer who could
+                    // not would simply change nothing.
+                    let reviewing = found.attr_value("_PIC_STATE").unwrap_or_default()
+                        == "pending"
+                        && crate::perm::may_moderate(self.world, self.actor);
                     // Versioned like every other picture URL, so a thumbnail
                     // that was the blur a moment ago is fetched again once the
                     // picture behind it has been approved.
-                    crate::net::view::versioned(
+                    let url = crate::net::view::versioned(
                         found,
                         &format!("/picture/{}/thumb", object.as_i64()),
-                    )
+                    );
+                    if reviewing { format!("{url}&review=1") } else { url }
                 } else {
                     String::new()
                 },
@@ -1679,6 +1697,71 @@ say it"#).unwrap(),
             "{}",
             items[0].image
         );
+    }
+
+    #[test]
+    fn a_queue_of_pictures_to_approve_shows_them_to_whoever_may_approve() {
+        // The one place a picture nobody has approved is shown unblurred.
+        // Without this the approval gallery would be a wall of blurs and there
+        // would be no way to approve anything from it.
+        let mut s = scene();
+        let lamp = s.lamp;
+        s.world
+            .set_attr_internal(lamp, "_PIC_STATE", "pending")
+            .unwrap();
+        let mut drafts = std::collections::HashMap::new();
+
+        // Alice is a builder, not a moderator: she gets the ordinary address,
+        // and so the blur, even in a panel.
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!("new panel \"Waiting\"\nadd #{}\nshow panel to the actor", lamp.as_i64()),
+        )
+        .unwrap();
+        assert!(
+            !shown[0].draft.items[0].image.contains("review"),
+            "somebody who cannot approve was offered the unblurred address: {}",
+            shown[0].draft.items[0].image
+        );
+
+        // God can approve, so the same line in the same script asks for the
+        // picture itself.
+        s.alice = Dbref::GOD;
+        s.presence.connect(Dbref::GOD, "10.0.0.1");
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!("new panel \"Waiting\"\nadd #{}\nshow panel to the actor", lamp.as_i64()),
+        )
+        .unwrap();
+        assert!(
+            shown[0].draft.items[0].image.contains("review=1"),
+            "the approval queue would be a wall of blurs: {}",
+            shown[0].draft.items[0].image
+        );
+    }
+
+    #[test]
+    fn an_approved_picture_needs_no_review_marker() {
+        // It is shown to everybody anyway, so asking to review it would be
+        // noise on the address and a second copy in every cache.
+        let mut s = scene();
+        let lamp = s.lamp;
+        s.world
+            .set_attr_internal(lamp, "_PIC_STATE", "approved")
+            .unwrap();
+        s.alice = Dbref::GOD;
+        s.presence.connect(Dbref::GOD, "10.0.0.1");
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            &format!("new panel \"Things\"\nadd #{}\nshow panel to the actor", lamp.as_i64()),
+        )
+        .unwrap();
+        assert!(!shown[0].draft.items[0].image.contains("review"));
     }
 
     #[test]

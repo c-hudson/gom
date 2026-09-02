@@ -1190,6 +1190,10 @@
    * object that has never been framed gets 100 and 50/50, which is exactly
    * what the plain rules did before.
    */
+  // Which call to `paint` an element is currently showing the result of, so a
+  // measurement that arrives late can tell whether it is still wanted.
+  let framings = 0;
+
   function paint(element, url, frame) {
     if (!url) {
       element.style.backgroundImage = "";
@@ -1205,6 +1209,11 @@
     // in the stylesheet because this is the one function that draws every
     // picture, and several of the elements it draws on never needed it before.
     element.style.backgroundRepeat = "no-repeat";
+
+    // Every paint supersedes the one before it on this element. A framing
+    // worked out for an earlier call must not land afterwards and undo it.
+    const token = ++framings;
+    element.dataset.framing = token;
 
     // `cover` at 100 rather than "100%", so a picture that does not match the
     // shape of its box still fills it — which is what an icon has always done.
@@ -1223,17 +1232,49 @@
     // at whatever size the box happened to be when it was drawn.
     element.style.backgroundSize = "cover";
     withNaturalSize(url, function (size) {
-      const box = element.getBoundingClientRect();
-      if (!box.width || !box.height) {
-        // Not laid out yet — a window still opening, a hidden panel. `cover`
-        // stands, and the next draw will find a real box.
+      if (element.dataset.framing !== String(token)) return;
+      if (frameAgainstBox(element, zoom, size)) return;
+      // No box yet — and that is the *usual* case, not a rare one: an icon is
+      // painted while it is being built and only put on the desktop
+      // afterwards, so it has no size at the moment it is drawn.
+      //
+      // Giving up here left the picture at `cover`, and it went unnoticed
+      // because the very first paint of a picture works: the browser has to
+      // fetch it, so the measurement happens later, by which time the element
+      // is on the page. Every paint after that reads a remembered size,
+      // answers immediately, and finds nothing to measure. That is why a zoom
+      // just changed did not show until a reload hard enough to empty the
+      // picture cache.
+      watchForABox(element, token, zoom, size);
+    });
+  }
+
+  /**
+   * Frame the picture against the box the element actually has.
+   *
+   * `false` when there is no box to measure yet, which is not a failure —
+   * only a "not now".
+   */
+  function frameAgainstBox(element, zoom, size) {
+    const box = element.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    const heldByWidth = box.width / size.w >= box.height / size.h;
+    element.style.backgroundSize = heldByWidth ? zoom + "% auto" : "auto " + zoom + "%";
+    return true;
+  }
+
+  /** Wait for an element to be given a size, then frame it. */
+  function watchForABox(element, token, zoom, size) {
+    if (typeof ResizeObserver !== "function") return;
+    const watching = new ResizeObserver(function () {
+      // Painted again since: somebody else owns this element now.
+      if (element.dataset.framing !== String(token)) {
+        watching.disconnect();
         return;
       }
-      const heldByWidth = box.width / size.w >= box.height / size.h;
-      element.style.backgroundSize = heldByWidth
-        ? zoom + "% auto"
-        : "auto " + zoom + "%";
+      if (frameAgainstBox(element, zoom, size)) watching.disconnect();
     });
+    watching.observe(element);
   }
 
   /**
@@ -1260,6 +1301,45 @@
     element.style.backgroundSize = "contain";
     element.style.backgroundPosition = "center";
     element.style.backgroundRepeat = "no-repeat";
+  }
+
+  /**
+   * How much of the screen a picture opened on its own may take.
+   *
+   * Its own size if it is smaller. A picture window is not a place to work,
+   * it is a place to look at one thing, and one that filled the screen would
+   * bury everything it was opened from.
+   */
+  const PICTURE_SHARE = 0.4;
+
+  /**
+   * Size a picture window to the picture in it.
+   *
+   * The window has no width of its own — it shrink-wraps what is inside it —
+   * so giving the picture a real size is what gives the window one. Before
+   * this the picture was told to be as wide as the window and four units by
+   * three, and anything shaped differently got bars above and below it: the
+   * window was a fixed shape and the picture had to fit it, rather than the
+   * other way round.
+   *
+   * Never scaled *up*. A small picture is shown at its own size, and the
+   * window stops narrowing at the width its title bar needs — so a small
+   * picture sits in a little space rather than being blown up to fill one,
+   * which is the one case where a border is the right answer.
+   */
+  function sizeToPicture(element, url) {
+    withNaturalSize(url, function (size) {
+      const scale = Math.min(
+        1,
+        (window.innerWidth * PICTURE_SHARE) / size.w,
+        (window.innerHeight * PICTURE_SHARE) / size.h
+      );
+      // Both, so the aspect ratio in the stylesheet stops applying: it is the
+      // fallback for a picture whose size never arrives, not a shape to force
+      // one that did into.
+      element.style.width = Math.round(size.w * scale) + "px";
+      element.style.height = Math.round(size.h * scale) + "px";
+    });
   }
 
   // How large each picture actually is, once it is known.
@@ -2408,6 +2488,7 @@
           image.setAttribute("role", "img");
           image.setAttribute("aria-label", view.name);
           showWhole(image, view.picture);
+          sizeToPicture(image, view.picture);
           made.body.appendChild(image);
         } else {
           made.body.appendChild(describe(view));
