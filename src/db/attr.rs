@@ -265,7 +265,11 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     },
     AttrSpec {
         name: "VIEW",
-        applies_to: applies::TANGIBLE,
+        // Things only. A player is a person and opening one shows who they
+        // are; a room will want its own list of views one day, and inventing
+        // it before anybody has decided what is on it would mean living with
+        // the guess.
+        applies_to: applies::THING,
         kind: AttrKind::Enum(VIEWS),
         default: "auto",
         internal: false,
@@ -548,14 +552,20 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
 
 /// Attributes a tool sets, which the settings window therefore does not show.
 ///
-/// Three numbers describing how a picture is cropped are not something anybody
-/// types: you drag the picture until it looks right. The window points at the
-/// tool instead, and `@set` still works for anybody who would rather type —
-/// this hides a row, it does not close a door.
+/// Nobody types these. A picture arrives by being dropped on the thing, and
+/// three numbers describing a crop arrive by dragging until it looks right —
+/// while the *value* of a picture attribute is an address the server chose
+/// (`/picture/42` for an upload, `/assets/…` for art that shipped with it), so
+/// a box inviting somebody to edit it by hand is an invitation to break the
+/// picture and no way to fix one.
+///
+/// The window shows the picture and a way to change it instead. `@set` still
+/// takes all of them from anybody who would rather type: this hides a row, it
+/// does not close a door.
 ///
 /// A list beside the specs rather than a field on each of the forty-one, which
 /// would have been forty-one edits to say one thing about three of them.
-pub const SET_BY_TOOL: &[&str] = &["ZOOM", "FOCUS_X", "FOCUS_Y"];
+pub const SET_BY_TOOL: &[&str] = &["ICON", "PICTURE", "ZOOM", "FOCUS_X", "FOCUS_Y"];
 
 pub fn set_by_tool(name: &str) -> bool {
     SET_BY_TOOL.contains(&name)

@@ -180,6 +180,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 ## Phase 22 — Desktop repairs
 - [x] 22.1 A menu opens above the windows, however many there have been
 - [x] 22.2 A newly arrived icon takes a free slot rather than the corner
+- [x] 22.3 Paths and views leave the settings table; room properties on the desktop; Aqua closes on the left
 
 ## Phase 21 — The picture editor asks which picture
 - [x] 21.1 Saving puts the window away
@@ -2176,6 +2177,27 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   somebody who has gone is filled before the grid grows. And only once
   something has been placed — with an empty layout the column *is* the
   arrangement, and it neither overlaps nor needs help.
+- 22.3: `ICON` and `PICTURE` left the settings table. Their *values* are
+  addresses the server chose — `/picture/42` for an upload, `/assets/…` for art
+  that shipped — so a box inviting somebody to edit one by hand is an
+  invitation to break a picture and no way to fix one. The window shows the
+  picture and a way to change it instead; `@set` still takes them.
+- 22.3: `VIEW` is a Thing's now. Opening a player shows who they are, and a
+  room will want its own list of views one day — inventing it before anybody
+  has decided what is on it would mean living with the guess.
+- 22.3: Changing what a spec applies to leaves the old values behind on
+  everything that already had them, so the settings table also skips an
+  attribute whose spec does not apply to *this* kind of object. Without that, a
+  stale `VIEW` on a player would have been offered as a plain text box — the
+  one editor that fits anything and validates nothing.
+- 22.3: The desktop's own right-click offers the room's properties. The desktop
+  *is* the room — its background, name and description are all set there — and
+  the only way in was to find the room on the map and right-click that instead.
+  `RoomView` carries `mine` so it is offered to whoever can act on it.
+- 22.3: Aqua closes on the left, which is the order the system it is named
+  after has always used and the one its colours already assumed: the red light
+  is the leftmost. Reordered in CSS rather than in the markup, because the DOM
+  order is right for the themes whose controls sit on the right.
 - 16.1: Ran `cargo fmt` and it reformatted the whole codebase — this project has
   never been rustfmt-clean, and the house style keeps method chains on one line
   past rustfmt's 60-column `chain_width`. Reverted all of it and reapplied this

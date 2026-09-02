@@ -110,6 +110,11 @@ pub struct RoomView {
     /// How that background is framed.
     #[serde(flatten)]
     pub frame: Frame,
+    /// Whether the viewer may change the room they are standing in.
+    ///
+    /// Carried so the desktop's own right-click can offer the room's
+    /// properties to whoever can act on them, and not to everybody else.
+    pub mine: bool,
     pub contents: Vec<IconView>,
     /// Present when the room holds more people than it will show separately.
     pub crowd: Option<CrowdView>,
@@ -387,6 +392,7 @@ pub fn room_view_with(
         dbref: here.as_i64(),
         name: room.name.clone(),
         desc: room.attr_value("DESC").unwrap_or_default().to_string(),
+        mine: perm::can(world, viewer, here, perm::Access::Write),
         frame: Frame::of(room),
         background: {
             let painted = room.attr_value("BACKGROUND").unwrap_or_default();
@@ -433,10 +439,17 @@ pub fn object_view(
         .attrs
         .iter()
         .filter(|(name, attr)| !attr.flags.is_internal() && !attr::is_internal(name))
-        // Three numbers describing a crop are not something anybody types —
-        // you drag the picture until it looks right — so the window points at
-        // the editor instead of showing boxes for them.
+        // Set by dragging rather than typing, so the window offers the tool
+        // instead of a box holding an address the server chose.
         .filter(|(name, _)| !attr::set_by_tool(name))
+        // An attribute the registry says belongs to another kind of object.
+        // Changing what a spec applies to leaves the old values behind on
+        // everything that already had them, and a stale `VIEW` on a player
+        // would otherwise be offered as a plain text box — the one editor that
+        // fits anything and validates nothing.
+        .filter(|(name, _)| {
+            attr::spec(name).is_none_or(|spec| spec.applies(object.otype))
+        })
         .map(|(name, attr)| {
             let spec = attr::spec(name);
             let (editor, least, most, choices) = describe_kind(spec.map(|s| s.kind));
@@ -1260,6 +1273,43 @@ mod tests {
     }
 
     #[test]
+    fn a_person_is_not_offered_a_view_to_choose() {
+        // Opening a player shows who they are. A room will want its own list
+        // of views one day, and inventing it before anybody has decided what
+        // is on it would mean living with the guess.
+        let (mut w, p, alice) = scene();
+        let thing = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+
+        let offered = |id| {
+            object_view(&w, &p, alice, id)
+                .unwrap()
+                .attributes
+                .iter()
+                .any(|a| a.name == "VIEW")
+        };
+        assert!(offered(thing), "a thing should choose how it opens");
+        assert!(!offered(alice), "a person was offered a view");
+        assert!(!offered(Dbref::LIMBO), "a room was offered a view");
+    }
+
+    #[test]
+    fn an_attribute_left_over_from_another_kind_is_not_offered() {
+        // Changing what a spec applies to leaves the old values behind on
+        // everything that already had them — and a stale `VIEW` on a player
+        // would be offered as a plain text box, the one editor that fits
+        // anything and validates nothing.
+        let (mut w, p, alice) = scene();
+        w.set_attr_internal(alice, "VIEW", "folder").unwrap();
+        assert_eq!(w.attr_value(alice, "VIEW"), Some("folder"));
+
+        let v = object_view(&w, &p, alice, alice).unwrap();
+        assert!(
+            !v.attributes.iter().any(|a| a.name == "VIEW"),
+            "a leftover was offered as a box"
+        );
+    }
+
+    #[test]
     fn the_chooser_lists_what_you_own_and_nothing_else() {
         // Owned rather than merely controlled: controlling something is a
         // permission question asked per object, and answering it for every
@@ -1865,7 +1915,13 @@ mod tests {
             v.attributes.iter().find(|a| a.name == name).unwrap()
         };
         assert_eq!(editor("DESC").editor, "text", "a description is many lines");
-        assert_eq!(editor("ICON").editor, "line");
+        // Not ICON: a picture arrives by being dropped on the thing, and its
+        // value is an address the server chose, so the window offers the
+        // picture rather than a box to mistype it into.
+        assert!(
+            !v.attributes.iter().any(|a| a.name == "ICON"),
+            "an address the server chose was offered as a box"
+        );
 
         let size = editor("ICON_SIZE");
         assert_eq!(size.editor, "number");

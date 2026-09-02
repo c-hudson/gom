@@ -1242,6 +1242,15 @@ html, body {
   font-size: 0;
   background: rgba(255, 255, 255, 0.24);
 }
+/* Close first, then minimise — the order the system this theme is named after
+ * has always used, and the one the colours already assume: the red light is
+ * the leftmost. The DOM order is minimise-then-close because that is right
+ * for the themes whose controls sit on the right, so this reorders rather than
+ * rewriting the markup for one theme. The properties control keeps `order: 1`
+ * below, so the two lights stay together and the gear follows them. */
+[data-theme="aqua"] .detail-close,
+:root:not([data-theme]) .detail-close { order: -1; }
+
 [data-theme="aqua"] .window-active .detail-close,
 :root:not([data-theme]) .window-active .detail-close { background: #ff5f57; }
 [data-theme="aqua"] .window-active .detail-min,

@@ -883,6 +883,27 @@
   }
 
   /** What a right-click on the desktop itself offers: how to lay icons out. */
+  /**
+   * What a right-click on the desktop itself offers.
+   *
+   * The room's own properties first, because the desktop *is* the room — its
+   * background, its description and its name are all set there, and until now
+   * the only way to reach them was to find the room on the map and right-click
+   * that instead. Offered only to somebody who can act on them.
+   */
+  function desktopMenu() {
+    const items = [];
+    if (room && room.mine) {
+      items.push({
+        label: "Room properties",
+        run: function () {
+          send({ type: "properties", dbref: room.dbref });
+        },
+      });
+    }
+    return items.concat(arrangeMenu());
+  }
+
   function arrangeMenu() {
     return ARRANGEMENTS.map(function (item) {
       return {
@@ -946,7 +967,7 @@
     if (!event.target.closest("#desktop")) return;
 
     event.preventDefault();
-    showMenu(event.clientX, event.clientY, arrangeMenu());
+    showMenu(event.clientX, event.clientY, desktopMenu());
   });
 
   addEventListener("pointerdown", function (event) {

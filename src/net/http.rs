@@ -1058,6 +1058,46 @@ mod tests {
     }
 
     #[test]
+    fn aqua_closes_on_the_left_and_the_colours_follow() {
+        // The order the system this theme is named after has always used, and
+        // the one the colours already assume: the red light is the leftmost.
+        // Reordered rather than rewritten, because the DOM order is right for
+        // the themes whose controls sit on the right.
+        let css = asset("desktop.css");
+        let aqua = css
+            .split("/* ---- Paper")
+            .next()
+            .and_then(|head| head.rsplit("[data-theme=\"aqua\"] {").next())
+            .expect("no aqua block");
+        assert!(
+            aqua.contains(".detail-close,\n:root:not([data-theme]) .detail-close { order: -1; }"),
+            "close is not brought to the front"
+        );
+        // Red is close and amber is minimise, which is the whole point of
+        // moving close rather than recolouring anything.
+        assert!(aqua.contains(".window-active .detail-close { background: #ff5f57; }"));
+        assert!(aqua.contains(".window-active .detail-min { background: #febc2e; }"));
+    }
+
+    #[test]
+    fn the_desktop_offers_the_rooms_properties_to_whoever_can_act_on_them() {
+        // The desktop *is* the room — its background, its name and its
+        // description are all set there — and the only way in was to find the
+        // room on the map and right-click that instead.
+        let js = asset("app.js");
+        let menu = js
+            .split("function desktopMenu(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  function").next())
+            .expect("there is no desktop menu");
+        assert!(menu.contains("Room properties"), "{menu}");
+        assert!(menu.contains("room.mine"), "offered to everybody: {menu}");
+        // Through the control that shows what a thing *is*, not through
+        // `open` — which would run the room's own double-click handler.
+        assert!(menu.contains("type: \"properties\""), "{menu}");
+    }
+
+    #[test]
     fn an_icon_nobody_placed_is_given_a_slot_rather_than_the_corner() {
         // Somebody who connects after the icons have been arranged has no
         // saved position, so their icon fell back into the column — which is
