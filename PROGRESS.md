@@ -2330,3 +2330,25 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   two", naming both. Weakening it to a range would have given up what it is
   for; the point is that a *third* way to draw a picture is an element
   ignoring framing by accident rather than on purpose.
+- 22.9: The properties window has a name field. It sends `@name`, the command
+  a person would type, so permission and validation are asked once in the one
+  place — and it is offered only when `mine`, the same `Access::Write` check
+  that decides whether any other row is editable.
+- 22.9: `@name` takes the name and its aliases *together*, and omitting the
+  aliases clears them — which is the only way to clear them, since there is no
+  `@alias`, so that has to stay true. A window sending the name alone would
+  take a lamp answering to `lantern` and leave it answering to nothing, as a
+  silent side effect of correcting a typo. So `ObjectView` carries `aliases`
+  and the field sends them back with the new name. Proved by a round trip
+  rather than by reading the command.
+- 22.9: A name may contain a semicolon and `@name` has no way to escape one,
+  so such a name cannot be expressed through the command at all. Refused in the
+  field, where the reason can be given, rather than sent and quietly cut in
+  half at the first `;`.
+- 22.9: The field reopens the window after saving, like the attribute rows do,
+  because the world does not always take what was typed at it — a player name
+  already in use is refused, and a field left showing it would be reporting a
+  rename that did not happen.
+- 22.9: Shown only when it can be changed. The title bar already says what the
+  object is called, so a second copy that could not be edited would be a label
+  pretending to be a field.

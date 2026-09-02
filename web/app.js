@@ -2596,6 +2596,12 @@
     header.appendChild(words);
     wrap.appendChild(header);
 
+    // The name, where the name belongs: at the top, next to the picture, as
+    // the first thing about a thing. Only when it is yours to change — the
+    // title bar already says what this is, and a second copy of it that
+    // cannot be edited would be a label pretending to be a field.
+    if (view.mine) words.appendChild(nameField(view));
+
     const heading = document.createElement("p");
     heading.className = "detail-what";
     heading.textContent =
@@ -2670,6 +2676,77 @@
     }
 
     return wrap;
+  }
+
+  /**
+   * The name of a thing, and a way to change it.
+   *
+   * Sends `@name`, which is what a person would type — the same path, the same
+   * permission check, the same refusals. Two things it has to get right that
+   * are not obvious:
+   *
+   * The **aliases go with it.** `@name` takes a name and its aliases together
+   * and omitting the aliases clears them, which is the only way to clear them
+   * and must stay so. Sending the name alone would take a lamp that answered
+   * to `lantern` and leave it answering to nothing, silently, as a side effect
+   * of correcting a typo.
+   *
+   * And a name **may contain a semicolon**, which `@name` reads as the start
+   * of the aliases. There is no way to escape one, so a name with a semicolon
+   * in it cannot be sent through this command — refused here, where the reason
+   * can be given, rather than sent and quietly cut in half.
+   */
+  function nameField(view) {
+    const row = document.createElement("div");
+    row.className = "detail-name";
+
+    const label = document.createElement("label");
+    label.className = "detail-name-label";
+    label.textContent = "Name";
+
+    const field = document.createElement("input");
+    field.type = "text";
+    field.className = "detail-edit";
+    field.value = view.name;
+    field.title = "What this is called";
+    label.appendChild(field);
+    row.appendChild(label);
+
+    let last = view.name;
+    const save = function () {
+      const wanted = field.value.trim();
+      if (wanted === last) return;
+      if (!wanted) {
+        write("Everything needs a name.", "error");
+        field.value = last;
+        return;
+      }
+      if (wanted.indexOf(";") !== -1) {
+        write("A name cannot contain a semicolon.", "error");
+        field.value = last;
+        return;
+      }
+      last = wanted;
+      const spec = (view.aliases || []).length
+        ? wanted + ";" + view.aliases.join(";")
+        : wanted;
+      send({ type: "cmd", quiet: true, line: "@name #" + view.dbref + "=" + spec });
+      // Asked for again, so the window shows the name the world actually took
+      // — which is not always the one that was typed at it. A player name
+      // already in use is refused, and the field must not go on showing it.
+      setTimeout(function () {
+        send({ type: "open", dbref: view.dbref });
+      }, 120);
+    };
+
+    field.addEventListener("change", save);
+    field.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        save();
+      }
+    });
+    return row;
   }
 
   /**

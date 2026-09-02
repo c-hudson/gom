@@ -1037,6 +1037,51 @@ mod tests {
     }
 
     #[test]
+    fn a_thing_can_be_renamed_from_its_own_window() {
+        let js = asset("app.js");
+        assert!(js.contains("function nameField"), "there is no name field");
+        let field = js
+            .split("function nameField(view)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no nameField");
+        // The command a person would type, so permission and validation are
+        // asked once, in the one place.
+        assert!(field.contains("\"@name #\""), "{field}");
+        // Offered only to somebody who may actually change it.
+        assert!(
+            js.contains("if (view.mine) words.appendChild(nameField(view))"),
+            "the name field is offered to everybody"
+        );
+    }
+
+    #[test]
+    fn renaming_does_not_throw_away_the_other_names() {
+        // `@name` takes the name and the aliases together, and omitting the
+        // aliases clears them — which is the only way to clear them, so it
+        // must stay so. A window that sent the name alone would take a lamp
+        // answering to "lantern" and leave it answering to nothing, silently,
+        // as a side effect of fixing a typo.
+        let js = asset("app.js");
+        let field = js
+            .split("function nameField(view)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  /**").next())
+            .expect("app.js has no nameField");
+        assert!(
+            field.contains("view.aliases") && field.contains("join(\";\")"),
+            "the aliases are not sent with the name:\n{field}"
+        );
+        // A name containing a semicolon cannot be expressed to `@name` at all,
+        // so it is refused where the reason can be given rather than sent and
+        // quietly cut in half.
+        assert!(
+            field.contains("indexOf(\";\")"),
+            "a name with a semicolon in it would be silently truncated:\n{field}"
+        );
+    }
+
+    #[test]
     fn opening_a_picture_shows_all_of_the_picture() {
         // Framing says how a picture survives being reduced to an icon. The
         // window you open to *look* at the picture is the opposite request,

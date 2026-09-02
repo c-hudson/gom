@@ -175,6 +175,14 @@ pub struct ObjectView {
     pub idle: String,
     /// Whether the viewer may change this object at all.
     pub mine: bool,
+    /// The other names this answers to.
+    ///
+    /// Carried so that renaming from the window cannot quietly destroy them.
+    /// `@name` takes the name and the aliases together — omitting the aliases
+    /// clears them, and it is the only way to clear them — so a page that sent
+    /// the name alone would take a lamp called `Lamp;lantern;lamp` and leave
+    /// it answering to one word.
+    pub aliases: Vec<String>,
     /// Whether this window should offer to change a password.
     ///
     /// Only ever true on your own window, and only when you are allowed to run
@@ -524,6 +532,7 @@ pub fn object_view(
         connected: object.otype != ObjType::Player || presence.is_connected(target),
         idle,
         mine,
+        aliases: object.aliases.clone(),
         may_change_password: viewer == target
             && object.otype == ObjType::Player
             && perm::may_run(world, viewer, "@password"),
@@ -1871,6 +1880,38 @@ mod tests {
         assert_eq!(v.owner, "Alice");
         assert_eq!(v.desc, "It is dented.");
         assert!(v.mine, "she owns it");
+    }
+
+    #[test]
+    fn a_window_carries_the_other_names_so_renaming_cannot_lose_them() {
+        // The window offers a name field, and the command behind it takes the
+        // name and the aliases together — omitting the aliases clears them.
+        // So the window has to know them, or correcting a typo would quietly
+        // cost a lamp every word it answered to but one.
+        let (mut w, p, alice) = scene();
+        let lamp = w.create(ObjType::Thing, "Brass Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        w.set_aliases(lamp, vec!["lamp".into(), "lantern".into()])
+            .unwrap();
+
+        let v = object_view(&w, &p, alice, lamp).unwrap();
+        assert_eq!(v.aliases, vec!["lamp".to_string(), "lantern".to_string()]);
+
+        // And the round trip the window actually makes: name plus aliases,
+        // through the same command a person would type.
+        let spec = format!("{};{}", "Oil Lamp", v.aliases.join(";"));
+        crate::cmd::dispatch(
+            &mut crate::cmd::Ctx::new(&mut w, &p, alice),
+            crate::cmd::commands(),
+            &format!("@name #{}={spec}", lamp.as_i64()),
+        );
+        let after = object_view(&w, &p, alice, lamp).unwrap();
+        assert_eq!(after.name, "Oil Lamp");
+        assert_eq!(
+            after.aliases,
+            vec!["lamp".to_string(), "lantern".to_string()],
+            "renaming threw away the other names"
+        );
     }
 
     #[test]

@@ -160,6 +160,20 @@ answers its own clicks.
 
 Your own window also offers to change your password.
 
+## Renaming
+
+The properties window opens with the object's name in a field, for anyone who
+may change the object — the same permission that decides whether any other
+setting is editable. It sends `@name`, so a rename from the window and a rename
+typed at the prompt are the same act, refused in the same places: a player name
+already taken is still refused, and an exit on the compass still keeps the
+aliases it must answer to.
+
+Aliases ride along with it. `@name` takes a name and its other names together
+and omitting them clears them, so the window sends back the ones the object
+already had — otherwise correcting a typo would silently cost a lamp every word
+it answered to but one.
+
 ## Going inside things
 
 ```
