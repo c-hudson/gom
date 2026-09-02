@@ -1037,6 +1037,52 @@ mod tests {
     }
 
     #[test]
+    fn a_new_icon_takes_a_space_nothing_is_already_in() {
+        // The bug: free space was worked out by asking which grid slot each
+        // placed icon was *nearest*. An icon dragged between slots claimed one
+        // and covered four, and an icon dragged below the last row had no
+        // nearest slot at all — which was read as taking up no room, so the
+        // next thing to arrive was put straight on top of it.
+        let js = asset("app.js");
+        assert!(
+            !js.contains("function slotOf"),
+            "placement still asks which slot an icon is nearest to"
+        );
+        assert!(js.contains("function boxesOverlap"), "nothing tests for overlap");
+        let placing = js
+            .split("function placeNewcomers(entries)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  function ").next())
+            .expect("app.js does not place newcomers");
+        assert!(
+            placing.contains("boxesOverlap"),
+            "a slot is chosen without checking what is in it:\n{placing}"
+        );
+        // Bounded, because a covered desktop must not be searched for ever.
+        assert!(
+            placing.contains("slot < most"),
+            "the search for a free space cannot fail:\n{placing}"
+        );
+    }
+
+    #[test]
+    fn an_icons_own_size_is_part_of_the_space_it_takes() {
+        // ICON_SIZE goes to 512, so "one grid step" is not the footprint of
+        // every icon — a large one would be stepped over and landed on.
+        let js = asset("app.js");
+        let box_of = js
+            .split("function iconBox(at, size)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  function ").next())
+            .expect("app.js has no iconBox");
+        assert!(box_of.contains("size"), "{box_of}");
+        assert!(
+            box_of.contains("GRID.step"),
+            "two icons a grid step apart could touch:\n{box_of}"
+        );
+    }
+
+    #[test]
     fn a_thing_can_be_renamed_from_its_own_window() {
         let js = asset("app.js");
         assert!(js.contains("function nameField"), "there is no name field");
@@ -1526,9 +1572,11 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("\n  function").next())
             .expect("placeNewcomers has no body");
-        // The first free slot, so a hole left by somebody who has gone is
-        // filled before the grid grows.
-        assert!(place.contains("while (taken.has(slot)) slot++"), "{place:.400}");
+        // The first slot whose space is genuinely clear, so a hole left by
+        // somebody who has gone is filled before the grid grows. Clear by
+        // measurement rather than by which slot an icon is nearest to — that
+        // reading missed anything dragged off the grid entirely.
+        assert!(place.contains("boxesOverlap"), "{place:.600}");
         // And only once something has been placed: with an empty layout the
         // column *is* the arrangement, and it neither overlaps nor needs help.
         assert!(
@@ -1556,7 +1604,12 @@ mod tests {
         // newcomer lands between two icons instead of beside them.
         let js = asset("app.js");
         assert!(js.contains("const GRID = {"), "the grid is not named");
-        for user in ["function slotAt(", "function slotOf(", "function snapToGrid("] {
+        for user in [
+            "function slotAt(",
+            "function slotCount(",
+            "function iconBox(",
+            "function snapToGrid(",
+        ] {
             assert!(js.contains(user), "{user} is missing");
         }
         // The old inline copy is gone.

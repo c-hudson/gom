@@ -683,13 +683,34 @@
     };
   }
 
-  /** Which slot a position is in, or null if it is not on the grid at all. */
-  function slotOf(at) {
-    const down = perColumn();
-    const column = Math.round((at.x - GRID.left) / GRID.step);
-    const row = Math.round((at.y - GRID.top) / GRID.step);
-    if (column < 0 || row < 0 || row >= down) return null;
-    return column * down + row;
+  /** How many slots there are before the desktop has simply run out. */
+  function slotCount() {
+    const across = Math.max(
+      1,
+      Math.floor((window.innerWidth - GRID.left) / GRID.step)
+    );
+    return perColumn() * across;
+  }
+
+  /**
+   * The space an icon takes up, as a box at a position.
+   *
+   * Never narrower than the step it snaps to: two icons a grid step apart do
+   * not touch, and it is that gap which makes an arrangement look deliberate
+   * rather than merely non-overlapping.
+   */
+  function iconBox(at, size) {
+    const edge = Math.max(GRID.step, (size || 64) + 12);
+    return { x: at.x, y: at.y, edge: edge };
+  }
+
+  function boxesOverlap(a, b) {
+    return (
+      a.x < b.x + b.edge &&
+      b.x < a.x + a.edge &&
+      a.y < b.y + b.edge &&
+      b.y < a.y + a.edge
+    );
   }
 
   /** Remember where an icon sits, without letting the layout grow for ever. */
@@ -726,22 +747,40 @@
   function placeNewcomers(entries) {
     if (!Object.keys(geometry.icons).length) return;
 
-    const taken = new Set();
+    const sizeOf = {};
+    for (const entry of entries) sizeOf[entry.dbref] = entry.size || 64;
+
+    // Where things already are, as the space they actually take up — not as
+    // the grid slot they happen to be nearest.
+    //
+    // Asking for the nearest slot was wrong in both directions. An icon
+    // dragged *between* slots claimed one and covered as many as four, so the
+    // ones beside it still read as free. And an icon dragged below the last
+    // row had no nearest slot at all: the answer was "not on the grid", which
+    // was then treated as "taking up no room", and the next thing to arrive
+    // was put straight on top of it. Dropping something while your own icon
+    // sat low on the desktop did exactly that, every time.
+    const boxes = [];
     for (const key of Object.keys(geometry.icons)) {
-      const slot = slotOf(geometry.icons[key]);
-      if (slot !== null) taken.add(slot);
+      boxes.push(iconBox(geometry.icons[key], sizeOf[key]));
     }
 
+    const most = slotCount();
     let changed = false;
     for (const entry of entries) {
       if (geometry.icons[entry.dbref]) continue;
-      // The first free slot, which is the closest one to where the grid
-      // starts — and fills a hole left by somebody who has gone rather than
-      // always adding to the end.
+      const size = sizeOf[entry.dbref];
+      // The first slot whose space is genuinely clear, which is the nearest
+      // one to where the grid starts — so a hole left by somebody who has
+      // gone is filled before the arrangement grows.
       let slot = 0;
-      while (taken.has(slot)) slot++;
-      taken.add(slot);
-      rememberIconAt(entry.dbref, slotAt(slot));
+      let at = slotAt(slot);
+      while (slot < most && boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
+        slot++;
+        at = slotAt(slot);
+      }
+      boxes.push(iconBox(at, size));
+      rememberIconAt(entry.dbref, at);
       changed = true;
     }
     if (changed) saveGeometry();

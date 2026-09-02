@@ -2352,3 +2352,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 22.9: Shown only when it can be changed. The title bar already says what the
   object is called, so a second copy that could not be edited would be a label
   pretending to be a field.
+- 22.10: A dropped object landed on top of an icon already there. Free space
+  was worked out by asking which grid slot each placed icon was *nearest*,
+  which was wrong in both directions: an icon dragged between slots claimed
+  one and covered as many as four, so its neighbours still read as free — and
+  an icon dragged below the last row had no nearest slot at all. `slotOf`
+  answered `null` for it, `null` was treated as "takes up no room", and the
+  next arrival was placed straight on top. Dropping something while your own
+  icon sat low on the desktop did that every time.
+- 22.10: Replaced with a real overlap test against the space each icon
+  actually occupies, which handles both cases without knowing about either.
+  `slotOf` is gone; `slotAt` still generates the candidates, so snapping and
+  placing still agree about where the slots are.
+- 22.10: The footprint includes the icon's own `ICON_SIZE`, which goes to 512
+  — "one grid step" is not the size of every icon, and a large one would
+  otherwise be stepped over and landed on. Never *narrower* than a step,
+  though: two icons a step apart do not touch, and that gap is what makes an
+  arrangement look deliberate rather than merely non-overlapping.
+- 22.10: The search is bounded by how many slots the window actually has. A
+  covered desktop must not be searched for ever; past the end, icons stack in
+  the corner as they did before any of this existed.
