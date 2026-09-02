@@ -4016,11 +4016,21 @@ mod tests {
         let (mut h, mut rx, game, ada, bob) = a_game();
         let mut watch = playing(&mut h, &mut rx, game, ada, bob);
         play(&mut h, &mut rx, &mut watch, 20, "3");
-        assert!(
-            !watch.said.contains('.') || !watch.said.contains("|.|"),
-            "the board is drawn with dots:\n{}",
-            watch.said
-        );
+        // Every square of every row, rather than one spelling of one square:
+        // the message beside the board ends in a full stop, so looking for a
+        // dot anywhere would pass whatever the squares held.
+        for line in watch.said.lines() {
+            let Some(edge) = line.find('|') else { continue };
+            let bars: Vec<usize> = line.match_indices('|').map(|(at, _)| at).collect();
+            if bars.len() < 9 {
+                continue;
+            }
+            let board = &line[edge..=bars[8]];
+            assert!(
+                !board.contains('.'),
+                "a square is drawn with a dot: {board}"
+            );
+        }
         let labels: Vec<&str> = watch.boards[&20]["items"]
             .as_array()
             .unwrap()

@@ -667,6 +667,22 @@ wrong anyway, it is wrong cheaply — an HTTP request line arriving at the login
 prompt closes the connection in silence rather than answering it with MUD text,
 which is something a browser recovers from at once.
 
+## Seeded objects keep up
+
+The Admin folder, Logout, the two editors, the Approval Gallery and Connect
+Four are written into a new world at its first start. They are also brought
+**up to date** at every start after that, which they were not: each remembers a
+fingerprint of the script it was handed, so one whose script still matches is
+one nobody has touched and is rewritten with the current version, and one that
+does not match has been made somebody's own and is left alone.
+
+That is worth stating because it went wrong: Connect Four shipped, was improved
+four times over, and every world that already had one went on playing the first
+version. A tool with no fingerprint at all predates this and is brought up to
+date once, on the reasoning that nothing could have edited it and also stopped
+the server writing a stamp — which costs an edit made before this existed, and
+from the next start is exact.
+
 ## Room art
 
 Five public-domain and CC0 paintings and photographs ship in

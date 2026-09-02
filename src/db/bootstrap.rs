@@ -130,6 +130,63 @@ pub fn bootstrap(
 /// gone the next morning and making a second one would be worse than useless.
 pub const TOOL_ATTR: &str = "_TOOL";
 
+/// A fingerprint of the script this server last wrote into a seeded tool.
+///
+/// The recurring bug in this codebase, and this is the fourth time: something
+/// is seeded once and then never revisited, so a world that has already booted
+/// keeps whatever it was given the first time. Connect Four shipped, was
+/// improved four times over, and every world that already had one went on
+/// playing the first version — dots in the squares, buttons that did not line
+/// up, and no way to start again.
+///
+/// So each tool remembers what it was handed. On every start, a tool whose
+/// script still matches its stamp is one nobody has touched, and it is brought
+/// up to date; one that does not match has been rewritten by somebody, and is
+/// theirs. No list of old versions to keep, and it works for every version
+/// after this one without anybody having to remember to add anything.
+///
+/// A tool with *no* stamp predates this and is upgraded once, on the reasoning
+/// that it cannot have been edited by anybody who then also kept the server
+/// from writing a stamp. That costs an edit made before this existed, which is
+/// a real cost and worth saying out loud; from the next start it is exact.
+pub const TOOL_STAMP: &str = "_TOOL_SCRIPT";
+
+/// A stable fingerprint of some text.
+///
+/// FNV-1a, spelled out, because this one is written into the database: a hash
+/// from the standard library is not promised to give the same answer between
+/// Rust versions, and a stamp that changed under a world would upgrade every
+/// tool once for no reason.
+fn fingerprint(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.trim().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Write a tool's script and remember what was written.
+fn stamp_script(world: &mut World, id: Dbref, script: &str) {
+    let _ = world.set_attr_internal(id, "SCRIPT", script);
+    let _ = world.set_attr_internal(id, TOOL_STAMP, fingerprint(script));
+}
+
+/// Bring a seeded tool up to date, unless somebody has made it their own.
+///
+/// `true` when it was rewritten, for the log — an operator restarting a server
+/// should be able to see that their Connect Four changed and why.
+fn refresh(world: &mut World, id: Dbref, write: fn(&mut World, Dbref)) -> bool {
+    let script = world.attr_value(id, "SCRIPT").unwrap_or_default().to_string();
+    let stamped = world.attr_value(id, TOOL_STAMP).unwrap_or_default().to_string();
+    let ours = stamped.is_empty() || stamped == fingerprint(&script);
+    if !ours {
+        return false;
+    }
+    write(world, id);
+    world.attr_value(id, "SCRIPT").unwrap_or_default() != script
+}
+
 /// Give a world the Admin shortcut and the Approval Gallery if it has not got
 /// them, and say how many were added.
 ///
@@ -167,8 +224,8 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
             // Made by an older server, when this was a script rather than a
             // folder. `seed_admin_tools` runs on every start precisely so that
             // a world can catch up with the one it is running on.
-            if upgrade_admin(world, id) {
-                tracing::info!("the Admin shortcut is a folder now, not a script");
+            if refresh(world, id, write_admin) {
+                tracing::info!("the Admin shortcut has been brought up to date");
             }
             id
         }
@@ -186,14 +243,11 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 
     match existing(world, "logout") {
         Some(id) => {
-            // Written when the verb was `logout the actor`, which no longer
-            // parses. A world that had booted once on that version would carry
-            // a Logout that did nothing but log an error.
-            if world.attr_value(id, "SCRIPT").unwrap_or_default().trim()
-                == OLD_LOGOUT_SCRIPT.trim()
-            {
-                write_logout(world, id);
-                tracing::info!("the Logout shortcut says `quit` now");
+            // It was once written as `logout the actor`, which no longer
+            // parses at all — a world that booted on that version carried a
+            // Logout that did nothing but write an error to the log.
+            if refresh(world, id, write_logout) {
+                tracing::info!("the Logout shortcut has been brought up to date");
             }
         }
         None => {
@@ -215,9 +269,11 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         ("script-editor", "Script Editor", write_script_editor),
     ] {
         match existing(world, tool) {
-            // Nothing to upgrade yet; when there is, it goes here beside the
-            // Admin and Logout scripts.
-            Some(_) => {}
+            Some(id) => {
+                if refresh(world, id, write) {
+                    tracing::info!(tool, "brought up to date");
+                }
+            }
             None => {
                 if let Ok(id) = world.create(ObjType::Thing, name, god) {
                     added += 1;
@@ -231,26 +287,30 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 
     // Not in the master room: a game is somewhere you go, not something on
     // everybody's desktop. Room 2 is where people arrive.
-    if existing(world, "connect-four").is_none()
-        && world.exists(Dbref::LIMBO)
-        && let Ok(id) = world.create(ObjType::Thing, "Connect Four", god)
-    {
-        added += 1;
-        world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
-        let _ = world.set_attr_internal(id, TOOL_ATTR, "connect-four");
-        write_connect_four(world, id);
+    match existing(world, "connect-four") {
+        Some(id) => {
+            if refresh(world, id, write_connect_four) {
+                tracing::info!("Connect Four has been brought up to date");
+            }
+        }
+        None => {
+            if world.exists(Dbref::LIMBO)
+                && let Ok(id) = world.create(ObjType::Thing, "Connect Four", god)
+            {
+                added += 1;
+                world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "connect-four");
+                write_connect_four(world, id);
+            }
+        }
     }
 
     match existing(world, "gallery") {
         Some(id) => {
-            // Written when approving said "1 picture(s) approve d." and
-            // rejecting said "rejectd". What this server wrote it may replace;
-            // a gallery somebody has rewritten is theirs.
-            if world.attr_value(id, "SCRIPT").unwrap_or_default().trim()
-                == OLD_GALLERY_SCRIPT.trim()
-            {
-                write_gallery(world, id);
-                tracing::info!("the Approval Gallery says what it did now");
+            // What this server wrote it may replace; a gallery somebody has
+            // rewritten is theirs. Which of the two it is, the stamp says.
+            if refresh(world, id, write_gallery) {
+                tracing::info!("the Approval Gallery has been brought up to date");
             }
         }
         None => {
@@ -273,6 +333,7 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 ///
 /// It read `1 picture(s) approve d.` — the join it used puts a space in — and
 /// `1 picture(s) rejectd.` for the other button, which nobody had looked at.
+#[cfg(test)]
 const OLD_GALLERY_SCRIPT: &str = "\
 on double_click
   put pending() into waiting
@@ -320,6 +381,7 @@ end panel_open
 ///
 /// Kept for the same reason as the Admin one below: what this server wrote it
 /// may replace, and what anybody else wrote is theirs.
+#[cfg(test)]
 const OLD_LOGOUT_SCRIPT: &str = "\
 on double_click
   tell the actor \"Goodbye.\"
@@ -332,6 +394,7 @@ end double_click
 /// Kept so an existing world can be upgraded without trampling somebody who
 /// has deliberately rewritten it: what we wrote, we may replace; what anyone
 /// else wrote is theirs.
+#[cfg(test)]
 const OLD_ADMIN_SCRIPT: &str = "\
 on double_click
   new panel \"Admin\"
@@ -358,22 +421,7 @@ fn write_admin(world: &mut World, admin: Dbref) {
     // A folder, rather than a script that hand-rolls one. What it used to do —
     // list what is inside and open whatever was chosen — is what a folder is.
     let _ = world.set_attr_internal(admin, "VIEW", "folder");
-    let _ = world.set_attr_internal(admin, "SCRIPT", "");
-}
-
-/// Bring an Admin object made by an older server up to date.
-///
-/// Only what this server wrote is replaced. Somebody who has given the Admin
-/// object a script of their own keeps it — an upgrade that quietly deleted
-/// somebody's work would be worse than one that never ran.
-fn upgrade_admin(world: &mut World, admin: Dbref) -> bool {
-    let script = world.attr_value(admin, "SCRIPT").unwrap_or_default();
-    if script.trim() != OLD_ADMIN_SCRIPT.trim() {
-        return false;
-    }
-    let _ = world.set_attr_internal(admin, "VIEW", "folder");
-    let _ = world.set_attr_internal(admin, "SCRIPT", "");
-    true
+    stamp_script(world, admin, "");
 }
 
 /// The Logout shortcut.
@@ -392,10 +440,7 @@ fn write_logout(world: &mut World, logout: Dbref) {
         "DESC",
         "Double-click to leave the world. You will be asked to connect again.",
     );
-    let _ = world.set_attr_internal(
-        logout,
-        "SCRIPT",
-        "\
+    stamp_script(world, logout, "\
 on double_click
   tell the actor \"Goodbye.\"
   quit
@@ -419,10 +464,7 @@ fn write_picture_editor(world: &mut World, id: Dbref) {
          centring. Drag the picture to move it, and use the wheel or the \
          slider to zoom.",
     );
-    let _ = world.set_attr_internal(
-        id,
-        "SCRIPT",
-        "\
+    stamp_script(world, id, "\
 on double_click
   edit \"pictures\" of the actor
 end double_click
@@ -441,10 +483,7 @@ fn write_script_editor(world: &mut World, id: Dbref) {
         "Double-click to write GOMTalk with colour and line numbers. It opens \
          on itself; the button beside any object's SCRIPT opens it on that.",
     );
-    let _ = world.set_attr_internal(
-        id,
-        "SCRIPT",
-        "\
+    stamp_script(world, id, "\
 on double_click
   edit \"script\" of me
 end double_click
@@ -484,7 +523,7 @@ fn write_connect_four(world: &mut World, id: Dbref) {
     // a square pressed in the window, or `play 4` typed at a prompt — to the
     // one handler that knows the rules of a move.
     let _ = world.set_attr_internal(id, "ASKED", "0");
-    let _ = world.set_attr_internal(id, "SCRIPT", CONNECT_FOUR);
+    stamp_script(world, id, CONNECT_FOUR);
 }
 
 /// The game, as a script somebody could have typed.
@@ -828,10 +867,7 @@ fn write_gallery(world: &mut World, gallery: Dbref) {
         "DESC",
         "Pictures people have uploaded, waiting to be looked at.",
     );
-    let _ = world.set_attr_internal(
-        gallery,
-        "SCRIPT",
-        "\
+    stamp_script(world, gallery, "\
 on double_click
   put pending() into waiting
   if words(waiting) is 0 then
@@ -1046,6 +1082,8 @@ mod tests {
 
         // Put it back the way an older server left it.
         w.set_attr_internal(admin, "SCRIPT", OLD_ADMIN_SCRIPT).unwrap();
+        // An older server wrote no stamp, so neither does this.
+        w.forget_attr(admin, TOOL_STAMP);
         w.set_attr_internal(admin, "VIEW", "auto").unwrap();
 
         assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
@@ -1262,11 +1300,123 @@ mod tests {
         let gallery = w.iter().find(|o| o.name == "Approval Gallery").unwrap().id;
 
         w.set_attr_internal(gallery, "SCRIPT", OLD_GALLERY_SCRIPT).unwrap();
+        // An older server wrote no stamp, so neither does this.
+        w.forget_attr(gallery, TOOL_STAMP);
         assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
 
         let source = w.attr_value(gallery, "SCRIPT").unwrap_or_default().to_string();
         assert!(source.contains("picture(s) approved"), "it was left as it was");
         crate::lang::compiler::build(&source).expect("the replacement does not compile");
+    }
+
+    #[test]
+    fn a_game_from_an_older_server_is_brought_up_to_date() {
+        // The bug this exists for, and the fourth of its kind: Connect Four
+        // was only ever *created*. A world that already had one went on
+        // playing the version it was first given — dots in the squares,
+        // buttons that did not line up with their columns, and no way to start
+        // again — however many times the game was improved.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "connect-four")
+            .expect("no game")
+            .id;
+
+        // Put an older version there, stampless, as an older server left it.
+        w.set_attr_internal(game, "SCRIPT", "on double_click\n  say \"old\"\nend double_click")
+            .unwrap();
+        w.forget_attr(game, TOOL_STAMP);
+
+        assert_eq!(seed_admin_tools(&mut w), 0, "a second game was made");
+        let source = w.attr_value(game, "SCRIPT").unwrap_or_default().to_string();
+        assert!(source.contains("command_play"), "the game was left as it was");
+        assert!(!source.contains("say \"old\""), "the old version is still there");
+    }
+
+    #[test]
+    fn a_tool_is_brought_up_to_date_every_time_it_changes() {
+        // Not once, against a copy of one old version kept for the purpose:
+        // the stamp says whether what is there is still what we wrote, so it
+        // works for every version after this one without anybody having to
+        // remember to add anything.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "connect-four")
+            .expect("no game")
+            .id;
+
+        // Two generations of somebody else's server, one after the other.
+        for older in ["on draw\n  say \"one\"\nend draw", "on draw\n  say \"two\"\nend draw"] {
+            stamp_script(&mut w, game, older);
+            assert_eq!(w.attr_value(game, "SCRIPT").unwrap_or_default(), older);
+            seed_admin_tools(&mut w);
+            assert!(
+                w.attr_value(game, "SCRIPT")
+                    .unwrap_or_default()
+                    .contains("command_play"),
+                "a stamped older version was not replaced"
+            );
+        }
+    }
+
+    #[test]
+    fn a_game_somebody_has_rewritten_is_theirs() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "connect-four")
+            .expect("no game")
+            .id;
+
+        // Written by a person: the stamp no longer matches what is there.
+        let theirs = "on double_click\n  say \"my game now\"\nend double_click";
+        w.set_attr_internal(game, "SCRIPT", theirs).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(
+            w.attr_value(game, "SCRIPT").unwrap_or_default(),
+            theirs,
+            "somebody's own work was overwritten"
+        );
+    }
+
+    #[test]
+    fn a_stamp_does_not_change_under_a_world() {
+        // It is written into the database, so it has to mean the same thing
+        // next time. A hash from the standard library is not promised to,
+        // which would upgrade every tool once for no reason after an
+        // unrelated upgrade of the compiler.
+        assert_eq!(fingerprint("on draw\n  say \"hello\"\nend draw"), "edd1653ec7021c26");
+        assert_eq!(fingerprint(""), "cbf29ce484222325");
+        // And leading or trailing space is not a difference worth upgrading a
+        // world over.
+        assert_eq!(fingerprint("  a script  "), fingerprint("a script"));
+    }
+
+    #[test]
+    fn every_seeded_tool_is_stamped_when_it_is_written() {
+        // A tool with no stamp is upgraded once on trust. One written by this
+        // server should never be in that position.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed_admin_tools(&mut w);
+        for object in w.iter() {
+            if object.attr_value(TOOL_ATTR).unwrap_or_default().is_empty() {
+                continue;
+            }
+            let stamped = object.attr_value(TOOL_STAMP).unwrap_or_default();
+            assert!(!stamped.is_empty(), "{} was written without a stamp", object.name);
+            assert_eq!(
+                stamped,
+                fingerprint(object.attr_value("SCRIPT").unwrap_or_default()),
+                "{}'s stamp is not of its script",
+                object.name
+            );
+        }
     }
 
     #[test]
@@ -1291,6 +1441,8 @@ mod tests {
         let logout = w.iter().find(|o| o.name == "Logout").unwrap().id;
 
         w.set_attr_internal(logout, "SCRIPT", OLD_LOGOUT_SCRIPT).unwrap();
+        // An older server wrote no stamp, so neither does this.
+        w.forget_attr(logout, TOOL_STAMP);
         assert_eq!(seed_admin_tools(&mut w), 0, "nothing new should be made");
 
         let source = w.attr_value(logout, "SCRIPT").unwrap_or_default().to_string();

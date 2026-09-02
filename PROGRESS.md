@@ -2537,3 +2537,30 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   its bottom and right edges, so the other three corners have nowhere to take
   it and the grip would slide away from the pointer. They appear once it has
   been dragged out and carries its own position.
+- 23.4: **The fourth "seeded once, never revisited".** Connect Four was created
+  if missing and otherwise ignored, so a world that already had one kept the
+  first version it was given however many times the game was improved — dots in
+  the squares, buttons that did not line up, and no Restart. All three of the
+  things reported were one cause, and none of them were in the code being
+  reported on.
+- 23.4: Fixed for the class rather than the instance. Every seeded tool now
+  carries `_TOOL_SCRIPT`, a fingerprint of the script it was handed. On each
+  start, one whose script still matches is one nobody has touched and is
+  rewritten with the current version; one that does not match is somebody's own
+  and is left alone. No list of old versions to keep, and it works for every
+  version after this one without anybody having to remember to add anything —
+  which is exactly what the three bespoke `OLD_*_SCRIPT` comparisons could not
+  do, and they are gone.
+- 23.4: A tool with *no* stamp predates this and is upgraded once, on the
+  reasoning that nothing could have edited it and also prevented the server
+  writing a stamp. That costs an edit made before this existed. Said out loud
+  rather than hidden, because it is a real cost.
+- 23.4: The fingerprint is FNV-1a written out rather than the standard
+  library's hasher, which is not promised to give the same answer between Rust
+  versions — a stamp that changed under a world would upgrade every tool once
+  for no reason. Its value is pinned by a test, which is how the prime being
+  mis-grouped as `0x1000_0000_01b3` was noticed: twelve hex digits where FNV's
+  is eleven.
+- 23.4: The empty-square test was checking whether a dot appeared *anywhere* in
+  the output, which the message beside the board ends with — so it was passing
+  on the wrong half of an `||`. It now walks every square of every row.
