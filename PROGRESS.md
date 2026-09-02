@@ -2395,3 +2395,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   Capped at 40% of the viewport each way and never scaled *up*, so a small
   picture keeps its own size and sits in the width the title bar needs. That is
   the one case where a border is the right answer.
+- 22.12: A picture waiting for approval is blurred for *everybody* now,
+  moderators included. A moderator who saw every pending picture clear had no
+  way to tell, looking at a room, that anything was waiting at all — the queue
+  was the only place it was visible. Blurred, the desktop itself says what
+  needs attention.
+- 22.12: The one exception is reviewing one, and it takes two things: a request
+  that says so, and a viewer who may actually approve. The flag rides in on a
+  URL, so it is a request and never a permission — the world checks who is
+  asking, in the process that holds the world, and gives the uploader the blur
+  however they spell the address.
+- 22.12: The approval gallery gets the flag automatically: the panel item
+  builder adds it when the picture is pending *and* the script's actor may
+  moderate. So the queue is a queue of pictures rather than a wall of blurs,
+  without a word of the language changing. It is a line rather than a law — any
+  script building a panel gets the same treatment — but the line only ever
+  moves what a moderator sees, never what anybody else does.
+- 22.12: An approved picture carries no marker, so it is not fetched twice
+  under two addresses.

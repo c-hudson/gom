@@ -546,6 +546,14 @@ The blurred stand-in shown for a picture awaiting approval is always opaque, on
 purpose: leaking the shape of a cut-out through its transparency would defeat
 the point of blurring it.
 
+A picture waiting for approval is blurred for **everybody**, moderators
+included. That is deliberate: an administrator who saw every pending picture
+clear had no way to tell, looking at a room, that anything was waiting — the
+queue was the only place it was visible. Blurred, the desktop says what needs
+attention. The one exception is the approval gallery, where seeing the picture
+is the whole job; it asks for the picture itself, and the world grants that only
+to somebody who could approve it anyway.
+
 One consequence worth knowing: PNG is lossless, so a transparent picture has no
 quality to give up on its way under the size limit — only size. A *photograph*
 with an alpha channel may therefore end up smaller on screen than an opaque one
