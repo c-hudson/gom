@@ -675,14 +675,26 @@ answer when people are connected to it. Two subcommands work over the server's
 own port, as a character that would be allowed to do it by hand:
 
 ```
-export GOM_PASSWORD=…                       # never an argument; ps is public
-gom show 18 --user God                      # who is #18?
-gom program 18 --file game.gom --user God   # replace its script
+export GOM_PASSWORD=…                        # never an argument; ps is public
+gom show 18 --user God                       # who is #18, and what does it carry?
+gom show 18 DESC --user God > desc.txt       # one attribute, and nothing else
+gom set 18 DESC --file desc.txt --user God   # put it back
+gom program 18 --file game.gom --user God    # replace its script
 ```
 
-`show` only looks. It says the object's name, kind, owner and how big its
-script is, and whether you would be allowed to change it — so you find that out
-before writing rather than by trying.
+`show` only looks. It says the object's name, kind, owner, script size and the
+attributes it carries, and whether you would be allowed to change it — so you
+find that out before writing rather than by trying. Given an attribute it
+prints that value and nothing else, so it can be piped to a file, edited, and
+put back.
+
+`set` writes any attribute and applies the same rules `@set` does, because it
+is the same call: a number outside its range or a setting that does not belong
+on this kind of thing is refused with the same words, an empty value puts a
+registered attribute back to its default, and the server's own `_` attributes
+are not reachable at all — not for writing and not for reading. `SCRIPT` is not
+settable this way either; it goes through `gom program`, which compiles it
+first.
 
 `program` prints the same and then asks before writing, because a dbref is four
 characters and the difference between the right object and somebody else's is

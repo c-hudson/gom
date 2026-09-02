@@ -48,9 +48,30 @@ pub fn describe(hub: &Hub, viewer: Dbref, target: Dbref) -> Reply {
     // know that the write will be allowed, not to discover it afterwards.
     let mine = perm::can(&hub.world, viewer, target, perm::Access::Write);
 
+    // What it has, so somebody can see there is a DESC before replacing it —
+    // and so a name typed with a typo shows up as a new attribute rather than
+    // as a change that quietly went somewhere else. Sizes only: an object may
+    // carry a great deal of text and this is a summary, not a dump.
+    let mut attributes: Vec<serde_json::Value> = object
+        .attrs
+        .iter()
+        .filter(|(name, attr)| {
+            !attr.flags.is_internal() && !crate::db::object::is_reserved_attr_name(name)
+        })
+        .map(|(name, attr)| {
+            serde_json::json!({
+                "name": name,
+                "bytes": attr.value.len(),
+                "lines": if attr.value.is_empty() { 0 } else { attr.value.lines().count() },
+            })
+        })
+        .collect();
+    attributes.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
     let body = serde_json::json!({
         "dbref": target.as_i64(),
         "name": object.name,
+        "attributes": attributes,
         "kind": object.otype.name(),
         "owner": owner,
         "owner_dbref": object.owner.as_i64(),
@@ -58,6 +79,109 @@ pub fn describe(hub: &Hub, viewer: Dbref, target: Dbref) -> Reply {
         "script_bytes": source.len(),
         "script_lines": if source.is_empty() { 0 } else { source.lines().count() },
         "may_change": mine,
+    });
+    Reply::Uploaded {
+        body: body.to_string(),
+    }
+}
+
+/// One attribute's value, in full.
+///
+/// The other half of looking before writing: a summary says an object *has* a
+/// DESC, and this says what it is — which is what somebody wants before they
+/// replace it, and what they want to keep if they are only changing part of it.
+pub fn read_attribute(hub: &Hub, viewer: Dbref, target: Dbref, name: &str) -> Reply {
+    if hub.world.get(target).is_none() {
+        return Reply::NotFound;
+    }
+    if !perm::can(&hub.world, viewer, target, perm::Access::Read) {
+        return Reply::Refused {
+            message: format!("You cannot look at {target}."),
+        };
+    }
+    let canon = crate::db::object::canon_attr_name(name);
+    // The reserved namespace is the server's own — login history, host
+    // records, where a room sits on the grid. Not readable here for the same
+    // reason it is not writable: it is not anybody's business but the
+    // server's, and a tool that showed it would be a way around that.
+    if crate::db::object::is_reserved_attr_name(&canon) {
+        return Reply::Refused {
+            message: format!("{canon} belongs to the server."),
+        };
+    }
+
+    let Some(value) = hub.world.attr_value(target, &canon) else {
+        return Reply::Refused {
+            message: format!("There is no {canon} on {target}."),
+        };
+    };
+    let body = serde_json::json!({
+        "dbref": target.as_i64(),
+        "name": canon,
+        "value": value,
+        "bytes": value.len(),
+    });
+    Reply::Uploaded {
+        body: body.to_string(),
+    }
+}
+
+/// Set one attribute, with the rules `@set` applies.
+///
+/// Those rules are not restated here — `World::set_attr` validates against the
+/// attribute registry and refuses the reserved namespace, and that is the same
+/// call the command makes. A number outside its range, a setting that does not
+/// apply to this kind of thing, a name beginning with an underscore: all
+/// refused, and refused for the same reason and with the same words, whichever
+/// way somebody asked.
+///
+/// An empty value clears, which for a registered attribute means putting it
+/// back to its default rather than making it vanish — again, what `@set` does.
+pub fn set_attribute(hub: &mut Hub, who: Dbref, target: Dbref, name: &str, value: &str) -> Reply {
+    if hub.world.get(target).is_none() {
+        return Reply::NotFound;
+    }
+    if !perm::can(&hub.world, who, target, perm::Access::Write) {
+        let object = hub
+            .world
+            .get(target)
+            .map_or_else(|| target.to_string(), |o| o.name.clone());
+        return Reply::Refused {
+            message: format!("You do not control {object}."),
+        };
+    }
+
+    let canon = crate::db::object::canon_attr_name(name);
+    if canon.is_empty() {
+        return Reply::Refused {
+            message: "Which attribute?".to_string(),
+        };
+    }
+    // A script written through here would go round the compile check that
+    // `program` makes, which is the one thing standing between a running
+    // server and a script that fails on somebody else's click.
+    if canon == script::ATTR {
+        return Reply::Refused {
+            message: format!("Use `gom program` for {canon}, so it is checked before it is written."),
+        };
+    }
+
+    let result = if value.is_empty() {
+        hub.world.clear_attr(target, &canon)
+    } else {
+        hub.world.set_attr(target, &canon, value, who)
+    };
+    if let Err(e) = result {
+        return Reply::Refused {
+            message: e.to_string(),
+        };
+    }
+
+    let body = serde_json::json!({
+        "dbref": target.as_i64(),
+        "name": canon,
+        "bytes": value.len(),
+        "cleared": value.is_empty(),
     });
     Reply::Uploaded {
         body: body.to_string(),
@@ -219,6 +343,109 @@ mod tests {
             good,
             "the working script was replaced by one that does not compile"
         );
+    }
+
+    #[test]
+    fn an_attribute_can_be_read_and_written() {
+        let (mut h, ada, lamp) = scene();
+        let done = json(set_attribute(&mut h, ada, lamp, "desc", "It is dented."));
+        // The name is canonical however it was typed, as `@set` makes it.
+        assert_eq!(done["name"], "DESC");
+        let got = json(read_attribute(&h, ada, lamp, "DESC"));
+        assert_eq!(got["value"], "It is dented.");
+    }
+
+    #[test]
+    fn looking_lists_what_an_object_carries() {
+        // So a name typed with a typo shows up as a new attribute rather than
+        // as a change that quietly went somewhere else.
+        let (mut h, ada, lamp) = scene();
+        set_attribute(&mut h, ada, lamp, "DESC", "It is dented.");
+        let about = json(describe(&h, ada, lamp));
+        let names: Vec<String> = about["attributes"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|a| a["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"DESC".to_string()), "{names:?}");
+        // In an order somebody can find something in.
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn setting_applies_the_rules_the_command_applies() {
+        // Not restated here — the same `World::set_attr` the command calls —
+        // so a value refused at a prompt is refused here for the same reason
+        // and with the same words.
+        let (mut h, ada, lamp) = scene();
+        let too_big = set_attribute(&mut h, ada, lamp, "ZOOM", "9999");
+        assert!(
+            matches!(&too_big, Reply::Refused { message } if message.contains("between")),
+            "{too_big:?}"
+        );
+        let wrong_kind = set_attribute(&mut h, ada, lamp, "THEME", "aqua");
+        assert!(
+            matches!(&wrong_kind, Reply::Refused { message } if message.contains("does not apply")),
+            "{wrong_kind:?}"
+        );
+    }
+
+    #[test]
+    fn the_servers_own_namespace_is_not_reachable_either_way() {
+        // Login history, host records, where a room sits on the grid: not
+        // anybody's business but the server's, and a tool that could read or
+        // write them would be a way around that.
+        let (mut h, ada, lamp) = scene();
+        h.world.set_attr_internal(lamp, "_SECRET", "hidden").unwrap();
+        assert!(matches!(read_attribute(&h, ada, lamp, "_SECRET"), Reply::Refused { .. }));
+        assert!(matches!(set_attribute(&mut h, ada, lamp, "_SECRET", "mine"), Reply::Refused { .. }));
+        assert_eq!(h.world.attr_value(lamp, "_SECRET").unwrap_or_default(), "hidden");
+        // And it is not listed, so it cannot be read that way either.
+        let about = json(describe(&h, ada, lamp));
+        let listed = about["attributes"].to_string();
+        assert!(!listed.contains("_SECRET"), "{listed}");
+    }
+
+    #[test]
+    fn a_script_has_to_go_through_the_compiler() {
+        // Setting SCRIPT as an attribute would go round the check that stands
+        // between a running server and a script that fails on somebody else's
+        // click.
+        let (mut h, ada, lamp) = scene();
+        let reply = set_attribute(&mut h, ada, lamp, "SCRIPT", "rubbish");
+        assert!(
+            matches!(&reply, Reply::Refused { message } if message.contains("gom program")),
+            "{reply:?}"
+        );
+        assert!(h.world.attr_value(lamp, "SCRIPT").unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn an_empty_value_clears_rather_than_writing_an_empty_one() {
+        // Which for a registered attribute means putting it back to its
+        // default — again, what `@set` does.
+        let (mut h, ada, lamp) = scene();
+        set_attribute(&mut h, ada, lamp, "ZOOM", "220");
+        assert_eq!(h.world.attr_value(lamp, "ZOOM").unwrap_or_default(), "220");
+        let done = json(set_attribute(&mut h, ada, lamp, "ZOOM", ""));
+        assert_eq!(done["cleared"], true);
+        assert_eq!(h.world.attr_value(lamp, "ZOOM").unwrap_or_default(), "100");
+    }
+
+    #[test]
+    fn somebody_who_does_not_control_it_cannot_set_anything_either() {
+        let (mut h, ada, _lamp) = scene();
+        let theirs = h.world.create(ObjType::Thing, "Not Hers", Dbref::GOD).unwrap();
+        h.world.set_attr_internal(theirs, "DESC", "Mine.").unwrap();
+        let reply = set_attribute(&mut h, ada, theirs, "DESC", "Yours.");
+        assert!(
+            matches!(&reply, Reply::Refused { message } if message.contains("do not control")),
+            "{reply:?}"
+        );
+        assert_eq!(h.world.attr_value(theirs, "DESC").unwrap_or_default(), "Mine.");
     }
 
     #[test]

@@ -2590,3 +2590,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   it is not spent on a page nobody asked for. The percent-encoder is nine lines
   and has a test, because a password is exactly the kind of text that arrives
   as something else if it is pasted in raw.
+- 24.2: `gom set` for every other attribute, and `gom show 18 DESC` to read one
+  — printed raw with no heading around it, so it can be piped to a file, edited
+  and put back. `show` on the object lists what it carries, so a name typed
+  with a typo shows up as a *new* attribute rather than as a change that
+  quietly went somewhere else.
+- 24.2: The rules are not restated. `World::set_attr` is the same call the
+  command makes, so a number outside its range, a setting that does not apply
+  to this kind of thing, and the reserved `_` namespace are all refused for the
+  same reason and in the same words whichever way somebody asked. An empty
+  value clears, which for a registered attribute means its default.
+- 24.2: `SCRIPT` is refused by `set` and sent to `gom program`. Writing it as
+  an ordinary attribute would go round the compile check, which is the one
+  thing standing between a running server and a script that fails later on
+  somebody else's click.
+- 24.2: The reserved namespace is not readable either, not only unwritable. A
+  tool that could print `_PROFILES` or a room's grid coordinates would be a way
+  around the rule rather than an exception to it, and it is left out of the
+  listing for the same reason.
+- 24.2: `--file` and `--value` are exclusive. Two sources for one value is an
+  instruction with two answers, and guessing which was meant is how the wrong
+  one gets written.

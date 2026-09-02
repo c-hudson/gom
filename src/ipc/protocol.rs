@@ -167,6 +167,19 @@ pub enum Call {
         target: Dbref,
         source: String,
     },
+    /// One attribute's value, for reading before writing over it.
+    ReadAttr {
+        viewer: Dbref,
+        target: Dbref,
+        name: String,
+    },
+    /// Set one attribute, with the rules `@set` applies.
+    SetAttr {
+        who: Dbref,
+        target: Dbref,
+        name: String,
+        value: String,
+    },
     Upload {
         who: Dbref,
         target: Dbref,

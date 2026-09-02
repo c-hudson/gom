@@ -3767,6 +3767,59 @@ mod tests {
     }
 
 
+    #[tokio::test]
+    async fn an_attribute_route_needs_a_session_too() {
+        let addr = running_server().await.addr;
+        let answer = raw_request(
+            addr,
+            "GET /api/attr/0/DESC HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(answer.contains("401"), "{answer:.120}");
+    }
+
+    #[tokio::test]
+    async fn an_attribute_round_trips_over_the_wire() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let value = "A quiet grey room, repainted.";
+        let wrote = raw_request(
+            addr,
+            &format!(
+                "POST /api/attr/2/DESC HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+                 Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{value}",
+                value.len()
+            ),
+        )
+        .await;
+        assert!(wrote.contains("200 OK"), "{wrote:.300}");
+
+        let read = raw_request(
+            addr,
+            &format!(
+                "GET /api/attr/2/DESC HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(read.contains("repainted"), "{read:.400}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_value_is_refused_over_the_wire() {
+        let addr = running_server().await.addr;
+        let cookie = web_login(addr, "God", "opensesame").await.unwrap();
+        let answer = raw_request(
+            addr,
+            &format!(
+                "POST /api/attr/2/ZOOM HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\
+                 Content-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\n9999"
+            ),
+        )
+        .await;
+        assert!(answer.contains("403"), "{answer:.300}");
+        assert!(answer.contains("between"), "{answer:.300}");
+    }
+
     // ---- Connect Four, played for real ----
     //
     // The game is a GOMTalk script, so these drive it the way a person does:

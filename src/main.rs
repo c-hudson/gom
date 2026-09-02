@@ -39,8 +39,9 @@ USAGE:
     gom [OPTIONS]
     gom restore --to <TIMESTAMP> [--out <DIR>]
     gom standby --from <JOURNAL DIR> [--out <DIR>] [--every <SECONDS>]
-    gom show <DBREF> --user <NAME> [--server <URL>]
+    gom show <DBREF> [<ATTRIBUTE>] --user <NAME> [--server <URL>]
     gom program <DBREF> --file <PATH> --user <NAME> [--server <URL>] [--expect <NAME>]
+    gom set <DBREF> <ATTRIBUTE> --file <PATH>|--value <TEXT> --user <NAME>
 
 OPTIONS:
     -c, --config <PATH>    Configuration file [default: gom.toml]
@@ -73,13 +74,22 @@ SHOW and PROGRAM:
     from GOM_PASSWORD rather than taken on the command line, where it would
     be visible to anybody who can list processes.
 
-    `show` says who an object is and changes nothing. `program` replaces its
-    script with a file, and prints the same before asking to go ahead — a
-    dbref is four characters and the difference between the right object and
-    somebody else's is one of them.
+    `show` says who an object is and what it carries, and changes nothing;
+    given an attribute it prints that attribute's value and nothing else, so
+    it can be piped to a file, edited, and put back. `program` replaces a
+    script and `set` any other attribute, both printing who the object is
+    before asking to go ahead — a dbref is four characters and the difference
+    between the right object and somebody else's is one of them.
+
+    `set` applies the same rules as `@set`: a number outside its range or a
+    setting that does not belong on this kind of thing is refused, and the
+    server's own `_` attributes are not reachable at all. An empty value puts
+    a registered attribute back to its default.
 
         <DBREF>            The object, as #18 or 18
-        --file <PATH>      The script to upload; - reads standard input
+        <ATTRIBUTE>        DESC, VIEW, ICON_SIZE — anything `@set` takes
+        --file <PATH>      What to upload; - reads standard input
+        --value <TEXT>     A short value, instead of --file
         --user <NAME>      Who to connect as
         --server <URL>     Where it is [default: http://127.0.0.1:4201]
         --expect <NAME>    Refuse unless the object is called this
@@ -101,12 +111,26 @@ struct RestoreArgs {
     out: Option<PathBuf>,
 }
 
-/// `gom show` and `gom program`, which work on a server that is running.
+/// Which of the three maintenance things is being asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Remote {
+    Show,
+    Program,
+    Set,
+}
+
+/// `gom show`, `gom program` and `gom set`, which work on a running server.
 struct RemoteArgs {
+    /// What to do: look, replace a script, or set an attribute.
+    what: Remote,
     /// The object to look at or write to.
     dbref: i64,
-    /// The script to upload. `None` for `show`, which only looks.
+    /// The attribute to read or write. Required by `set`.
+    attr: Option<String>,
+    /// Where the new value comes from. `None` for `show`, which only looks.
     file: Option<PathBuf>,
+    /// The new value given directly, instead of a file.
+    value: Option<String>,
     user: String,
     server: String,
     /// Refuse unless the object is called this.
@@ -168,7 +192,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
     let mut out: Option<PathBuf> = None;
     let mut from: Option<PathBuf> = None;
     let mut every: Option<u64> = None;
-    let mut remote: Option<bool> = None;
+    let mut remote: Option<Remote> = None;
+    let mut attr: Option<String> = None;
+    let mut value: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut user: Option<String> = None;
     let mut server: Option<String> = None;
@@ -185,8 +211,15 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             "restore" => restoring = true,
             "standby" | "follow" => following = true,
             "world" => world = true,
-            "show" => remote = Some(false),
-            "program" => remote = Some(true),
+            "show" => remote = Some(Remote::Show),
+            "program" => remote = Some(Remote::Program),
+            "set" => remote = Some(Remote::Set),
+            "--value" => {
+                value = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--value requires the text to set"))?,
+                );
+            }
             "--file" => {
                 file = Some(
                     it.next()
@@ -216,6 +249,17 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             // A bare `#18` or `18`, once a maintenance word has been seen.
             other if remote.is_some() && dbref.is_none() && parse_dbref(other).is_some() => {
                 dbref = parse_dbref(other);
+            }
+            // And a bare word after it is the attribute. Only after the
+            // object, so a mistyped option before one is still reported as a
+            // mistyped option rather than taken for a name.
+            other
+                if remote.is_some()
+                    && dbref.is_some()
+                    && attr.is_none()
+                    && !other.starts_with('-') =>
+            {
+                attr = Some(other.to_string());
             }
             "--gate" => {
                 gate = Some(
@@ -267,19 +311,51 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
         }
     }
 
-    if let Some(writing) = remote {
-        let what = if writing { "program" } else { "show" };
+    if let Some(what) = remote {
+        let word = match what {
+            Remote::Show => "show",
+            Remote::Program => "program",
+            Remote::Set => "set",
+        };
         let dbref = dbref.ok_or_else(|| {
-            anyhow::anyhow!("`gom {what}` needs an object, as #18 or 18\n\n{USAGE}")
+            anyhow::anyhow!("`gom {word}` needs an object, as #18 or 18\n\n{USAGE}")
         })?;
         let user = user.ok_or_else(|| {
-            anyhow::anyhow!("`gom {what}` needs --user <NAME>\n\n{USAGE}")
+            anyhow::anyhow!("`gom {word}` needs --user <NAME>\n\n{USAGE}")
         })?;
-        if writing && file.is_none() {
-            anyhow::bail!("`gom program` needs --file <PATH>\n\n{USAGE}");
-        }
-        if !writing && file.is_some() {
-            anyhow::bail!("`gom show` only looks; --file belongs to `gom program`");
+        match what {
+            Remote::Show => {
+                if file.is_some() || value.is_some() {
+                    anyhow::bail!(
+                        "`gom show` only looks; --file and --value belong to `program` and `set`"
+                    );
+                }
+            }
+            Remote::Program => {
+                if attr.is_some() {
+                    anyhow::bail!("`gom program` writes the script; for anything else use `gom set`");
+                }
+                if value.is_some() {
+                    anyhow::bail!("`gom program` takes --file; a script is not a one-liner");
+                }
+                if file.is_none() {
+                    anyhow::bail!("`gom program` needs --file <PATH>\n\n{USAGE}");
+                }
+            }
+            Remote::Set => {
+                if attr.is_none() {
+                    anyhow::bail!("`gom set` needs an attribute, as `gom set 18 DESC …`\n\n{USAGE}");
+                }
+                // One or the other, never both: two sources for one value is
+                // an instruction with two answers, and guessing which was
+                // meant is how the wrong one gets written.
+                if file.is_some() && value.is_some() {
+                    anyhow::bail!("--file and --value are two ways to say the same thing; use one");
+                }
+                if file.is_none() && value.is_none() {
+                    anyhow::bail!("`gom set` needs --file <PATH> or --value <TEXT>\n\n{USAGE}");
+                }
+            }
         }
         // Without a name to check against there is nothing for `--yes` to be
         // sure of, and being sure is the whole point of it.
@@ -287,8 +363,11 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Parsed> {
             anyhow::bail!("--yes needs --expect <NAME>, or there is nothing it is agreeing to");
         }
         return Ok(Parsed::Remote(RemoteArgs {
+            what,
             dbref,
-            file: if writing { file } else { None },
+            attr,
+            file,
+            value,
             user,
             server: server.unwrap_or_else(|| "http://127.0.0.1:4201".to_string()),
             expect,
@@ -406,9 +485,30 @@ async fn run_remote(args: RemoteArgs) -> Result<()> {
             )
         })?;
 
+    // `show 18 DESC` is asking for one value and nothing else, so that it can
+    // be piped to a file, edited, and put back. Printed raw, with no heading
+    // around it, because anything else would end up in the file.
+    if args.what == Remote::Show
+        && let Some(name) = &args.attr
+    {
+        let got = http
+            .get(format!("{base}/api/attr/{}/{name}", args.dbref))
+            .header(reqwest::header::COOKIE, &session)
+            .send()
+            .await
+            .context("asking for the attribute")?;
+        let status = got.status();
+        let body = got.text().await.unwrap_or_default();
+        anyhow::ensure!(status.is_success(), "{}", complaint(&body, status));
+        let about: serde_json::Value =
+            serde_json::from_str(&body).context("the server's answer was not JSON")?;
+        print!("{}", about["value"].as_str().unwrap_or(""));
+        return Ok(());
+    }
+
     // Look first, always — for `show` because that is all it does, and for
-    // `program` because writing to the wrong object is the mistake this exists
-    // to prevent.
+    // the two that write because writing to the wrong object is the mistake
+    // this exists to prevent.
     let looked = http
         .get(format!("{base}/api/object/{}", args.dbref))
         .header(reqwest::header::COOKIE, &session)
@@ -432,10 +532,19 @@ async fn run_remote(args: RemoteArgs) -> Result<()> {
     if !about["may_change"].as_bool().unwrap_or(false) {
         println!("  (you cannot change this)");
     }
+    if let Some(list) = about["attributes"].as_array()
+        && !list.is_empty()
+    {
+        let named: Vec<String> = list
+            .iter()
+            .map(|a| format!("{} ({}b)", a["name"].as_str().unwrap_or("?"), a["bytes"]))
+            .collect();
+        println!("  attributes: {}", named.join(", "));
+    }
 
-    let Some(path) = args.file else {
+    if args.what == Remote::Show {
         return Ok(());
-    };
+    }
 
     if let Some(wanted) = &args.expect {
         anyhow::ensure!(
@@ -445,39 +554,59 @@ async fn run_remote(args: RemoteArgs) -> Result<()> {
         );
     }
 
-    let source = if path == std::path::Path::new("-") {
-        use std::io::Read;
-        let mut text = String::new();
-        std::io::stdin()
-            .read_to_string(&mut text)
-            .context("reading the script from standard input")?;
-        text
-    } else {
-        std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?
+    let source = match (&args.file, &args.value) {
+        (Some(path), _) if path == std::path::Path::new("-") => {
+            use std::io::Read;
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .context("reading from standard input")?;
+            text
+        }
+        (Some(path), _) => std::fs::read_to_string(path)
+            .with_context(|| format!("reading {}", path.display()))?,
+        (None, Some(text)) => text.clone(),
+        (None, None) => unreachable!("the parser insists on one of them"),
     };
 
-    if !args.yes && !confirm(&format!("Replace the script on #{} ({name})?", args.dbref))? {
+    let (what, url) = match args.what {
+        Remote::Program => (
+            format!("the script on #{} ({name})", args.dbref),
+            format!("{base}/api/script/{}", args.dbref),
+        ),
+        _ => {
+            let attr = args.attr.as_deref().unwrap_or_default().to_uppercase();
+            (
+                format!("{attr} on #{} ({name})", args.dbref),
+                format!("{base}/api/attr/{}/{attr}", args.dbref),
+            )
+        }
+    };
+
+    if !args.yes && !confirm(&format!("Replace {what}?"))? {
         println!("Nothing was written.");
         return Ok(());
     }
 
     let sent = http
-        .post(format!("{base}/api/script/{}", args.dbref))
+        .post(url)
         .header("Content-Type", "text/plain; charset=utf-8")
         .header(reqwest::header::COOKIE, &session)
         .body(source)
         .send()
         .await
-        .context("uploading the script")?;
+        .context("writing")?;
     let status = sent.status();
     let body = sent.text().await.unwrap_or_default();
     anyhow::ensure!(status.is_success(), "{}", complaint(&body, status));
     let done: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-    println!(
-        "Wrote {} lines to #{} ({}).",
-        done["lines"], args.dbref, name
-    );
+    if done["cleared"].as_bool().unwrap_or(false) {
+        println!("Cleared {what}.");
+    } else if args.what == Remote::Program {
+        println!("Wrote {} lines to {what}.", done["lines"]);
+    } else {
+        println!("Wrote {} bytes to {what}.", done["bytes"]);
+    }
     Ok(())
 }
 
@@ -1154,6 +1283,51 @@ mod tests {
             panic!("did not parse");
         };
         assert_eq!(args.server, "https://example.com:9000");
+    }
+
+    #[test]
+    fn setting_needs_an_attribute_to_set() {
+        assert!(parse("set 18 --value x --user God").is_err());
+        let Ok(Parsed::Remote(args)) = parse("set 18 DESC --value x --user God") else {
+            panic!("did not parse");
+        };
+        assert_eq!(args.attr.as_deref(), Some("DESC"));
+        assert_eq!(args.what, Remote::Set);
+    }
+
+    #[test]
+    fn setting_needs_exactly_one_source_for_the_value() {
+        // Two sources for one value is an instruction with two answers, and
+        // guessing which was meant is how the wrong one gets written.
+        assert!(parse("set 18 DESC --user God").is_err());
+        assert!(parse("set 18 DESC --value x --file y --user God").is_err());
+        assert!(parse("set 18 DESC --value x --user God").is_ok());
+        assert!(parse("set 18 DESC --file y --user God").is_ok());
+    }
+
+    #[test]
+    fn a_script_is_not_set_like_any_other_attribute() {
+        // It has to go through the compile check, so the two are kept apart
+        // at the front as well as at the back.
+        assert!(parse("program 18 SCRIPT --file x --user God").is_err());
+        assert!(parse("program 18 --value x --user God").is_err());
+    }
+
+    #[test]
+    fn showing_one_attribute_is_showing() {
+        let Ok(Parsed::Remote(args)) = parse("show 18 DESC --user God") else {
+            panic!("did not parse");
+        };
+        assert_eq!(args.what, Remote::Show);
+        assert_eq!(args.attr.as_deref(), Some("DESC"));
+        assert!(args.file.is_none() && args.value.is_none());
+    }
+
+    #[test]
+    fn an_attribute_is_only_read_after_the_object() {
+        // A mistyped option before one must still be reported as a mistyped
+        // option rather than swallowed as a name.
+        assert!(parse("set DESC 18 --value x --user God").is_err());
     }
 
     #[test]

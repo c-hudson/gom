@@ -146,6 +146,10 @@ pub fn router(state: AppState) -> Router {
         // the way to be sure of one is to look before writing.
         .route("/api/object/{dbref}", get(describe_object))
         .route("/api/script/{dbref}", post(set_script))
+        .route(
+            "/api/attr/{dbref}/{name}",
+            get(read_attribute).post(write_attribute),
+        )
         .route("/picture/{dbref}", get(picture))
         .route("/picture/{dbref}/thumb", get(thumbnail))
         .route(
@@ -814,6 +818,56 @@ async fn set_script(
                 who,
                 target: Dbref::new(dbref),
                 source: body,
+            })
+            .await,
+    )
+}
+
+/// One attribute's value, for reading before writing over it.
+async fn read_attribute(
+    State(state): State<AppState>,
+    UrlPath((dbref, name)): UrlPath<(i64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    answer_json(
+        state
+            .link
+            .ask(Call::ReadAttr {
+                viewer: who,
+                target: Dbref::new(dbref),
+                name,
+            })
+            .await,
+    )
+}
+
+/// Set one attribute to the body of the request.
+async fn write_attribute(
+    State(state): State<AppState>,
+    UrlPath((dbref, name)): UrlPath<(i64, String)>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    if body.len() > MAX_SCRIPT {
+        return picture_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!("An attribute may be {MAX_SCRIPT} bytes at most."),
+        );
+    }
+    answer_json(
+        state
+            .link
+            .ask(Call::SetAttr {
+                who,
+                target: Dbref::new(dbref),
+                name,
+                value: body,
             })
             .await,
     )

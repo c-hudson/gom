@@ -148,6 +148,27 @@ impl WorldEars for Service {
                 };
                 crate::net::maintenance::program(&mut hub, who, target, &source)
             }
+            Call::ReadAttr {
+                viewer,
+                target,
+                name,
+            } => {
+                let Ok(hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::maintenance::read_attribute(&hub, viewer, target, &name)
+            }
+            Call::SetAttr {
+                who,
+                target,
+                name,
+                value,
+            } => {
+                let Ok(mut hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::maintenance::set_attribute(&mut hub, who, target, &name, &value)
+            }
             Call::Upload {
                 who,
                 target,
