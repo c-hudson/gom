@@ -236,9 +236,25 @@ it connects, so it can never disagree with the server about them.
 
 A game for two in room 2, written in GOMTalk like anything anybody else would
 build. Double-click it, pick somebody who is in the room, and they get a window
-asking whether they want to play. The board shows in a window for both players
-and in the room as text for everyone watching, so a browser and a telnet client
-can play each other. The winning four are highlighted.
+asking whether they want to play. Then **press the square you mean** and a disc
+falls down that column. The winning four are highlighted.
+
+The board shows in a window for both players and in the room as text for
+everyone watching, so a browser and a telnet client can play each other:
+
+```
+    ---------------    -----------------------------------
+   | | | | | | | | |  |           Connect Four            |
+   | | | | | | | | |  |                                   |
+   | | | | | | | | |  |  O: Ada                           |
+   | | | | |X| | | |  |  X: Bob                           |
+   | |O| |O|O| | | |  |                                   |
+   | |O|X|X|O| | | |  |  *** Bob won the game! ***        |
+   | |X|X|O|X| | | |  |                                   |
+   |X|O|X|X|O| |O|X|  |                                   |
+    ---------------    -----------------------------------
+    1 2 3 4 5 6 7 8
+```
 
 It is not special, and that is the point of it. The board is sixty-four cells
 in one of its own attributes, it draws itself with the same `panel` verbs the
@@ -251,9 +267,13 @@ Two things were added to make it possible, both general:
 * `columns 8` lays a panel's items out a fixed number to a row, rather than as
   many as fit. A gallery of pictures wants as many as fit; a board is eight
   columns however wide the window is, or it is not a board.
-* `highlight "key"` marks an item as standing out. What "important" means is
-  the script's business — the winning four, the row that just changed, the one
-  that failed — and the page only knows to make it obvious.
+* `highlight` marks an item as standing out — by key, or by the number of the
+  thing added. What "important" means is the script's business — the winning
+  four, the row that just changed, the one that failed — and the page only
+  knows to make it obvious.
+* A panel with nothing to choose from answers a **single click on an item**.
+  With no selection to make, a click has only one thing it could mean, and a
+  board is a panel you press.
 
 ## Two small applications
 

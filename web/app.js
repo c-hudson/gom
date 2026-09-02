@@ -2615,7 +2615,21 @@
         cell.appendChild(sub);
       }
 
-      if (view.select !== "none") {
+      if (view.select === "none") {
+        // Nothing to choose, so a click has only one thing it could mean.
+        // Opening leaves the panel where it is, which is what makes a panel
+        // usable as a board: you press a square and the square is still there.
+        //
+        // A single click rather than a double, because on a thing you are
+        // meant to press, a double-click is a click that did not work the
+        // first time. Before this, such a panel ate clicks entirely and the
+        // only way to act on it was the row of buttons underneath — which on a
+        // board is a row of buttons that has to line up with the columns, and
+        // did not.
+        cell.addEventListener("click", function () {
+          send({ type: "panel_open", id: view.id, item: entry.key });
+        });
+      } else {
         cell.addEventListener("click", function () {
           if (view.select === "one") {
             chosen.clear();
@@ -2631,12 +2645,12 @@
             cell.classList.add("chosen");
           }
         });
+        // Opening one leaves the panel where it is, so looking at a picture
+        // does not throw away the list you were working through.
+        cell.addEventListener("dblclick", function () {
+          send({ type: "panel_open", id: view.id, item: entry.key });
+        });
       }
-      // Opening one leaves the panel where it is, so looking at a picture does
-      // not throw away the list you were working through.
-      cell.addEventListener("dblclick", function () {
-        send({ type: "panel_open", id: view.id, item: entry.key });
-      });
 
       items.appendChild(cell);
     }

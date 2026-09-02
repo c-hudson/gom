@@ -479,6 +479,7 @@ fn write_connect_four(world: &mut World, id: Dbref) {
 
 /// The game, as a script somebody could have typed.
 pub const CONNECT_FOUR: &str = r#"
+
 on double_click
   put the STATE of me into state
   if state is "playing" then
@@ -518,7 +519,7 @@ on panel_action pressed picked
     set the PLAYX of me to word(1, picked)
     set the STATE of me to "offered"
     new panel "Connect Four"
-    add the actor "has challenged you to a game."
+    add "who" (name(the actor) && "has challenged you to Connect Four.")
     button "accept" "Accept"
     button "decline" "Decline"
     show panel to word(1, picked)
@@ -540,24 +541,28 @@ on panel_action pressed picked
     exit panel_action
   end if
 
-  put number(pressed) into col
+  exit panel_action
+end panel_action
+
+on panel_open place
+  put number(place) into col
   if col < 1 or col > 8 then
-    exit panel_action
+    exit panel_open
   end if
   if the STATE of me is not "playing" then
     tell the actor "No game is going on."
-    exit panel_action
+    exit panel_open
   end if
   put the TURN of me into turn
   put the PLAYO of me into po
   put the PLAYX of me into px
   if turn is "O" and the actor is not po then
     tell the actor "It is not your turn."
-    exit panel_action
+    exit panel_open
   end if
   if turn is "X" and the actor is not px then
     tell the actor "It is not your turn."
-    exit panel_action
+    exit panel_open
   end if
 
   put the BOARD of me into b
@@ -570,7 +575,7 @@ on panel_action pressed picked
   end repeat
   if landed is 0 then
     tell the actor "That column is full."
-    exit panel_action
+    exit panel_open
   end if
 
   put (landed - 1) * 8 + col into spot
@@ -634,7 +639,7 @@ on panel_action pressed picked
     end if
   end if
   send "draw" to me
-end panel_action
+end panel_open
 
 on begin
   put "" into b
@@ -662,18 +667,36 @@ on draw
   put the WIN of me into win
   put the PLAYO of me into po
   put the PLAYX of me into px
-  emit "  --------------------------------"
+  emit "    ---------------    -----------------------------------"
   repeat with r = 1 to 8
-    put "" into line
+    put "|" into line
     repeat with c = 1 to 8
-      put line & "|" & word((r - 1) * 8 + c, b) into line
+      put word((r - 1) * 8 + c, b) into ch
+      if ch is "." then
+        put " " into ch
+      end if
+      put line & ch & "|" into line
     end repeat
-    emit "  " & line & "|"
+    put "" into side
+    if r is 1 then
+      put "           Connect Four" into side
+    end if
+    if r is 3 then
+      put "  O:" && name(po) into side
+    end if
+    if r is 4 then
+      put "  X:" && name(px) into side
+    end if
+    if r is 6 then
+      put "  " & the MSG of me into side
+    end if
+    repeat until length(side) >= 35
+      put side & " " into side
+    end repeat
+    emit "   " & line & "  |" & side & "|"
   end repeat
-  emit "  --------------------------------"
-  emit "   1 2 3 4 5 6 7 8"
-  emit "  O:" && name(po) & "   X:" && name(px)
-  emit "  " & the MSG of me
+  emit "    ---------------    -----------------------------------"
+  emit "    1 2 3 4 5 6 7 8"
   repeat with v = 1 to 2
     put po into who
     if v is 2 then
@@ -683,22 +706,19 @@ on draw
     arrange "thumbnails"
     columns 8
     choose "none"
-    repeat with i = 1 to 64
-      add ("cell" & i) word(i, b)
+    repeat with r = 1 to 8
+      repeat with c = 1 to 8
+        put word((r - 1) * 8 + c, b) into ch
+        if ch is "." then
+          put "" into ch
+        end if
+        add c ch
+      end repeat
     end repeat
     repeat with i = 1 to words(win)
-      highlight ("cell" & word(i, win))
+      highlight number(word(i, win))
     end repeat
-    if the STATE of me is "playing" then
-      button "1" "1"
-      button "2" "2"
-      button "3" "3"
-      button "4" "4"
-      button "5" "5"
-      button "6" "6"
-      button "7" "7"
-      button "8" "8"
-    else
+    if the STATE of me is not "playing" then
       button "again" "New game"
     end if
     show panel to who

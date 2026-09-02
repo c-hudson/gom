@@ -259,9 +259,38 @@ impl<'a> WorldHost<'a> {
             })
     }
 
+    /// The object a panel item names, if it names one at all.
+    ///
+    /// Nearly [`resolve`], but it will not read a **bare number** as a dbref.
+    /// A key is the script's own word for a row and is very often a number —
+    /// a square's column, a page, a choice out of several — and `add 3 "O"`
+    /// quietly fetching object 3 and putting its name and picture in the row
+    /// is a trap nobody would think to look for. `#3` still means object 3,
+    /// which is how everything that hands a script a list of things spells it.
+    ///
+    /// [`resolve`]: Self::resolve
+    fn named_object(&self, value: &Value) -> Option<Dbref> {
+        // On the *variant*, not on what it could be read as. `as_object` takes
+        // a plain number for a dbref on purpose — that is what lets `#7` and 7
+        // mean the same thing to a command — so asking it here would answer
+        // "yes, object 3" for the very case this exists to exclude.
+        match value {
+            Value::Object(_) => self.resolve(value),
+            Value::Number(_) => None,
+            other => {
+                let text = other.as_text();
+                let text = text.trim();
+                if !text.starts_with('#') && text.parse::<i64>().is_ok() {
+                    return None;
+                }
+                self.resolve(other)
+            }
+        }
+    }
+
     /// One row of a panel, from either an object or plain text.
     fn item_from(&mut self, args: &[Value]) -> Result<Item, String> {
-        if let Some(object) = args.first().and_then(|v| self.resolve(v))
+        if let Some(object) = args.first().and_then(|v| self.named_object(v))
             && let Some(found) = self.world.get(object)
         {
             // An object brings its own name and, if it has one, its picture.
@@ -724,9 +753,31 @@ impl Host for WorldHost<'_> {
                 Ok(Value::Nothing)
             }
             "highlight" => {
+                // A *number* means the nth thing added; anything else means
+                // every thing whose key is that word.
+                //
+                // Both, because a panel's keys are the script's own business
+                // and need not be unique: a board where every square in a
+                // column answers to the number of that column is exactly what
+                // makes clicking a square drop a disc there — and it leaves no
+                // way to name one square by key. Counting is the way to say
+                // "that one" when the names are deliberately shared.
+                if let Some(Value::Number(_)) = args.first() {
+                    let at = args
+                        .first()
+                        .and_then(Value::as_number)
+                        .unwrap_or(0.0) as i64;
+                    let items = &mut self.draft_mut()?.items;
+                    if let Ok(i) = usize::try_from(at - 1)
+                        && let Some(item) = items.get_mut(i)
+                    {
+                        item.mark = true;
+                    }
+                    return Ok(Value::Nothing);
+                }
                 let key = Self::text_of(args, 0);
                 if key.trim().is_empty() {
-                    return Err("highlight which one? highlight \"4-8\"".into());
+                    return Err("highlight which one? highlight 12, or highlight \"lamp\"".into());
                 }
                 // Silent when nothing matches. A script marking the winning
                 // four does not want to be stopped because one of them was

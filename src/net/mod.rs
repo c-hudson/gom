@@ -144,7 +144,6 @@ pub struct Hub {
     panel_drafts: HashMap<Dbref, crate::net::panel::Draft>,
     /// Panels currently on somebody's screen, by the name they answer to.
     open_panels: HashMap<String, crate::net::panel::Open>,
-    next_panel: u64,
 }
 
 /// Why a login did not succeed.
@@ -217,7 +216,6 @@ impl Hub {
             last_view: HashMap::new(),
             panel_drafts: HashMap::new(),
             open_panels: HashMap::new(),
-            next_panel: 1,
         }
     }
 
@@ -1419,12 +1417,21 @@ impl Hub {
     /// Put a script's finished panel on somebody's screen.
     ///
     /// The name it answers to is made here, because the hub is what will have
-    /// to recognise it coming back. Panels are not views: two identical ones
-    /// opened in a row are two windows, so this does not go through the
-    /// hash-and-skip path that rooms and maps use.
+    /// to recognise it coming back.
+    ///
+    /// One name per object-and-viewer, so a script showing a panel to somebody
+    /// who already has one from it *replaces* that window rather than opening
+    /// another on top. The page keys its windows by this name, so the change
+    /// is the whole of the fix.
+    ///
+    /// It has to be this way round for anything that redraws. A board that
+    /// shows itself again after every move would otherwise leave a window per
+    /// move stacked up on the opponent, who never pressed anything to close
+    /// the old ones — and the more the game was played the worse it got.
+    /// Two *different* panels from one object to one person are a sequence
+    /// rather than a pair, so replacing is right for them too.
     fn open_panel(&mut self, shown: crate::lang::host::Shown) {
-        let id = format!("p{}", self.next_panel);
-        self.next_panel += 1;
+        let id = format!("p{}-{}", shown.owner.as_i64(), shown.viewer.as_i64());
 
         let panel = shown.draft.finish(id.clone());
         let event = match serde_json::to_value(&panel) {
@@ -3788,7 +3795,12 @@ mod tests {
         watch
     }
 
-    /// Drop a disc into a column, on whichever board that player has now.
+    /// Drop a disc by pressing a square of the board, as a person does.
+    ///
+    /// Every square in a column answers to that column's number, so pressing
+    /// any of them drops there — which is why this is one click on the thing
+    /// you mean rather than a row of numbered buttons underneath that has to
+    /// line up with the columns, and did not.
     fn play(
         h: &mut Hub,
         rx: &mut mpsc::UnboundedReceiver<ToGate>,
@@ -3797,7 +3809,14 @@ mod tests {
         column: &str,
     ) {
         let id = watch.id(session);
-        press(h, session, &id, column, &[]);
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::PanelOpen {
+                id,
+                item: column.to_string(),
+            },
+        );
+        settle(h);
         absorb(rx, watch);
     }
 
@@ -3809,6 +3828,157 @@ mod tests {
             .split_whitespace()
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn the_challenge_shows_words_rather_than_a_portrait() {
+        // A row built from a person carries that person's picture, which is
+        // right for a gallery and wrong for a question: what is being asked is
+        // whether to play, not what the asker looks like.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = Watch::default();
+        h.double_clicked(ada, game);
+        settle(&mut h);
+        absorb(&mut rx, &mut watch);
+        let chooser = watch.id(20);
+        press(&mut h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(&mut rx, &mut watch);
+
+        let asked = &watch.boards[&21];
+        let item = &asked["items"].as_array().expect("an item")[0];
+        assert!(
+            item.get("image").is_none(),
+            "the challenge carries a picture: {item}"
+        );
+        assert!(
+            item["label"].as_str().unwrap_or_default().contains("Ada"),
+            "the challenge does not say who from: {item}"
+        );
+    }
+
+    #[test]
+    fn a_board_replaces_itself_rather_than_stacking_up() {
+        // Every move redraws, and a redraw used to be another window. The
+        // player who moved never saw it — pressing a button closes the window
+        // it was on — but the opponent got a new board on top of the old one
+        // every single move.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        let first = watch.id(21);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+        play(&mut h, &mut rx, &mut watch, 20, "5");
+        assert_eq!(
+            watch.id(21),
+            first,
+            "the board was given a new name, so the page opened a new window"
+        );
+        // And the world is not remembering one panel per move either.
+        assert_eq!(h.open_panels.len(), 2, "one board each, not one per move");
+    }
+
+    #[test]
+    fn every_square_in_a_column_drops_into_that_column() {
+        // Which is what makes pressing the board work: you press the place you
+        // mean, not a button underneath that has to line up with it.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        let keys: Vec<&str> = watch.boards[&20]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap())
+            .collect();
+        // Row-major, so the first eight are columns 1 to 8 and so is every
+        // row after them.
+        assert_eq!(&keys[..8], &["1", "2", "3", "4", "5", "6", "7", "8"]);
+        assert_eq!(&keys[56..], &["1", "2", "3", "4", "5", "6", "7", "8"]);
+
+        // Pressing the *top* square of column 6 drops to the bottom of it.
+        play(&mut h, &mut rx, &mut watch, 20, "6");
+        assert_eq!(cells(&h, game)[61], "O", "the disc did not land in column 6");
+    }
+
+    #[test]
+    fn the_board_in_the_room_lines_up_with_its_numbers() {
+        // The rules used to be longer than the board and the columns did not
+        // sit under their numbers, which on a board you play by counting
+        // columns is not decoration.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+
+        let lines: Vec<&str> = watch.said.lines().collect();
+        let numbers = lines
+            .iter()
+            .rev()
+            .find(|l| l.contains("1 2 3 4 5 6 7 8"))
+            .expect("no column numbers");
+        let row = lines
+            .iter()
+            .rev()
+            .find(|l| l.contains('O'))
+            .expect("no row with a disc in it");
+        // The disc is in column three, so it sits under the numeral three.
+        let disc = row.find('O').expect("a disc");
+        let three = numbers.find('3').expect("a numeral");
+        assert_eq!(disc, three, "the board does not line up:\n{row}\n{numbers}");
+
+        // And a rule spans the inside of the board, not more. The board's own
+        // closing edge, not the last bar on the line — the panel beside it has
+        // bars of its own.
+        let rule = lines.iter().find(|l| l.contains("---")).expect("no rule");
+        let edge = row.find('|').expect("no edge");
+        let bars: Vec<usize> = row.match_indices('|').map(|(at, _)| at).collect();
+        let closing = bars[8];
+        let dashes = rule.find('-').expect("no dashes");
+        assert_eq!(dashes, edge + 1, "the rule does not start inside the board");
+        let width = rule[dashes..].chars().take_while(|c| *c == '-').count();
+        assert_eq!(
+            width,
+            closing - edge - 1,
+            "the rule is not as wide as the board"
+        );
+    }
+
+    #[test]
+    fn an_empty_square_is_empty_rather_than_a_dot() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        assert!(
+            !watch.said.contains('.') || !watch.said.contains("|.|"),
+            "the board is drawn with dots:\n{}",
+            watch.said
+        );
+        let labels: Vec<&str> = watch.boards[&20]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap_or(""))
+            .collect();
+        assert!(!labels.contains(&"."), "a square is labelled with a dot");
+        let _ = game;
+    }
+
+    #[test]
+    fn who_is_playing_is_shown_beside_the_board() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "3");
+        let side = watch
+            .said
+            .lines()
+            .find(|l| l.contains("O:"))
+            .expect("nobody is named beside the board");
+        // Beside it, so the board's own edge comes first on the line.
+        let board_edge = side.find('|').expect("no board on that line");
+        assert!(
+            side.find("O:").unwrap() > board_edge,
+            "the names are not beside the board: {side}"
+        );
+        assert!(side.contains("Ada"));
+        let _ = game;
     }
 
     #[test]
@@ -3880,18 +4050,19 @@ mod tests {
             "the winner is not named"
         );
 
-        // And the board that went out has exactly those four marked.
-        let marked: Vec<String> = watch.boards[&20]["items"]
+        // And the board that went out has exactly those four marked. By
+        // position, because every square in a column answers to that column's
+        // number — which is what makes pressing one drop a disc — so a key
+        // cannot name a single square.
+        let marked: Vec<usize> = watch.boards[&20]["items"]
             .as_array()
             .expect("a board has items")
             .iter()
-            .filter(|i| i["mark"].as_bool().unwrap_or(false))
-            .map(|i| i["key"].as_str().unwrap().to_string())
+            .enumerate()
+            .filter(|(_, i)| i["mark"].as_bool().unwrap_or(false))
+            .map(|(at, _)| at + 1)
             .collect();
-        assert_eq!(marked.len(), 4, "marked cells: {marked:?}");
-        for cell in [33, 41, 49, 57] {
-            assert!(marked.contains(&format!("cell{cell}")), "{marked:?}");
-        }
+        assert_eq!(marked, vec![33, 41, 49, 57], "the wrong squares are marked");
     }
 
     #[test]

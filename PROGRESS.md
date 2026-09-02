@@ -2472,3 +2472,35 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 23.1: Six existing tests counted seeded objects and broke on the seventh.
   Rewritten to count what was seeded, or to look for the thing they care about
   by name, so the next object added is not also a failing test.
+- 23.2: The chip landed a column over from the one aimed at, and the cause was
+  not arithmetic — the server had it right all along. The board was played
+  with a row of numbered buttons underneath it, and `finish` adds a Cancel, so
+  nine buttons spread across the width of an eight-column board. The button
+  below a column was its neighbour.
+- 23.2: Fixed by making the board what you press. A panel with nothing to
+  choose from now answers a single click on an item — with no selection to
+  make, a click has only one thing it could mean, and before this such a panel
+  ate clicks entirely. A single click rather than a double, because on
+  something meant to be pressed a double-click is a click that did not work.
+- 23.2: Every square in a column answers to that column's number, so pressing
+  any of them drops there. That leaves no way to name one square by key, so
+  `highlight` also takes a *position* — the nth thing added — when given a
+  number rather than a word.
+- 23.2: Which uncovered a trap in `add`: a bare number was read as a dbref, so
+  `add 3 "O"` fetched object 3 and put its name and picture in the row.
+  `as_object` takes a number for a dbref on purpose — that is what lets `#7`
+  and 7 mean the same thing to a command — so the guard had to be on the
+  variant, not on what the value could be read as. `#3` still means object 3.
+- 23.2: A redraw used to be another window. The player who moved never noticed,
+  because pressing a button closes the window it was on, but the opponent got a
+  new board stacked on the old one every move. A panel's name is now one per
+  object-and-viewer, so a script showing a panel to somebody who already has
+  one from it replaces that window.
+- 23.2: The text board is the one that was asked for: blanks rather than dots,
+  the rules as wide as the inside of the board and no wider, the column
+  numbers under their columns, and who is playing in a panel beside it. Two
+  tests measure the alignment by finding a disc and its numeral and comparing
+  where they sit, rather than comparing the drawing to a copy of itself.
+- 23.2: The challenge shows a line of words, not the challenger. A row built
+  from a person carries that person's picture, which is right for a gallery and
+  wrong for a question: what is being asked is whether to play.
