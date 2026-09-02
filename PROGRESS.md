@@ -2262,3 +2262,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   connection — a script, a scheduler tick — every line goes to every window,
   since there is no "the one you asked from" and picking one would hide half
   of what the world says.
+- 22.6: Zoom goes below 100 now, which is the direction it never went: the
+  range started at its own neutral point, so a picture could only ever be
+  cropped in. 25 to 400, with 100 still meaning "just fills the frame" — the
+  default is untouched, so nothing already framed moves.
+- 22.6: The reason this was not a one-line change is that 100 mapped to CSS
+  `cover` and everything else to a percentage of the box *width*, which are
+  two different scales. 100 to 99 would have jumped, not stepped: for a wide
+  picture in a tall box, cover can be 300% of the width. `cover` is a rule
+  rather than a number and CSS offers no way to ask for a fraction of one, so
+  `paint` now works out which edge the picture is held by and scales along
+  that edge alone — `<n>% auto` or `auto <n>%`. One axis rather than two
+  pixel measurements, so a window resized afterwards still frames the picture
+  the way it was set.
+- 22.6: A picture drawn smaller than its box *tiles* unless told not to, and
+  at `cover` that could never happen — so several of the elements pictures are
+  drawn on had no `no-repeat`. Set in `paint` rather than in five rules,
+  because `paint` is the one place any picture is drawn.
+- 22.6: The page's slider range and the attribute's range are asserted equal
+  by a test that reads both. Two statements of one rule, and only one of them
+  refuses a bad value: a slider that went lower would let somebody drag to a
+  number rejected on save, which looks like the editor losing their work.

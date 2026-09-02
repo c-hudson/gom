@@ -69,6 +69,15 @@
   /** Fraction of the viewport the window may not exceed. */
   const MAX_HEIGHT_FRACTION = 0.85;
 
+  // How far a picture may be framed either side of "just fills the frame".
+  // 100 is that neutral point, so below it is zooming *out*: the picture is
+  // drawn smaller than its box and sits within it, showing all of itself and
+  // some of the surface behind. These must agree with the ZOOM attribute's own
+  // range, which is what actually refuses a bad value — a slider is a
+  // convenience, not a rule.
+  const ZOOM_LEAST = 25;
+  const ZOOM_MOST = 400;
+
   const geometry = {
     height: null,
     width: null,
@@ -1151,10 +1160,78 @@
     const zoom = (frame && frame.zoom) || 100;
     const x = frame && typeof frame.focus_x === "number" ? frame.focus_x : 50;
     const y = frame && typeof frame.focus_y === "number" ? frame.focus_y : 50;
+    element.style.backgroundPosition = x + "% " + y + "%";
+    // Below 100 the picture no longer fills its box, and a background that
+    // does not fill its box *tiles* unless told not to. Set here rather than
+    // in the stylesheet because this is the one function that draws every
+    // picture, and several of the elements it draws on never needed it before.
+    element.style.backgroundRepeat = "no-repeat";
+
     // `cover` at 100 rather than "100%", so a picture that does not match the
     // shape of its box still fills it — which is what an icon has always done.
-    element.style.backgroundSize = zoom === 100 ? "cover" : zoom + "%";
-    element.style.backgroundPosition = x + "% " + y + "%";
+    if (zoom === 100) {
+      element.style.backgroundSize = "cover";
+      return;
+    }
+    // Anything else is a multiple of that, and there the keyword runs out:
+    // `cover` is a rule, not a number, and CSS offers no way to ask for a
+    // fraction of it. So work out which edge the picture is held by — the one
+    // that would otherwise leave a gap — and scale along that edge alone.
+    //
+    // Along one axis rather than both, because a single percentage keeps
+    // tracking the box: a window resized after the fact still frames the
+    // picture the way it was set, where two pixel measurements would freeze it
+    // at whatever size the box happened to be when it was drawn.
+    element.style.backgroundSize = "cover";
+    withNaturalSize(url, function (size) {
+      const box = element.getBoundingClientRect();
+      if (!box.width || !box.height) {
+        // Not laid out yet — a window still opening, a hidden panel. `cover`
+        // stands, and the next draw will find a real box.
+        return;
+      }
+      const heldByWidth = box.width / size.w >= box.height / size.h;
+      element.style.backgroundSize = heldByWidth
+        ? zoom + "% auto"
+        : "auto " + zoom + "%";
+    });
+  }
+
+  // How large each picture actually is, once it is known.
+  //
+  // Needed only because zoom is a multiple of "just fills the frame", and
+  // working out which edge does the filling means comparing the picture's
+  // shape to the box's. Cached by address, which is safe: a picture's URL
+  // carries a version, so different bytes are always a different address.
+  const naturalSizes = new Map();
+  const waitingOnSize = new Map();
+
+  function withNaturalSize(url, then) {
+    const known = naturalSizes.get(url);
+    if (known) {
+      then(known);
+      return;
+    }
+    let waiting = waitingOnSize.get(url);
+    if (!waiting) {
+      waiting = [];
+      waitingOnSize.set(url, waiting);
+      const image = new Image();
+      image.addEventListener("load", function () {
+        const size = { w: image.naturalWidth, h: image.naturalHeight };
+        waitingOnSize.delete(url);
+        if (!size.w || !size.h) return;
+        naturalSizes.set(url, size);
+        for (const draw of waiting) draw(size);
+      });
+      // A picture that will not load leaves whatever is drawn already, which
+      // is `cover` — the same thing it showed before any of this.
+      image.addEventListener("error", function () {
+        waitingOnSize.delete(url);
+      });
+      image.src = url;
+    }
+    waiting.push(then);
   }
 
   /** The object underneath the pointer, if a picture can be dropped on it. */
@@ -1673,7 +1750,7 @@
     stage.addEventListener(
       "wheel",
       function (event) {
-        frame.zoom = clamp(frame.zoom - event.deltaY / 10, 100, 400);
+        frame.zoom = clamp(frame.zoom - event.deltaY / 10, ZOOM_LEAST, ZOOM_MOST);
         redraw();
         // Only once it is doing something: a wheel over a window that is not
         // zooming should still scroll the window.
@@ -1689,11 +1766,11 @@
     // everybody and is hard to be precise with.
     slider = document.createElement("input");
     slider.type = "range";
-    slider.min = 100;
-    slider.max = 400;
+    slider.min = ZOOM_LEAST;
+    slider.max = ZOOM_MOST;
     slider.setAttribute("aria-label", "Zoom");
     slider.addEventListener("input", function () {
-      frame.zoom = clamp(slider.value, 100, 400);
+      frame.zoom = clamp(slider.value, ZOOM_LEAST, ZOOM_MOST);
       redraw();
     });
     controls.appendChild(slider);

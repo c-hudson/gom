@@ -1166,6 +1166,48 @@ mod tests {
     }
 
     #[test]
+    fn the_zoom_control_offers_exactly_what_the_attribute_will_take() {
+        // Two places state the range — the slider and the attribute — and only
+        // one of them refuses a bad value. A slider that went lower than the
+        // attribute would let somebody drag to a number that is then rejected
+        // on save, which looks like the editor losing their work.
+        let js = asset("app.js");
+        let spec = crate::db::attr::spec("ZOOM").expect("no ZOOM attribute");
+        let crate::db::attr::AttrKind::Int { min, max } = spec.kind else {
+            panic!("ZOOM stopped being a number");
+        };
+        assert!(
+            js.contains(&format!("ZOOM_LEAST = {min}")),
+            "the page's floor is not the attribute's {min}"
+        );
+        assert!(
+            js.contains(&format!("ZOOM_MOST = {max}")),
+            "the page's ceiling is not the attribute's {max}"
+        );
+        assert!(min < 100, "zoom cannot go out, only in");
+    }
+
+    #[test]
+    fn a_picture_drawn_smaller_than_its_box_does_not_tile() {
+        // At `cover` it never could — the picture always filled the box — so
+        // several of the elements it is drawn on never set `no-repeat`.
+        // Zooming out is the first time that matters, and a tiled portrait is
+        // an unmistakable way to find out.
+        let js = asset("app.js");
+        let paint = js
+            .split("function paint(element, url, frame)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  }").next())
+            .expect("app.js has no paint");
+        assert!(
+            paint.contains("backgroundRepeat = \"no-repeat\""),
+            "{paint}"
+        );
+        // And 100 still means `cover`, so nothing that was never framed moves.
+        assert!(paint.contains("\"cover\""), "{paint}");
+    }
+
+    #[test]
     fn the_login_page_names_its_three_doors_plainly() {
         let page = asset("login.html");
         for label in ["Connect", "Connect as Guest", "Create"] {

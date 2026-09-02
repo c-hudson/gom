@@ -225,6 +225,12 @@ Two objects sit in the master room and are on everybody's shortcut bar:
 | | |
 |---|---|
 | **Picture Editor** | choose one of your pictures, then drag to move and wheel or slide to zoom |
+
+Zoom is a percentage of the size that just fills the frame, and it goes both
+ways: 100 fills it, 200 shows half the picture at twice the size, and 50 draws
+the picture at half size so all of it shows with room around it. Nothing is cut
+from or added to the picture itself — the framing is `background-size` and
+`background-position`, so any of it can be undone.
 | **Script Editor** | GOMTalk with colour, line numbers, and the compiler's errors on the line they happened |
 
 Each is an ordinary object with a two-line script, and that is worth saying

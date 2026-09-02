@@ -192,13 +192,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     AttrSpec {
         name: "ZOOM",
         applies_to: applies::TANGIBLE,
-        kind: AttrKind::Int { min: 100, max: 400 },
+        kind: AttrKind::Int { min: 25, max: 400 },
         default: "100",
         internal: false,
-        doc: "How closely this object's picture is cropped, as a percentage. \
-              100 fits the whole picture in; 200 shows half of it, twice as \
-              large. Nothing is cut from the picture itself \u{2014} this only \
-              says how it is shown, so it can be changed back.",
+        doc: "How large this object's picture is drawn, as a percentage of the \
+              size that just fills its frame. 100 fills it; 200 shows half of \
+              it, twice as large; 50 draws it at half size, so all of it shows \
+              with room around it. Nothing is cut from or added to the picture \
+              itself \u{2014} this only says how it is shown, so it can always \
+              be changed back.",
     },
     AttrSpec {
         name: "FOCUS_X",
@@ -206,9 +208,9 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         kind: AttrKind::Int { min: 0, max: 100 },
         default: "50",
         internal: false,
-        doc: "Which part of the picture to keep in view when it is cropped, \
-              across: 0 is the left edge, 100 the right. Only matters when \
-              ZOOM is above 100.",
+        doc: "Where the picture sits in its frame, across: 0 is the left edge, \
+              100 the right. Above a ZOOM of 100 this chooses which part stays \
+              in view; below it, where the smaller picture sits.",
     },
     AttrSpec {
         name: "FOCUS_Y",
@@ -680,6 +682,36 @@ fn check_kind(name: &str, kind: AttrKind, value: &str) -> Result<(), AttrError> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_picture_may_be_zoomed_out_as_well_as_in() {
+        // 100 is "just fills the frame", so the interesting direction is the
+        // one below it: the picture drawn smaller than its box, all of it
+        // showing, with room around it. The range used to start at the neutral
+        // point, which meant zoom only ever went one way.
+        use super::validate;
+        use crate::db::object::ObjType;
+        for value in ["25", "50", "99", "100", "400"] {
+            assert!(
+                validate("ZOOM", ObjType::Player, value).is_ok(),
+                "ZOOM refused {value}"
+            );
+        }
+        for value in ["24", "0", "401"] {
+            assert!(
+                validate("ZOOM", ObjType::Player, value).is_err(),
+                "ZOOM accepted {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_still_defaults_to_filling_the_frame() {
+        // Widening the range must not move the neutral point: every object
+        // that has never been framed looks exactly as it did.
+        let spec = super::spec("ZOOM").expect("no ZOOM attribute");
+        assert_eq!(spec.default, "100");
+    }
 
     #[test]
     fn an_older_world_gains_attributes_it_predates() {
