@@ -2218,6 +2218,87 @@ mod tests {
     }
 
     #[test]
+    fn there_is_a_taskbar_and_it_spans_the_desktop() {
+        // The fix for a window you cannot find. It is the floor of the
+        // desktop, under the icon strip as well, rather than one more panel
+        // sitting on it.
+        let html = asset("index.html");
+        let css = asset("desktop.css");
+        assert!(html.contains("id=\"taskbar\""), "no taskbar");
+        for part in ["taskbar-where", "taskbar-windows", "taskbar-clock"] {
+            assert!(html.contains(part), "the taskbar has no {part}");
+        }
+        let grid = css
+            .split("grid-template-areas:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("the desktop has no grid");
+        assert!(grid.contains("bar   bar       bar"), "{grid}");
+        assert!(css.contains("grid-area: bar"), "the taskbar is not in the grid");
+    }
+
+    #[test]
+    fn the_window_list_comes_from_the_windows_themselves() {
+        // A taskbar keeping a list of its own would be a second answer to the
+        // question of what is open, and the two would disagree the first time
+        // one was missed.
+        let js = asset("app.js");
+        let draw = body_of(&js, "function drawTaskbar()");
+        assert!(
+            draw.contains("of windows"),
+            "the taskbar keeps its own idea of what is open:\n{draw:.400}"
+        );
+        // Redrawn when the front window changes, or it would go on pointing at
+        // whichever was in front when it was last built.
+        let raise = body_of(&js, "function raise(panel)");
+        assert!(raise.contains("drawTaskbar()"), "{raise}");
+    }
+
+    #[test]
+    fn putting_a_window_away_is_not_closing_it() {
+        // It leaves the desktop and stays in the list, which is the whole
+        // difference. Rolling it up in place, which is what the control used
+        // to do, left it exactly where it was in the pile.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let away = body_of(&js, "function hideWindow(key)");
+        assert!(away.contains("hidden.add(key)") && away.contains("panel.hidden = true"), "{away}");
+        assert!(!away.contains("remove()"), "putting away destroys the window:\n{away}");
+        let back = body_of(&js, "function showWindow(key)");
+        assert!(back.contains("raise(panel)"), "a window comes back behind the others:\n{back}");
+
+        // And `hidden` has to be spelled out, because `.detail` sets a display
+        // and a rule beats the attribute's default.
+        assert!(
+            css.contains(".detail[hidden] { display: none; }"),
+            "a window put away would go on showing"
+        );
+    }
+
+    #[test]
+    fn the_taskbar_says_where_you_are() {
+        // The room's name and its ways out have been sent with every room
+        // since the beginning and were never once drawn.
+        let js = asset("app.js");
+        let shown = body_of(&js, "function drawWhere(view)");
+        assert!(shown.contains("view.name"), "{shown}");
+        assert!(shown.contains("view.exits"), "the exits are still thrown away:\n{shown}");
+        assert!(js.contains("drawWhere(message)"), "nothing calls it");
+    }
+
+    #[test]
+    fn the_clock_waits_for_the_minute_it_is_showing() {
+        // Once a minute rather than once a second, and lined up with the
+        // minute rather than every 60s from whenever the page loaded — a page
+        // left open all day should not do sixty times the work to tell the
+        // same truth, nor drift further from the minute it displays.
+        let js = asset("app.js");
+        let clock = body_of(&js, "function startClock()");
+        assert!(clock.contains("60000 -"), "the clock drifts:\n{clock}");
+        assert!(!clock.contains("setInterval"), "the clock ticks every second:\n{clock}");
+    }
+
+    #[test]
     fn an_icon_can_be_dragged_into_an_open_folder() {
         let js = asset("app.js");
         let css = asset("desktop.css");

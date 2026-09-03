@@ -2721,3 +2721,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `openEditor` reads no `kind` it was not given. Checked against the broken
   code before the fix: both fail there and pass here, which is the only way to
   know a test tests anything.
+- 25.2: A taskbar along the bottom, spanning every column including under the
+  icon strip, because it is the floor of the desktop rather than one more panel
+  standing on it. A window dragged behind another was unfindable, and for one
+  opened from a menu or by a script there was no icon to go back to.
+- 25.2: Minimise now *puts a window away* — off the desktop, still open, one
+  press from coming back — instead of rolling it up where it stood. Rolling up
+  left a buried window exactly as buried as it was. The world window keeps its
+  windowshade: it has no close control, and rolling it up is what hands the
+  room its space back.
+- 25.2: `hidden` had to be spelled out in CSS. A hidden element is normally
+  `display: none` by default, but `.detail` sets `display: flex`, and a rule
+  beats a default however plainly the attribute says otherwise — so without
+  `.detail[hidden]` the window would have gone on showing while telling
+  everything that reads the page it was gone.
+- 25.2: The list is built from the `windows` map itself. A taskbar keeping its
+  own record of what is open would be a second answer to one question, and the
+  two would disagree the first time one was missed.
+- 25.2: The room's name and exits are on that bar. `RoomView` has carried them
+  since the beginning and the page had never drawn either, so this is a feature
+  with no server side at all.
+- 25.2: The clock ticks on the minute rather than every second, and schedules
+  itself to the *next* minute rather than 60s from whenever the page loaded. A
+  page left open all day should not do sixty times the work to tell the same
+  truth, nor drift further from the minute it is displaying every time it
+  changes.
