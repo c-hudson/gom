@@ -22,6 +22,14 @@ use crate::ipc::protocol::{Client, SessionEvent};
 use crate::net::http::{AppState, requester};
 use crate::net::Wire;
 
+/// One thing, and where on the desktop it was put.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+pub struct IconAt {
+    pub dbref: i64,
+    pub x: i64,
+    pub y: i64,
+}
+
 /// What a browser can say.
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -50,6 +58,12 @@ pub enum ClientMessage {
     PanelOpen { id: String, item: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
+    /// Where things have been put on the desktop.
+    ///
+    /// A list rather than one at a time, because tidying a room places every
+    /// icon at once and twenty messages for one gesture would be twenty
+    /// pushes of the room back to everybody standing in it.
+    PlaceIcons { at: Vec<IconAt> },
     /// An icon dragged onto an open folder window.
     ///
     /// Two objects, and the person doing it has to control both of them: what

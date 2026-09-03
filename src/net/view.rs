@@ -37,6 +37,13 @@ pub struct IconView {
     /// How the picture is framed inside that square.
     #[serde(flatten)]
     pub frame: Frame,
+    /// Where this sits on the desktop, if anybody has placed it.
+    ///
+    /// On the object rather than on each person looking, so a room arranged by
+    /// one person is arranged for everybody in it. `None` means nobody has
+    /// moved it and the page may put it where it likes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<Spot>,
     /// True for the viewer's own icon, which never folds into a crowd.
     pub is_self: bool,
     /// A picture object shows its picture rather than stats when opened.
@@ -191,6 +198,27 @@ pub struct ObjectView {
     pub may_change_password: bool,
 }
 
+/// A place on the desktop, in the page's own pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Spot {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl Spot {
+    /// Where an object has been put, if anywhere.
+    ///
+    /// Both or neither: half a position is not a position, and a page handed
+    /// one would have to invent the other.
+    pub fn of(object: &crate::db::object::Object) -> Option<Spot> {
+        let read = |name: &str| object.attr_value(name).and_then(|v| v.parse::<i64>().ok());
+        match (read("_DX"), read("_DY")) {
+            (Some(x), Some(y)) if x >= 0 && y >= 0 => Some(Spot { x, y }),
+            _ => None,
+        }
+    }
+}
+
 /// How an object's picture is cropped and centred when it is drawn.
 ///
 /// Not a crop: nothing is cut from the picture, and these can be changed back.
@@ -318,6 +346,7 @@ pub fn room_view_with(
             icon: icon_for(o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
+            at: Spot::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
@@ -488,6 +517,7 @@ pub fn object_view(
             icon: icon_for(o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
+            at: Spot::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
@@ -572,6 +602,9 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             icon: icon_for(o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
+            // The shortcut bar lays itself out, so a place on the desktop is
+            // not its business even when the object has one.
+            at: None,
             is_self: false,
             is_picture: is_picture(o),
             connected: true,

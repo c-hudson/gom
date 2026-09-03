@@ -1966,9 +1966,12 @@ mod tests {
         // And only once something has been placed: with an empty layout the
         // column *is* the arrangement, and it neither overlaps nor needs help.
         assert!(
-            place.contains("if (!Object.keys(geometry.icons).length) return"),
+            place.contains("if (!Object.keys(placed).length) return"),
             "it would place icons on a desktop nobody has arranged: {place:.400}"
         );
+        // And what counts as placed is what the *room* says, since that is
+        // where a position lives now.
+        assert!(place.contains("placedNow()"), "{place:.400}");
 
         // Drawn after placing, or the first frame would show the overlap this
         // exists to prevent.
@@ -2334,6 +2337,81 @@ mod tests {
         assert!(
             fill.contains("if (!restoreTo.has(key))"),
             "filling twice forgets the original place:\n{fill}"
+        );
+    }
+
+    #[test]
+    fn an_icon_is_drawn_where_the_room_says_and_not_where_this_browser_thinks() {
+        // A desktop position used to be yours alone. It is the room's now, so
+        // there is one record of it and the page keeps no second copy to
+        // disagree with.
+        let js = asset("app.js");
+        assert!(
+            !js.contains("geometry.icons"),
+            "the page still keeps its own idea of where icons are"
+        );
+        assert!(js.contains("entry.at"), "the room's position is not read");
+        assert!(js.contains("\"place_icons\""), "nothing tells the room");
+    }
+
+    #[test]
+    fn a_shared_position_is_pulled_onto_the_screen_it_is_drawn_on() {
+        // Positions are shared and screens are not. A thing put down at the
+        // edge of a wide window is off the side of a narrow one, and an icon
+        // nobody can see is an icon nobody can drag back.
+        let js = asset("app.js");
+        let pull = body_of(&js, "function onScreen(at, size)");
+        assert!(pull.contains("window.innerWidth"), "{pull}");
+        assert!(pull.contains("Math.max(0,"), "a thing could sit off the top or left");
+        // The size has to be a number: a size read off an element is a string,
+        // and "64" + 28 is "6428", which would push everything into a corner.
+        assert!(pull.contains("Number(size)"), "a string size would be concatenated:\n{pull}");
+    }
+
+    #[test]
+    fn dragging_and_sorting_both_tell_the_room() {
+        let js = asset("app.js");
+        let sorting = body_of(&js, "function arrangeIcons(how)");
+        assert!(
+            sorting.contains("reportPlaces("),
+            "sorting only tidies this browser:\n{sorting}"
+        );
+        let snapping = body_of(&js, "function snapToGrid(contents)");
+        assert!(snapping.contains("reportPlaces("), "{snapping}");
+    }
+
+    #[test]
+    fn things_that_have_gone_off_the_screen_are_brought_back() {
+        // A safety net rather than the rule: nothing is supposed to be able to
+        // leave, but positions are shared between people whose windows are
+        // different sizes, and a window can be made smaller at any moment.
+        let js = asset("app.js");
+        assert!(js.contains("function sweepIntoView"), "nothing sweeps");
+        let every = js
+            .split("const SWEEP_EVERY = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("no interval");
+        assert_eq!(every.trim(), "120000", "the sweep is not every two minutes");
+        let sweep = body_of(&js, "function sweepIntoView()");
+        // Only what is genuinely outside. Correcting a thing that merely sits
+        // differently here would move it for everybody in the room.
+        assert!(
+            sweep.contains("pulled.x !== entry.at.x"),
+            "the sweep rearranges the room for everybody:\n{sweep:.500}"
+        );
+    }
+
+    #[test]
+    fn the_sweep_is_a_timer_and_not_a_resize_handler() {
+        // Resizing fires continuously while a window is being dragged, and a
+        // room rearranged sixty times a second for everybody standing in it
+        // would be far worse than an icon out of sight for a minute.
+        let js = asset("app.js");
+        assert!(js.contains("setInterval(sweepIntoView"), "the sweep never runs");
+        assert!(
+            !js.contains("addEventListener(\"resize\", sweepIntoView"),
+            "the sweep runs on every frame of a window resize"
         );
     }
 

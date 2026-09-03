@@ -88,22 +88,20 @@
     textAt: null,
     mapAt: null,
     /// How icons are laid out: "default", "name", "arrival" or "grid".
+    ///
+    /// Still yours: which *order* you like to read a room in is a preference,
+    /// where each thing sits is the room's.
     arrange: "default",
-    /// Where individual icons have been dragged to, by dbref. Only the ones
-    /// somebody has actually moved, so this stays small.
-    icons: {},
-    /// Where windows have been put and how big they were made, by key. Icons
-    /// have been remembered since the beginning and windows never were, so a
-    /// desktop somebody arranged came back arranged except for the part they
-    /// had spent the most effort on.
+    /// Where windows have been put and how big they were made, by key.
+    ///
+    /// Windows stay yours. A window is something you opened, and two people
+    /// looking at the same lamp are looking at two windows — where icons are
+    /// one desktop that everybody in the room shares.
     windows: {},
   };
 
-  /** How many moved icons to remember. The whole layout is journalled and
-      capped at 4 KB, so this cannot be unbounded. */
-  const MAX_PLACED = 60;
-
-  /** And how many windows. The same 4 KB, most of which the icons may want. */
+  /** How many windows to remember. The layout is journalled onto the
+      character and capped at 4 KB, so this cannot be unbounded. */
   const MAX_REMEMBERED_WINDOWS = 20;
 
   function isPoint(value) {
@@ -130,7 +128,6 @@
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
     if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
-    if (saved.icons && typeof saved.icons === "object") geometry.icons = saved.icons;
     if (saved.windows && typeof saved.windows === "object") {
       geometry.windows = saved.windows;
     }
@@ -178,7 +175,6 @@
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
     if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
-    if (ui.icons && typeof ui.icons === "object") geometry.icons = ui.icons;
     // The column is already on screen by the time these arrive.
     if (lastContents) drawIcons(lastContents);
     applyGeometry();
@@ -788,6 +784,88 @@
     return list;
   }
 
+  // ---- Where things sit, for everybody ----
+  //
+  // A desktop position used to be yours alone, kept in your own layout. It is
+  // the room's now: it lives on the object, arrives with the room, and moving
+  // something moves it on every screen in that room. Arranging a room is
+  // arranging it for whoever is standing in it, which is the point and also
+  // the thing to remember.
+
+  /**
+   * Bring a position onto the screen it is about to be drawn on.
+   *
+   * Shared positions and different screens do not agree by themselves: a thing
+   * put down at the right-hand edge of a wide window is off the side of a
+   * narrow one, and an icon nobody can see is an icon nobody can move back.
+   * So it is pulled in until it touches the edge and stops there.
+   */
+  function onScreen(at, size) {
+    // Coerced, because a size read back off an element is a string and
+    // "64" + 28 is "6428" — a number that would push every icon to the corner.
+    const edge = (Number(size) || 64) + 28;
+    return {
+      x: Math.max(0, Math.min(at.x, window.innerWidth - edge)),
+      y: Math.max(0, Math.min(at.y, window.innerHeight - edge)),
+    };
+  }
+
+  /** Tell the world where things were put, in one message. */
+  function reportPlaces(places) {
+    if (!places.length) return;
+    send({ type: "place_icons", at: places });
+  }
+
+  /**
+   * Every so often, bring back anything that has ended up off the screen.
+   *
+   * A safety net rather than the rule. Nothing here is *supposed* to be able
+   * to leave the screen — dragging clamps, and a shared position is pulled in
+   * before it is drawn — but positions are shared between people whose windows
+   * are not the same size, and a browser window can be made smaller at any
+   * moment with everything already placed. Something unreachable is something
+   * nobody can drag back, so it does not wait for somebody to notice.
+   *
+   * Two minutes: often enough that a thing is not lost for a session, rare
+   * enough to be free. It runs on a timer rather than on `resize` because
+   * resizing fires continuously while a window is being dragged, and a room
+   * rearranged sixty times a second for everybody in it would be far worse
+   * than an icon out of sight for a minute.
+   */
+  const SWEEP_EVERY = 120000;
+
+  function sweepIntoView() {
+    // Windows are yours, so this only moves them.
+    for (const panel of windows.values()) {
+      const box = panel.getBoundingClientRect();
+      if (box.width === 0 && box.height === 0) continue;
+      const x = Math.max(0, Math.min(box.left, window.innerWidth - 80));
+      const y = Math.max(0, Math.min(box.top, window.innerHeight - 40));
+      if (Math.round(x) === Math.round(box.left) && Math.round(y) === Math.round(box.top)) {
+        continue;
+      }
+      panel.style.left = x + "px";
+      panel.style.top = y + "px";
+      rememberWindow(panel.dataset.windowKey, { x: x, y: y });
+      saveGeometry();
+    }
+
+    // Icons are the room's, so moving one moves it for everybody — which is
+    // why only one that is genuinely outside is touched, and not merely one
+    // that would sit differently on this screen.
+    const corrected = [];
+    for (const entry of lastContents || []) {
+      if (!entry.at) continue;
+      const pulled = onScreen(entry.at, entry.size);
+      if (pulled.x !== entry.at.x || pulled.y !== entry.at.y) {
+        corrected.push({ dbref: entry.dbref, x: pulled.x, y: pulled.y });
+      }
+    }
+    reportPlaces(corrected);
+  }
+
+  setInterval(sweepIntoView, SWEEP_EVERY);
+
   /** Lay the icons out in rows across the desktop, and remember where. */
   /**
    * The grid icons snap to, defined once.
@@ -844,15 +922,18 @@
     );
   }
 
-  /** Remember where an icon sits, without letting the layout grow for ever. */
-  function rememberIconAt(dbref, at) {
-    const keys = Object.keys(geometry.icons);
-    // Room for one more only if there is room; otherwise the oldest placed
-    // icon goes back to the column rather than the layout growing forever.
-    if (!geometry.icons[dbref] && keys.length >= MAX_PLACED) {
-      delete geometry.icons[keys[0]];
+  /**
+   * Where the room currently says each icon is.
+   *
+   * Read from the last room rather than kept, because the room is the record.
+   * Two copies of one answer would disagree the first time a push was missed.
+   */
+  function placedNow() {
+    const at = {};
+    for (const entry of lastContents || []) {
+      if (entry.at) at[entry.dbref] = entry.at;
     }
-    geometry.icons[dbref] = { x: Math.round(at.x), y: Math.round(at.y) };
+    return at;
   }
 
   /**
@@ -1012,12 +1093,14 @@
   }
 
   function snapToGrid(contents) {
-    const placed = {};
-    contents.forEach(function (entry, at) {
-      placed[entry.dbref] = slotAt(at);
-    });
-    geometry.icons = placed;
-    saveGeometry();
+    // Told to the room rather than kept here, so everybody standing in it sees
+    // the same tidy desktop rather than only the person who tidied it.
+    reportPlaces(
+      contents.map(function (entry, at) {
+        const spot = slotAt(at);
+        return { dbref: entry.dbref, x: spot.x, y: spot.y };
+      })
+    );
   }
 
   /**
@@ -1032,7 +1115,8 @@
    * the arrangement, and it neither overlaps nor needs help.
    */
   function placeNewcomers(entries) {
-    if (!Object.keys(geometry.icons).length) return;
+    const placed = placedNow();
+    if (!Object.keys(placed).length) return;
 
     const sizeOf = {};
     for (const entry of entries) sizeOf[entry.dbref] = entry.size || 64;
@@ -1048,14 +1132,14 @@
     // was put straight on top of it. Dropping something while your own icon
     // sat low on the desktop did exactly that, every time.
     const boxes = [];
-    for (const key of Object.keys(geometry.icons)) {
-      boxes.push(iconBox(geometry.icons[key], sizeOf[key]));
+    for (const key of Object.keys(placed)) {
+      boxes.push(iconBox(onScreen(placed[key], sizeOf[key]), sizeOf[key]));
     }
 
     const most = slotCount();
-    let changed = false;
+    const fresh = [];
     for (const entry of entries) {
-      if (geometry.icons[entry.dbref]) continue;
+      if (placed[entry.dbref]) continue;
       const size = sizeOf[entry.dbref];
       // The first slot whose space is genuinely clear, which is the nearest
       // one to where the grid starts — so a hole left by somebody who has
@@ -1067,10 +1151,12 @@
         at = slotAt(slot);
       }
       boxes.push(iconBox(at, size));
-      rememberIconAt(entry.dbref, at);
-      changed = true;
+      fresh.push({ dbref: entry.dbref, x: at.x, y: at.y });
     }
-    if (changed) saveGeometry();
+    // Told to the room, which sends it back and draws it. One extra turn, and
+    // in exchange there is one record of where things are rather than one per
+    // person looking.
+    reportPlaces(fresh);
   }
 
   function drawIcons(contents) {
@@ -1109,6 +1195,7 @@
     if (entry.size) {
       art.style.width = entry.size + "px";
       art.style.height = entry.size + "px";
+      cell.dataset.size = entry.size;
     }
     if (entry.icon) {
       paint(art, entry.icon, entry);
@@ -1131,8 +1218,10 @@
       return cell;
     }
 
-    const at = geometry.icons[entry.dbref];
-    if (at) {
+    // Where the room says it is, not where this browser last saw it. Pulled
+    // onto the screen first: the position is shared and screens are not.
+    if (entry.at) {
+      const at = onScreen(entry.at, entry.size);
       // Fixed rather than absolute, so an icon can be put anywhere on the
       // desktop instead of only inside the column it started in.
       cell.classList.add("placed");
@@ -1201,15 +1290,14 @@
       clearFolderTargets();
       if (folder) {
         send({ type: "put_in", dbref: dbref, into: Number(folder.dataset.dbref) });
-        // Where it was is not where it is, so its old position is forgotten
-        // rather than kept for a thing that is no longer on the desktop.
-        delete geometry.icons[dbref];
-        saveGeometry();
         return;
       }
+      // Told to the room, so it lands in the same place on every screen in it.
+      // Pulled onto this screen first, so a thing cannot be pushed somewhere
+      // it can be seen from here and nowhere else.
       const box = cell.getBoundingClientRect();
-      rememberIconAt(dbref, { x: box.left, y: box.top });
-      saveGeometry();
+      const at = onScreen({ x: box.left, y: box.top }, cell.dataset.size);
+      reportPlaces([{ dbref: Number(dbref), x: at.x, y: at.y }]);
     };
     cell.addEventListener("pointerup", drop);
     cell.addEventListener("pointercancel", drop);
@@ -1242,10 +1330,22 @@
       if (lastContents) snapToGrid(arranged(lastContents));
     } else {
       geometry.arrange = how;
-      // Any icon somebody dragged is put back in the flow, or sorting would
-      // only reorder the ones that had not been moved.
-      geometry.icons = {};
       saveGeometry();
+      // Sorting puts everything back in the flow, which for a shared desktop
+      // means telling the room to forget where things were rather than this
+      // browser forgetting its own copy. `-1` is how the world spells "nobody
+      // has placed this".
+      if (lastContents) {
+        reportPlaces(
+          lastContents
+            .filter(function (entry) {
+              return entry.at;
+            })
+            .map(function (entry) {
+              return { dbref: entry.dbref, x: -1, y: -1 };
+            })
+        );
+      }
     }
     if (lastContents) drawIcons(lastContents);
   }

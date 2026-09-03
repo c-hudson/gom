@@ -48,6 +48,13 @@ use crate::session::Presence;
 /// How many login attempts a connection gets before it is dropped.
 const MAX_LOGIN_ATTEMPTS: u32 = 5;
 
+/// How many icons one gesture may place.
+///
+/// Tidying a room places every icon in it at once, so this is not small — but
+/// it is not unbounded either, and a page is not a thing to be trusted about
+/// how much work to do.
+const MOST_PLACED_AT_ONCE: usize = 200;
+
 /// Lines kept in a character's `_LOGIN_HISTORY`.
 const LOGIN_HISTORY_LINES: usize = 20;
 
@@ -364,6 +371,7 @@ impl Hub {
                 None
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
+            ClientMessage::PlaceIcons { at } => self.place_icons(who, &at),
             ClientMessage::PutIn { dbref, into } => {
                 self.put_in(who, Dbref::new(dbref), Dbref::new(into))
             }
@@ -1300,6 +1308,58 @@ impl Hub {
         }
 
         self.push_views();
+    }
+
+    /// Put things where somebody dragged them, for everybody in the room.
+    ///
+    /// The position lives on the object rather than on each person looking, so
+    /// a room somebody tidies is tidy for whoever is standing in it. That is
+    /// the whole point of it, and it is also the thing to be careful about: a
+    /// desktop is shared here, so arranging one is arranging everybody's.
+    ///
+    /// Anybody present may do it. Requiring control of the thing would mean a
+    /// room could not be tidied by the person standing in it, only by whoever
+    /// happens to own each lamp in it — and where a lamp sits on a screen is
+    /// not the same kind of claim as what the lamp *is*, which is still
+    /// guarded everywhere it was.
+    ///
+    /// Only what is in the room, and only what they can see. An object
+    /// somewhere else is not on this desktop to be arranged.
+    fn place_icons(&mut self, who: Dbref, at: &[crate::net::ws::IconAt]) -> Option<serde_json::Value> {
+        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        if !here.is_valid() {
+            return None;
+        }
+        let mut moved = 0usize;
+        for spot in at.iter().take(MOST_PLACED_AT_ONCE) {
+            let target = Dbref::new(spot.dbref);
+            let Some(object) = self.world.get(target) else {
+                continue;
+            };
+            if object.location != here || !perm::can(&self.world, who, target, perm::Access::Read) {
+                continue;
+            }
+            // A negative number is not a place, it is the absence of one:
+            // that is how sorting says "put everything back in the flow" for
+            // the whole room in one message. Anything else is clamped rather
+            // than refused, because a page asking for somewhere silly is a
+            // page with a bug in it, and losing the gesture teaches nobody
+            // anything.
+            let clearing = spot.x < 0 || spot.y < 0;
+            let (x, y) = if clearing {
+                (-1, -1)
+            } else {
+                (spot.x.min(100_000), spot.y.min(100_000))
+            };
+            let _ = self.world.set_attr_internal(target, "_DX", x.to_string());
+            let _ = self.world.set_attr_internal(target, "_DY", y.to_string());
+            moved += 1;
+        }
+        if moved > 0 {
+            // Everybody in the room, which is what makes it shared.
+            self.push_views();
+        }
+        None
     }
 
     /// Move something into something else, because somebody dragged it there.
@@ -4001,6 +4061,92 @@ mod tests {
         )
         .await;
         assert!(answer.contains("id=\"desktop\""), "{answer:.200}");
+    }
+
+    // ---- One desktop, shared by the room ----
+
+    #[test]
+    fn where_a_thing_sits_is_the_rooms_and_not_one_persons() {
+        // The whole point of it: two people standing in one room see the same
+        // desktop, so tidying it tidies it for both.
+        let (mut h, ada, bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 300, y: 120 }]);
+
+        for viewer in [ada, bob] {
+            let room = view::room_view(&h.world, &h.presence, viewer).expect("a room");
+            let icon = room
+                .contents
+                .iter()
+                .find(|c| c.dbref == lamp.as_i64())
+                .expect("the lamp");
+            let at = icon.at.expect("nobody was told where it is");
+            assert_eq!((at.x, at.y), (300, 120), "seen differently by {viewer}");
+        }
+    }
+
+    #[test]
+    fn a_thing_in_another_room_is_not_on_this_desktop() {
+        // Arranging a room is arranging what is in it. Anything else would let
+        // somebody move a thing they cannot even see.
+        let (mut h, ada, _bob) = two_owners();
+        let elsewhere = h.world.create(ObjType::Thing, "Far Lamp", ada).unwrap();
+        let hall = h.world.create(ObjType::Room, "Hall", ada).unwrap();
+        h.world.move_to(elsewhere, hall).unwrap();
+
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: elsewhere.as_i64(), x: 40, y: 40 }]);
+        assert!(
+            h.world.attr_value(elsewhere, "_DX").unwrap_or("-1") == "-1",
+            "a thing in another room was placed"
+        );
+    }
+
+    #[test]
+    fn anybody_standing_in_the_room_may_tidy_it() {
+        // Where a lamp sits on a screen is not the same kind of claim as what
+        // the lamp *is*: requiring control would mean a room could only be
+        // tidied by whoever happens to own each thing in it.
+        let (mut h, ada, bob) = two_owners();
+        let hers = thing(&mut h, "Her Lamp", ada);
+        h.place_icons(bob, &[crate::net::ws::IconAt { dbref: hers.as_i64(), x: 88, y: 99 }]);
+        assert_eq!(h.world.attr_value(hers, "_DX").unwrap_or_default(), "88");
+    }
+
+    #[test]
+    fn a_position_nobody_has_set_is_not_a_position() {
+        // Half a position is not one, and a page handed a stray number would
+        // have to invent the other half.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
+        let icon = room.contents.iter().find(|c| c.dbref == lamp.as_i64()).unwrap();
+        assert!(icon.at.is_none(), "an unplaced thing claims a place");
+
+        // And clearing one is saying so, which is how sorting puts everything
+        // back into the flow for everybody at once.
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 10, y: 10 }]);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: -1, y: -1 }]);
+        let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
+        let icon = room.contents.iter().find(|c| c.dbref == lamp.as_i64()).unwrap();
+        assert!(icon.at.is_none(), "clearing a place left one behind");
+    }
+
+    #[test]
+    fn one_gesture_places_many_things_at_once() {
+        // Tidying a room places every icon in it, and twenty messages for one
+        // gesture would be twenty pushes of the room back to everybody in it.
+        let (mut h, ada, _bob) = two_owners();
+        let a = thing(&mut h, "A", ada);
+        let b = thing(&mut h, "B", ada);
+        h.place_icons(
+            ada,
+            &[
+                crate::net::ws::IconAt { dbref: a.as_i64(), x: 1, y: 2 },
+                crate::net::ws::IconAt { dbref: b.as_i64(), x: 3, y: 4 },
+            ],
+        );
+        assert_eq!(h.world.attr_value(a, "_DY").unwrap_or_default(), "2");
+        assert_eq!(h.world.attr_value(b, "_DY").unwrap_or_default(), "4");
     }
 
     // ---- Dragging one thing into another ----

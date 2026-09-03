@@ -2814,3 +2814,34 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   true: the close is still a light, and still red on the window you are using.
 - 26.1: `desktopArea` no longer stops short of a bar that is not there, so a
   maximised window fills the page.
+- 26.2: Where a thing sits on the desktop is the room's now, not each viewer's.
+  It lives on the object as `_DX`/`_DY`, rides on `IconView`, and moving
+  something moves it on every screen in that room — which is what a shared
+  desktop means, and also the thing to remember about it.
+- 26.2: Anybody standing in the room may move things. Requiring control would
+  mean a room could only be tidied by whoever happens to own each lamp in it,
+  and where a lamp sits on a screen is not the same kind of claim as what the
+  lamp *is* — which is still guarded exactly where it was. What is refused is
+  arranging something in *another* room, which would be moving a thing you
+  cannot see.
+- 26.2: `-1` is not a place, it is the absence of one, and that is how sorting
+  says "put everything back in the flow" for a whole room in one message. It is
+  also why `_DX` allows -1 rather than clamping at zero: the first version
+  clamped, so clearing quietly became "move it to the corner".
+- 26.2: The page keeps no second copy. `geometry.icons` is gone entirely and
+  `placedNow()` reads the last room instead, because two records of one answer
+  disagree the first time a push is missed.
+- 26.2: Positions are shared and screens are not, so one is pulled onto the
+  screen it is drawn on rather than trusted. `onScreen` coerces the size with
+  `Number()`: a size read back off an element is a string, and `"64" + 28` is
+  `"6428"`, which would have pushed every icon into a corner.
+- 26.3: A sweep every two minutes brings back anything off the screen. A safety
+  net rather than the rule — nothing is supposed to be able to leave — but a
+  window can be made smaller at any moment with everything already placed, and
+  something unreachable is something nobody can drag back.
+- 26.3: On a timer rather than on `resize`. Resizing fires continuously while a
+  window is being dragged, and a room rearranged sixty times a second for
+  everybody standing in it would be far worse than an icon out of sight for a
+  minute. It corrects only what is genuinely outside, for the same reason:
+  moving a thing that merely sits differently *here* would move it for
+  everybody.

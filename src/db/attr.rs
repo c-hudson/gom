@@ -452,6 +452,27 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         doc: "Saved desktop layout: text window size and minimized state.",
     },
     AttrSpec {
+        name: "_DX",
+        applies_to: applies::TANGIBLE,
+        // -1 is not a place. It is how "nobody has put this anywhere" is
+        // written, which is what sorting sets for a whole room at once.
+        kind: AttrKind::Int { min: -1, max: 100_000 },
+        default: "-1",
+        internal: true,
+        doc: "Where this sits on the desktop, across. Shared: everybody in the \
+              room sees a thing in the same place, so arranging a room arranges \
+              it for whoever is standing in it. -1 means nobody has placed it \
+              and the page may put it where it likes.",
+    },
+    AttrSpec {
+        name: "_DY",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Int { min: -1, max: 100_000 },
+        default: "-1",
+        internal: true,
+        doc: "The same, down.",
+    },
+    AttrSpec {
         name: "_GX",
         applies_to: applies::ROOM,
         kind: AttrKind::Int { min: i64::MIN, max: i64::MAX },

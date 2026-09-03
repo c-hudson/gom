@@ -145,8 +145,24 @@ opening where it cannot be reached.
 
 Icons can be dragged anywhere on the desktop, and right-clicking the desktop
 offers four ways to tidy them — alphabetically, by arrival, snapped to a grid,
-or back to the default order. Where everything was left is kept on the
-character, so a desktop you arranged is the desktop you come back to.
+or back to the default order.
+
+**Where things sit is the room's, not yours.** A position lives on the object,
+so two people standing in one room see the same desktop and tidying it tidies
+it for both. Anybody present may move things: where a lamp sits on a screen is
+not the same kind of claim as what the lamp *is*, which is still guarded
+everywhere it was — and a room that could only be tidied by whoever owns each
+thing in it could not really be tidied at all.
+
+Which *order* you like to read a room in stays yours, as do your windows: a
+window is something you opened, and two people looking at one lamp are looking
+at two windows.
+
+Positions are shared and screens are not, so one is pulled onto the screen it
+is being drawn on — a thing at the edge of a wide window would be off the side
+of a narrow one, and an icon nobody can see is an icon nobody can drag back. A
+sweep every two minutes brings back anything that has ended up outside anyway,
+which a window made smaller can still manage.
 
 There is a little motion — a window arriving and leaving, and one travelling to
 the half of the screen it was thrown at — and all of it is inside
