@@ -1006,6 +1006,104 @@
     // when the pointer is let go — which is what `dragBy` already does.
   }
 
+  /**
+   * The part of the page a window may fill.
+   *
+   * Not the whole viewport: the taskbar is the floor and a window over it
+   * would cover the one thing that can always be reached.
+   */
+  function desktopArea() {
+    const bar = document.getElementById("taskbar");
+    const floor = bar ? bar.getBoundingClientRect().height + 8 : 8;
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight - floor };
+  }
+
+  /** Windows filling the screen, and the box each had before it did. */
+  const restoreTo = new Map();
+
+  /**
+   * The outline that says where a dragged window would land.
+   *
+   * One element, reused, because there is only ever one drag. Made the first
+   * time it is wanted rather than at startup: a page nobody drags a window on
+   * should not carry it.
+   */
+  let snapHint = null;
+
+  function showSnap(area) {
+    if (!snapHint) {
+      snapHint = document.createElement("div");
+      snapHint.id = "snap-hint";
+      snapHint.setAttribute("aria-hidden", "true");
+      desktop.appendChild(snapHint);
+    }
+    snapHint.style.left = area.x + "px";
+    snapHint.style.top = area.y + "px";
+    snapHint.style.width = area.w + "px";
+    snapHint.style.height = area.h + "px";
+    snapHint.hidden = false;
+  }
+
+  function hideSnap() {
+    if (snapHint) snapHint.hidden = true;
+  }
+
+  /**
+   * Fill a region, remembering what to go back to.
+   *
+   * One function for maximising and for snapping to an edge, because they are
+   * the same act with different rectangles — and a window that had been
+   * snapped and was then maximised must still go back to where it was before
+   * either, not to the half of the screen it was in.
+   */
+  function fillWith(key, panel, area) {
+    if (!restoreTo.has(key)) {
+      const box = panel.getBoundingClientRect();
+      restoreTo.set(key, { x: box.left, y: box.top, w: box.width, h: box.height });
+    }
+    panel.classList.add("filled");
+    panel.style.left = area.x + "px";
+    panel.style.top = area.y + "px";
+    panel.style.width = area.w + "px";
+    panel.style.height = area.h + "px";
+  }
+
+  /** Put it back where it was before it filled anything. */
+  function unfill(key, panel) {
+    const was = restoreTo.get(key);
+    if (!was) return false;
+    restoreTo.delete(key);
+    panel.classList.remove("filled");
+    panel.style.left = was.x + "px";
+    panel.style.top = was.y + "px";
+    panel.style.width = was.w + "px";
+    panel.style.height = was.h + "px";
+    return true;
+  }
+
+  /** Maximise, or put back if it is already filling something. */
+  function toggleFill(key, panel) {
+    if (!unfill(key, panel)) fillWith(key, panel, desktopArea());
+  }
+
+  /**
+   * Which half a window dragged to an edge should take, if any.
+   *
+   * The pointer decides, not the window's own box: a window is wide and its
+   * edge crosses the screen's long before somebody means it to.
+   */
+  function edgeAt(x, y) {
+    const area = desktopArea();
+    const reach = 12;
+    if (y <= reach) return area;
+    if (x <= reach) return { x: 0, y: 0, w: Math.round(area.w / 2), h: area.h };
+    if (x >= window.innerWidth - reach) {
+      const half = Math.round(area.w / 2);
+      return { x: area.w - half, y: 0, w: half, h: area.h };
+    }
+    return null;
+  }
+
   /** What was remembered for a window, if it is still worth using. */
   function placeOf(key) {
     const at = geometry.windows[key];
@@ -2689,6 +2787,15 @@
 
     const bar = document.createElement("div");
     bar.className = "detail-bar";
+    // The gesture every desktop has. On the bar rather than the whole window,
+    // because double-clicking a list or a picture means something else.
+    bar.addEventListener("dblclick", function (event) {
+      if (event.target.closest("button")) return;
+      toggleFill(key, panel);
+      const box = panel.getBoundingClientRect();
+      rememberWindow(key, { x: box.left, y: box.top, w: box.width, h: box.height });
+      saveGeometry();
+    });
     const title = document.createElement("span");
     title.className = "detail-title";
     title.textContent = options.title;
@@ -2753,8 +2860,48 @@
     raise(panel);
 
     // The last argument makes `dragBy` save once when the pointer is let go.
+    //
+    // Dragging also picks a window up out of whatever it was filling: a
+    // maximised window that could be dragged while still maximised would move
+    // a rectangle nobody could get back.
+    let dragging = false;
     dragBy(panel, panel, DRAG_SURFACES, function (at) {
+      dragging = true;
       rememberWindow(key, at);
+    }, function () {
+      dragging = false;
+      restoreTo.delete(key);
+      panel.classList.remove("filled");
+    });
+
+    // Where it would land, while it is still being carried. Alongside the
+    // drag rather than inside it, because `dragBy` reports the *window's*
+    // corner and an edge is decided by where the *pointer* is: a window is
+    // wide, and its own edge crosses the screen's long before anybody means
+    // it to.
+    panel.addEventListener("pointermove", function (event) {
+      if (!dragging) return;
+      const area = edgeAt(event.clientX, event.clientY);
+      if (area) {
+        showSnap(area);
+      } else {
+        hideSnap();
+      }
+    });
+    panel.addEventListener("pointerup", function (event) {
+      hideSnap();
+      if (!dragging) return;
+      dragging = false;
+      const area = edgeAt(event.clientX, event.clientY);
+      if (!area) return;
+      fillWith(key, panel, area);
+      const box = panel.getBoundingClientRect();
+      rememberWindow(key, { x: box.left, y: box.top, w: box.width, h: box.height });
+      saveGeometry();
+    });
+    panel.addEventListener("pointercancel", function () {
+      dragging = false;
+      hideSnap();
     });
     panel.addEventListener("pointerdown", function () {
       raise(panel);

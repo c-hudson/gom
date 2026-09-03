@@ -140,6 +140,12 @@ their whole surface rather than only the bar: the panel, its bar and the
 padding of its body will move a window, while a paragraph, a list item or a
 button will not. The world window and the map move too, by their bars.
 
+Double-clicking a title bar fills the desktop and doubling again puts the
+window back; dragging one to the left or right edge takes half the screen, and
+to the top, all of it. An outline shows where it would land before it lands.
+Filling stops at the taskbar, which is the floor and the one thing that can
+always be reached.
+
 Windows come back where they were left, at the size they were made. Icons have
 been remembered since the beginning and windows never were, so a desktop
 somebody had arranged came back arranged except for the part they had spent the

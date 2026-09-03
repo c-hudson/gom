@@ -2763,3 +2763,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   one. Off the edge is exactly where there is no way to take hold of it again.
   Capped at twenty, oldest dropped, because the whole layout is journalled onto
   the character within 4 KB and the icons may want most of it.
+- 25.4: Maximise and edge snapping, as one idea rather than two: they are the
+  same act with different rectangles. `fillWith` records what to go back to
+  only if nothing is recorded yet, so a window snapped to a half and then
+  maximised returns to where it was before *either*, not to the half.
+- 25.4: An edge is decided by where the *pointer* is, not by the window's own
+  box. A window is wide, and its edge crosses the screen's long before anybody
+  means it to — which is why the hint and the drop both read `event.clientX`
+  while `dragBy` goes on reporting the window's corner.
+- 25.4: Filling stops above the taskbar. It is the floor and the one thing that
+  can always be reached; a window over it would cover the way back to every
+  other window.
+- 25.4: Picking a window up releases whatever it was filling. A maximised
+  window that could be dragged while still maximised would move a rectangle
+  nobody could get back.
+- 25.4: The outline is one element, made the first time a window is dragged
+  rather than at startup, and `pointer-events: none` so it cannot eat the drop
+  it is describing.

@@ -588,6 +588,27 @@ html, body {
   outline-offset: -3px;
 }
 
+/* Where a dragged window would land if it were let go here.
+ *
+ * An outline and nothing else: it has to read at a glance and it must not move
+ * anything, or the target would shift out from under the drop. The same
+ * reasoning as the outline on a folder about to be dropped into. */
+#snap-hint {
+  position: fixed;
+  z-index: 1;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  border-radius: var(--window-radius);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* A window filling the screen or half of it has no rounded outer corner to
+   speak of, and nothing to cast a shadow onto. */
+.detail.filled {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 /* ---- The taskbar ----
  *
  * Where you are, what you have open, and the time. It spans every column,

@@ -2218,6 +2218,70 @@ mod tests {
     }
 
     #[test]
+    fn a_window_can_fill_the_screen_and_come_back() {
+        let js = asset("app.js");
+        assert!(js.contains("function toggleFill"), "nothing maximises a window");
+        let fill = body_of(&js, "function toggleFill(key, panel)");
+        assert!(
+            fill.contains("unfill(key, panel)") && fill.contains("fillWith("),
+            "maximise is one-way:\n{fill}"
+        );
+        // On the title bar, because double-clicking a list or a picture means
+        // something else entirely.
+        assert!(
+            js.contains("bar.addEventListener(\"dblclick\""),
+            "there is no gesture for it"
+        );
+    }
+
+    #[test]
+    fn filling_the_screen_leaves_the_taskbar_alone() {
+        // It is the floor, and the one thing that can always be reached. A
+        // window over it would cover the way back to every other window.
+        let js = asset("app.js");
+        let area = body_of(&js, "function desktopArea()");
+        assert!(area.contains("taskbar"), "a maximised window covers the taskbar:\n{area}");
+    }
+
+    #[test]
+    fn snapping_is_decided_by_the_pointer_not_the_window() {
+        // A window is wide, and its own edge crosses the screen's long before
+        // anybody means it to.
+        let js = asset("app.js");
+        let edge = body_of(&js, "function edgeAt(x, y)");
+        assert!(edge.contains("window.innerWidth"), "{edge}");
+        assert!(js.contains("edgeAt(event.clientX, event.clientY)"), "snapping reads the window's box");
+    }
+
+    #[test]
+    fn a_dragged_window_says_where_it_would_land() {
+        // An outline, which must not move anything — the same reasoning as the
+        // outline on a folder about to be dropped into.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("function showSnap"), "nothing shows where it would go");
+        let hint = css
+            .split("#snap-hint {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no snap outline is styled");
+        assert!(hint.contains("pointer-events: none"), "the outline eats the drop:\n{hint}");
+        assert!(hint.contains("position: fixed"), "{hint}");
+    }
+
+    #[test]
+    fn one_maximise_does_not_bury_the_place_before_the_last() {
+        // A window snapped to a half and then maximised must go back to where
+        // it was before either, not to the half.
+        let js = asset("app.js");
+        let fill = body_of(&js, "function fillWith(key, panel, area)");
+        assert!(
+            fill.contains("if (!restoreTo.has(key))"),
+            "filling twice forgets the original place:\n{fill}"
+        );
+    }
+
+    #[test]
     fn a_window_comes_back_where_it_was_left() {
         // Icons have been remembered since the beginning and windows never
         // were, so a desktop somebody had arranged came back arranged except
