@@ -1885,11 +1885,6 @@
     });
     made.panel.dataset.dbref = view.dbref;
     made.panel.dataset.name = view.name;
-    // What it is and whether it is yours, so a drag can tell without asking.
-    if (kind === "folder" || kind === "gallery") {
-      made.panel.classList.add("detail-folder");
-    }
-    made.panel.dataset.mine = view.mine ? "1" : "0";
 
     switch (view.kind) {
       case "picture":
@@ -2630,6 +2625,12 @@
     // rather than hunted for in the icon column again.
     made.panel.dataset.dbref = view.dbref;
     made.panel.dataset.name = view.name;
+    // What it is and whether it is yours, so a drag looking for somewhere to
+    // put something can tell without asking the server mid-gesture.
+    if (kind === "folder" || kind === "gallery") {
+      made.panel.classList.add("detail-folder");
+    }
+    made.panel.dataset.mine = view.mine ? "1" : "0";
 
     switch (kind) {
       case "picture":

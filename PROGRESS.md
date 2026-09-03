@@ -2705,3 +2705,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   a plain HTTP page and so could never have fixed this. What settled it was
   being told the scheme: HTTPS worked and HTTP did not, and only one thing in
   this system behaves differently between the two.
+- 25.1: **Two features had been broken for two steps, by one misplaced edit of
+  mine.** 24.3 meant to mark folder windows so a dragged icon could be dropped
+  into them. The replacement matched the first of two identical two-line blocks
+  and landed in `openEditor` instead of `openWindow`. So `openEditor` read a
+  bare `kind` that is declared only in `openWindow` — a `ReferenceError` in any
+  mode — and every editor built its frame and then threw before its body was
+  filled: the picture editor, the chooser and the script editor all opened
+  empty. And `openWindow` never got the marking, so `folderUnder` had nothing
+  to match and dragging into a folder had never once worked.
+- 25.1: The tests are the real lesson. Both asserted `js.contains("...")`, and
+  both strings *were* present — in the wrong function — so both went on
+  passing while the features did not exist. Page tests for this now slice the
+  enclosing function first, with a `body_of` helper, and a test asserts
+  `openEditor` reads no `kind` it was not given. Checked against the broken
+  code before the fix: both fail there and pass here, which is the only way to
+  know a test tests anything.

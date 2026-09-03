@@ -2194,16 +2194,70 @@ mod tests {
         }
     }
 
+    /// The body of one top-level function in `app.js`.
+    ///
+    /// Sliced rather than searched for, and that is the whole point of it. A
+    /// test that asks whether a string appears *anywhere* in the file passes
+    /// when the string is there and in the wrong function — which is exactly
+    /// what happened: the marking that makes a folder window a drop target was
+    /// written into `openEditor` instead of `openWindow`, both tests went on
+    /// passing, and two features were broken for two steps.
+    fn body_of(js: &str, signature: &str) -> String {
+        let after = js
+            .split(signature)
+            .nth(1)
+            .unwrap_or_else(|| panic!("app.js has no {signature}"));
+        // Up to the next thing declared at the top level of the module. Every
+        // function in this file is indented by two spaces, so its closing
+        // brace is the first `\n  }` that follows.
+        after
+            .split("\n  }")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     #[test]
     fn an_icon_can_be_dragged_into_an_open_folder() {
         let js = asset("app.js");
         let css = asset("desktop.css");
         assert!(js.contains("function folderUnder"), "nothing finds a folder to drop into");
         assert!(js.contains("\"put_in\""), "nothing asks for the move");
-        // Marked on the window, so a drag can tell what it is over without
-        // asking the server in the middle of a gesture.
-        assert!(js.contains("detail-folder"), "a folder window does not say it is one");
         assert!(css.contains(".detail.drop-into"), "no sign of where it would land");
+
+        // Marked on the window as it is opened, so a drag can tell what it is
+        // over without asking the server in the middle of a gesture — and
+        // marked in `openWindow`, which is the function that opens folders.
+        let opens = body_of(&js, "function openWindow(view)");
+        assert!(
+            opens.contains("classList.add(\"detail-folder\")"),
+            "a folder window is never marked as one:\n{opens:.400}"
+        );
+        assert!(
+            opens.contains("dataset.mine"),
+            "a folder window never says whether it is yours"
+        );
+    }
+
+    #[test]
+    fn an_editor_window_only_reads_what_it_was_given() {
+        // `openEditor` was handed a block belonging to `openWindow`, and with
+        // it a bare `kind` that is declared only there. Reading an undeclared
+        // variable throws in any mode, so every editor built its frame and
+        // then threw before its body was filled: the picture editor, the
+        // chooser and the script editor all opened empty.
+        let js = asset("app.js");
+        let editor = body_of(&js, "function openEditor(view)");
+        for (at, line) in editor.lines().enumerate() {
+            // `view.kind` is the one it has. A bare `kind` is somebody else's.
+            let stripped = line.replace("view.kind", "");
+            assert!(
+                !stripped.contains("kind ") && !stripped.contains("kind)")
+                    || stripped.trim_start().starts_with("//"),
+                "openEditor line {} reads a `kind` it does not have: {line}",
+                at + 1
+            );
+        }
     }
 
     #[test]
