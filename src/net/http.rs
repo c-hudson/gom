@@ -23,8 +23,30 @@ use crate::config::Config;
 use crate::db::object::Dbref;
 use crate::ipc::protocol::{Call, Reply};
 
-/// Name of the cookie holding a browser's session token.
+/// Name of the cookie holding a browser's session token, over TLS.
 pub const COOKIE: &str = "gom_session";
+
+/// And over plain HTTP, which has to be a *different* name.
+///
+/// One name for both was a trap with no way out of it. A cookie set over HTTPS
+/// carries `Secure`, and two rules then apply together: a `Secure` cookie is
+/// never sent over plain HTTP, and — this is the half that bites — a plain
+/// HTTP origin is not allowed to overwrite one. So a browser that had ever
+/// visited over HTTPS could not log in over HTTP again, *ever*: it would not
+/// send the cookie it had, and the server's attempt to give it a new one was
+/// refused by the browser itself. Logging in did nothing, said nothing, and no
+/// amount of restarting the server changed it, because none of it was on the
+/// server. A private window worked, having no `Secure` cookie to be blocked by.
+///
+/// Two names cannot collide, so each scheme keeps its own session and neither
+/// can lock the other out. `Secure` still protects the HTTPS one, which is
+/// what it is for.
+pub const COOKIE_PLAIN: &str = "gom_session_http";
+
+/// Which name this connection's session goes under.
+pub fn cookie_name(secure: bool) -> &'static str {
+    if secure { COOKIE } else { COOKIE_PLAIN }
+}
 
 /// One logged-in browser.
 #[derive(Debug, Clone)]
@@ -162,6 +184,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Read one cookie out of a request's headers.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     cookie_values(headers, name).next()
 }
@@ -202,9 +225,16 @@ pub fn cookie_values<'h>(
 /// somebody out, and the WebSocket, which does ask the world, refuses them.
 pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
     let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
-    // Every cookie of that name, not the first: a stale one in front of a good
-    // one used to mean logging in appeared to do nothing at all, for ever.
-    cookie_values(headers, COOKIE).find_map(|token| state.gate.logins().lookup(&token, ttl))
+    // Both names, and every value under each. Both, because a session made
+    // over one scheme is a perfectly good session and there is no reason to
+    // refuse it over the other — the token is what proves it, and only the
+    // gate can have issued one. Every value, because a browser can hold two
+    // cookies of one name and sends them in an order nobody chose; taking the
+    // first and stopping let a stale one hide a good one for ever.
+    [COOKIE, COOKIE_PLAIN]
+        .into_iter()
+        .flat_map(|name| cookie_values(headers, name))
+        .find_map(|token| state.gate.logins().lookup(&token, ttl))
 }
 
 /// Build the `Set-Cookie` value for a session.
@@ -214,7 +244,7 @@ pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
 /// succeed and then immediately forget you.
 pub fn session_cookie(token: &str, secure: bool, max_age: i64) -> String {
     let mut parts = vec![
-        format!("{COOKIE}={token}"),
+        format!("{}={token}", cookie_name(secure)),
         "Path=/".to_string(),
         // Not readable from JavaScript, so a scripting flaw cannot steal it.
         "HttpOnly".to_string(),
@@ -252,7 +282,7 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut response = serve_from_root(&state.config, "login.html", &headers).await;
     // Only when one was offered. A visitor with no cookie at all does not need
     // to be told about a cookie.
-    if cookie_values(&headers, COOKIE).next().is_some()
+    if cookie_values(&headers, cookie_name(state.secure)).next().is_some()
         && let Ok(value) = HeaderValue::from_str(&cleared_cookie(state.secure))
     {
         response.headers_mut().append(header::SET_COOKIE, value);
@@ -357,8 +387,13 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     // The world is not asked. Logging out of a browser is giving up a cookie,
     // and cookies are the gate's — so this keeps working while the world is
     // being replaced, which is exactly when somebody might reach for it.
-    if let Some(token) = cookie_value(&headers, COOKIE) {
-        state.gate.logins().remove(&token);
+    // Every session this browser is carrying, under either name: logging out
+    // has to mean logged out, and leaving one behind under the other name
+    // would be a door left open by an act whose whole purpose is closing it.
+    for name in [COOKIE, COOKIE_PLAIN] {
+        for token in cookie_values(&headers, name) {
+            state.gate.logins().remove(&token);
+        }
     }
     let mut response = Response::builder()
         .status(StatusCode::SEE_OTHER)
@@ -1084,7 +1119,7 @@ mod tests {
     #[test]
     fn the_session_cookie_cannot_be_read_by_scripts_or_sent_cross_site() {
         let c = session_cookie("abc", false, 3600);
-        assert!(c.contains("gom_session=abc"));
+        assert!(c.contains("gom_session_http=abc"));
         assert!(c.contains("HttpOnly"), "{c}");
         assert!(c.contains("SameSite=Strict"), "{c}");
         assert!(c.contains("Max-Age=3600"), "{c}");

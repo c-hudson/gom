@@ -2682,3 +2682,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   22:20:53 and the binary carrying that fix was built at 22:24:21. So the
   cookie remains the best explanation rather than a proven one, and this makes
   it recover on its own either way.
+- 24.7: **Found it, and it was never on the server.** The same port answers
+  `http://` and `https://`, and both put the session under one cookie name. A
+  cookie set over HTTPS carries `Secure`, and two rules then apply together: a
+  `Secure` cookie is never sent over plain HTTP, *and* a plain HTTP origin is
+  not allowed to overwrite one. So a browser that had ever visited over HTTPS
+  could not log in over HTTP again, ever — it would not send what it had, and
+  the server's attempt to give it a new one was refused by the browser itself.
+- 24.7: Every symptom follows from that and nothing else does. No error, because
+  nothing failed. No help from restarting, because none of it was on the
+  server. A private window working, because it had no `Secure` cookie to be
+  blocked by. And telnet unaffected throughout, because telnet has no cookies.
+- 24.7: The two schemes have separate names now — `gom_session` and
+  `gom_session_http` — so neither can lock the other out, and `Secure` still
+  protects the HTTPS one, which is what it is for. A token issued under either
+  is honoured under both: the token is what proves a session and only the gate
+  can have issued one. Logging out gives up every session the browser carries,
+  or it would be a door left open by the one act meant to close it.
+- 24.7: Three wrong answers came before the right one — the mux banner in 24.4,
+  which *was* a real bug and had to be fixed anyway; the first-cookie-only read
+  in 24.5; the stale session in 24.6, which cannot clear a `Secure` cookie from
+  a plain HTTP page and so could never have fixed this. What settled it was
+  being told the scheme: HTTPS worked and HTTP did not, and only one thing in
+  this system behaves differently between the two.

@@ -2901,7 +2901,9 @@ mod tests {
         assert_eq!(header_value(&response, "location"), Some("/"));
 
         let cookie = header_value(&response, "set-cookie").expect("no cookie set");
-        assert!(cookie.starts_with("gom_session="), "{cookie}");
+        // Over plain HTTP the session goes under the plain name: one name for
+        // both schemes is what locked a browser out of HTTP for good.
+        assert!(cookie.starts_with("gom_session_http="), "{cookie}");
         assert!(cookie.contains("HttpOnly"), "{cookie}");
         assert!(cookie.contains("SameSite=Strict"), "{cookie}");
         // Not Secure: this arrived over plain HTTP, and a browser would throw
@@ -2969,7 +2971,7 @@ mod tests {
         let response = http_request(
             addr,
             "GET / HTTP/1.1\r\nHost: localhost\r\n\
-             Cookie: gom_session=deadbeef\r\nConnection: close\r\n\r\n",
+             Cookie: gom_session_http=deadbeef\r\nConnection: close\r\n\r\n",
         )
         .await;
         assert!(response.contains("action=\"/login\""), "{response}");
@@ -3779,7 +3781,7 @@ mod tests {
             answer.starts_with("HTTP/1.1 303"),
             "the form did not reach the server: {answer:.160}"
         );
-        assert!(answer.contains("gom_session="), "no session: {answer:.300}");
+        assert!(answer.contains("gom_session_http="), "no session: {answer:.300}");
     }
 
     #[tokio::test]
@@ -3816,6 +3818,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_secure_session_cannot_lock_out_the_plain_one() {
+        // The trap, and there was no way out of it from the server. A cookie
+        // set over HTTPS carries `Secure`; a `Secure` cookie is never sent
+        // over plain HTTP, *and* a plain HTTP origin is not allowed to
+        // overwrite one. So a browser that had ever visited over HTTPS could
+        // not log in over HTTP again — it would not send what it had, and the
+        // server's attempt to give it a new one was refused by the browser
+        // itself. Nothing was said and nothing on the server could help.
+        //
+        // Two names cannot collide, which is the whole of the fix.
+        assert_ne!(
+            crate::net::http::cookie_name(true),
+            crate::net::http::cookie_name(false),
+            "one name for both schemes is the trap itself"
+        );
+        assert!(crate::net::http::session_cookie("t", true, 60).contains("Secure"));
+        assert!(!crate::net::http::session_cookie("t", false, 60).contains("Secure"));
+        // And the plain one is not called the same thing with a flag missing.
+        assert!(
+            crate::net::http::session_cookie("t", false, 60)
+                .starts_with(crate::net::http::COOKIE_PLAIN)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_is_good_under_either_name() {
+        // A session made over one scheme is a perfectly good session: the
+        // token is what proves it, and only the gate can have issued one.
+        let addr = running_server().await.addr;
+        let good = web_login(addr, "God", "opensesame").await.unwrap();
+        let token = good.split('=').nth(1).expect("a token").to_string();
+
+        for name in ["gom_session", "gom_session_http"] {
+            let answer = raw_request(
+                addr,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: x\r\nCookie: {name}={token}\r\n\
+                     Connection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                answer.contains("id=\"desktop\""),
+                "a session under {name} was not recognised:\n{answer:.200}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn logging_out_gives_up_every_session_the_browser_holds() {
+        // Leaving one behind under the other name would be a door left open by
+        // the one act whose whole purpose is closing it.
+        let addr = running_server().await.addr;
+        let good = web_login(addr, "God", "opensesame").await.unwrap();
+        let token = good.split('=').nth(1).expect("a token").to_string();
+
+        let bye = raw_request(
+            addr,
+            &format!(
+                "POST /logout HTTP/1.1\r\nHost: x\r\n\
+                 Cookie: gom_session_http={token}\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(bye.contains("303"), "{bye:.160}");
+
+        let after = raw_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: x\r\nCookie: gom_session={token}\r\n\
+                 Connection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            after.contains("action=\"/login\""),
+            "the session survived being logged out:\n{after:.200}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_session_that_names_nobody_is_thrown_away() {
         // Somebody holding one is shown the login page every time with no way
         // to know why, and nothing they can do to the server helps: the stale
@@ -3826,7 +3910,7 @@ mod tests {
         let answer = raw_request(
             addr,
             "GET / HTTP/1.1\r\nHost: x\r\n\
-             Cookie: gom_session=0000000000000000000000000000000000000000000000000000000000000000\r\n\
+             Cookie: gom_session_http=0000000000000000000000000000000000000000000000000000000000000000\r\n\
              Connection: close\r\n\r\n",
         )
         .await;
@@ -3835,7 +3919,7 @@ mod tests {
             .lines()
             .find(|l| l.to_lowercase().starts_with("set-cookie:"))
             .unwrap_or_else(|| panic!("the stale session was not cleared:\n{answer:.400}"));
-        assert!(cleared.contains("gom_session="), "{cleared}");
+        assert!(cleared.contains("gom_session_http="), "{cleared}");
         assert!(cleared.contains("Max-Age=0"), "{cleared}");
     }
 

@@ -686,17 +686,29 @@ key. `server.greet_silent_telnet = true` puts the old behaviour back for a
 server that serves no browsers, where there is no HTTP to be incompatible
 with.
 
-## A session that has gone stale
+## Sessions, and the two schemes
+
+The same port answers `http://` and `https://`, and a session cookie has to
+belong to one of them. A cookie set over HTTPS carries `Secure`, and two rules
+then apply together: a `Secure` cookie is never sent over plain HTTP, **and** a
+plain HTTP origin is not allowed to overwrite one. With one name for both, a
+browser that had ever visited over HTTPS could never log in over HTTP again —
+it would not send the cookie it had, and the server's attempt to give it a new
+one was refused by the browser itself. Logging in did nothing and said nothing,
+and no amount of restarting the server changed it, because none of it was on
+the server. A private window worked, having no `Secure` cookie to be blocked by.
+
+So the two schemes keep separate names — `gom_session` over TLS and
+`gom_session_http` without it — and neither can lock the other out. A token
+issued under either is honoured under both: the token is what proves a session,
+and only the gate can have issued one. Logging out gives up every session the
+browser is carrying, under both names.
 
 Sessions live in the gate, so restarting the server forgets them all. A browser
-that still holds one is shown the login page every time and has no way to know
-why — and nothing done to the server helps, because the cookie is on the other
-side and goes on being sent. Logging in appears to do nothing at all.
-
-So the login page throws it away: a request that offers a session naming nobody
-gets it cleared along with the page, and a browser that was stuck un-sticks
-itself the next time it asks for anything. Only when one was offered, and never
-one that works.
+still holding one is shown the login page every time with no way to know why,
+so the login page throws it away: a request offering a session that names
+nobody gets it cleared along with the page. Only when one was offered, and
+never one that works.
 
 ## Maintenance on a running server
 
