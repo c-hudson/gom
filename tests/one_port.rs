@@ -81,8 +81,9 @@ fn one_port_serves_all_four_protocols() {
         },
     );
 
-    // 1. Plain telnet. The client says nothing, so the only evidence the
-    //    server has is silence — and silence has to mean a person.
+    // 1. Plain telnet. Silence is *not* evidence — a connection that has said
+    //    nothing might be one a browser opened and left idle — so the client
+    //    says hello, which is what a person does by pressing Enter.
     let mut telnet = server.telnet();
     says(&telnet.banner(), "Test GOM");
 
@@ -105,10 +106,10 @@ fn one_port_serves_all_four_protocols() {
     says(&secure_page, "200 OK");
     says(&secure_page, "<form");
 
-    // 4. Telnet inside TLS: the same silence, classified a second time after
-    //    the handshake, gets the same banner.
+    // 4. Telnet inside TLS: classified a second time after the handshake, and
+    //    greeted on the same terms.
     let mut secure_telnet = tls_connect(&server);
-    secure_telnet.write_all(b"").expect("opening the connection");
+    secure_telnet.write_all(b"\r\n").expect("opening the connection");
     let mut banner = Vec::new();
     let mut buffer = [0u8; 4096];
     for _ in 0..12 {

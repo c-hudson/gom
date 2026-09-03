@@ -2076,7 +2076,8 @@ async fn serve(
     let (reader, writer) = stream.into_split();
 
     let patience = config.server.protocol_detect_timeout();
-    let (protocol, reader) = mux::detect(reader, patience).await?;
+    let greet = config.server.greet_silent_telnet;
+    let (protocol, reader) = mux::detect(reader, patience, greet).await?;
     tracing::debug!(%host, ?protocol, "connection classified");
 
     match protocol {
@@ -2110,7 +2111,7 @@ async fn serve(
             // What is inside TLS is a protocol in its own right, so it is
             // classified all over again. TLS within TLS cannot arise: this
             // dispatches to the handlers, never back to here.
-            let (inner, reader) = mux::detect(reader, patience).await?;
+            let (inner, reader) = mux::detect(reader, patience, greet).await?;
             tracing::debug!(%host, ?inner, "tls connection classified");
             match inner {
                 Protocol::Http => {
@@ -2685,8 +2686,12 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         assert!(response.contains("<title>GOM</title>"), "{response}");
 
-        // A telnet client, on the very same port, gets the banner.
+        // A telnet client, on the very same port, gets the banner — once it
+        // has said something. The server does not speak first: a connection
+        // that has said nothing might be a browser's, and a banner sent down
+        // one of those swallows the request that eventually comes.
         let mut telnet = TcpStream::connect(addr).await.unwrap();
+        telnet.write_all(b"\r\n").await.unwrap();
         let banner = read_available(&mut telnet).await;
         assert!(banner.contains("connect <name> <password>"), "{banner}");
     }
@@ -2695,6 +2700,9 @@ mod tests {
     async fn a_telnet_session_still_works_through_the_multiplexer() {
         let addr = running_server().await.addr;
         let mut s = TcpStream::connect(addr).await.unwrap();
+        // Pressing Enter is what says "there is a person here"; the server
+        // does not speak first.
+        s.write_all(b"\r\n").await.unwrap();
         assert!(read_available(&mut s).await.contains("Graphical OS MUD"));
 
         s.write_all(b"connect God opensesame\r\n").await.unwrap();
@@ -2785,7 +2793,9 @@ mod tests {
         let server = running_tls_server().await;
         let mut tls = tls_connect(&server).await;
 
-        // Nothing sent: inside TLS, silence still means a person.
+        // Inside TLS the same rule holds: nothing is said to a connection that
+        // has said nothing, because HTTPS arrives down here too.
+        tls.write_all(b"\r\n").await.unwrap();
         let banner = read_available(&mut tls).await;
         assert!(banner.contains("connect <name> <password>"), "{banner}");
 
@@ -2839,6 +2849,7 @@ mod tests {
 
         // The server is still serving.
         let mut after = TcpStream::connect(server.addr).await.unwrap();
+        after.write_all(b"\r\n").await.unwrap();
         assert!(read_available(&mut after).await.contains("Graphical OS MUD"));
     }
 
@@ -3734,6 +3745,74 @@ mod tests {
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[tokio::test]
+    async fn a_login_form_posted_after_a_pause_still_arrives() {
+        // End to end over a real socket, because this is where it went wrong:
+        // a connection opened with the page and left idle in the browser's
+        // pool while somebody typed their name and password. It was sent a MUD
+        // banner, so the form arrived after one and the browser threw it away
+        // — and does not retry a POST. Logging in did nothing and said nothing.
+        let addr = running_server().await.addr;
+        let mut socket = TcpStream::connect(addr).await.expect("connect");
+
+        // Long enough to have been taken for a person before.
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+
+        let body = "name=God&password=opensesame";
+        let request = format!(
+            "POST /login HTTP/1.1\r\nHost: x\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.expect("write");
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            socket.read_to_end(&mut answer),
+        )
+        .await;
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(
+            answer.starts_with("HTTP/1.1 303"),
+            "the form did not reach the server: {answer:.160}"
+        );
+        assert!(answer.contains("gom_session="), "no session: {answer:.300}");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_said_to_a_connection_that_has_said_nothing() {
+        // The rule underneath it: speaking first on a connection that might be
+        // HTTP is not compatible with HTTP.
+        let addr = running_server().await.addr;
+        let mut socket = TcpStream::connect(addr).await.expect("connect");
+        let mut buffer = [0u8; 256];
+        let heard = tokio::time::timeout(
+            std::time::Duration::from_millis(2_500),
+            socket.read(&mut buffer),
+        )
+        .await;
+        assert!(
+            heard.is_err(),
+            "the server spoke first: {:?}",
+            heard.map(|r| r.map(|n| String::from_utf8_lossy(&buffer[..n]).to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_telnet_user_who_presses_enter_is_greeted_at_once() {
+        // The cost of the rule above, and the whole of it.
+        let addr = running_server().await.addr;
+        let mut socket = TcpStream::connect(addr).await.expect("connect");
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        socket.write_all(b"\r\n").await.expect("write");
+        let greeting = read_available(&mut socket).await;
+        assert!(
+            greeting.contains("connect <name> <password>"),
+            "no banner after pressing Enter: {greeting:?}"
+        );
     }
 
     // ---- Dragging one thing into another ----

@@ -2629,3 +2629,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   showing what was there before.
 - 24.3: A drag that lands where it began says nothing at all. It is somebody
   thinking better of it, not a mistake to be told about.
+- 24.4: **Nobody could log in through the web interface, and it was my doing.**
+  Silence was taken for telnet after two seconds. A browser opens several
+  connections when it loads a page and uses only some of them; the rest sit
+  idle in its pool and were sent a MUD banner. When somebody had finished
+  typing their name and password the form went out on one of those and arrived
+  after the banner — so the browser read the banner as the start of its
+  response, threw the connection away, and did not try again, because a POST is
+  not safe to repeat. Nothing was logged, because the request never arrived.
+- 24.4: The 22.5 change made this *worse* rather than better. Closing the
+  connection cleanly instead of answering with MUD text helps a GET, which
+  browsers retry; a POST is not retried, so the same fix turned a visible
+  error into silence.
+- 24.4: No timeout fixes it. It would have to outlast a person typing a
+  password, and `telnet` sends nothing however long it waits — measured again
+  rather than assumed. So the rule is now that **the server does not speak
+  first**: a connection that says nothing is left alone, and its first byte
+  decides what it is. Pressing Enter greets a telnet user at once.
+- 24.4: `server.greet_silent_telnet` puts the old behaviour back for a server
+  with no browsers, where there is no HTTP to be incompatible with. Off by
+  default, because the cost of being wrong is a login that fails in silence and
+  the cost of the default is one keystroke.
+- 24.4: Found by reproducing rather than reading: holding a connection open for
+  three seconds and then posting the form returned nothing at all. Three tests
+  now cover it — the form after a pause, nothing being said to a silent
+  connection, and Enter bringing the banner — and six existing tests that
+  connected and expected to be greeted were rewritten to say hello first.

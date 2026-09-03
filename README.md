@@ -662,26 +662,29 @@ you asked from".
 
 ## A browser is not a telnet client that is being slow
 
-One port serving both means guessing, and the guess has a deadline
-(`server.protocol_detect_ms`, 2 seconds). It exists because a person at a raw
-telnet prompt sends nothing until they have seen the banner, and cannot know
-what to type until then — so silence has to mean telnet eventually.
+One port serving both means guessing, and **the server does not speak first.**
 
-The trap is that browsers are silent too. They **preconnect**: a socket is
-opened while you are still typing an address and sits idle until you press
-enter. Take that for telnet, send it a banner, and the browser gets MUD text
-where an HTTP response should be — it discards the connection and retries,
-across its whole pool, which is seconds of nothing on the very first load. That
-was the entire "the page takes ten seconds" problem; the server was answering
-every request in milliseconds throughout.
+That is the important rule and it was learned the hard way. Silence used to be
+taken for telnet after a short wait, and a browser is silent too: it opens
+several connections when it loads a page and uses only some of them, leaving
+the rest idle in its pool. Those were sent a MUD banner. Later — when somebody
+had finished typing their name and password — the login form went out on one of
+them and arrived after the banner. The browser read the banner as the start of
+its response, threw the connection away, and did not try again, because a POST
+is not safe to repeat. **Logging in did nothing at all and said nothing
+anywhere**, because the request never reached the server.
 
-The deadline errs towards the browser because the two costs are not equal: a
-telnet user who types anything is served instantly and only waits for the
-banner, while a browser loses whole seconds to recovery. Raise it if you serve
-mostly telnet, lower it if you serve mostly browsers. And when the guess is
-wrong anyway, it is wrong cheaply — an HTTP request line arriving at the login
-prompt closes the connection in silence rather than answering it with MUD text,
-which is something a browser recovers from at once.
+No length of wait fixes that: it would have to outlast a person typing a
+password, and a raw telnet client sends nothing however long it is given —
+`telnet` itself sends not one byte, which was measured rather than assumed.
+
+So a connection that says nothing is left alone, and the first byte it sends
+decides what it is. An HTTP request is served; anything else — including the
+newline from pressing Enter — is a person, and they are greeted at once. The
+cost is that somebody at a raw telnet prompt sees nothing until they press a
+key. `server.greet_silent_telnet = true` puts the old behaviour back for a
+server that serves no browsers, where there is no HTTP to be incompatible
+with.
 
 ## Maintenance on a running server
 

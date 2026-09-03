@@ -394,7 +394,14 @@ impl Telnet {
 
     /// The login screen, which arrives only after the server has decided this
     /// connection is not a browser.
+    /// The greeting, after saying hello.
+    ///
+    /// The server does not speak first: a connection that has said nothing
+    /// might be one a browser opened and left in its pool, and a banner sent
+    /// down one of those swallows the request that eventually comes. Pressing
+    /// Enter is what says there is a person here, and is what a person does.
     pub fn banner(&mut self) -> String {
+        self.send_only("");
         self.read_for(Duration::from_secs(6))
     }
 

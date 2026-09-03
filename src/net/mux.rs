@@ -7,9 +7,30 @@
 //!
 //! The awkward case is telnet. An HTTP client sends its request line the moment
 //! it connects and a TLS client sends a ClientHello, but a person at a raw
-//! telnet prompt may send nothing at all until they type something — and they
-//! cannot know what to type until they have seen the banner. So classification
-//! waits only briefly, and silence is taken to mean telnet.
+//! telnet prompt may send nothing at all until they type something.
+//!
+//! Silence used to be taken for telnet after a short wait, and that was wrong
+//! in a way that took a while to find. **Speaking first on a connection that
+//! might be HTTP is not compatible with HTTP.** A browser opens several
+//! connections when it loads a page and uses only some of them; the rest sit
+//! idle in its pool, unclassified, and were sent a MUD banner. Later — when
+//! somebody had finished typing their name and password — the form was posted
+//! on one of those, and arrived after the banner. The browser read the banner
+//! as the start of its response, threw the connection away, and did not try
+//! again, because a POST is not safe to repeat. Logging in did nothing at all
+//! and said nothing anywhere: the server never saw the request.
+//!
+//! No length of wait fixes that. It would have to outlast a person typing a
+//! password, and a raw telnet client sends nothing however long it is given —
+//! `telnet` itself sends not one byte, which was checked rather than assumed.
+//!
+//! So this no longer speaks first. A connection that says nothing is left
+//! alone, and the first byte it does send decides what it is: an HTTP request
+//! is served, and anything else — including the newline from pressing Enter —
+//! is a person, and they are greeted at once. The cost is that somebody at a
+//! raw telnet prompt sees nothing until they press a key.
+//! `server.greet_silent_telnet` puts the old behaviour back for a server that
+//! serves no browsers at all.
 
 use std::io;
 use std::pin::Pin;
@@ -169,7 +190,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PeekStream<S> {
 /// Waits at most `patience` for enough bytes to decide. A connection that stays
 /// quiet is telnet: a person cannot know what to type until they have seen the
 /// banner, so silence must not leave them waiting forever.
-pub async fn detect<S>(mut stream: S, patience: Duration) -> io::Result<(Protocol, PeekStream<S>)>
+pub async fn detect<S>(
+    mut stream: S,
+    patience: Duration,
+    greet_the_silent: bool,
+) -> io::Result<(Protocol, PeekStream<S>)>
 where
     S: AsyncRead + Unpin,
 {
@@ -186,10 +211,17 @@ where
 
         let mut chunk = [0u8; PEEK_LIMIT];
         let remaining = PEEK_LIMIT - seen.len();
-        let read = tokio::time::timeout_at(deadline, stream.read(&mut chunk[..remaining])).await;
+        let read = if greet_the_silent {
+            tokio::time::timeout_at(deadline, stream.read(&mut chunk[..remaining])).await
+        } else {
+            // No deadline: silence is not evidence, and treating it as
+            // evidence is what stopped people logging in. See the note above.
+            Ok(stream.read(&mut chunk[..remaining]).await)
+        };
 
         match read {
-            // Enough time has passed with nothing decisive; it is a person.
+            // Long enough with nothing decisive, on a server that has been
+            // told to greet anyway: take it for a person.
             Err(_elapsed) => break Protocol::Telnet,
             // The other end hung up before saying anything.
             Ok(Ok(0)) => break classify(&seen).unwrap_or(Protocol::Telnet),
@@ -350,7 +382,7 @@ mod tests {
         let (mut near, far) = tokio::io::duplex(1024);
         near.write_all(bytes).await.unwrap();
         drop(near);
-        let (protocol, stream) = detect(far, PATIENCE).await.unwrap();
+        let (protocol, stream) = detect(far, PATIENCE, true).await.unwrap();
         (protocol, read_all(stream).await)
     }
 
@@ -378,7 +410,7 @@ mod tests {
         // cannot know what to type until they have seen the banner.
         let (_near, far) = tokio::io::duplex(1024);
         let started = std::time::Instant::now();
-        let (protocol, stream) = detect(far, PATIENCE).await.unwrap();
+        let (protocol, stream) = detect(far, PATIENCE, true).await.unwrap();
         assert_eq!(protocol, Protocol::Telnet);
         assert!(stream.buffered().is_empty());
         assert!(started.elapsed() >= PATIENCE, "gave up too early");
@@ -386,10 +418,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_quiet_connection_is_left_alone_and_can_still_be_http() {
+        // The bug this exists for. A browser opens several connections when it
+        // loads a page and uses only some of them; the rest sit idle in its
+        // pool. One that had been sent a MUD banner swallowed the login form
+        // when it was finally used — the browser read the banner as the start
+        // of its response, threw the connection away, and did not try again,
+        // because a POST is not safe to repeat. Logging in did nothing at all
+        // and said nothing anywhere.
+        let (mut near, far) = tokio::io::duplex(1024);
+        let waited = PATIENCE * 6;
+        tokio::spawn(async move {
+            tokio::time::sleep(waited).await;
+            near.write_all(b"POST /login HTTP/1.1\r\n\r\n").await.unwrap();
+            near.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let (protocol, stream) = detect(far, PATIENCE, false).await.unwrap();
+        assert_eq!(
+            protocol,
+            Protocol::Http,
+            "a connection held open across somebody typing was taken for telnet"
+        );
+        let replayed = read_all(stream).await;
+        assert!(replayed.starts_with(b"POST /login"), "{replayed:?}");
+    }
+
+    #[tokio::test]
+    async fn the_first_byte_decides_it_however_long_it_takes_to_arrive() {
+        // And the other half: a person at a telnet prompt is known the moment
+        // they press anything at all, including Enter.
+        let (mut near, far) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            tokio::time::sleep(PATIENCE * 6).await;
+            near.write_all(b"\r\n").await.unwrap();
+            near.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let (protocol, _) = detect(far, PATIENCE, false).await.unwrap();
+        assert_eq!(protocol, Protocol::Telnet);
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_browsers_can_still_greet_the_silent() {
+        // The old behaviour, kept for a server where there is no HTTP to be
+        // incompatible with.
+        let (near, far) = tokio::io::duplex(1024);
+        let started = tokio::time::Instant::now();
+        let (protocol, _) = detect(far, PATIENCE, true).await.unwrap();
+        assert_eq!(protocol, Protocol::Telnet);
+        assert!(started.elapsed() >= PATIENCE);
+        drop(near);
+    }
+
+    #[tokio::test]
     async fn a_connection_that_hangs_up_immediately_is_not_an_error() {
         let (near, far) = tokio::io::duplex(1024);
         drop(near);
-        let (protocol, _) = detect(far, PATIENCE).await.unwrap();
+        let (protocol, _) = detect(far, PATIENCE, true).await.unwrap();
         assert_eq!(protocol, Protocol::Telnet);
     }
 
@@ -405,7 +491,7 @@ mod tests {
             // Hold the connection open so read_to_end sees the whole thing.
             tokio::time::sleep(Duration::from_millis(200)).await;
         });
-        let (protocol, stream) = detect(far, Duration::from_millis(500)).await.unwrap();
+        let (protocol, stream) = detect(far, Duration::from_millis(500), true).await.unwrap();
         assert_eq!(protocol, Protocol::Http);
         let replayed = read_all(stream).await;
         assert!(replayed.starts_with(b"GET /x"), "{replayed:?}");

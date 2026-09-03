@@ -54,6 +54,21 @@ pub struct Server {
     /// anything at all is served instantly — only the banner waits — while a
     /// browser that gets this wrong loses whole seconds to recovery.
     pub protocol_detect_ms: u64,
+
+    /// Greet a connection that has said nothing, once the wait above is over.
+    ///
+    /// Off, and off is the safe setting. Speaking first on a connection that
+    /// might be HTTP is not compatible with HTTP: a browser leaves spare
+    /// connections idle in its pool, and one that had been sent a MUD banner
+    /// swallowed the login form when it was finally used — with no error
+    /// anywhere, because the request never reached the server.
+    ///
+    /// With this off, a connection that says nothing is left alone and the
+    /// first byte it sends decides what it is. Somebody at a raw telnet prompt
+    /// sees nothing until they press a key; pressing Enter greets them at
+    /// once. Turn it on for a server that serves no browsers, where there is
+    /// no HTTP to be incompatible with.
+    pub greet_silent_telnet: bool,
 }
 
 impl Default for Server {
@@ -63,6 +78,7 @@ impl Default for Server {
             port: 4201,
             name: "GOM".to_string(),
             protocol_detect_ms: 2_000,
+            greet_silent_telnet: false,
         }
     }
 }
