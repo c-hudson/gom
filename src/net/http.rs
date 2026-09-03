@@ -1908,25 +1908,21 @@ mod tests {
     }
 
     #[test]
-    fn aqua_closes_on_the_left_and_the_colours_follow() {
-        // The order the system this theme is named after has always used, and
-        // the one the colours already assume: the red light is the leftmost.
-        // Reordered rather than rewritten, because the DOM order is right for
-        // the themes whose controls sit on the right.
+    fn aqua_still_draws_its_close_as_a_light() {
+        // There used to be two of these and a rule putting the red one first.
+        // With the minimise gone there is nothing to order it against, so what
+        // is left to assert is that the one control is still a light and still
+        // red on the window you are using.
         let css = asset("desktop.css");
         let aqua = css
             .split("/* ---- Paper")
             .next()
             .and_then(|head| head.rsplit("[data-theme=\"aqua\"] {").next())
             .expect("no aqua block");
-        assert!(
-            aqua.contains(".detail-close,\n:root:not([data-theme]) .detail-close { order: -1; }"),
-            "close is not brought to the front"
-        );
-        // Red is close and amber is minimise, which is the whole point of
-        // moving close rather than recolouring anything.
+        assert!(aqua.contains("border-radius: 50%"), "the close is not a light");
         assert!(aqua.contains(".window-active .detail-close { background: #ff5f57; }"));
-        assert!(aqua.contains(".window-active .detail-min { background: #febc2e; }"));
+        // And no rule survives for a control that is no longer built.
+        assert!(!aqua.contains(".detail-min"), "the minimise is still styled");
     }
 
     #[test]
@@ -2304,15 +2300,6 @@ mod tests {
     }
 
     #[test]
-    fn filling_the_screen_leaves_the_taskbar_alone() {
-        // It is the floor, and the one thing that can always be reached. A
-        // window over it would cover the way back to every other window.
-        let js = asset("app.js");
-        let area = body_of(&js, "function desktopArea()");
-        assert!(area.contains("taskbar"), "a maximised window covers the taskbar:\n{area}");
-    }
-
-    #[test]
     fn snapping_is_decided_by_the_pointer_not_the_window() {
         // A window is wide, and its own edge crosses the screen's long before
         // anybody means it to.
@@ -2410,87 +2397,6 @@ mod tests {
         assert!(js.contains("MAX_REMEMBERED_WINDOWS"), "the layout could grow without limit");
         let remember = body_of(&js, "function rememberWindow(key, box)");
         assert!(remember.contains("delete geometry.windows[keys[0]]"), "{remember:.300}");
-    }
-
-    #[test]
-    fn there_is_a_taskbar_and_it_spans_the_desktop() {
-        // The fix for a window you cannot find. It is the floor of the
-        // desktop, under the icon strip as well, rather than one more panel
-        // sitting on it.
-        let html = asset("index.html");
-        let css = asset("desktop.css");
-        assert!(html.contains("id=\"taskbar\""), "no taskbar");
-        for part in ["taskbar-where", "taskbar-windows", "taskbar-clock"] {
-            assert!(html.contains(part), "the taskbar has no {part}");
-        }
-        let grid = css
-            .split("grid-template-areas:")
-            .nth(1)
-            .and_then(|rest| rest.split(';').next())
-            .expect("the desktop has no grid");
-        assert!(grid.contains("bar   bar       bar"), "{grid}");
-        assert!(css.contains("grid-area: bar"), "the taskbar is not in the grid");
-    }
-
-    #[test]
-    fn the_window_list_comes_from_the_windows_themselves() {
-        // A taskbar keeping a list of its own would be a second answer to the
-        // question of what is open, and the two would disagree the first time
-        // one was missed.
-        let js = asset("app.js");
-        let draw = body_of(&js, "function drawTaskbar()");
-        assert!(
-            draw.contains("of windows"),
-            "the taskbar keeps its own idea of what is open:\n{draw:.400}"
-        );
-        // Redrawn when the front window changes, or it would go on pointing at
-        // whichever was in front when it was last built.
-        let raise = body_of(&js, "function raise(panel)");
-        assert!(raise.contains("drawTaskbar()"), "{raise}");
-    }
-
-    #[test]
-    fn putting_a_window_away_is_not_closing_it() {
-        // It leaves the desktop and stays in the list, which is the whole
-        // difference. Rolling it up in place, which is what the control used
-        // to do, left it exactly where it was in the pile.
-        let js = asset("app.js");
-        let css = asset("desktop.css");
-        let away = body_of(&js, "function hideWindow(key)");
-        assert!(away.contains("hidden.add(key)") && away.contains("panel.hidden = true"), "{away}");
-        assert!(!away.contains("remove()"), "putting away destroys the window:\n{away}");
-        let back = body_of(&js, "function showWindow(key)");
-        assert!(back.contains("raise(panel)"), "a window comes back behind the others:\n{back}");
-
-        // And `hidden` has to be spelled out, because `.detail` sets a display
-        // and a rule beats the attribute's default.
-        assert!(
-            css.contains(".detail[hidden] { display: none; }"),
-            "a window put away would go on showing"
-        );
-    }
-
-    #[test]
-    fn the_taskbar_says_where_you_are() {
-        // The room's name and its ways out have been sent with every room
-        // since the beginning and were never once drawn.
-        let js = asset("app.js");
-        let shown = body_of(&js, "function drawWhere(view)");
-        assert!(shown.contains("view.name"), "{shown}");
-        assert!(shown.contains("view.exits"), "the exits are still thrown away:\n{shown}");
-        assert!(js.contains("drawWhere(message)"), "nothing calls it");
-    }
-
-    #[test]
-    fn the_clock_waits_for_the_minute_it_is_showing() {
-        // Once a minute rather than once a second, and lined up with the
-        // minute rather than every 60s from whenever the page loaded — a page
-        // left open all day should not do sixty times the work to tell the
-        // same truth, nor drift further from the minute it displays.
-        let js = asset("app.js");
-        let clock = body_of(&js, "function startClock()");
-        assert!(clock.contains("60000 -"), "the clock drifts:\n{clock}");
-        assert!(!clock.contains("setInterval"), "the clock ticks every second:\n{clock}");
     }
 
     #[test]
@@ -2950,12 +2856,14 @@ mod tests {
     }
 
     #[test]
-    fn a_window_can_be_rolled_up_and_resized() {
+    fn a_window_can_be_closed_and_resized() {
         let js = asset("app.js");
         let css = asset("desktop.css");
-        assert!(js.contains("detail-min"), "no minimise on a window");
-        assert!(js.contains("collapsed"), "nothing rolls a window up");
-        assert!(css.contains(".detail.collapsed .detail-body"), "rolling up hides nothing");
+        // No minimise. Without anywhere to find a window again, putting one
+        // away and closing it were the same act with two buttons.
+        assert!(!js.contains("detail-min"), "a window still offers a minimise");
+        assert!(!css.contains(".detail-min"), "the minimise is still styled");
+        assert!(js.contains("detail-close"), "no way to close a window");
         // Resized by grips of our own rather than by the browser's, which
         // only ever offers the bottom-right corner.
         assert!(css.contains(".grip-se"), "windows still cannot be resized");

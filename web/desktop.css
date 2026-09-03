@@ -243,13 +243,12 @@ html, body {
   /* The empty row between the shortcuts and the text window is deliberate:
      it is where the room shows through, and it absorbs whatever height the
      text window is not using. */
-  grid-template-rows: auto 1fr var(--text-height) auto auto;
+  grid-template-rows: auto 1fr var(--text-height) auto;
   grid-template-areas:
     "icons shortcuts map"
     "icons .         ."
     "icons text      text"
-    "icons input     input"
-    "bar   bar       bar";
+    "icons input     input";
   /* The room background sits behind everything, cropped from the centre:
      the text window covers the middle, and the detail that matters is at
      the edges. */
@@ -635,7 +634,6 @@ html, body {
     transition: background-image 0.2s ease-in-out;
   }
 
-  .taskbar-button { transition: background 0.1s ease, color 0.1s ease; }
 }
 
 /* Where a dragged window would land if it were let go here.
@@ -657,92 +655,6 @@ html, body {
 .detail.filled {
   border-radius: 0;
   box-shadow: none;
-}
-
-/* ---- The taskbar ----
- *
- * Where you are, what you have open, and the time. It spans every column,
- * including under the icon strip, because it is the floor of the desktop
- * rather than one more panel sitting on it.
- *
- * Built from the same tokens as everything else: a theme that defines its
- * colours defines these, and the stylesheet test will say so if one does not.
- */
-#taskbar {
-  grid-area: bar;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.2rem 0.4rem;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius);
-  background: var(--panel);
-  font-size: 0.76rem;
-  color: var(--ink-dim);
-}
-
-/* Where you are. The room's name and its ways out, which the server has always
-   sent and the page used to throw away. */
-#taskbar-where {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 0.3rem;
-}
-
-#taskbar-where .taskbar-room { color: var(--ink); font-weight: 600; }
-#taskbar-where .taskbar-exits { color: var(--ink-dim); }
-
-/* The windows. This is the part that earns the strip: a window behind another,
-   or minimised, is one click away instead of lost. */
-#taskbar-windows {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.taskbar-button {
-  flex: 0 1 auto;
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0.2rem 0.55rem;
-  border: 1px solid var(--edge);
-  border-radius: 3px;
-  background: var(--surface);
-  color: var(--ink-dim);
-  font: inherit;
-  cursor: pointer;
-}
-
-.taskbar-button:hover { background: var(--surface-hover); color: var(--ink); }
-.taskbar-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-
-/* The one you are looking at. */
-.taskbar-button.current {
-  background: var(--surface-strong);
-  color: var(--ink);
-  border-color: var(--accent);
-}
-
-/* Put away rather than closed: still yours, just not on the desktop. */
-.taskbar-button.hidden-window {
-  font-style: italic;
-  opacity: 0.75;
-}
-
-#taskbar-clock {
-  flex: 0 0 auto;
-  padding: 0 0.3rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-dim);
 }
 
 /* ---- Corner grips ----
@@ -904,13 +816,10 @@ html, body {
 .detail-body { cursor: move; }
 .detail-body > * { cursor: auto; }
 
-/* Put away: off the desktop, still open, still listed in the taskbar.
- *
- * Spelled out rather than left to the browser. A hidden element is normally
- * `display: none` by default, but `.detail` sets `display: flex`, and a rule
- * beats a default however plainly the attribute says otherwise — so without
- * this the window would go on showing with `hidden` set, which is the worst of
- * both: gone from nothing, and lying to anything reading the page. */
+/* A window that has been hidden. Spelled out rather than left to the browser:
+ * a hidden element is normally `display: none` by default, but `.detail` sets
+ * `display: flex`, and a rule beats a default however plainly the attribute
+ * says otherwise. */
 .detail[hidden] { display: none; }
 
 /* Rolled up to its bar. */
@@ -961,7 +870,6 @@ html, body {
   order: var(--controls-order);
 }
 
-.detail-min,
 .detail-close {
   background: none;
   border: 0;
@@ -973,11 +881,8 @@ html, body {
   font-family: inherit;
 }
 
-.window-active .detail-min,
 .window-active .detail-close { color: var(--control-ink-active); }
 
-.detail-min { font-size: 0.95rem; }
-.detail-min:hover { color: var(--ink); }
 .detail-close:hover { color: var(--error); }
 
 .detail-body {
@@ -1552,9 +1457,7 @@ html, body {
   transform: translateY(-50%);
   gap: 0.45rem;
 }
-[data-theme="aqua"] .detail-min,
 [data-theme="aqua"] .detail-close,
-:root:not([data-theme]) .detail-min,
 :root:not([data-theme]) .detail-close {
   width: 12px;
   height: 12px;
@@ -1563,19 +1466,8 @@ html, body {
   font-size: 0;
   background: rgba(255, 255, 255, 0.24);
 }
-/* Close first, then minimise — the order the system this theme is named after
- * has always used, and the one the colours already assume: the red light is
- * the leftmost. The DOM order is minimise-then-close because that is right
- * for the themes whose controls sit on the right, so this reorders rather than
- * rewriting the markup for one theme. The properties control keeps `order: 1`
- * below, so the two lights stay together and the gear follows them. */
-[data-theme="aqua"] .detail-close,
-:root:not([data-theme]) .detail-close { order: -1; }
-
 [data-theme="aqua"] .window-active .detail-close,
 :root:not([data-theme]) .window-active .detail-close { background: #ff5f57; }
-[data-theme="aqua"] .window-active .detail-min,
-:root:not([data-theme]) .window-active .detail-min { background: #febc2e; }
 
 /* ---- Paper: light, hairline, quiet -------------------------------------- */
 
@@ -1710,7 +1602,6 @@ html, body {
   top: 50%;
   transform: translateY(-50%);
 }
-[data-theme="xfce"] .detail-min,
 [data-theme="xfce"] .detail-close {
   width: 1.15rem;
   font-size: 0.85rem;
@@ -1786,7 +1677,6 @@ html, body {
 /* One control. GNOME gives a window no minimise, and a theme that invented one
    would be dressing up rather than choosing. The window can still be rolled up
    by double-clicking its bar. */
-[data-theme="adwaita"] .detail-min { display: none; }
 [data-theme="adwaita"] .detail-close {
   width: 1.55rem;
   height: 1.55rem;
@@ -1863,14 +1753,12 @@ html, body {
 }
 /* Controls fill the corner rather than sitting in it, and close goes red. */
 [data-theme="fluent"] .detail-controls { gap: 0; align-self: stretch; margin: -0.4rem -0.2rem -0.4rem 0; }
-[data-theme="fluent"] .detail-min,
 [data-theme="fluent"] .detail-close {
   width: 2.1rem;
   align-self: stretch;
   font-size: 0.8rem;
   padding: 0;
 }
-[data-theme="fluent"] .detail-min:hover { background: rgba(0, 0, 0, 0.06); }
 [data-theme="fluent"] .detail-close:hover { background: #c42b1c; color: #fff; }
 
 /* ---- Windows that have been dragged out of the layout ----

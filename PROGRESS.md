@@ -2801,3 +2801,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   explaining why `animationend` was not used. It checks for the call now. Worth
   recording: a test that searches for a word is defeated by the sentence saying
   the word is not wanted.
+- 26.1: The taskbar is gone, and the minimise with it. Without somewhere to
+  find a window again, putting one away and closing it are the same act with
+  two buttons on it — so the window that used to be *put away* is simply
+  closed, and everything that existed to bring one back went too: the hidden
+  set, the window list, the clock, and the room name that rode along beside
+  them.
+- 26.1: The dead styling went as well rather than being left behind. Five theme
+  blocks named `.detail-min`, and aqua carried a rule putting the close light
+  before the minimise light — with one control there is nothing to order it
+  against. The test that pinned that ordering now asserts what is actually
+  true: the close is still a light, and still red on the window you are using.
+- 26.1: `desktopArea` no longer stops short of a bar that is not there, so a
+  maximised window fills the page.

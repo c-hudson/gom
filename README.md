@@ -122,20 +122,10 @@ There is a picker in the world window's bar too, and it sends that same
 command — one path for the change however it was asked for. The choice is kept
 on the character rather than the browser, so it follows you to another machine.
 
-Along the bottom is a taskbar: where you are on the left, every open window in
-the middle, the time on the right. A window dragged behind another used to be
-unfindable — for one opened from a menu or by a script there was no icon to go
-back to — so the floor of the desktop lists what is open. Pressing a window's
-button raises it; pressing the one already in front puts it away, which is the
-only way to reach the whole room behind a window that fills it.
-
-The room's name and its ways out sit on the left of that bar. The server has
-sent them with every room since the beginning and the page had never once drawn
-them.
-
-Windows have a title bar, a minimise that puts them away rather than rolling
-them up in place, a resize corner, and a front-window state so you can see
-which one you are typing at. They drag by
+Windows have a title bar, a close, resize from any corner, and a front-window
+state so you can see which one you are typing at. There is no minimise: with
+nowhere to find a window again, putting one away and closing it were the same
+act wearing two buttons. They drag by
 their whole surface rather than only the bar: the panel, its bar and the
 padding of its body will move a window, while a paragraph, a list item or a
 button will not. The world window and the map move too, by their bars.

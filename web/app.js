@@ -20,9 +20,6 @@
   const title = document.getElementById("textwindow-title");
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
-  const taskbarWhere = document.getElementById("taskbar-where");
-  const taskbarWindows = document.getElementById("taskbar-windows");
-  const taskbarClock = document.getElementById("taskbar-clock");
 
   let socket = null;
   let me = null;
@@ -310,120 +307,6 @@
     }
   }
 
-  // ---- The taskbar ----
-  //
-  // A window dragged behind another, or put away, used to be unfindable: the
-  // only way back was to open the thing again from its icon, and for a window
-  // opened from a menu or by a script there was no icon to go back to. So the
-  // floor of the desktop lists what is open.
-
-  /** Windows put away rather than closed, by key. */
-  const hidden = new Set();
-
-  /**
-   * Draw the row of open windows.
-   *
-   * From the `windows` map, which is the one record of what is open — a
-   * taskbar keeping a list of its own would be a second answer to the same
-   * question, and the two would disagree the first time one was missed.
-   */
-  function drawTaskbar() {
-    if (!taskbarWindows) return;
-    taskbarWindows.replaceChildren();
-    for (const [key, panel] of windows) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "taskbar-button";
-      button.setAttribute("role", "listitem");
-      const name = panel.dataset.name || panel.querySelector(".detail-title");
-      button.textContent =
-        panel.dataset.taskName ||
-        (typeof name === "string" ? name : (name && name.textContent) || "Window");
-      button.title = button.textContent;
-      if (hidden.has(key)) button.classList.add("hidden-window");
-      if (panel.classList.contains("window-active") && !hidden.has(key)) {
-        button.classList.add("current");
-      }
-      button.addEventListener("click", function () {
-        // Pressing the one you are already looking at puts it away, which is
-        // what every desktop does and is the only way to reach the whole
-        // room behind a window that fills it.
-        if (hidden.has(key)) {
-          showWindow(key);
-        } else if (panel.classList.contains("window-active")) {
-          hideWindow(key);
-        } else {
-          raise(panel);
-          drawTaskbar();
-        }
-      });
-      taskbarWindows.appendChild(button);
-    }
-  }
-
-  /** Take a window off the desktop without closing it. */
-  function hideWindow(key) {
-    const panel = windows.get(key);
-    if (!panel) return;
-    hidden.add(key);
-    panel.hidden = true;
-    drawTaskbar();
-  }
-
-  /** Put it back, in front. */
-  function showWindow(key) {
-    const panel = windows.get(key);
-    if (!panel) return;
-    hidden.delete(key);
-    panel.hidden = false;
-    raise(panel);
-    drawTaskbar();
-  }
-
-  /** Where you are, from the room the server already sends. */
-  function drawWhere(view) {
-    if (!taskbarWhere) return;
-    taskbarWhere.replaceChildren();
-    const room = document.createElement("span");
-    room.className = "taskbar-room";
-    room.textContent = view.name || "";
-    taskbarWhere.appendChild(room);
-    // The ways out. Sent with every room since the beginning and never once
-    // drawn; the map shows which squares exist, not what this room offers.
-    const ways = (view.exits || []).map(function (exit) {
-      return typeof exit === "string" ? exit : exit.name || exit.dir || "";
-    }).filter(Boolean);
-    if (ways.length) {
-      const exits = document.createElement("span");
-      exits.className = "taskbar-exits";
-      exits.textContent = "  \u2014  " + ways.join(", ");
-      taskbarWhere.appendChild(exits);
-    }
-  }
-
-  /**
-   * The time, to the minute.
-   *
-   * Once a minute rather than once a second: a clock without seconds does not
-   * need to be woken sixty times as often to tell the same truth, and a page
-   * left open all day should not be doing sixty times the work for it.
-   */
-  function startClock() {
-    if (!taskbarClock) return;
-    const tick = function () {
-      const now = new Date();
-      taskbarClock.textContent = now.toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-      // Lined up with the next minute rather than every 60 s from whenever the
-      // page happened to load, or the clock drifts a little further from the
-      // minute it is showing every time it changes.
-      setTimeout(tick, 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()));
-    };
-    tick();
-  }
-
   /** Put a panel where it was dragged, or hand it back to the layout. */
   function place(panel, at) {
     if (at) {
@@ -659,7 +542,6 @@
 
   loadGeometry();
   applyGeometry();
-  startClock();
 
   // ---- The socket ----
 
@@ -751,7 +633,6 @@
         break;
       case "room":
         drawRoom(message);
-        drawWhere(message);
         // There is a room to stand in, so there is something worth showing.
         // Not waited on any longer than this: the backdrop is still arriving,
         // and waiting for it is what made the page slow in the first place.
@@ -1008,14 +889,9 @@
 
   /**
    * The part of the page a window may fill.
-   *
-   * Not the whole viewport: the taskbar is the floor and a window over it
-   * would cover the one thing that can always be reached.
    */
   function desktopArea() {
-    const bar = document.getElementById("taskbar");
-    const floor = bar ? bar.getBoundingClientRect().height + 8 : 8;
-    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight - floor };
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
   }
 
   /** Windows filling the screen, and the box each had before it did. */
@@ -2755,7 +2631,6 @@
       windows.delete(key);
       // A window reopened is a window on the desktop again, whatever state the
       // one it replaced was in.
-      hidden.delete(key);
     }
     // And any copy of it still fading out from a moment ago. Reopening
     // something faster than it can leave would otherwise leave a ghost of it
@@ -2844,24 +2719,6 @@
       });
       controls.appendChild(props);
     }
-
-    // Puts the window away: off the desktop, still open, and one press of its
-    // taskbar button from coming back. Not the same as closing — what you were
-    // looking at is still there.
-    //
-    // It used to roll up to its own bar, which left it exactly where it was in
-    // the pile: a window behind another was no easier to find rolled up than
-    // open. The world window keeps that windowshade, because it cannot be
-    // closed and rolling it up is what hands the room back its space.
-    const roll = document.createElement("button");
-    roll.type = "button";
-    roll.className = "detail-min";
-    roll.title = "Put away";
-    roll.setAttribute("aria-label", "Put away " + options.title);
-    roll.textContent = "–";
-    roll.addEventListener("click", function () {
-      hideWindow(key);
-    });
 
     const close = document.createElement("button");
     close.type = "button";
@@ -2958,7 +2815,6 @@
       }, 120);
     }
     windows.delete(key);
-    hidden.delete(key);
     restoreTo.delete(key);
     // Whatever is on top now should look like it.
     let front = null;
@@ -2982,9 +2838,6 @@
     windows.forEach(function (other) {
       other.classList.toggle("window-active", other === panel);
     });
-    // Which window is in front is what the taskbar marks, so it is redrawn
-    // here rather than by everything that raises one.
-    drawTaskbar();
   }
 
   /**
