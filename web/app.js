@@ -95,11 +95,19 @@
     /// Where individual icons have been dragged to, by dbref. Only the ones
     /// somebody has actually moved, so this stays small.
     icons: {},
+    /// Where windows have been put and how big they were made, by key. Icons
+    /// have been remembered since the beginning and windows never were, so a
+    /// desktop somebody arranged came back arranged except for the part they
+    /// had spent the most effort on.
+    windows: {},
   };
 
   /** How many moved icons to remember. The whole layout is journalled and
       capped at 4 KB, so this cannot be unbounded. */
   const MAX_PLACED = 60;
+
+  /** And how many windows. The same 4 KB, most of which the icons may want. */
+  const MAX_REMEMBERED_WINDOWS = 20;
 
   function isPoint(value) {
     return (
@@ -126,6 +134,9 @@
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
     if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
     if (saved.icons && typeof saved.icons === "object") geometry.icons = saved.icons;
+    if (saved.windows && typeof saved.windows === "object") {
+      geometry.windows = saved.windows;
+    }
     geometry.minimized = !!saved.minimized;
   }
 
@@ -961,6 +972,53 @@
       delete geometry.icons[keys[0]];
     }
     geometry.icons[dbref] = { x: Math.round(at.x), y: Math.round(at.y) };
+  }
+
+  /**
+   * Remember where a window was put and how big it was made.
+   *
+   * Keyed the way the window is keyed, so the properties window for one object
+   * and the script editor for the same object are two windows with two places
+   * — which is what they are on screen.
+   */
+  function rememberWindow(key, box) {
+    const keys = Object.keys(geometry.windows);
+    if (!geometry.windows[key] && keys.length >= MAX_REMEMBERED_WINDOWS) {
+      // The oldest goes back to the cascade rather than the layout growing
+      // without limit, exactly as an icon does.
+      delete geometry.windows[keys[0]];
+    }
+    // Merged, because moving a window says nothing about its size and
+    // resizing says nothing about where it was put. Whichever half is not
+    // being reported keeps what it had.
+    const was = geometry.windows[key] || {};
+    const keep = function (given, before) {
+      return typeof given === "number" ? Math.round(given) : before;
+    };
+    geometry.windows[key] = {
+      x: keep(box.x, was.x),
+      y: keep(box.y, was.y),
+      w: keep(box.w, was.w),
+      h: keep(box.h, was.h),
+    };
+    // Deliberately not saved here. A drag reports sixty positions a second and
+    // only the last is where the window was left, so the caller saves once
+    // when the pointer is let go — which is what `dragBy` already does.
+  }
+
+  /** What was remembered for a window, if it is still worth using. */
+  function placeOf(key) {
+    const at = geometry.windows[key];
+    if (!at || typeof at.x !== "number" || typeof at.y !== "number") return null;
+    // A window remembered on a wider screen must not open off the edge of a
+    // narrower one, where there would be no way to take hold of it.
+    const room = { w: window.innerWidth, h: window.innerHeight };
+    return {
+      x: Math.max(0, Math.min(at.x, room.w - 120)),
+      y: Math.max(0, Math.min(at.y, room.h - 60)),
+      w: typeof at.w === "number" ? at.w : null,
+      h: typeof at.h === "number" ? at.h : null,
+    };
   }
 
   function snapToGrid(contents) {
@@ -2597,20 +2655,37 @@
       }
     }
     panel.style.zIndex = String(++topmost);
-    // Staggered, so a second window does not land exactly on the first.
-    const offset = (windows.size % 6) * 18;
-    panel.style.top = 60 + offset + "px";
-    panel.style.left = 120 + offset + "px";
+    // Where it was left, if it has been anywhere. Otherwise staggered, so a
+    // second window does not land exactly on the first.
+    const remembered = placeOf(key);
+    if (remembered) {
+      panel.style.left = remembered.x + "px";
+      panel.style.top = remembered.y + "px";
+      if (remembered.w) panel.style.width = remembered.w + "px";
+      if (remembered.h) panel.style.height = remembered.h + "px";
+    } else {
+      const offset = (windows.size % 6) * 18;
+      panel.style.top = 60 + offset + "px";
+      panel.style.left = 120 + offset + "px";
+    }
 
     // Resizable from any corner. A window that could only be taken hold of at
     // the bottom right — which is all the browser's own `resize` offers — has
     // to be moved before it can be made bigger upwards or to the left.
-    resizeByCorners(panel, { width: 200, height: 120 }, function (width, height, left, top) {
+    const sized = function (width, height, left, top) {
       panel.style.width = width + "px";
       panel.style.height = height + "px";
       panel.style.left = left + "px";
       panel.style.top = top + "px";
-    });
+    };
+    // Written when the drag ends rather than on every frame: a resize is
+    // sixty positions a second and only the last one is where it was left.
+    sized.finished = function () {
+      const box = panel.getBoundingClientRect();
+      rememberWindow(key, { x: box.left, y: box.top, w: box.width, h: box.height });
+      saveGeometry();
+    };
+    resizeByCorners(panel, { width: 200, height: 120 }, sized);
 
     const bar = document.createElement("div");
     bar.className = "detail-bar";
@@ -2677,7 +2752,10 @@
     windows.set(key, panel);
     raise(panel);
 
-    dragBy(panel, panel, DRAG_SURFACES, null);
+    // The last argument makes `dragBy` save once when the pointer is let go.
+    dragBy(panel, panel, DRAG_SURFACES, function (at) {
+      rememberWindow(key, at);
+    });
     panel.addEventListener("pointerdown", function () {
       raise(panel);
     });

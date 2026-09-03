@@ -2218,6 +2218,68 @@ mod tests {
     }
 
     #[test]
+    fn a_window_comes_back_where_it_was_left() {
+        // Icons have been remembered since the beginning and windows never
+        // were, so a desktop somebody had arranged came back arranged except
+        // for the part they had spent the most effort on.
+        let js = asset("app.js");
+        assert!(js.contains("function rememberWindow"), "nothing remembers a window");
+        let opening = body_of(&js, "function makeWindow(options)");
+        assert!(
+            opening.contains("placeOf(key)"),
+            "a window still always opens at the cascade"
+        );
+        // And the cascade is still there for one that has never been placed.
+        assert!(opening.contains("windows.size % 6"), "the cascade was thrown away");
+    }
+
+    #[test]
+    fn moving_a_window_does_not_forget_its_size() {
+        // Moving says nothing about size and resizing says nothing about
+        // place; whichever half is not being reported has to keep what it had,
+        // or dragging a window you had carefully sized would reset it.
+        let js = asset("app.js");
+        let remember = body_of(&js, "function rememberWindow(key, box)");
+        assert!(
+            remember.contains("geometry.windows[key] || {}"),
+            "the two halves overwrite each other:\n{remember:.400}"
+        );
+        assert!(remember.contains("keep(box.w, was.w)"), "{remember:.400}");
+    }
+
+    #[test]
+    fn a_drag_is_written_once_and_not_sixty_times_a_second() {
+        // `dragBy` already saves once when the pointer is let go. Saving from
+        // inside the move would write localStorage on every frame of every
+        // drag for the same answer.
+        let js = asset("app.js");
+        let remember = body_of(&js, "function rememberWindow(key, box)");
+        assert!(
+            !remember.contains("saveGeometry()"),
+            "every frame of a drag is written to storage:\n{remember:.400}"
+        );
+    }
+
+    #[test]
+    fn a_window_remembered_on_a_wider_screen_still_opens_on_a_narrower_one() {
+        // Off the edge is where there is no way to take hold of it.
+        let js = asset("app.js");
+        let place = body_of(&js, "function placeOf(key)");
+        assert!(place.contains("window.innerWidth"), "{place}");
+        assert!(place.contains("Math.max(0,"), "a window could open off the top or left");
+    }
+
+    #[test]
+    fn what_is_remembered_is_bounded() {
+        // The whole layout is journalled onto the character and capped at 4 KB,
+        // most of which the icons may want.
+        let js = asset("app.js");
+        assert!(js.contains("MAX_REMEMBERED_WINDOWS"), "the layout could grow without limit");
+        let remember = body_of(&js, "function rememberWindow(key, box)");
+        assert!(remember.contains("delete geometry.windows[keys[0]]"), "{remember:.300}");
+    }
+
+    #[test]
     fn there_is_a_taskbar_and_it_spans_the_desktop() {
         // The fix for a window you cannot find. It is the floor of the
         // desktop, under the icon strip as well, rather than one more panel

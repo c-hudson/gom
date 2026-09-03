@@ -2746,3 +2746,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   page left open all day should not do sixty times the work to tell the same
   truth, nor drift further from the minute it is displaying every time it
   changes.
+- 25.3: Windows remember where they were put and how big they were made. Icons
+  have been remembered since the beginning and windows never were, so a desktop
+  somebody had arranged came back arranged except for the part they had spent
+  the most effort on. The cascade stays as the answer for a window that has
+  never been placed.
+- 25.3: The two halves are merged rather than overwritten. Moving a window says
+  nothing about its size and resizing says nothing about where it sits, so
+  whichever half is not being reported keeps what it had — otherwise dragging a
+  window you had carefully sized would have reset it.
+- 25.3: `rememberWindow` deliberately does not save. A drag reports sixty
+  positions a second and only the last is where the window was left, so the
+  save happens once when the pointer is let go — which `dragBy` already did for
+  the world window and the map, and this simply joins.
+- 25.3: A window remembered on a wider screen is pulled back onto a narrower
+  one. Off the edge is exactly where there is no way to take hold of it again.
+  Capped at twenty, oldest dropped, because the whole layout is journalled onto
+  the character within 4 KB and the icons may want most of it.

@@ -140,6 +140,13 @@ their whole surface rather than only the bar: the panel, its bar and the
 padding of its body will move a window, while a paragraph, a list item or a
 button will not. The world window and the map move too, by their bars.
 
+Windows come back where they were left, at the size they were made. Icons have
+been remembered since the beginning and windows never were, so a desktop
+somebody had arranged came back arranged except for the part they had spent the
+most effort on. A window that has never been placed still cascades, and one
+remembered on a wider screen is pulled back onto a narrower one rather than
+opening where it cannot be reached.
+
 Icons can be dragged anywhere on the desktop, and right-clicking the desktop
 offers four ways to tidy them — alphabetically, by arrival, snapped to a grid,
 or back to the default order. Where everything was left is kept on the
