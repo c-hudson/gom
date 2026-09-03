@@ -686,6 +686,18 @@ key. `server.greet_silent_telnet = true` puts the old behaviour back for a
 server that serves no browsers, where there is no HTTP to be incompatible
 with.
 
+## A session that has gone stale
+
+Sessions live in the gate, so restarting the server forgets them all. A browser
+that still holds one is shown the login page every time and has no way to know
+why — and nothing done to the server helps, because the cookie is on the other
+side and goes on being sent. Logging in appears to do nothing at all.
+
+So the login page throws it away: a request that offers a session naming nobody
+gets it cleared along with the page, and a browser that was stuck un-sticks
+itself the next time it asks for anything. Only when one was offered, and never
+one that works.
+
 ## Maintenance on a running server
 
 A script long enough to keep in a file is one nobody wants to retype a line at

@@ -3816,6 +3816,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_that_names_nobody_is_thrown_away() {
+        // Somebody holding one is shown the login page every time with no way
+        // to know why, and nothing they can do to the server helps: the stale
+        // cookie is on their side and goes on being sent. Opening a private
+        // window was the only way in, which is not a thing anybody should have
+        // to work out.
+        let addr = running_server().await.addr;
+        let answer = raw_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: x\r\n\
+             Cookie: gom_session=0000000000000000000000000000000000000000000000000000000000000000\r\n\
+             Connection: close\r\n\r\n",
+        )
+        .await;
+        assert!(answer.contains("action=\"/login\""), "{answer:.200}");
+        let cleared = answer
+            .lines()
+            .find(|l| l.to_lowercase().starts_with("set-cookie:"))
+            .unwrap_or_else(|| panic!("the stale session was not cleared:\n{answer:.400}"));
+        assert!(cleared.contains("gom_session="), "{cleared}");
+        assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    }
+
+    #[tokio::test]
+    async fn a_visitor_with_no_cookie_is_not_told_about_cookies() {
+        let addr = running_server().await.addr;
+        let answer = raw_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(answer.contains("action=\"/login\""), "{answer:.200}");
+        assert!(
+            !answer.to_lowercase().contains("set-cookie:"),
+            "a cookie was set for somebody who had none:\n{answer:.300}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_good_session_is_not_thrown_away_with_the_stale_one() {
+        // The clearing must not fire on the way *in*.
+        let addr = running_server().await.addr;
+        let good = web_login(addr, "God", "opensesame").await.unwrap();
+        let answer = raw_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: x\r\nCookie: {good}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(answer.contains("id=\"desktop\""), "{answer:.200}");
+        assert!(
+            !answer.to_lowercase().contains("set-cookie:"),
+            "a working session was cleared:\n{answer:.300}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_stale_cookie_in_front_of_a_good_one_does_not_hide_it() {
         // A browser can hold two cookies of one name for a site — one set
         // before the server had a certificate and one after, say — and it

@@ -233,13 +233,31 @@ fn cleared_cookie(secure: bool) -> String {
 }
 
 /// The splash screen, or the desktop for someone already logged in.
+///
+/// A session cookie that names nobody is thrown away here, and that matters
+/// more than it looks. A browser holding one is a browser that keeps being
+/// shown the login page, and it has no way to know why — logging in appears to
+/// do nothing at all. Somebody in that position had to open a private window
+/// to get in, because nothing they could do to the *server* would help: the
+/// stale cookie was on their side, and it went on being sent.
+///
+/// So the page that says "you are not logged in" also says "and this is not a
+/// session", and a browser that was stuck un-sticks itself the next time it
+/// asks for anything.
 async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let page = if requester(&state, &headers).is_some() {
-        "index.html"
-    } else {
-        "login.html"
-    };
-    serve_from_root(&state.config, page, &headers).await
+    if requester(&state, &headers).is_some() {
+        return serve_from_root(&state.config, "index.html", &headers).await;
+    }
+
+    let mut response = serve_from_root(&state.config, "login.html", &headers).await;
+    // Only when one was offered. A visitor with no cookie at all does not need
+    // to be told about a cookie.
+    if cookie_values(&headers, COOKIE).next().is_some()
+        && let Ok(value) = HeaderValue::from_str(&cleared_cookie(state.secure))
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
 }
 
 #[derive(Deserialize)]

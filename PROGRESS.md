@@ -2668,3 +2668,17 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   HTTP/1.1, and the 24.4 fix confirmed live — and all of it was correct. What
   is left is browser state, and this is the part of browser state the server
   can be wrong about.
+- 24.6: A private window was the only way in, and that is the part worth
+  fixing. A session cookie naming nobody is thrown away by the page that says
+  "you are not logged in": the browser keeps being shown the login page and has
+  no way to know why, and *nothing done to the server helps*, because the stale
+  cookie is on the other side and goes on being sent. Restarting the server
+  changed nothing; a fresh profile changed everything. That is the shape of
+  every bug that lives in a browser's state.
+- 24.6: Only when a cookie was offered — somebody with none does not need to be
+  told about cookies — and never on a session that works, which a test asserts
+  in both directions.
+- 24.6: The timing confirmed 24.5 had never run: the server was started at
+  22:20:53 and the binary carrying that fix was built at 22:24:21. So the
+  cookie remains the best explanation rather than a proven one, and this makes
+  it recover on its own either way.
