@@ -824,6 +824,15 @@ disconnected, and everyone else in the room is told correctly; it is the
 departing notice itself that can lose the race with the close. A flush-ordering
 problem, written down rather than papered over.
 
+**The page has no parser to check it.** There is no working headless browser
+and no JavaScript engine on the machine this was built on, so `app.js` is
+checked by reading it: a hand-written scanner strips its comments, strings and
+regular expressions and asserts that nothing names something declared nowhere
+in the file. That catches a deleted block leaving a reference behind, which has
+happened twice and stopped every window in the page from opening both times.
+It does *not* catch a name declared in another function's scope; the tests that
+slice a single function body cover that half.
+
 **Drag and drop has never been tried in a browser.** There is no working
 headless browser on the machine this was built on, so the page is checked by
 structural assertions from the test suite and everything below the page is

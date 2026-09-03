@@ -2845,3 +2845,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   minute. It corrects only what is genuinely outside, for the same reason:
   moving a thing that merely sits differently *here* would move it for
   everybody.
+- 26.3: **Nothing opened at all, and it was the same mistake as last time.**
+  Removing the minimise left `controls.append(roll, close)` naming a `roll`
+  that no longer existed, so `makeWindow` threw where it stood and *every*
+  window failed: double-clicking anything did nothing, and neither did
+  Properties. Twice now a deleted block has left a reference behind and taken
+  the whole page with it.
+- 26.3: So the page is now scanned for it. A hand-written scanner strips
+  comments, strings and regular expressions — keeping every newline, so a line
+  number still means something — reads the result as tokens, collects every
+  name the file declares, and fails on any name used that is declared nowhere.
+  Verified both ways: zero on the fixed file, and `roll` at line 2833 on the
+  broken one.
+- 26.3: Written as a scanner rather than as patterns because every shortcut
+  fails on this file. A quotation mark inside a comment, an apostrophe in an
+  English sentence, `/\s+/g` leaving a stray `g`, and — the one that took
+  longest — `bytes / (1024 * 1024)`, where treating a space before `/` as the
+  start of a pattern swallowed the rest of the line and turned `$` into a name.
+- 26.3: It catches a name declared *nowhere*. It does not catch one declared in
+  another function's scope, which was the shape of the `kind` bug in 24.3 —
+  that half is covered by the tests that slice a single function body, and the
+  two together cover both.

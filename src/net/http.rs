@@ -2499,6 +2499,313 @@ mod tests {
         );
     }
 
+    /// `app.js` with its comments, strings and regular expressions blanked,
+    /// keeping every newline so a line number still means something.
+    ///
+    /// A scanner rather than a search: a quotation mark inside a comment, a
+    /// slash that begins a regular expression rather than a division, and an
+    /// apostrophe in an English sentence all defeat pattern matching, and each
+    /// of them appears in this file.
+    fn code_only(js: &str) -> String {
+        #[derive(PartialEq)]
+        enum In {
+            Code,
+            Line,
+            Block,
+            Str(char),
+            Regex,
+        }
+        let mut state = In::Code;
+        let mut out = String::with_capacity(js.len());
+        let mut chars = js.chars().peekable();
+        // What came last, to tell a regular expression from a division: `/`
+        // starts a pattern only where a value cannot already have ended.
+        let mut prev = ' ';
+        while let Some(c) = chars.next() {
+            match state {
+                In::Code => match c {
+                    '/' if chars.peek() == Some(&'/') => {
+                        state = In::Line;
+                        out.push(' ');
+                    }
+                    '/' if chars.peek() == Some(&'*') => {
+                        state = In::Block;
+                        out.push(' ');
+                    }
+                    // A `/` starts a pattern only where a value cannot
+                    // already have ended. After a name, a number, `)` or `]`
+                    // it is a division — and `bytes / (1024 * 1024)` read as
+                    // a pattern swallowed the rest of the line.
+                    '/' if matches!(prev, '(' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | '{' | '}' | ';' | '[') => {
+                        state = In::Regex;
+                        out.push(' ');
+                    }
+                    '"' | '\'' | '`' => {
+                        state = In::Str(c);
+                        out.push(' ');
+                    }
+                    _ => out.push(c),
+                },
+                In::Line => {
+                    if c == '\n' {
+                        state = In::Code;
+                        out.push('\n');
+                    }
+                }
+                In::Block => {
+                    if c == '*' && chars.peek() == Some(&'/') {
+                        chars.next();
+                        state = In::Code;
+                    }
+                    if c == '\n' {
+                        out.push('\n');
+                    }
+                }
+                In::Str(quote) => {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == quote {
+                        state = In::Code;
+                    } else if c == '\n' {
+                        out.push('\n');
+                    }
+                }
+                In::Regex => {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == '/' {
+                        // And the flags after it, which are letters and would
+                        // otherwise be read as a name: `/\s+/g` leaves a `g`.
+                        while chars.peek().is_some_and(|f| "gimsuyd".contains(*f)) {
+                            chars.next();
+                        }
+                        state = In::Code;
+                    } else if c == '\n' {
+                        state = In::Code;
+                        out.push('\n');
+                    }
+                }
+            }
+            // Whitespace is not evidence of anything, so it does not count as
+            // "what came last".
+            if state == In::Code && !c.is_whitespace() {
+                prev = c;
+            }
+        }
+        out
+    }
+
+    /// Identifiers and punctuation, in order, each with its line.
+    ///
+    /// A token stream rather than a search, because what makes a name a
+    /// declaration is entirely about what sits either side of it.
+    fn tokens(code: &str) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        let mut line = 1usize;
+        let chars: Vec<char> = code.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\n' {
+                line += 1;
+                i += 1;
+            } else if c.is_whitespace() {
+                i += 1;
+            } else if c.is_alphabetic() || c == '_' || c == '$' {
+                let start = i;
+                while i < chars.len()
+                    && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+                {
+                    i += 1;
+                }
+                out.push((chars[start..i].iter().collect::<String>(), line));
+            } else if c == '=' && chars.get(i + 1) == Some(&'>') {
+                out.push(("=>".to_string(), line));
+                i += 2;
+            } else {
+                out.push((c.to_string(), line));
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn is_name(token: &str) -> bool {
+        token
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+    }
+
+    /// Every name the file introduces, read generously.
+    ///
+    /// Generously on purpose: a declaration this misses is a bug it fails to
+    /// report, but a name it wrongly calls undeclared is a test nobody can
+    /// trust and everybody learns to skip.
+    fn declared_names(tokens: &[(String, usize)]) -> std::collections::HashSet<String> {
+        let mut declared = std::collections::HashSet::new();
+        let word = |at: usize| tokens.get(at).map(|(w, _)| w.as_str()).unwrap_or("");
+
+        // Everything inside a bracket group, for parameters and destructuring.
+        let group = |from: usize, declared: &mut std::collections::HashSet<String>| {
+            let open = word(from);
+            let close = match open {
+                "(" => ")",
+                "[" => "]",
+                "{" => "}",
+                _ => return from,
+            };
+            let mut depth = 0usize;
+            let mut at = from;
+            while at < tokens.len() {
+                let w = word(at);
+                if w == open {
+                    depth += 1;
+                } else if w == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return at;
+                    }
+                } else if is_name(w) {
+                    declared.insert(w.to_string());
+                }
+                at += 1;
+            }
+            at
+        };
+
+        let mut at = 0usize;
+        while at < tokens.len() {
+            match word(at) {
+                "function" => {
+                    let mut next = at + 1;
+                    if is_name(word(next)) {
+                        declared.insert(word(next).to_string());
+                        next += 1;
+                    }
+                    if word(next) == "(" {
+                        at = group(next, &mut declared);
+                    }
+                }
+                "const" | "let" | "var" => {
+                    let next = at + 1;
+                    if is_name(word(next)) {
+                        declared.insert(word(next).to_string());
+                    } else if matches!(word(next), "{" | "[") {
+                        at = group(next, &mut declared);
+                    }
+                }
+                "catch" if word(at + 1) == "(" => {
+                    at = group(at + 1, &mut declared);
+                }
+                // `(a, b) => …`, found from the arrow and read backwards.
+                "=>" => {
+                    if is_name(word(at.wrapping_sub(1))) {
+                        declared.insert(word(at - 1).to_string());
+                    } else if word(at.wrapping_sub(1)) == ")" {
+                        let mut depth = 0usize;
+                        let mut back = at - 1;
+                        loop {
+                            match word(back) {
+                                ")" => depth += 1,
+                                "(" => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                w if is_name(w) => {
+                                    declared.insert(w.to_string());
+                                }
+                                _ => {}
+                            }
+                            if back == 0 {
+                                break;
+                            }
+                            back -= 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        declared
+    }
+
+    #[test]
+    fn nothing_in_the_page_refers_to_a_name_that_does_not_exist() {
+        // The bug this exists for. A block of code was deleted and a line
+        // further down went on naming something it had declared —
+        // `controls.append(roll, close)` after the minimise control was
+        // removed. That throws where it stands, so *every* window failed to
+        // open: double-clicking anything did nothing, and neither did
+        // Properties.
+        //
+        // It catches a name declared nowhere at all. It does not catch one
+        // declared in another function's scope, which was the shape of the
+        // earlier `kind` bug — that is what the tests slicing a single
+        // function body are for, and the two together cover both halves.
+        let js = asset("app.js");
+        let code = code_only(&js);
+        let tokens = tokens(&code);
+        let declared = declared_names(&tokens);
+
+        let keywords: std::collections::HashSet<&str> = [
+            "function", "const", "let", "var", "if", "else", "for", "while", "do", "return",
+            "new", "typeof", "instanceof", "in", "of", "delete", "void", "switch", "case",
+            "break", "continue", "try", "catch", "finally", "throw", "class", "extends",
+            "super", "this", "null", "true", "false", "undefined", "NaN", "Infinity",
+            "async", "await", "yield", "static", "get", "set",
+        ]
+        .into_iter()
+        .collect();
+        let globals: std::collections::HashSet<&str> = [
+            "window", "document", "console", "setTimeout", "setInterval", "clearTimeout",
+            "clearInterval", "JSON", "Math", "Object", "Array", "String", "Number", "Boolean",
+            "Date", "RegExp", "Map", "Set", "Promise", "Error", "localStorage",
+            "sessionStorage", "location", "navigator", "fetch", "WebSocket", "Image", "CSS",
+            "Element", "requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver",
+            "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "URL",
+            "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
+            "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
+        ]
+        .into_iter()
+        .collect();
+
+        let mut missing: Vec<(String, usize)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (at, (word, line)) in tokens.iter().enumerate() {
+            if !is_name(word) || keywords.contains(word.as_str()) {
+                continue;
+            }
+            // A property, not a name of its own; and an object key is not a
+            // use of anything.
+            if at > 0 && tokens[at - 1].0 == "." {
+                continue;
+            }
+            if tokens.get(at + 1).is_some_and(|(w, _)| w == ":") {
+                continue;
+            }
+            if globals.contains(word.as_str()) || declared.contains(word) {
+                continue;
+            }
+            if seen.insert(word.clone()) {
+                missing.push((word.clone(), *line));
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "app.js names things that are declared nowhere: {}",
+            missing
+                .iter()
+                .map(|(w, l)| format!("`{w}` at line {l}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
     #[test]
     fn an_editor_window_only_reads_what_it_was_given() {
         // `openEditor` was handed a block belonging to `openWindow`, and with

@@ -2830,7 +2830,7 @@
       closeWindow(key);
       if (options.onClose) options.onClose();
     });
-    controls.append(roll, close);
+    controls.append(close);
     bar.append(title, controls);
 
     const body = document.createElement("div");
