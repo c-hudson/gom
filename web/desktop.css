@@ -588,6 +588,56 @@ html, body {
   outline-offset: -3px;
 }
 
+/* ---- Motion ----
+ *
+ * All of it here, and all of it behind one question: has this person asked for
+ * less. The stylesheet had no media query at all before this, so the pattern
+ * is set here — a default of *no* motion, with movement added for anyone who
+ * has not said otherwise, rather than motion by default and a switch to turn
+ * it off. Somebody who has asked for less gets the page exactly as it was.
+ *
+ * Kept to what says something. A window arriving and leaving is worth a
+ * moment, because otherwise a window that opened behind another looks like
+ * nothing happened at all. Everything else stays instant. */
+@media (prefers-reduced-motion: no-preference) {
+  .detail {
+    animation: window-in 0.12s ease-out;
+  }
+
+  /* Going away, which needs the element to outlive the click that closed it —
+     `closeWindow` waits for this before it removes anything. */
+  .detail.closing {
+    animation: window-out 0.1s ease-in forwards;
+    pointer-events: none;
+  }
+
+  @keyframes window-in {
+    from { opacity: 0; transform: scale(0.985); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  @keyframes window-out {
+    from { opacity: 1; transform: none; }
+    to   { opacity: 0; transform: scale(0.985); }
+  }
+
+  /* A window filling the screen or a half of it travels there rather than
+     appearing there, so it is clear which window moved. Only while it is
+     being placed: a transition left on would fight every drag. */
+  .detail.settling {
+    transition: left 0.12s ease-out, top 0.12s ease-out,
+                width 0.12s ease-out, height 0.12s ease-out;
+  }
+
+  /* The room changing under everything is the largest thing on the page, and
+     a hard cut between two photographs reads as a fault. */
+  #desktop {
+    transition: background-image 0.2s ease-in-out;
+  }
+
+  .taskbar-button { transition: background 0.1s ease, color 0.1s ease; }
+}
+
 /* Where a dragged window would land if it were let go here.
  *
  * An outline and nothing else: it has to read at a glance and it must not move

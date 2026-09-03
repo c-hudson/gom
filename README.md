@@ -158,6 +158,12 @@ offers four ways to tidy them — alphabetically, by arrival, snapped to a grid,
 or back to the default order. Where everything was left is kept on the
 character, so a desktop you arranged is the desktop you come back to.
 
+There is a little motion — a window arriving and leaving, and one travelling to
+the half of the screen it was thrown at — and all of it is inside
+`@media (prefers-reduced-motion: no-preference)`. The default is stillness, and
+movement is added for anyone who has not asked for less, rather than the other
+way round: somebody who has asked gets the page exactly as it was.
+
 A theme is a copy of the token block at the top of `web/desktop.css` and
 nothing else, so adding a sixth is a block of colours rather than a change to
 any rule. A test reads the stylesheet and fails if any theme has left a token

@@ -1062,6 +1062,7 @@
       restoreTo.set(key, { x: box.left, y: box.top, w: box.width, h: box.height });
     }
     panel.classList.add("filled");
+    settle(panel);
     panel.style.left = area.x + "px";
     panel.style.top = area.y + "px";
     panel.style.width = area.w + "px";
@@ -1074,11 +1075,26 @@
     if (!was) return false;
     restoreTo.delete(key);
     panel.classList.remove("filled");
+    settle(panel);
     panel.style.left = was.x + "px";
     panel.style.top = was.y + "px";
     panel.style.width = was.w + "px";
     panel.style.height = was.h + "px";
     return true;
+  }
+
+  /**
+   * Let a window travel to where it is being put, for a moment.
+   *
+   * On only while it is being placed. A transition left on the window would
+   * fight every drag afterwards, so the pointer would lead and the window
+   * would follow a tenth of a second behind it.
+   */
+  function settle(panel) {
+    panel.classList.add("settling");
+    setTimeout(function () {
+      panel.classList.remove("settling");
+    }, 150);
   }
 
   /** Maximise, or put back if it is already filling something. */
@@ -2741,9 +2757,17 @@
       // one it replaced was in.
       hidden.delete(key);
     }
+    // And any copy of it still fading out from a moment ago. Reopening
+    // something faster than it can leave would otherwise leave a ghost of it
+    // on the desktop for ever, since nothing is looking for that element any
+    // more once it has been taken out of the record.
+    for (const stray of document.querySelectorAll(".detail.closing")) {
+      if (stray.dataset.windowKey === key) stray.remove();
+    }
 
     const panel = document.createElement("section");
     panel.className = "detail";
+    panel.dataset.windowKey = key;
     // Split, because `classList.add` throws on a string containing a space —
     // and silently taking the whole window with it. Every caller until now
     // passed one class, so nothing had ever tripped over it.
@@ -2921,8 +2945,21 @@
 
   function closeWindow(key) {
     const panel = windows.get(key);
-    if (panel) panel.remove();
+    if (panel) {
+      // Taken out of the record at once and off the screen a moment later, so
+      // everything that asks what is open gets the right answer immediately
+      // while the window itself is still going. A timer rather than
+      // `animationend`, because somebody who has asked for less motion gets no
+      // animation and so no event to wait for — and a window that never left
+      // would be far worse than one that left too quickly.
+      panel.classList.add("closing");
+      setTimeout(function () {
+        panel.remove();
+      }, 120);
+    }
     windows.delete(key);
+    hidden.delete(key);
+    restoreTo.delete(key);
     // Whatever is on top now should look like it.
     let front = null;
     windows.forEach(function (other) {

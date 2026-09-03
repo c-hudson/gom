@@ -2218,6 +2218,75 @@ mod tests {
     }
 
     #[test]
+    fn motion_is_off_unless_somebody_has_not_asked_for_less() {
+        // The stylesheet had no media query at all before this, so the pattern
+        // is set here: a default of no motion with movement *added* for anyone
+        // who has not said otherwise, rather than motion by default and a
+        // switch to turn it off. Somebody who asked for less gets the page
+        // exactly as it was.
+        let css = asset("desktop.css");
+        assert!(
+            css.contains("@media (prefers-reduced-motion: no-preference)"),
+            "motion was added without asking"
+        );
+        assert!(
+            !css.contains("prefers-reduced-motion: reduce"),
+            "motion is on by default and switched off, which is the wrong way round"
+        );
+        // Every keyframe lives inside that block.
+        let outside = css
+            .split("@media (prefers-reduced-motion: no-preference)")
+            .next()
+            .unwrap_or_default();
+        assert!(
+            !outside.contains("@keyframes") && !outside.contains("animation:"),
+            "there is motion outside the guard"
+        );
+    }
+
+    #[test]
+    fn a_closing_window_is_gone_from_the_record_at_once() {
+        // Everything that asks what is open has to get the right answer
+        // immediately, while the window itself is still leaving.
+        let js = asset("app.js");
+        let closing = body_of(&js, "function closeWindow(key)");
+        assert!(closing.contains("windows.delete(key)"), "{closing}");
+        assert!(closing.contains("classList.add(\"closing\")"), "{closing}");
+        // A timer, not `animationend`: somebody who has asked for less motion
+        // gets no animation and so no event, and a window that never left
+        // would be far worse than one that left too quickly.
+        // The *use*, not the word: the comment beside it explains why
+        // `animationend` was not used, and a test that searched for the word
+        // would be defeated by the sentence saying so.
+        assert!(closing.contains("setTimeout"), "{closing}");
+        assert!(
+            !closing.contains("addEventListener(\"animationend\""),
+            "a window would not close for somebody who asked for less motion:\n{closing}"
+        );
+    }
+
+    #[test]
+    fn reopening_a_window_leaves_no_ghost_of_the_last_one() {
+        // Nothing is looking for the old element once it is out of the record,
+        // so one reopened faster than it can leave would stay for ever.
+        let js = asset("app.js");
+        let opening = body_of(&js, "function makeWindow(options)");
+        assert!(
+            opening.contains(".detail.closing") && opening.contains("windowKey"),
+            "a window reopened quickly would leave a ghost:\n{opening:.500}"
+        );
+    }
+
+    #[test]
+    fn a_window_only_travels_while_it_is_being_placed() {
+        // A transition left on the window would fight every drag afterwards:
+        // the pointer would lead and the window would follow behind it.
+        let js = asset("app.js");
+        let settling = body_of(&js, "function settle(panel)");
+        assert!(settling.contains("classList.remove(\"settling\")"), "{settling}");
+    }
+
+    #[test]
     fn a_window_can_fill_the_screen_and_come_back() {
         let js = asset("app.js");
         assert!(js.contains("function toggleFill"), "nothing maximises a window");

@@ -2780,3 +2780,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 25.4: The outline is one element, made the first time a window is dragged
   rather than at startup, and `pointer-events: none` so it cannot eat the drop
   it is describing.
+- 25.5: The stylesheet had no media query at all, so this sets the pattern: the
+  default is stillness and motion is *added* under
+  `prefers-reduced-motion: no-preference`, rather than motion by default with a
+  switch to turn it off. Somebody who has asked for less gets the page exactly
+  as it was, which is the only reading of that setting worth having.
+- 25.5: A closing window leaves the record at once and the screen a moment
+  later, so everything that asks what is open gets the right answer while the
+  window is still going. On a timer rather than `animationend`, because
+  somebody who asked for less motion gets no animation and therefore no event —
+  and a window that never left would be far worse than one that left too fast.
+- 25.5: Reopening a window faster than it can leave used to be impossible and
+  now is not, so `makeWindow` clears any copy of the same window still fading:
+  nothing is looking for that element once it is out of the record, and it
+  would have stayed for ever.
+- 25.5: `settling` is on only while a window is being placed. A transition left
+  on the window would fight every drag afterwards — the pointer leading and the
+  window following a tenth of a second behind it.
+- 25.5: A test that asserted `!contains("animationend")` failed on the *comment*
+  explaining why `animationend` was not used. It checks for the call now. Worth
+  recording: a test that searches for a word is defeated by the sentence saying
+  the word is not wanted.
