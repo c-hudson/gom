@@ -2655,3 +2655,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   now cover it — the form after a pause, nothing being said to a silent
   connection, and Enter bringing the banner — and six existing tests that
   connected and expected to be greeted were rewritten to say hello first.
+- 24.5: Reading the session cookie took the *first* one of that name and
+  stopped. A browser can hold two for one site — one set before a server had a
+  certificate and one after, say — and sends both in an order nobody chose, so
+  a stale one could sit in front of a good one for ever: logging in would
+  succeed, set a fresh cookie, and land back on the login page having said
+  nothing at all. Every value is tried now, across every `Cookie` header.
+- 24.5: Written down because it is a candidate rather than a confirmed cause.
+  The server was checked end to end first — the login page as served, a bad
+  password answered with 401, a full successful login over TLS with the cookie
+  it set fetching the desktop, ALPN offering nothing so browsers stay on
+  HTTP/1.1, and the 24.4 fix confirmed live — and all of it was correct. What
+  is left is browser state, and this is the part of browser state the server
+  can be wrong about.

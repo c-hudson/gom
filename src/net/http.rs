@@ -163,11 +163,34 @@ pub fn router(state: AppState) -> Router {
 
 /// Read one cookie out of a request's headers.
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    raw.split(';')
+    cookie_values(headers, name).next()
+}
+
+/// Every value sent under one cookie name, in the order the browser sent them.
+///
+/// Every, not the first, and that is the point of it. A browser can quite
+/// easily end up holding two cookies of the same name for one site — one set
+/// before a server had a certificate and one after, one for a bare host and
+/// one for a host it later redirected to — and it sends both, in an order
+/// nobody chose. Taking the first and stopping meant that a stale one could
+/// sit in front of a good one for ever: logging in would succeed, set a fresh
+/// cookie, and land back on the login page with nothing said, because the
+/// request that followed was read as the old one again.
+///
+/// Also across *headers*: `Cookie` may legitimately arrive more than once.
+pub fn cookie_values<'h>(
+    headers: &'h HeaderMap,
+    name: &'h str,
+) -> impl Iterator<Item = String> + 'h {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
         .filter_map(|pair| pair.split_once('='))
-        .find(|(k, _)| k.trim() == name)
-        .map(|(_, v)| v.trim().to_string())
+        .filter(move |(key, _)| key.trim() == name)
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Who this request is, if anyone.
@@ -178,9 +201,10 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 /// not left lying about either — the world says `ForgetLogins` when it turns
 /// somebody out, and the WebSocket, which does ask the world, refuses them.
 pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
-    let token = cookie_value(headers, COOKIE)?;
     let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
-    state.gate.logins().lookup(&token, ttl)
+    // Every cookie of that name, not the first: a stale one in front of a good
+    // one used to mean logging in appeared to do nothing at all, for ever.
+    cookie_values(headers, COOKIE).find_map(|token| state.gate.logins().lookup(&token, ttl))
 }
 
 /// Build the `Set-Cookie` value for a session.

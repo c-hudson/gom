@@ -3815,6 +3815,52 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_stale_cookie_in_front_of_a_good_one_does_not_hide_it() {
+        // A browser can hold two cookies of one name for a site — one set
+        // before the server had a certificate and one after, say — and it
+        // sends both, in an order nobody chose. Reading only the first meant a
+        // stale one could sit in front of a good one for ever: logging in
+        // succeeded, set a fresh cookie, and landed back on the login page
+        // with nothing said at all.
+        let addr = running_server().await.addr;
+        let good = web_login(addr, "God", "opensesame").await.unwrap();
+        let stale = "gom_session=0000000000000000000000000000000000000000000000000000000000000000";
+
+        for header in [
+            format!("{stale}; {good}"),
+            format!("{good}; {stale}"),
+        ] {
+            let answer = raw_request(
+                addr,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: x\r\nCookie: {header}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                answer.contains("id=\"desktop\""),
+                "the good session was not found behind a stale one:\n{answer:.200}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cookie_header_sent_twice_is_still_read() {
+        // `Cookie` may legitimately arrive more than once.
+        let addr = running_server().await.addr;
+        let good = web_login(addr, "God", "opensesame").await.unwrap();
+        let answer = raw_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: x\r\nCookie: other=1\r\nCookie: {good}\r\n\
+                 Connection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(answer.contains("id=\"desktop\""), "{answer:.200}");
+    }
+
     // ---- Dragging one thing into another ----
 
     fn two_owners() -> (Hub, Dbref, Dbref) {
