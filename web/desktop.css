@@ -757,6 +757,22 @@ html, body {
 .line-system { color: var(--accent); }
 .line-error  { color: var(--error); }
 
+/* A control offered inside a line of output — a reload after the desktop has
+ * been rebuilt, and nothing else so far. Sized to the text it sits in rather
+ * than to a button, so a line of the log stays a line of the log. */
+.inline-action {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 0.45em;
+  cursor: pointer;
+}
+
+.inline-action:hover { background: var(--surface-hover); }
+.inline-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* ---- Detail windows ----
  *
  * Opened by double-clicking an icon. Unlike the text window these can be

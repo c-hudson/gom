@@ -161,6 +161,9 @@ pub fn router(state: AppState) -> Router {
         .route("/guest", post(guest))
         .route("/splash", get(splash))
         .route("/tokenise", post(tokenise))
+        // Served by the gate alone, so that it still answers during the one
+        // moment a page most wants to ask: while the world is being replaced.
+        .route("/version", get(version))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
         // Maintenance on a running server. Looking and changing are two
@@ -484,13 +487,7 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
             .into_response();
     };
 
-    let tag = tokio::fs::metadata(&path)
-        .await
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| format!("\"{}-{:x}\"", bytes.len(), since.as_millis()))
-        .unwrap_or_default();
+    let tag = asset_tag(config, relative).await;
 
     if !tag.is_empty()
         && headers
@@ -540,6 +537,88 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
 
 /// "Ask me every time, and I will usually say you already have it."
 const NO_CACHE: &str = "no-cache";
+
+/// Nothing is worth keeping for even a moment: the answer is what has changed.
+const NO_STORE: &str = "no-store";
+
+/// The files a page is made of, in the order a page would notice them.
+///
+/// Named rather than discovered. A directory listing would report every
+/// picture in the web root, and what a page wants to know is whether the code
+/// it is running is the code on disk — which is these four and nothing else.
+const PAGE_FILES: [(&str, &str); 4] = [
+    ("page", "index.html"),
+    ("shell", "shell.js"),
+    ("app", "app.js"),
+    ("css", "desktop.css"),
+];
+
+/// How a file identifies its version, to a browser or to `/version`.
+///
+/// Length and modification time, not a digest of the contents: it is computed
+/// on every request for every file served, and hashing ninety kilobytes to
+/// answer "has this changed?" would cost more than the answer saves. Empty
+/// when the file is not there, which is how a page learns that an asset a
+/// newer build expects does not exist in this one.
+async fn asset_tag(config: &Config, relative: &str) -> String {
+    let path: PathBuf = config.web.root.join(relative);
+    let Ok(meta) = tokio::fs::metadata(&path).await else {
+        return String::new();
+    };
+    let Some(since) = meta
+        .modified()
+        .ok()
+        .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+    else {
+        return String::new();
+    };
+    format!("\"{}-{:x}\"", meta.len(), since.as_millis())
+}
+
+/// What this server is made of, right now.
+///
+/// The gate answers this alone, and that is the point of putting it here. A
+/// page asks after a restart — the one moment the world may be away — and a
+/// route that needed the world would have nothing to say at exactly the moment
+/// it is asked. The world's build comes from the greeting it sent when it
+/// attached, which the gate is holding anyway.
+///
+/// `no-store`, because a cached answer to "what is running now" is a wrong
+/// answer.
+async fn version(State(state): State<AppState>) -> Response {
+    let mut parts: Vec<String> = Vec::with_capacity(PAGE_FILES.len() + 1);
+    parts.push(format!("\"world\":{}", quoted(&state.gate.world_build())));
+    for (key, file) in PAGE_FILES {
+        let tag = asset_tag(&state.config, file).await;
+        parts.push(format!("\"{key}\":{}", quoted(&tag)));
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, NO_STORE),
+        ],
+        format!("{{{}}}", parts.join(",")),
+    )
+        .into_response()
+}
+
+/// One JSON string, with the two characters that would break out of it dealt
+/// with. An ETag is quoted by construction, so this is not hypothetical.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 fn plain(kind: &'static str, bytes: Vec<u8>) -> Response {
     ([(header::CONTENT_TYPE, kind)], bytes).into_response()
@@ -1226,6 +1305,80 @@ mod tests {
     fn asset(name: &str) -> String {
         std::fs::read_to_string(format!("web/{name}"))
             .unwrap_or_else(|e| panic!("web/{name}: {e}"))
+    }
+
+    #[test]
+    fn a_json_string_cannot_be_broken_out_of() {
+        // Every value `/version` reports is an ETag, and an ETag is quoted by
+        // construction — so the character that would end the string early is
+        // the character that is always there.
+        assert_eq!(quoted("\"123-4a\""), "\"\\\"123-4a\\\"\"");
+        assert_eq!(quoted("plain"), "\"plain\"");
+        assert_eq!(quoted("back\\slash"), "\"back\\\\slash\"");
+        assert!(quoted("a\nb").contains("\\u000a"), "{}", quoted("a\nb"));
+    }
+
+    #[test]
+    fn the_page_is_made_of_the_files_the_page_actually_loads() {
+        // `/version` is only useful if it names what a browser is running. A
+        // file that stops being listed here is a file whose change a page will
+        // never notice.
+        let named: Vec<&str> = PAGE_FILES.iter().map(|(_, file)| *file).collect();
+        let page = asset("index.html");
+        for wanted in ["index.html", "app.js", "desktop.css", "shell.js"] {
+            assert!(named.contains(&wanted), "/version does not report {wanted}");
+        }
+        // And the page really does load the two it can be checked against.
+        assert!(page.contains("desktop.css"), "the page has no stylesheet");
+        assert!(
+            page.contains("app.js") || page.contains("shell.js"),
+            "the page loads no script"
+        );
+    }
+
+    #[test]
+    fn the_desktop_asks_what_the_server_is_made_of_when_a_world_says_hello() {
+        // A restart never closes the socket, so nothing else would ever make a
+        // page look again. The hello is the one thing a replacement world
+        // sends unprompted, which makes it the place to ask.
+        let js = asset("app.js");
+        let hello = body_of(&js, "case \"hello\":");
+        assert!(
+            hello.contains("checkVersion()"),
+            "a hello does not check the version:\n{hello}"
+        );
+        assert!(js.contains("fetch(\"/version\""), "nothing fetches /version");
+    }
+
+    #[test]
+    fn a_new_stylesheet_is_taken_and_new_code_is_only_offered() {
+        // The difference is what it costs the person. Swapping a stylesheet
+        // keeps every window where it is; reloading throws away open windows
+        // and anything half typed into an editor, so it is offered.
+        let js = asset("app.js");
+        let check = body_of(&js, "function checkVersion(");
+        assert!(check.contains("restyle(now.css)"), "the stylesheet is not swapped");
+        assert!(
+            !check.contains("location.reload"),
+            "the check reloads the page by itself:\n{check}"
+        );
+        let offer = body_of(&js, "function offerReload(");
+        assert!(offer.contains("location.reload()"), "nothing offers a reload");
+        assert!(offer.contains("button"), "the offer is not something to click");
+    }
+
+    #[test]
+    fn the_old_stylesheet_is_kept_until_the_new_one_has_painted() {
+        // Removing it first leaves the desktop unstyled for the length of a
+        // fetch, which on a slow link looks exactly like a page that broke.
+        let js = asset("app.js");
+        let restyle = body_of(&js, "function restyle(");
+        let removes = restyle.find("old.remove()").expect("the old sheet is never removed");
+        let loaded = restyle.find("\"load\"").expect("nothing waits for the new sheet");
+        assert!(
+            loaded < removes,
+            "the old stylesheet goes before the new one has loaded:\n{restyle}"
+        );
     }
 
     #[test]
@@ -2831,6 +2984,7 @@ mod tests {
             "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "URL",
             "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
+            "encodeURIComponent", "decodeURIComponent",
         ]
         .into_iter()
         .collect();

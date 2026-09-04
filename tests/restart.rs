@@ -168,6 +168,65 @@ fn the_login_page_keeps_answering_while_the_world_is_away() {
 }
 
 #[test]
+fn what_the_server_is_made_of_is_answered_even_while_the_world_is_away() {
+    // The whole use of `/version` is the moment after a restart, when a page
+    // wants to know whether the code it is running is still the code on disk.
+    // That is precisely the moment the world may not be there — so the gate
+    // answers it alone, and a route that needed the world would be silent at
+    // exactly the moment it is asked.
+    let server = Server::start("restart-version");
+    let mut god = server.as_god();
+
+    let ask = |port| {
+        request(
+            port,
+            "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+    };
+
+    let before = ask(server.port);
+    assert!(before.contains("200 OK"), "{}", before.lines().next().unwrap_or(""));
+    for part in ["\"world\"", "\"page\"", "\"app\"", "\"css\""] {
+        assert!(before.contains(part), "no {part} in:\n{before}");
+    }
+    // A cached answer to "what is running now" is a wrong answer.
+    assert!(
+        before.to_lowercase().contains("no-store"),
+        "the answer may be cached:\n{before}"
+    );
+
+    god.send_slow("@restart");
+    let during = ask(server.port);
+    assert!(
+        during.contains("200 OK"),
+        "the version went away with the world: {}",
+        during.lines().next().unwrap_or("")
+    );
+
+    wait_for_world(&server, &mut god, "Limbo");
+
+    // The files did not change, so the page half must not have either: a
+    // version that moved on its own would prompt every open tab to reload
+    // after every restart, which is the thing this exists to avoid.
+    let after = ask(server.port);
+    // Everything from `"page"` on: the files, without the world's own build,
+    // which is expected to change and is not what a browser reloads for.
+    let files = |reply: &str| {
+        reply
+            .split("\"page\"")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no page version in:\n{reply}"))
+            .to_string()
+    };
+    assert_eq!(
+        files(&before),
+        files(&after),
+        "the page reported a new version after a restart that changed no file"
+    );
+    server.stop();
+}
+
+#[test]
 fn only_god_may_replace_the_world() {
     let server = Server::start("restart-permission");
     let mut ada = server.telnet();

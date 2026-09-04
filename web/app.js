@@ -595,6 +595,99 @@
     return false;
   }
 
+  // ---- Keeping up with the server ----
+  //
+  // The gate serves this page and the world runs behind it, and `@restart`
+  // replaces only the second. Which is the whole point — nobody is
+  // disconnected — but it has a consequence worth naming: because the socket
+  // never closes, nothing ever fetches anything again, and a tab can go on
+  // running last week's JavaScript against today's world for as long as it is
+  // left open.
+  //
+  // `/version` is the gate's answer to "what are you made of". It is asked at
+  // every hello, which arrives once when the page boots and again every time a
+  // new world takes the connections over, so a restart is exactly when this
+  // looks. Nothing polls: the moment worth checking is the moment something
+  // changed, and that moment announces itself.
+  //
+  // The stylesheet is swapped in place, because that costs nothing and loses
+  // nothing. New JavaScript is *offered* rather than taken: a reload throws
+  // away every open window and anything half typed into an editor, and that is
+  // the person's to spend, not the server's.
+
+  /** What the server was made of when this page started. */
+  let booted = null;
+  /** Set once a reload has been offered, so it is not offered again. */
+  let offered = false;
+
+  function checkVersion() {
+    fetch("/version", { cache: "no-store" })
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (now) {
+        if (!now) return;
+        if (!booted) {
+          booted = now;
+          return;
+        }
+        // Taken, not offered: a stylesheet swap keeps every window where it is.
+        if (now.css && now.css !== booted.css) {
+          booted.css = now.css;
+          restyle(now.css);
+        }
+        if (!offered && codeChanged(booted, now)) {
+          offered = true;
+          offerReload();
+        }
+      })
+      .catch(function () {
+        // A failed check is not worth saying anything about. The page is still
+        // working, which is more than a reload prompt would improve on.
+      });
+  }
+
+  /** Whether any of the files this page is actually running have changed. */
+  function codeChanged(before, now) {
+    return ["page", "shell", "app"].some(function (part) {
+      return now[part] && before[part] && now[part] !== before[part];
+    });
+  }
+
+  /** Put the new stylesheet in front of the old one, then drop the old one. */
+  function restyle(tag) {
+    const old = document.querySelector('link[rel="stylesheet"]');
+    if (!old) return;
+    const fresh = document.createElement("link");
+    fresh.rel = "stylesheet";
+    fresh.href = "/desktop.css?v=" + encodeURIComponent(tag);
+    // Removed only once the replacement has painted. Dropping it first would
+    // leave the desktop unstyled for however long the fetch takes, which on a
+    // slow link is a page that appears to have broken.
+    fresh.addEventListener("load", function () {
+      old.remove();
+    });
+    old.parentNode.insertBefore(fresh, old.nextSibling);
+  }
+
+  /** Say the desktop has moved on, and give a way to catch up with it. */
+  function offerReload() {
+    const line = document.createElement("div");
+    line.className = "line-system";
+    line.textContent = "The desktop has been updated. ";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "inline-action";
+    button.textContent = "Reload";
+    button.title = "Fetch the new desktop. Open windows will be lost.";
+    button.addEventListener("click", function () {
+      location.reload();
+    });
+    line.appendChild(button);
+    output.appendChild(line);
+    output.scrollTop = output.scrollHeight;
+  }
+
   function receive(message) {
     switch (message.type) {
       case "text":
@@ -611,6 +704,10 @@
         break;
       case "hello":
         progress("Looking around…", 0.75);
+        // Here rather than at boot: a hello is sent when the page arrives and
+        // again by every world that takes the connections over, so this asks
+        // exactly when there is a new answer to be had.
+        checkVersion();
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
         if (Array.isArray(message.themes) && message.themes.length) {

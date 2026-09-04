@@ -2912,3 +2912,24 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 26.6: Checked against a running server as well as in tests: set with `gom set
   0 TEXT --file`, and the next telnet connection was greeted with it. No
   restart, because the world reads the attribute when somebody knocks.
+- 26.7: `GET /version` — what the server is made of: the world's build, and a
+  tag for each file a page is made of. Served by the gate alone, which is the
+  whole point of where it lives: a page asks after a restart, which is exactly
+  the moment the world may be away, and a route that needed the world would be
+  silent when it is asked.
+- 26.7: The tags are the ETags the files are already served with — length and
+  modification time — so nothing new is computed and a comparison means the
+  same thing on both sides. A file that is not there reports an empty tag,
+  which is how a page learns that an asset a newer build expects does not exist
+  in this one; empty never counts as a change.
+- 26.7: The page asks at every hello. A hello arrives once at boot and again
+  from every world that takes the connections over, so a restart is precisely
+  when it looks — nothing polls, because the moment worth checking announces
+  itself.
+- 26.7: A new stylesheet is taken and new code is only offered. The difference
+  is what it costs the person: swapping `<link>` keeps every window where it
+  is, while a reload throws away open windows and anything half typed into an
+  editor. The new sheet is inserted and the old one removed only once the new
+  one has painted, so there is no unstyled moment in between.
+- 26.7: Checked live — touching `desktop.css` moved the `css` tag and left the
+  other three alone, which is the property the whole thing rests on.

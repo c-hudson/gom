@@ -107,6 +107,30 @@ write `#0`, so an enormous one is self-inflicted rather than an attack — but i
 goes to every connection before anybody has proved who they are, and a
 megabyte down every socket is worth not doing by accident.
 
+## Keeping a page up to date
+
+`@restart` replaces the world and keeps every socket, which is the point — but
+it has a consequence: because the socket never closes, nothing in an open tab
+ever fetches anything again, and a browser can go on running last week's
+JavaScript against today's world for as long as it is left open.
+
+`GET /version` is the gate's answer to "what are you made of":
+
+```json
+{"world":"0.1.0 built …","page":"…","shell":"…","app":"…","css":"…"}
+```
+
+The file versions are length and modification time — the same tag the files are
+served with. The gate answers it **alone**, so it still works during the one
+moment a page most wants to ask: while the world is being replaced.
+
+The desktop asks at every hello, which arrives once when the page boots and
+again from every world that takes the connections over. A new stylesheet is
+swapped in place, because that costs nothing and loses nothing. New JavaScript
+is *offered*: a line in the world window with a Reload button, because a reload
+throws away open windows and anything half typed into an editor, and that is
+the person's to spend rather than the server's.
+
 ## The world
 
 Rooms sit on a grid. `@dig Observatory = north` makes a room to the north and
