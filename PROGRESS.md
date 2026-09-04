@@ -2968,3 +2968,26 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 26.8: Checked live that `/app.js?v=<tag>` is served as
   `application/javascript` — a module with the wrong type is refused by the
   browser outright, with no error the page can catch.
+- 26.9: A swap now keeps the windows too. Without this it was a reload that
+  kept the socket — the connection survived and everything on screen did not,
+  which is most of what anybody would have noticed.
+- 26.9: Windows are put back by replaying the message that opened each one,
+  through `receive`, so a window reopens by exactly the path that opened it the
+  first time. The world is not asked: it has no reason to send them again,
+  nothing about the connection changed, and asking would mean re-running
+  whatever produced them. Their positions were already free — those live in
+  `_UI` and localStorage and never went anywhere.
+- 26.9: What had been typed is carried by position, because the same message
+  builds the same window in the same order and half these fields have no name
+  to go by. A file input is skipped — a page that could put a filename into one
+  could read any file it liked — and a password is skipped because "it cleared,
+  type it again" is what anybody expects of one. Restoring dispatches an
+  `input` event, or the script editor would show restored text over an empty
+  colour layer until the next keystroke.
+- 26.9: Windows are *removed*, not closed. Closing a panel answers "cancel" to
+  whatever opened it, and a script that got a cancel because somebody deployed
+  a stylesheet would be a very hard thing to work out from the other end.
+- 26.9: Still needs a person, and there is no way around it: no browser here.
+  Open several windows, type into a script editor without saving, touch
+  app.js, and watch the desktop come back with the text still in it and the
+  telnet session next door saying nothing at all.

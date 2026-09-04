@@ -142,6 +142,14 @@ and nobody in the room sees anybody leave — the same bargain the gate and the
 world already have, one level up. The scrollback survives too, which a reload
 does not manage.
 
+What survives a swap: the socket, the scrollback, the room and the map, the
+windows that were open, where each one sat, what had been typed into it and how
+far it was scrolled, and which one was on top. Windows are put back by replaying
+the messages that opened them, because the world has no reason to send them a
+second time. A password field is deliberately not carried, and a file input
+cannot be. A panel is removed rather than closed, since closing one answers
+"cancel" to the script waiting on it and a swap has not cancelled anything.
+
 The shell is the part that cannot be swapped, because it is what is holding the
 connection, so it stays small and changes rarely. Two rules keep the desktop
 swappable, and both are enforced by tests: anything listened to on `document`,

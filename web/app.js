@@ -2216,6 +2216,7 @@ function makeApp(ctx, saved) {
       // of it. The same control every other window has.
       properties: view.dbref,
     });
+    opening.set(made.key, view);
     made.panel.dataset.dbref = view.dbref;
     made.panel.dataset.name = view.name;
 
@@ -2779,6 +2780,24 @@ function makeApp(ctx, saved) {
   // them: it lives in the grid and cannot be closed at all.
 
   const windows = new Map();
+  /**
+   * The message that opened each window, by the same key.
+   *
+   * Kept so that a desktop replacing this one can open the same windows again
+   * from the same messages. The world will not send them a second time — it
+   * has no reason to, since nothing about the connection changed — and asking
+   * it to would be asking it to re-run whatever produced them.
+   */
+  const opening = new Map();
+  /**
+   * The key of the window most recently built.
+   *
+   * So that reopening one from a saved message can find what it just made
+   * without working the key out a second time. Every key is built in exactly
+   * one place — the call to `makeWindow` — and a second copy of that formula
+   * somewhere else is a second thing to keep in step.
+   */
+  let lastOpened = null;
   let topmost = 20;
 
   /**
@@ -2904,6 +2923,7 @@ function makeApp(ctx, saved) {
     panel.append(titlebar, body);
     document.body.appendChild(panel);
     windows.set(key, panel);
+    lastOpened = key;
     raise(panel);
 
     // The last argument makes `dragBy` save once when the pointer is let go.
@@ -2981,6 +3001,7 @@ function makeApp(ctx, saved) {
       });
     }
     windows.delete(key);
+    opening.delete(key);
     restoreTo.delete(key);
     // Whatever is on top now should look like it.
     let front = null;
@@ -3027,6 +3048,7 @@ function makeApp(ctx, saved) {
       // a stranger's object without being told you may change it.
       properties: kind === "properties" || !view.mine ? null : view.dbref,
     });
+    opening.set(made.key, view);
     // Named here so a picture can be dropped on a window you already have open
     // rather than hunted for in the icon column again.
     made.panel.dataset.dbref = view.dbref;
@@ -3140,6 +3162,8 @@ function makeApp(ctx, saved) {
         send({ type: "panel_action", id: view.id, button: "cancel", selection: [] });
       },
     });
+
+    opening.set(made.key, view);
 
     const items = document.createElement("div");
     items.className =
@@ -3693,6 +3717,52 @@ function makeApp(ctx, saved) {
 
   // ---- Leaving, and being handed what was left ----
 
+  /** Every field in a window, in the order the same message would build them. */
+  function fieldsIn(panel) {
+    return panel.querySelectorAll("textarea, input");
+  }
+
+  /**
+   * What has been typed into a window and not sent anywhere yet.
+   *
+   * By position rather than by name, because the same message builds the same
+   * window in the same order — and half of these fields have no name to go by.
+   */
+  function typedIn(panel) {
+    const typed = [];
+    fieldsIn(panel).forEach(function (field, at) {
+      // A file input cannot be given a value back, and should not be: a page
+      // that could put a filename into one would be a page that could read any
+      // file it liked. A password is left out because "it cleared, type it
+      // again" is what anybody expects of one, and carrying it buys nothing.
+      if (field.type === "file" || field.type === "password") return;
+      const held = field.type === "checkbox" || field.type === "radio"
+        ? field.checked
+        : field.value;
+      typed.push([at, held]);
+    });
+    return typed;
+  }
+
+  /** Put back what somebody had typed, into the window that has just reopened. */
+  function typeInto(panel, typed) {
+    if (!typed || !typed.length) return;
+    const fields = fieldsIn(panel);
+    typed.forEach(function (one) {
+      const field = fields[one[0]];
+      if (!field) return;
+      if (field.type === "checkbox" || field.type === "radio") {
+        field.checked = one[1];
+      } else {
+        field.value = one[1];
+      }
+      // Setting a value fires nothing, and a script editor colours what it is
+      // told has changed — so a restored script would show its text over an
+      // empty colour layer until the next keystroke.
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
   /**
    * Take this desktop off the page and say what it was looking at.
    *
@@ -3713,12 +3783,31 @@ function makeApp(ctx, saved) {
     });
     timers.length = 0;
 
+    // Gathered before anything is taken down, because taking it down is what
+    // makes it unreadable. In the order they were opened, which is the order
+    // `windows` holds them in and the order they go back up in.
+    const open = [];
+    windows.forEach(function (panel, key) {
+      const message = opening.get(key);
+      if (!message) return;
+      const body = panel.querySelector(".detail-body");
+      open.push({
+        message: message,
+        typed: typedIn(panel),
+        scrolled: body ? body.scrollTop : 0,
+        front: panel.classList.contains("window-active"),
+      });
+    });
+
     // Windows live on the body rather than inside anything this desktop owns,
-    // so they have to be taken down by name.
+    // so they have to be taken down by name. Removed rather than closed: a
+    // panel a script is waiting on answers "cancel" when it is closed, and a
+    // desktop being replaced has not cancelled anything.
     windows.forEach(function (panel) {
       panel.remove();
     });
     windows.clear();
+    opening.clear();
     closeMenu();
     if (snapHint) snapHint.remove();
 
@@ -3729,15 +3818,33 @@ function makeApp(ctx, saved) {
     mapPanel.textContent = "";
     shortcutBar.textContent = "";
 
-    return { last: last };
+    return { last: last, open: open };
   }
 
   /** Draw what a desktop before this one was looking at. */
   function restore(state) {
-    if (!state || !state.last) return;
-    CARRIED.forEach(function (kind) {
-      if (state.last[kind]) receive(state.last[kind]);
+    if (!state) return;
+    if (state.last) {
+      CARRIED.forEach(function (kind) {
+        if (state.last[kind]) receive(state.last[kind]);
+      });
+    }
+    if (!state.open) return;
+    // Each message goes back through `receive`, so a window reopens by exactly
+    // the path that opened it the first time and there is no second way to
+    // build one that could drift from the first.
+    let front = null;
+    state.open.forEach(function (one) {
+      receive(one.message);
+      const panel = windows.get(lastOpened);
+      if (!panel) return;
+      typeInto(panel, one.typed);
+      const body = panel.querySelector(".detail-body");
+      if (body && one.scrolled) body.scrollTop = one.scrolled;
+      if (one.front) front = panel;
     });
+    // Whatever was on top goes back on top, after everything else is up.
+    if (front) raise(front);
   }
 
   restore(saved);

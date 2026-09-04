@@ -1456,6 +1456,70 @@ mod tests {
     }
 
     #[test]
+    fn open_windows_come_back_after_a_swap() {
+        // Otherwise a swap is a reload that keeps the socket: the connection
+        // survives and everything on screen does not, which is most of what a
+        // person would have noticed. The world will not send these again — it
+        // has no reason to, nothing about the connection changed — so the
+        // messages that opened them are kept and put back through `receive`.
+        let js = asset("app.js");
+        let detach = body_of(&js, "function detach() {");
+        assert!(detach.contains("opening.get(key)"), "nothing remembers what opened a window");
+        assert!(detach.contains("open: open"), "detach hands back no windows:\n{detach}");
+        let restore = body_of(&js, "function restore(state)");
+        assert!(
+            restore.contains("receive(one.message)"),
+            "windows are rebuilt by some second path:\n{restore}"
+        );
+        // Every key is built in one place. A second copy of that formula is a
+        // second thing to keep in step.
+        assert!(restore.contains("windows.get(lastOpened)"));
+    }
+
+    #[test]
+    fn a_swap_does_not_cancel_a_panel_a_script_is_waiting_on() {
+        // Closing a panel answers "cancel" to whatever opened it. A desktop
+        // being replaced has not cancelled anything, and a script that got a
+        // cancel because somebody deployed a stylesheet would be a very hard
+        // thing to work out from the other end.
+        let js = asset("app.js");
+        let detach = body_of(&js, "function detach() {");
+        assert!(
+            !detach.contains("closeWindow("),
+            "a swap closes windows rather than removing them:\n{detach}"
+        );
+        assert!(detach.contains("panel.remove()"), "windows are left on the page");
+    }
+
+    #[test]
+    fn what_somebody_has_typed_survives_a_swap() {
+        // The one thing in a window that exists nowhere else. A room can be
+        // redrawn and a picture refetched; half an unsaved script cannot be
+        // got back from anywhere once it is gone.
+        let js = asset("app.js");
+        let typed = body_of(&js, "function typedIn(panel)");
+        assert!(typed.contains("field.value"), "nothing reads what was typed");
+        assert!(
+            typed.contains("field.checked"),
+            "a ticked box comes back unticked:\n{typed}"
+        );
+        // A file input cannot be given a value back, and a page that could put
+        // a filename into one could read any file it liked.
+        assert!(
+            typed.contains("field.type === \"file\"") && typed.contains("\"password\""),
+            "a file or password field is carried:\n{typed}"
+        );
+        let into = body_of(&js, "function typeInto(panel, typed)");
+        // Setting a value fires nothing, and the script editor colours what it
+        // is told has changed — so restored text would sit over an empty
+        // colour layer until the next keystroke.
+        assert!(
+            into.contains("dispatchEvent(new Event(\"input\""),
+            "a restored editor would show no colour:\n{into}"
+        );
+    }
+
+    #[test]
     fn the_desktop_cannot_reach_the_socket() {
         // The one thing the split exists to protect. A desktop that could
         // close or reopen the connection could undo the arrangement it is
@@ -3216,7 +3280,7 @@ mod tests {
             "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "URL",
             "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
-            "encodeURIComponent", "decodeURIComponent",
+            "encodeURIComponent", "decodeURIComponent", "Event", "CustomEvent",
         ]
         .into_iter()
         .collect();
