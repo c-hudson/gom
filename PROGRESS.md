@@ -2895,3 +2895,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   by then — so the echo reaches every window still open, which is the point of
   saying "partially" at all. Logging out completely passes none: there is
   nothing left to tell.
+- 26.6: The telnet greeting comes from the master room's `TEXT`. It was a
+  `format!` in Rust, so the only part anybody could change was the server's
+  name in `gom.toml`, and even that needed a restart — while the web front door
+  had taken its picture from `#0` all along. Now both come from the same
+  object, which is the right answer to "who decides what a stranger sees".
+- 26.6: Used exactly as written: no name substituted, no line added. A banner
+  somebody sets and a banner they see should be the same thing, and a server
+  that quietly rewrote it would be a thing to work around rather than a
+  feature. Empty or blank falls back to the built-in.
+- 26.6: Capped at 8 KB, cut at the last line break that fits so what arrives is
+  short rather than broken. Only God and admins can write `#0`, so a huge one
+  is self-inflicted — but it goes to every connection before anybody has proved
+  who they are, and a megabyte down every socket that opens is worth not doing
+  by accident.
+- 26.6: Checked against a running server as well as in tests: set with `gom set
+  0 TEXT --file`, and the next telnet connection was greeted with it. No
+  restart, because the world reads the attribute when somebody knocks.

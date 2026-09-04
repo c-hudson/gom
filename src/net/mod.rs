@@ -253,9 +253,18 @@ impl Hub {
         self.attach(session);
         self.stages.insert(session, Stage::Login { attempts: 0 });
         self.hosts.insert(session, host.to_string());
+        // What greets a stranger is the master room's to say, exactly as the
+        // picture behind the web front door is. Set it with
+        // `@set #0/TEXT=...`, or from a file with `gom set 0 TEXT --file`;
+        // leave it empty and the built-in is used.
+        let custom = self
+            .world
+            .attr_value(Dbref::MASTER, "TEXT")
+            .unwrap_or_default()
+            .to_string();
         self.to_gate(ToGate::Send {
             session,
-            wire: Wire::Text(telnet::login_banner(server_name)),
+            wire: Wire::Text(telnet::login_screen(&custom, server_name)),
         });
     }
 
@@ -5611,6 +5620,30 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_master_room_says_what_greets_a_stranger() {
+        // The same object the web front door already takes its picture from,
+        // so "what somebody sees before they are anybody" is one object's
+        // business however they arrive.
+        let (mut h, mut rx) = wired();
+        h.world
+            .set_attr_internal(Dbref::MASTER, "TEXT", "  A quiet door.\n  connect <name> <password>")
+            .unwrap();
+        h.opened(1, "10.0.0.1", "Test GOM");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("A quiet door."), "{said}");
+        assert!(!said.contains("Graphical OS MUD"), "the built-in leaked through:\n{said}");
+    }
+
+    #[test]
+    fn the_built_in_greeting_is_there_for_a_world_that_has_not_said_otherwise() {
+        let (mut h, mut rx) = wired();
+        h.opened(1, "10.0.0.1", "Test GOM");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("connect <name> <password>"), "{said}");
+        assert!(said.contains("Test GOM"), "{said}");
     }
 
     #[test]

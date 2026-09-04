@@ -86,6 +86,27 @@ type before the banner arrives, so the server waits `protocol_detect_ms` (250 by
 default) and then greets them. Browsers and TLS clients announce themselves
 immediately and never wait.
 
+## What greets a stranger
+
+The master room says it. Its `BACKGROUND` is the picture behind the web login
+page, and its `TEXT` is the screen a telnet connection is greeted with:
+
+```
+@set #0/TEXT=Welcome to somewhere.
+gom set 0 TEXT --file banner.txt --user God     # or from a file
+```
+
+Used exactly as written — no name substituted into it, no line added — because
+a banner somebody sets and a banner they see should be the same thing. Leave it
+empty and the built-in one is shown, which names the server from
+`server.name`. It takes effect on the next connection; nothing needs
+restarting.
+
+It is cut at 8 KB, at the last line break that fits. Only God and admins can
+write `#0`, so an enormous one is self-inflicted rather than an attack — but it
+goes to every connection before anybody has proved who they are, and a
+megabyte down every socket is worth not doing by accident.
+
 ## The world
 
 Rooms sit on a grid. `@dig Observatory = north` makes a room to the north and

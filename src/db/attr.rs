@@ -288,7 +288,10 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         default: "",
         internal: false,
         doc: "What is written on this, for something meant to be read — a \
-              sign, a book, a letter. Shown when the view is a note.",
+              sign, a book, a letter. Shown when the view is a note. On the \
+              master room it is also the screen a telnet connection is greeted \
+              with, used exactly as written; leave it empty for the built-in \
+              one.",
     },
     AttrSpec {
         name: "VISIBLE_TO",

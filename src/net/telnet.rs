@@ -128,7 +128,44 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
     }
 }
 
+/// The most of the master room's `TEXT` that will be used as a banner.
+///
+/// This is sent to every connection before anybody has proved who they are, so
+/// its size is not entirely the operator's own business. Only God and admins
+/// can write it, which makes an enormous one self-inflicted rather than an
+/// attack — but a whole megabyte down every socket that opens is worth not
+/// doing by accident.
+///
+/// Cut at the last line break that fits rather than mid-sentence, so what
+/// arrives is short rather than broken.
+pub const MOST_BANNER: usize = 8 * 1024;
+
 /// The screen shown before anyone has connected.
+///
+/// The master room's `TEXT` when it has any, and the built-in below when it
+/// does not. That is the same place the web front door already takes its
+/// picture from, so "what greets a stranger" is one object's business however
+/// they arrive.
+///
+/// Used exactly as written: no name is substituted into it, no line is added
+/// to it. A banner somebody sets and a banner they see should be the same
+/// thing, and a server that quietly rewrote it would be a thing to work
+/// around rather than a feature.
+pub fn login_screen(custom: &str, server_name: &str) -> String {
+    let custom = custom.trim_end();
+    if custom.trim().is_empty() {
+        return login_banner(server_name);
+    }
+    if custom.len() <= MOST_BANNER {
+        return custom.to_string();
+    }
+    let cut = custom[..MOST_BANNER]
+        .rfind('\n')
+        .unwrap_or(MOST_BANNER);
+    custom[..cut].to_string()
+}
+
+/// The screen shown when the master room has nothing to say.
 pub fn login_banner(server_name: &str) -> String {
     format!(
         "\
@@ -149,6 +186,52 @@ pub fn login_banner(server_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_built_in_screen_is_used_when_the_master_room_says_nothing() {
+        let shown = login_screen("", "Test GOM");
+        assert!(shown.contains("Test GOM"), "{shown}");
+        assert!(shown.contains("connect <name> <password>"), "{shown}");
+        // Whitespace is not something to say either.
+        assert_eq!(login_screen("   \n\t \n", "Test GOM"), shown);
+    }
+
+    #[test]
+    fn the_master_rooms_text_is_the_screen_when_it_has_one() {
+        let mine = "  Welcome to somewhere.\n\n  connect <name> <password>";
+        let shown = login_screen(mine, "Test GOM");
+        assert_eq!(shown, mine, "the screen was not what was set");
+        // Used exactly as written: no name pushed into it, no line added.
+        assert!(!shown.contains("Test GOM"), "the server put its own name in");
+        assert!(!shown.contains("Graphical OS MUD"), "the built-in leaked through");
+    }
+
+    #[test]
+    fn indentation_is_kept_and_trailing_blank_lines_are_not() {
+        // Leading space is somebody's layout — ASCII art lives on it. Trailing
+        // blank lines are what a text box leaves behind.
+        let shown = login_screen("    +---+\n    | o |\n    +---+\n\n\n", "X");
+        assert!(shown.starts_with("    +---+"), "{shown:?}");
+        assert!(shown.ends_with("+---+"), "{shown:?}");
+    }
+
+    #[test]
+    fn an_enormous_screen_is_cut_at_a_line_rather_than_mid_sentence() {
+        // It goes to every connection before anybody has proved who they are,
+        // so a megabyte of it is worth not sending by accident. Cut where a
+        // line ends, so what arrives is short rather than broken.
+        let huge = "a line that is quite long indeed\n".repeat(2000);
+        let shown = login_screen(&huge, "X");
+        assert!(shown.len() <= MOST_BANNER, "{} bytes", shown.len());
+        assert!(shown.ends_with("indeed"), "cut in the middle of a line");
+    }
+
+    #[test]
+    fn a_screen_with_no_line_breaks_at_all_is_still_cut() {
+        // Nowhere tidy to cut is not a reason to send the whole thing.
+        let huge = "x".repeat(MOST_BANNER * 2);
+        assert_eq!(login_screen(&huge, "X").len(), MOST_BANNER);
+    }
     use super::*;
     use std::io::Cursor;
 
