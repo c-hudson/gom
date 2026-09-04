@@ -689,6 +689,11 @@ telnet   < You say "hello"
 browser  < Alice says "hello"
 ```
 
+Arriving works the same way. Reloading a page is a connection arriving, so the
+room is described to *that* window and the others are told "Ada has
+reconnected." — they used to be read the whole room description instead, every
+time the page was reloaded.
+
 What you typed is answered where you typed it — `look`, `who`, `Set.`, a
 refusal. What the *room* heard reaches every other window in the room's own
 words, because that is what those windows would have seen had somebody else

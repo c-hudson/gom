@@ -311,8 +311,8 @@ impl Hub {
         self.stages.insert(session, Stage::Playing { who });
 
         self.say_hello(session, who, config);
-        self.announce_arrival(who);
-        self.show_surroundings(who);
+        self.announce_arrival(who, Some(session));
+        self.show_surroundings(who, Some(session));
         // A brand new connection has seen nothing, so any memory of an older
         // session that happened to reuse this id must not suppress the first
         // room it is sent.
@@ -505,8 +505,8 @@ impl Hub {
                     Ok(Some(who)) => {
                         self.log_in_as(who, host, session);
                         self.stages.insert(session, Stage::Playing { who });
-                        self.announce_arrival(who);
-                        self.show_surroundings(who);
+                        self.announce_arrival(who, Some(session));
+                        self.show_surroundings(who, Some(session));
                         self.push_views();
                         tracing::info!(%host, player = %who, "connected");
                         true
@@ -539,11 +539,11 @@ impl Hub {
                 // Only if this call is what ended it: a booted connection has
                 // already been announced, and saying it twice is worse than
                 // not saying it at all.
-                // Only if this call is what ended it: a booted connection has
-                // already been announced, and saying it twice is worse than
-                // not saying it at all.
                 if self.log_out(who, session) {
-                    self.announce_departure(who);
+                    // The connection that went is already forgotten, so the
+                    // echo reaches every window they have left — which is the
+                    // point of saying "partially" at all.
+                    self.announce_departure(who, Some(session));
                     self.push_views();
                 }
             }
@@ -1122,8 +1122,9 @@ impl Hub {
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
         }
         if count > 0 {
-            // Every connection at once, so this is always the last of them.
-            self.announce_departure(who);
+            // Every connection at once, so this is always the last of them —
+            // and there is no window left to echo to.
+            self.announce_departure(who, None);
             self.push_views();
         }
         count
@@ -1860,13 +1861,13 @@ impl Hub {
     /// knows what it means.
     ///
     /// Counted *after* the connection is recorded, so the first is 1.
-    pub fn announce_arrival(&mut self, who: Dbref) {
+    pub fn announce_arrival(&mut self, who: Dbref, origin: Option<u64>) {
         let text = if self.presence.connection_count(who) > 1 {
             "has reconnected."
         } else {
             "has connected."
         };
-        self.announce_presence(who, text);
+        self.announce_presence(who, text, origin);
     }
 
     /// Tell the room somebody has gone, or gone a little.
@@ -1876,34 +1877,49 @@ impl Hub {
     /// "has disconnected" to a room that never heard them arrive twice.
     ///
     /// Counted *after* the connection is forgotten, so the last leaves 0.
-    pub fn announce_departure(&mut self, who: Dbref) {
+    pub fn announce_departure(&mut self, who: Dbref, origin: Option<u64>) {
         let text = if self.presence.is_connected(who) {
             "has partially disconnected."
         } else {
             "has disconnected."
         };
-        self.announce_presence(who, text);
+        self.announce_presence(who, text, origin);
     }
 
-    pub fn announce_presence(&mut self, who: Dbref, text: &str) {
+    /// Say what somebody just did to the room, and to their other windows.
+    ///
+    /// `origin` is the connection it happened on. Naming it is what lets the
+    /// `Echo` reach a person's *other* windows: somebody watching from a
+    /// terminal is told "Ada has reconnected." when a browser of hers comes
+    /// back, while the browser itself is not told about its own arrival.
+    ///
+    /// Without it the echo is dropped and nobody's other window hears
+    /// anything, which is what used to happen.
+    pub fn announce_presence(&mut self, who: Dbref, text: &str, origin: Option<u64>) {
         let Some(room) = self.world.get(who).map(|o| o.location) else {
             return;
         };
         let name = self.world.get(who).map(|o| o.name.clone()).unwrap_or_default();
         let mut out = Output::new();
         out.to_room(&self.world, room, &[who], format!("{name} {text}"));
-        self.deliver(&out);
+        self.deliver_from(&out, who, origin);
     }
 
     /// Show a freshly connected character where they are.
-    pub fn show_surroundings(&mut self, who: Dbref) {
+    ///
+    /// To *that* connection and no other. A look is second-person — it is the
+    /// answer to arriving — and a person holding a terminal and a browser used
+    /// to get the whole room description down the terminal every time the page
+    /// was reloaded, because it went to every window they had. All it should
+    /// hear is that they reconnected.
+    pub fn show_surroundings(&mut self, who: Dbref, origin: Option<u64>) {
         let out = {
             let mut ctx = Ctx::new(&mut self.world, &self.presence, who);
             let here = ctx.location();
             cmd::look::show_room(&mut ctx, here);
             ctx.out
         };
-        self.deliver(&out);
+        self.deliver_from(&out, who, origin);
     }
 }
 
@@ -5432,6 +5448,83 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_does_not_read_the_room_out_to_your_other_window() {
+        // Exactly the reported thing: a terminal and a browser, and reloading
+        // the page put the whole room description down the terminal. A look is
+        // second person — it is the answer to arriving — and it used to go to
+        // every window the person had rather than to the one that arrived.
+        let (mut h, mut rx) = wired();
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        // A terminal, already there and watching.
+        h.log_in_as(ada, "10.0.0.1", 20);
+        h.attach(20);
+        let _ = lines_by_session(&mut rx);
+
+        // The browser arrives, as a reload does.
+        h.browser_opened(21, ada, "10.0.0.2", &Config::default());
+        let said = lines_by_session(&mut rx);
+        let terminal = on_session(&said, 20);
+
+        assert!(
+            terminal.contains("has reconnected."),
+            "the terminal was not told: {terminal}"
+        );
+        assert!(
+            !terminal.contains("Limbo"),
+            "the room was read out to a window that did not ask:\n{terminal}"
+        );
+        // And the browser is not told about its own arrival.
+        let browser = on_session(&said, 21);
+        assert!(
+            !browser.contains("has reconnected."),
+            "a window was told it had arrived:\n{browser}"
+        );
+    }
+
+    #[test]
+    fn the_window_that_arrives_is_the_one_shown_the_room() {
+        // The other half: the look has to reach somebody, and it is the
+        // connection that just opened.
+        let (mut h, mut rx) = wired();
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.log_in_as(ada, "10.0.0.1", 20);
+        h.attach(20);
+        let _ = lines_by_session(&mut rx);
+
+        h.browser_opened(21, ada, "10.0.0.2", &Config::default());
+        let said = lines_by_session(&mut rx);
+        assert!(
+            on_session(&said, 21).contains("Limbo"),
+            "the window that arrived was not shown where it is"
+        );
+    }
+
+    #[test]
+    fn closing_one_window_tells_the_others() {
+        // The echo the other way round. The connection that went is already
+        // forgotten, so what is left is every window they still have — which
+        // is the point of saying "partially" at all.
+        let (mut h, mut rx) = wired();
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        // As browsers, so the sessions have a stage — `closed` only announces
+        // for a connection that was actually playing.
+        h.browser_opened(20, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(21, ada, "10.0.0.2", &Config::default());
+        let _ = lines_by_session(&mut rx);
+
+        h.closed(21);
+        let said = lines_by_session(&mut rx);
+        assert!(
+            on_session(&said, 20).contains("has partially disconnected."),
+            "the remaining window was not told: {}",
+            on_session(&said, 20)
+        );
+    }
+
+    #[test]
     fn a_second_window_reconnects_rather_than_connecting_again() {
         // TinyMUSH's wording, because anyone who has played one already knows
         // what it means — and because a room told "Alice has connected" twice
@@ -5442,12 +5535,12 @@ mod tests {
         h.attach(1);
 
         h.log_in_as(alice, "10.0.0.1", 20);
-        h.announce_arrival(alice);
+        h.announce_arrival(alice, None);
         let first = lines(&mut rx).join("\n");
         assert!(first.contains("Alice has connected."), "{first}");
 
         h.log_in_as(alice, "10.0.0.2", 21);
-        h.announce_arrival(alice);
+        h.announce_arrival(alice, None);
         let second = lines(&mut rx).join("\n");
         assert!(second.contains("Alice has reconnected."), "{second}");
         assert!(!second.contains("has connected."), "{second}");
@@ -5467,12 +5560,12 @@ mod tests {
         let _ = lines(&mut rx);
 
         h.log_out(alice, 20);
-        h.announce_departure(alice);
+        h.announce_departure(alice, None);
         let partial = lines(&mut rx).join("\n");
         assert!(partial.contains("Alice has partially disconnected."), "{partial}");
 
         h.log_out(alice, 21);
-        h.announce_departure(alice);
+        h.announce_departure(alice, None);
         let gone = lines(&mut rx).join("\n");
         assert!(gone.contains("Alice has disconnected."), "{gone}");
         assert!(!gone.contains("partially"), "{gone}");

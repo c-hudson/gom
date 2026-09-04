@@ -2878,3 +2878,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   Rounded at the boundary rather than in each caller: there is one place where
   a position leaves the page, and a rule applied anywhere else is a rule the
   next caller forgets.
+- 26.5: Reloading the page read the whole room description out to the other
+  window. A look is second person — it is the answer to arriving — and it was
+  being delivered with no origin, so it went to every window the person had
+  rather than to the one that had just opened. Somebody sitting at a terminal
+  got the room every time a browser of theirs reloaded.
+- 26.5: The same change fixes the other half. `announce_presence` with an
+  origin lets the `Echo` reach a person's *other* windows, so the terminal now
+  hears "Ada has reconnected." — which it never did, because an echo with no
+  origin is dropped. One connection arriving is one thing said in two places,
+  and both were wrong in opposite directions.
+- 26.5: Nothing new was needed for it. `Audience::Personal` and
+  `Audience::Echo` and `deliver_from` have done exactly this for typed commands
+  since 22.5; the login path simply was not using them.
+- 26.5: Departure passes the connection that went, which is already forgotten
+  by then — so the echo reaches every window still open, which is the point of
+  saying "partially" at all. Logging out completely passes none: there is
+  nothing left to tell.
