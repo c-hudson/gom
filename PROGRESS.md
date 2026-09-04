@@ -3011,3 +3011,13 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `after(200, fn, 200)`, where the trailing 200 was the old `setTimeout`
   delay. Ignored, so the timing never changed, but it read as though it meant
   something.
+- 26.11: All four corners of the world window carry the same light bracket its
+  top-left one always had. One visible corner and three invisible ones read as
+  a window that resizes in one direction, which is what it used to be and is no
+  longer; a cursor only speaks to a pointer already sitting on the corner, so
+  the mark is the only thing that says otherwise.
+- 26.11: This window and no other. The detail windows deliberately show
+  nothing — there may be a dozen over somebody's picture, and four brackets
+  lighting up on each one the pointer crosses is the furniture that was taken
+  away in 26.4. There is one world window, it is always there, and it is the
+  one that has to say what it does.

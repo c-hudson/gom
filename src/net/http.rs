@@ -1709,6 +1709,52 @@ mod tests {
     }
 
     #[test]
+    fn every_corner_of_the_world_window_says_it_can_be_dragged() {
+        // One visible corner and three invisible ones reads as a window that
+        // resizes in one direction, which is what it used to be. The mark is
+        // the only thing that says otherwise: a cursor only speaks to a
+        // pointer already sitting on the corner.
+        let css = asset("desktop.css");
+        let corners = [
+            ("ne", "border-top: 2px solid var(--edge)", "border-right: 2px solid var(--edge)"),
+            ("sw", "border-bottom: 2px solid var(--edge)", "border-left: 2px solid var(--edge)"),
+            ("se", "border-bottom: 2px solid var(--edge)", "border-right: 2px solid var(--edge)"),
+        ];
+        for (at, one, other) in corners {
+            // Every block written for this corner, because the selector also
+            // appears in the rule that decides whether the corner exists at
+            // all — and that one is first.
+            let blocks: Vec<&str> = css
+                .split(&format!("#textwindow > .grip-{at} {{"))
+                .skip(1)
+                .map(|rest| rest.split('}').next().unwrap_or_default())
+                .collect();
+            assert!(!blocks.is_empty(), "the {at} corner is not styled at all");
+            let marked = blocks
+                .iter()
+                .find(|rule| rule.contains(one) && rule.contains(other))
+                .unwrap_or_else(|| panic!("the {at} corner is not marked: {blocks:?}"));
+            assert!(marked.contains("radius"), "{at} is square where the window is round");
+        }
+        // The top-left one is the shape the others copy.
+        assert!(css.contains("border-top-left-radius: var(--radius)"));
+        // And this window only. A dozen detail windows over somebody's picture,
+        // each lighting four brackets as the pointer crosses it, is furniture —
+        // which is why those were taken away in the first place.
+        let plain = css
+            .split(".grip-nw { top: -2px; left: -2px;")
+            .nth(1)
+            .expect("the plain corner grips are gone")
+            .split("#textwindow")
+            .next()
+            .unwrap_or_default();
+        assert!(
+            !plain.contains("border-top:"),
+            "every window draws its corners again:\n{plain}"
+        );
+    }
+
+    #[test]
     fn a_window_can_be_resized_from_any_corner() {
         // One corner means moving a window before it can be made bigger in the
         // direction you actually wanted. The browser's own `resize` is the

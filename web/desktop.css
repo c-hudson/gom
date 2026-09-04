@@ -696,6 +696,62 @@ html, body {
 #desktop.text-floating #textwindow > .grip-sw,
 #desktop.text-floating #textwindow > .grip-se { display: block; }
 
+/* And each of them wears the same mark the top-left one does.
+ *
+ * One visible corner and three invisible ones reads as a window that resizes
+ * in one direction — which is what it used to be, and is no longer. The mark
+ * is the only thing that says otherwise, since a cursor only speaks to a
+ * pointer already sitting on the corner.
+ *
+ * Written plainly rather than behind `text-floating`: the rule above already
+ * decides whether these exist on screen, and a mark that had to agree with it
+ * in two places would be a mark that eventually did not.
+ *
+ * This window and no other. The detail windows deliberately show nothing:
+ * there may be a dozen of them over somebody's picture, and four brackets
+ * lighting up on each one the pointer crosses is furniture. There is one world
+ * window, it is always there, and it is the one that has to say what it does. */
+#textwindow > .grip-ne,
+#textwindow > .grip-sw,
+#textwindow > .grip-se {
+  width: 18px;
+  height: 18px;
+}
+
+#textwindow > .grip-ne {
+  top: -3px;
+  right: -3px;
+  border-top: 2px solid var(--edge);
+  border-right: 2px solid var(--edge);
+  border-top-right-radius: var(--radius);
+}
+
+#textwindow > .grip-sw {
+  bottom: -3px;
+  left: -3px;
+  border-bottom: 2px solid var(--edge);
+  border-left: 2px solid var(--edge);
+  border-bottom-left-radius: var(--radius);
+}
+
+#textwindow > .grip-se {
+  bottom: -3px;
+  right: -3px;
+  border-bottom: 2px solid var(--edge);
+  border-right: 2px solid var(--edge);
+  border-bottom-right-radius: var(--radius);
+}
+
+/* Lit the same way, and by the same two things: the pointer on this corner, or
+   a resize already under way. The second is what keeps the corner being
+   dragged visible once the pointer has been carried off it. */
+#textwindow > .grip-ne:hover,
+#textwindow > .grip-sw:hover,
+#textwindow > .grip-se:hover,
+#desktop.resizing #textwindow > .grip-ne,
+#desktop.resizing #textwindow > .grip-sw,
+#desktop.resizing #textwindow > .grip-se { border-color: var(--accent); }
+
 #textwindow-bar {
   display: flex;
   align-items: center;
