@@ -1267,6 +1267,21 @@ mod tests {
     }
 
     #[test]
+    fn a_versioned_desktop_is_still_served_as_javascript() {
+        // How a swap actually asks for a new desktop: `/app.js?v=<tag>`, a
+        // fresh URL so the browser's module cache misses. A module served as
+        // anything but JavaScript is refused outright by the browser, with no
+        // error the page can catch — so the query must not reach the part that
+        // decides the type. It does not: routing looks at the path alone.
+        let path: Uri = "/app.js?v=%22139631-1a06d18e714%22".parse().unwrap();
+        assert_eq!(safe_path(path.path()), Some("app.js".to_string()));
+        assert_eq!(
+            content_type(&safe_path(path.path()).unwrap()),
+            "application/javascript; charset=utf-8"
+        );
+    }
+
+    #[test]
     fn html_is_escaped() {
         assert_eq!(
             html_escape(r#"<script>alert("x" & 'y')</script>"#),
@@ -1307,6 +1322,196 @@ mod tests {
             .unwrap_or_else(|e| panic!("web/{name}: {e}"))
     }
 
+    /// The elements the page itself provides, which a desktop borrows and must
+    /// give back. Everything else it puts on screen it also removes, because it
+    /// made the node and the node goes with it.
+    const LASTING: [&str; 12] = [
+        "document", "window", "output", "form", "input", "desktop", "textwindow",
+        "minimize", "grip", "bar", "icons", "mapPanel",
+    ];
+
+    #[test]
+    fn the_page_is_javascript_a_browser_could_actually_run() {
+        // The one thing every other page test cannot say. There is no browser
+        // here, so everything else in this file reads the page as text — and
+        // text is exactly what a `ReferenceError` looks like fine in. Two have
+        // shipped that way: a variable read in the wrong function, and a
+        // control deleted while a line still referred to it. Both threw on the
+        // first line that ran, and both left a page with no desktop at all.
+        //
+        // A parser is not a browser and cannot say the page works. It says the
+        // page runs, which is the half that was never covered.
+        for name in ["app.js", "shell.js"] {
+            let text = asset(name);
+            let mut interner = boa_interner::Interner::default();
+            let scope = boa_ast::scope::Scope::new_global();
+            let source = boa_parser::Source::from_bytes(text.as_bytes());
+            // As a module, which is what the browser loads them as: `export`
+            // and `import` are syntax errors in a script, so parsing them any
+            // other way would be checking something nobody runs.
+            let parsed = boa_parser::Parser::new(source).parse_module(&scope, &mut interner);
+            assert!(parsed.is_ok(), "web/{name} is not valid JavaScript: {:?}", parsed.err());
+        }
+    }
+
+    #[test]
+    fn nothing_lasting_is_listened_to_without_a_way_to_stop() {
+        // The hazard the whole split turns on. A desktop can now be replaced
+        // while the page is running, and a listener left behind on `document`
+        // — or on any element that came from index.html rather than from this
+        // desktop — is a closure firing for ever against a desktop that no
+        // longer exists. Every one of them goes through `bind`, which records
+        // it, so that `detach` can take it away again.
+        let js = code_only(&asset("app.js"));
+        let mut loose = Vec::new();
+        for (number, line) in js.lines().enumerate() {
+            let Some((target, _)) = line.trim().split_once(".addEventListener(") else {
+                continue;
+            };
+            let target = target.trim();
+            if LASTING.contains(&target) {
+                loose.push(format!("{target} at line {}", number + 1));
+            }
+            // A bare `addEventListener` is the window's, and the window lasts.
+            if target.is_empty() {
+                loose.push(format!("window at line {}", number + 1));
+            }
+        }
+        assert!(
+            loose.is_empty(),
+            "app.js listens to something that outlives it without recording how \
+             to stop: {loose:?}"
+        );
+    }
+
+    #[test]
+    fn no_timer_outlives_the_desktop_that_started_it() {
+        // The same hazard with a different shape: a repeat left running after a
+        // swap is a desktop rearranging a room it is no longer drawing. `every`
+        // and `after` record theirs; the only raw timers left are the two
+        // inside those helpers, and the ones in the shell, which does not go
+        // away.
+        let js = code_only(&asset("app.js"));
+        let raw: Vec<usize> = js
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let line = line.trim();
+                (line.contains("setTimeout(") || line.contains("setInterval("))
+                    && !line.starts_with("const id =")
+            })
+            .map(|(number, _)| number + 1)
+            .collect();
+        assert!(
+            raw.is_empty(),
+            "app.js starts a timer that detach cannot stop, at lines {raw:?}"
+        );
+    }
+
+    #[test]
+    fn everything_a_desktop_borrowed_is_given_back() {
+        // What makes a swap a swap rather than a leak. The listeners, the
+        // timers, and the windows — which live on the body rather than inside
+        // anything the desktop owns, and so have to be taken down by name.
+        let js = asset("app.js");
+        let detach = body_of(&js, "function detach() {");
+        for undone in [
+            "removeEventListener",
+            "bindings.length = 0",
+            "clearTimeout",
+            "clearInterval",
+            "timers.length = 0",
+            "windows.clear()",
+        ] {
+            assert!(detach.contains(undone), "detach never does {undone}:\n{detach}");
+        }
+        // But not the scrollback. The same element goes on holding it, so a
+        // swap keeps every line that has been said — which a reload does not.
+        assert!(
+            !detach.contains("output.textContent = \"\""),
+            "a swap throws away the scrollback:\n{detach}"
+        );
+    }
+
+    #[test]
+    fn a_desktop_can_be_handed_what_the_last_one_was_looking_at() {
+        // The point of `detach` returning anything at all. Without it a swap
+        // would leave an empty room until the world happened to push again,
+        // and the world has no reason to: nothing about the connection
+        // changed. So the messages that shape the screen are kept and replayed.
+        let js = asset("app.js");
+        assert!(
+            js.contains(r#"const CARRIED = ["hello", "prefs", "room", "map", "shortcuts"]"#),
+            "nothing is carried across a swap"
+        );
+        let restore = body_of(&js, "function restore(state)");
+        assert!(
+            restore.contains("CARRIED.forEach"),
+            "what was carried is never drawn:\n{restore}"
+        );
+        assert!(
+            body_of(&js, "function detach() {").contains("last: last"),
+            "detach hands back nothing"
+        );
+    }
+
+    #[test]
+    fn the_desktop_cannot_reach_the_socket() {
+        // The one thing the split exists to protect. A desktop that could
+        // close or reopen the connection could undo the arrangement it is
+        // living inside, and it is replaced far too often to be trusted with
+        // that.
+        let js = code_only(&asset("app.js"));
+        for forbidden in ["new WebSocket", "socket.close(", "socket.send("] {
+            assert!(!js.contains(forbidden), "the desktop does {forbidden}");
+        }
+        assert!(
+            body_of(&asset("app.js"), "function send(message)").contains("ctx.send(message)"),
+            "the desktop does not send through the shell"
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_does_not_cost_a_working_desktop() {
+        // The ordering that matters most in the shell. Importing first means a
+        // bad deploy leaves the desktop that is running still running and
+        // still connected. Detaching first would have thrown away a working
+        // page to find out there was nothing to replace it with.
+        let shell = asset("shell.js");
+        let bring = top_body_of(&shell, "function bring(url, saved)");
+        let imports = bring.find("import(url)").expect("nothing imports the desktop");
+        let lets_go = bring.find("app.detach()").expect("the old desktop is never let go");
+        assert!(
+            imports < lets_go,
+            "the running desktop is given up before its replacement is in hand:\n{bring}"
+        );
+        let swap = top_body_of(&shell, "function swap(tag)");
+        assert!(
+            swap.contains("offerReload()"),
+            "a swap that fails says nothing:\n{swap}"
+        );
+    }
+
+    #[test]
+    fn the_page_loads_the_shell_and_the_shell_loads_the_desktop() {
+        // A module, because `import` is what makes a swap possible at all —
+        // and a plain script tag would make app.js a second entry point that
+        // could be loaded twice.
+        let html = asset("index.html");
+        assert!(
+            html.contains(r#"<script type="module" src="/shell.js">"#),
+            "the page does not load the shell as a module"
+        );
+        assert!(
+            !html.contains(r#"src="/app.js""#),
+            "the page loads the desktop directly, around the shell"
+        );
+        assert!(asset("shell.js").contains(r#"const APP = "/app.js""#));
+        for gate in ["export function attach", "export function detach", "export function receive"] {
+            assert!(asset("app.js").contains(gate), "app.js has no {gate}");
+        }
+    }
+
     #[test]
     fn a_json_string_cannot_be_broken_out_of() {
         // Every value `/version` reports is an ETag, and an ETag is quoted by
@@ -1344,10 +1549,15 @@ mod tests {
         let js = asset("app.js");
         let hello = body_of(&js, "case \"hello\":");
         assert!(
-            hello.contains("checkVersion()"),
+            hello.contains("ctx.checkVersion()"),
             "a hello does not check the version:\n{hello}"
         );
-        assert!(js.contains("fetch(\"/version\""), "nothing fetches /version");
+        // Asked by the desktop, answered by the shell: "replace the desktop"
+        // is not a decision a desktop can make about itself.
+        assert!(
+            asset("shell.js").contains("fetch(\"/version\""),
+            "nothing fetches /version"
+        );
     }
 
     #[test]
@@ -1355,13 +1565,18 @@ mod tests {
         // The difference is what it costs the person. Swapping a stylesheet
         // keeps every window where it is; reloading throws away open windows
         // and anything half typed into an editor, so it is offered.
-        let js = asset("app.js");
-        let check = body_of(&js, "function checkVersion(");
+        let shell = asset("shell.js");
+        let check = top_body_of(&shell, "function checkVersion(");
         assert!(check.contains("restyle(now.css)"), "the stylesheet is not swapped");
         assert!(
             !check.contains("location.reload"),
             "the check reloads the page by itself:\n{check}"
         );
+        // A new desktop is taken as well — it can be brought in without
+        // dropping the socket, which is the whole reason for the split. What
+        // is only ever offered is what cannot: the shell and the page.
+        assert!(check.contains("swap(now.app)"), "a new desktop is never taken");
+        let js = asset("app.js");
         let offer = body_of(&js, "function offerReload(");
         assert!(offer.contains("location.reload()"), "nothing offers a reload");
         assert!(offer.contains("button"), "the offer is not something to click");
@@ -1371,8 +1586,8 @@ mod tests {
     fn the_old_stylesheet_is_kept_until_the_new_one_has_painted() {
         // Removing it first leaves the desktop unstyled for the length of a
         // fetch, which on a slow link looks exactly like a page that broke.
-        let js = asset("app.js");
-        let restyle = body_of(&js, "function restyle(");
+        let shell = asset("shell.js");
+        let restyle = top_body_of(&shell, "function restyle(");
         let removes = restyle.find("old.remove()").expect("the old sheet is never removed");
         let loaded = restyle.find("\"load\"").expect("nothing waits for the new sheet");
         assert!(
@@ -1807,9 +2022,13 @@ mod tests {
             css.contains("#desktop.loading { visibility: hidden; }"),
             "nothing hides the loading desktop"
         );
-        let js = asset("app.js");
+        // In the shell, because it is what stands in for the desktop: it is on
+        // screen before the first one is imported, and again while one is
+        // being replaced. A box owned by the thing it waits for would have
+        // nobody to draw it.
+        let shell = asset("shell.js");
         assert!(
-            js.contains("desktop.classList.remove(\"loading\")"),
+            shell.contains("desktop.classList.remove(\"loading\")"),
             "nothing ever shows the desktop again"
         );
     }
@@ -1818,7 +2037,7 @@ mod tests {
     fn the_loading_box_goes_away_even_when_the_world_does_not_answer() {
         // The failure that would be worst: a box saying "connecting" left over
         // a page that cannot connect, hiding the message explaining why.
-        let js = asset("app.js");
+        let js = asset("shell.js");
         let close = js
             .split("socket.addEventListener(\"close\"")
             .nth(1)
@@ -2035,7 +2254,7 @@ mod tests {
         assert!(editor.contains("editor-gutter"), "no line numbers");
         // Colour from the server's lexer, asked for on a pause.
         assert!(editor.contains("/tokenise"), "it colours by itself");
-        assert!(editor.contains("setTimeout"), "a round trip per keystroke");
+        assert!(editor.contains("after(200"), "a round trip per keystroke");
         // And it goes on editing when the colour does not arrive.
         assert!(editor.contains(".catch("), "a failed fetch would break typing");
 
@@ -2398,6 +2617,15 @@ mod tests {
     /// what happened: the marking that makes a folder window a drop target was
     /// written into `openEditor` instead of `openWindow`, both tests went on
     /// passing, and two features were broken for two steps.
+    /// The body of a function declared at the left margin, for shell.js.
+    fn top_body_of(js: &str, signature: &str) -> String {
+        let after = js
+            .split(signature)
+            .nth(1)
+            .unwrap_or_else(|| panic!("no {signature}"));
+        after.split("\n}").next().unwrap_or_default().to_string()
+    }
+
     fn body_of(js: &str, signature: &str) -> String {
         let after = js
             .split(signature)
@@ -2454,7 +2682,7 @@ mod tests {
         // The *use*, not the word: the comment beside it explains why
         // `animationend` was not used, and a test that searched for the word
         // would be defeated by the sentence saying so.
-        assert!(closing.contains("setTimeout"), "{closing}");
+        assert!(closing.contains("after(120"), "{closing}");
         assert!(
             !closing.contains("addEventListener(\"animationend\""),
             "a window would not close for somebody who asked for less motion:\n{closing}"
@@ -2623,7 +2851,10 @@ mod tests {
         // room rearranged sixty times a second for everybody standing in it
         // would be far worse than an icon out of sight for a minute.
         let js = asset("app.js");
-        assert!(js.contains("setInterval(sweepIntoView"), "the sweep never runs");
+        assert!(
+            js.contains("every(SWEEP_EVERY, sweepIntoView)"),
+            "the sweep never runs"
+        );
         assert!(
             !js.contains("addEventListener(\"resize\", sweepIntoView"),
             "the sweep runs on every frame of a window resize"
@@ -2972,6 +3203,7 @@ mod tests {
             "break", "continue", "try", "catch", "finally", "throw", "class", "extends",
             "super", "this", "null", "true", "false", "undefined", "NaN", "Infinity",
             "async", "await", "yield", "static", "get", "set",
+            "export", "import", "from", "default",
         ]
         .into_iter()
         .collect();
@@ -3354,7 +3586,7 @@ mod tests {
         // On the document, because a window is appended to the body and an
         // icon inside one would never reach a listener on the desktop.
         assert!(
-            js.contains("document.addEventListener(\"contextmenu\""),
+            js.contains("bind(document, \"contextmenu\""),
             "the menu cannot be reached from inside a window"
         );
         // And the desktop's own menu is still the one about arranging.
@@ -3643,8 +3875,15 @@ mod tests {
     fn the_page_opens_its_socket_with_the_scheme_it_was_loaded_with() {
         // A page served over HTTPS must not open an insecure socket, which a
         // browser would refuse anyway.
-        let js = asset("app.js");
+        let js = asset("shell.js");
         assert!(js.contains("wss:"), "{js}");
         assert!(js.contains("location.protocol"), "{js}");
+        // And nowhere else. A desktop that could open a socket could open a
+        // second one, and a desktop that could close one could undo the only
+        // thing the split is for.
+        assert!(
+            !asset("app.js").contains("new WebSocket"),
+            "the desktop opens a socket of its own"
+        );
     }
 }

@@ -4,8 +4,25 @@
 // the world behaves identically whichever way you reach it. What the browser
 // gets extra is structured state: the room, the map, the contents of a window.
 // Those arrive as their own message types and are filled in by later steps.
+//
+// This half can be replaced while the page is running. shell.js holds the
+// socket and imports this file; when the server reports a new one it imports
+// the new one, asks this one to `detach`, and hands what comes back to the
+// new one's `attach`. Nobody is disconnected by any of it — which is the same
+// bargain the gate and the world already have, one level up.
+//
+// Two rules follow from that, and both are enforced by tests:
+//
+//   * anything bound to a lasting target — `document`, `window`, or one of the
+//     elements the page itself provides — goes through `bind`, and any timer
+//     through `every` or `after`, so that `detach` can take them all away
+//     again. A listener left behind is a closure firing for ever against a
+//     desktop that no longer exists;
+//   * the socket is not reachable from here. Output goes through `ctx.send`,
+//     and nothing in this file may close, open or reconnect it: being able to
+//     would undo the one thing the arrangement is for.
 
-(function () {
+function makeApp(ctx, saved) {
   "use strict";
 
   const output = document.getElementById("output");
@@ -21,15 +38,51 @@
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
 
-  let socket = null;
   let me = null;
-  /** Set when the server says we are leaving, so the close that follows is
-      understood as a logout rather than a connection to be retried. */
-  let goodbye = false;
 
-  /** Backoff between reconnection attempts, in milliseconds. */
-  let retryIn = 500;
-  const RETRY_CEILING = 15000;
+  // ---- Being able to leave ----
+  //
+  // Everything this desktop attaches to something that outlives it, so that
+  // `detach` can put the page back the way it found it. The lists are per
+  // desktop: a swap builds a new one of these and the old one goes with the
+  // closure it belonged to.
+
+  /** Listeners on targets that are not this desktop's to throw away. */
+  const bindings = [];
+  /** Timers still to fire, or still repeating. */
+  const timers = [];
+
+  /** Listen to something the page provides, remembering how to stop. */
+  function bind(target, event, handler, options) {
+    target.addEventListener(event, handler, options);
+    bindings.push([target, event, handler, options]);
+  }
+
+  /** Repeat something until this desktop goes away. */
+  function every(ms, handler) {
+    const id = setInterval(handler, ms);
+    timers.push(id);
+    return id;
+  }
+
+  /** Do something later, unless this desktop has gone by then. */
+  function after(ms, handler) {
+    const id = setTimeout(function () {
+      const at = timers.indexOf(id);
+      if (at !== -1) timers.splice(at, 1);
+      handler();
+    }, ms);
+    timers.push(id);
+    return id;
+  }
+
+  /** Stop a timer started by `after` or `every`. */
+  function stop(id) {
+    clearTimeout(id);
+    clearInterval(id);
+    const at = timers.indexOf(id);
+    if (at !== -1) timers.splice(at, 1);
+  }
 
   /** Commands already typed, newest last, walked with the arrow keys. */
   const history = [];
@@ -148,11 +201,11 @@
 
   /** Save the layout on the character, but not on every pixel of a drag. */
   function rememberOnCharacter() {
-    if (rememberSoon) clearTimeout(rememberSoon);
-    rememberSoon = setTimeout(function () {
+    if (rememberSoon) stop(rememberSoon);
+    rememberSoon = after(400, function () {
       rememberSoon = null;
       send({ type: "prefs", ui: geometry });
-    }, 400);
+    });
   }
 
   /** Apply a layout the server remembered for this character. */
@@ -323,12 +376,12 @@
     if (!value) output.scrollTop = output.scrollHeight;
   }
 
-  minimize.addEventListener("click", function () {
+  bind(minimize, "click", function () {
     setMinimized(!geometry.minimized);
   });
 
   // Double-clicking the title bar is the other way everyone expects to do it.
-  bar.addEventListener("dblclick", function (event) {
+  bind(bar, "dblclick", function (event) {
     if (event.target.closest("button")) return;
     setMinimized(!geometry.minimized);
   });
@@ -434,7 +487,7 @@
 
   let drag = null;
 
-  grip.addEventListener("pointerdown", function (event) {
+  bind(grip, "pointerdown", function (event) {
     if (geometry.minimized) return;
     event.preventDefault();
     const box = textwindow.getBoundingClientRect();
@@ -450,7 +503,7 @@
     desktop.classList.add("resizing");
   });
 
-  grip.addEventListener("pointermove", function (event) {
+  bind(grip, "pointermove", function (event) {
     if (!drag) return;
     // Up and left are negative, and both should grow the window.
     const height = drag.height - (event.clientY - drag.y);
@@ -480,8 +533,8 @@
     saveGeometry();
   }
 
-  grip.addEventListener("pointerup", endDrag);
-  grip.addEventListener("pointercancel", endDrag);
+  bind(grip, "pointerup", endDrag);
+  bind(grip, "pointercancel", endDrag);
 
   // The other three. Shown only once the window is floating — see the note
   // above — and driven through the same geometry the top-left grip writes, so
@@ -497,7 +550,7 @@
   resizeByCorners(textwindow, { width: MIN_WIDTH, height: MIN_HEIGHT }, worldSize);
 
   // The grip is focusable, so the keyboard can resize too.
-  grip.addEventListener("keydown", function (event) {
+  bind(grip, "keydown", function (event) {
     const step = event.shiftKey ? 40 : 10;
     const box = textwindow.getBoundingClientRect();
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
@@ -528,7 +581,7 @@
   });
 
   // A window sized on a large screen must not swallow a small one.
-  window.addEventListener("resize", function () {
+  bind(window, "resize", function () {
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
     if (geometry.height !== null && geometry.height > ceiling) {
       geometry.height = Math.round(ceiling);
@@ -539,139 +592,62 @@
   loadGeometry();
   applyGeometry();
 
-  // ---- The socket ----
-
-  function connect() {
-    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    progress("Connecting…", 0.2);
-    socket = new WebSocket(scheme + "//" + location.host + "/ws");
-
-    socket.addEventListener("open", function () {
-      retryIn = 500;
-      input.disabled = false;
-      input.focus();
-      progress("Entering the world…", 0.5);
-    });
-
-    socket.addEventListener("message", function (event) {
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch (e) {
-        return;
-      }
-      receive(message);
-    });
-
-    socket.addEventListener("close", function () {
-      input.disabled = true;
-      // Whatever went wrong, it is not going to be explained from behind a
-      // box saying "connecting". Show the desktop so the message below — and
-      // anything the server managed to say on the way out — can be read.
-      ready();
-      // Logged out rather than cut off. The cookie is already gone, so there
-      // is nothing to reconnect to: the login page is where this ends.
-      if (goodbye) {
-        location.href = "/";
-        return;
-      }
-      write("Connection lost. Reconnecting…", "system");
-      // Backing off keeps a server that is down from being hammered by every
-      // tab someone left open.
-      setTimeout(connect, retryIn);
-      retryIn = Math.min(retryIn * 2, RETRY_CEILING);
-    });
-
-    // An error is always followed by a close, which is where reconnection is
-    // handled; nothing to do here but stay quiet.
-    socket.addEventListener("error", function () {});
-  }
+  // ---- Talking to the world ----
+  //
+  // The socket is next door, in shell.js. This desktop can be replaced while
+  // it is open, so it must not be able to reach it: everything goes out
+  // through the handle the shell gave us, and the lifecycle below is the shell
+  // telling this desktop what the socket did.
 
   function send(message) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
-      return true;
-    }
-    return false;
+    return ctx.send(message);
   }
 
-  // ---- Keeping up with the server ----
-  //
-  // The gate serves this page and the world runs behind it, and `@restart`
-  // replaces only the second. Which is the whole point — nobody is
-  // disconnected — but it has a consequence worth naming: because the socket
-  // never closes, nothing ever fetches anything again, and a tab can go on
-  // running last week's JavaScript against today's world for as long as it is
-  // left open.
-  //
-  // `/version` is the gate's answer to "what are you made of". It is asked at
-  // every hello, which arrives once when the page boots and again every time a
-  // new world takes the connections over, so a restart is exactly when this
-  // looks. Nothing polls: the moment worth checking is the moment something
-  // changed, and that moment announces itself.
-  //
-  // The stylesheet is swapped in place, because that costs nothing and loses
-  // nothing. New JavaScript is *offered* rather than taken: a reload throws
-  // away every open window and anything half typed into an editor, and that is
-  // the person's to spend, not the server's.
+  /** The loading box, which belongs to the half that outlives this one. */
+  function progress(step, portion) {
+    ctx.progress(step, portion);
+  }
 
-  /** What the server was made of when this page started. */
-  let booted = null;
-  /** Set once a reload has been offered, so it is not offered again. */
+  function ready() {
+    ctx.ready();
+  }
+
+  /** The socket is open: the world is reachable and typing is worth doing. */
+  function opened() {
+    input.disabled = false;
+    input.focus();
+    progress("Entering the world…", 0.5);
+  }
+
+  /** The socket has gone. The shell decides whether to reconnect; this only
+      says so, because saying so is a thing on screen and the screen is here. */
+  function closed() {
+    input.disabled = true;
+    write("Connection lost. Reconnecting…", "system");
+  }
+
+  /** Something worth one line and no interruption — a desktop swapped out
+      from under someone should say so, and nothing more than say so. */
+  function note(text) {
+    write(text, "system");
+  }
+
+  // ---- Falling behind ----
+  //
+  // The shell asks `/version` and decides what to do with the answer; a
+  // stylesheet it swaps by itself, and a new desktop it imports and hands the
+  // connection to. Only one case has to be put to the person: a change to the
+  // shell or the page around it can only be had by reloading, and a reload
+  // throws away every open window and anything half typed into an editor. That
+  // is theirs to spend, not the server's, so it is offered rather than taken.
+
+  /** Set once a reload has been offered, so it is not offered twice. */
   let offered = false;
-
-  function checkVersion() {
-    fetch("/version", { cache: "no-store" })
-      .then(function (response) {
-        return response.ok ? response.json() : null;
-      })
-      .then(function (now) {
-        if (!now) return;
-        if (!booted) {
-          booted = now;
-          return;
-        }
-        // Taken, not offered: a stylesheet swap keeps every window where it is.
-        if (now.css && now.css !== booted.css) {
-          booted.css = now.css;
-          restyle(now.css);
-        }
-        if (!offered && codeChanged(booted, now)) {
-          offered = true;
-          offerReload();
-        }
-      })
-      .catch(function () {
-        // A failed check is not worth saying anything about. The page is still
-        // working, which is more than a reload prompt would improve on.
-      });
-  }
-
-  /** Whether any of the files this page is actually running have changed. */
-  function codeChanged(before, now) {
-    return ["page", "shell", "app"].some(function (part) {
-      return now[part] && before[part] && now[part] !== before[part];
-    });
-  }
-
-  /** Put the new stylesheet in front of the old one, then drop the old one. */
-  function restyle(tag) {
-    const old = document.querySelector('link[rel="stylesheet"]');
-    if (!old) return;
-    const fresh = document.createElement("link");
-    fresh.rel = "stylesheet";
-    fresh.href = "/desktop.css?v=" + encodeURIComponent(tag);
-    // Removed only once the replacement has painted. Dropping it first would
-    // leave the desktop unstyled for however long the fetch takes, which on a
-    // slow link is a page that appears to have broken.
-    fresh.addEventListener("load", function () {
-      old.remove();
-    });
-    old.parentNode.insertBefore(fresh, old.nextSibling);
-  }
 
   /** Say the desktop has moved on, and give a way to catch up with it. */
   function offerReload() {
+    if (offered) return;
+    offered = true;
     const line = document.createElement("div");
     line.className = "line-system";
     line.textContent = "The desktop has been updated. ";
@@ -688,7 +664,16 @@
     output.scrollTop = output.scrollHeight;
   }
 
+  // The last message of each kind that shapes what is on screen, kept so that
+  // a desktop replacing this one can be handed what this one was looking at
+  // and draw it without asking the world for any of it again. The order is the
+  // order they are replayed in: who you are, then how you like it, then where
+  // you are.
+  const CARRIED = ["hello", "prefs", "room", "map", "shortcuts"];
+  const last = {};
+
   function receive(message) {
+    if (CARRIED.indexOf(message.type) !== -1) last[message.type] = message;
     switch (message.type) {
       case "text":
         write(message.text);
@@ -699,15 +684,17 @@
       case "goodbye":
         // The close that follows is a logout, not a connection to be retried.
         // Remembered rather than acted on here, so whatever the server said on
-        // the way out is written before the page goes anywhere.
-        goodbye = true;
+        // the way out is written before the page goes anywhere. The shell is
+        // told because the shell is what holds the socket that is about to
+        // close, and what decides that a close is an ending.
+        ctx.leaving();
         break;
       case "hello":
         progress("Looking around…", 0.75);
         // Here rather than at boot: a hello is sent when the page arrives and
         // again by every world that takes the connections over, so this asks
         // exactly when there is a new answer to be had.
-        checkVersion();
+        ctx.checkVersion();
         me = { dbref: message.dbref, name: message.name };
         document.title = message.name + " — GOM";
         if (Array.isArray(message.themes) && message.themes.length) {
@@ -982,7 +969,7 @@
     reportPlaces(corrected);
   }
 
-  setInterval(sweepIntoView, SWEEP_EVERY);
+  every(SWEEP_EVERY, sweepIntoView);
 
   /** Lay the icons out in rows across the desktop, and remember where. */
   /**
@@ -1167,9 +1154,9 @@
    */
   function settle(panel) {
     panel.classList.add("settling");
-    setTimeout(function () {
+    after(150, function () {
       panel.classList.remove("settling");
-    }, 150);
+    });
   }
 
   /** Maximise, or put back if it is already filling something. */
@@ -1569,7 +1556,7 @@
 
   // On the document rather than the desktop: a window is appended to the body,
   // so an icon inside a folder would never reach a listener on the desktop.
-  document.addEventListener("contextmenu", function (event) {
+  bind(document, "contextmenu", function (event) {
     if (openMenu) closeMenu();
 
     // A thing, wherever it is being shown — in the room, on the shortcut bar,
@@ -1596,15 +1583,15 @@
     showMenu(event.clientX, event.clientY, desktopMenu());
   });
 
-  addEventListener("pointerdown", function (event) {
+  bind(window, "pointerdown", function (event) {
     if (openMenu && !event.target.closest(".menu")) closeMenu();
   });
-  addEventListener("keydown", function (event) {
+  bind(window, "keydown", function (event) {
     if (event.key === "Escape") closeMenu();
   });
 
   /** Double-clicking an object opens it, as on a desktop. */
-  icons.addEventListener("dblclick", function (event) {
+  bind(icons, "dblclick", function (event) {
     const cell = event.target.closest(".icon");
     if (!cell) return;
     if (cell.dataset.crowd) {
@@ -1615,7 +1602,7 @@
   });
 
   // The keyboard equivalent of a double-click.
-  icons.addEventListener("keydown", function (event) {
+  bind(icons, "keydown", function (event) {
     if (event.key !== "Enter" && event.key !== " ") return;
     const cell = event.target.closest(".icon");
     if (!cell) return;
@@ -1664,45 +1651,6 @@
   function draggingFiles(event) {
     const types = event.dataTransfer && event.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
-  }
-
-  // ---- Getting started ----
-  //
-  // The desktop is hidden until the world has answered. What somebody sees
-  // until then is a box saying so — because the alternative is a page that
-  // shows nothing for a second or two and looks broken, which is exactly what
-  // it did.
-
-  const loading = document.getElementById("loading");
-  const loadingBar = document.getElementById("loading-bar");
-  const loadingStep = document.getElementById("loading-step");
-
-  function progress(step, portion) {
-    if (loadingStep && step) loadingStep.textContent = step;
-    if (loadingBar) loadingBar.style.width = Math.round(portion * 100) + "%";
-  }
-
-  /**
-   * Show the desktop and take the box away.
-   *
-   * Called once the first room has arrived — not once everything has, because
-   * the background is the largest thing on the page by a wide margin and
-   * waiting for it would put the seconds back. It loads behind the desktop and
-   * fades in when it is ready.
-   */
-  let started = false;
-  function ready() {
-    if (started) return;
-    started = true;
-    progress("Ready", 1);
-    desktop.classList.remove("loading");
-    if (loading) {
-      loading.style.opacity = "0";
-      loading.style.transition = "opacity 0.2s ease";
-      setTimeout(function () {
-        loading.remove();
-      }, 220);
-    }
   }
 
   /**
@@ -1923,7 +1871,7 @@
     if (hovered) hovered.classList.add("drop-target");
   }
 
-  document.addEventListener("dragover", function (event) {
+  bind(document, "dragover", function (event) {
     if (!draggingFiles(event)) return;
     const target = dropTargetAt(event.target);
     if (!target) {
@@ -1936,13 +1884,13 @@
     highlight(target);
   });
 
-  document.addEventListener("dragleave", function (event) {
+  bind(document, "dragleave", function (event) {
     // Only when the pointer has actually left the window, not merely crossed
     // between an icon and its own label.
     if (event.relatedTarget === null) highlight(null);
   });
 
-  document.addEventListener("drop", function (event) {
+  bind(document, "drop", function (event) {
     if (!draggingFiles(event)) return;
     const target = dropTargetAt(event.target);
     highlight(null);
@@ -2227,7 +2175,7 @@
     mapPanel.appendChild(frame);
   }
 
-  mapPanel.addEventListener("click", function (event) {
+  bind(mapPanel, "click", function (event) {
     const button = event.target.closest(".map-go");
     if (!button) return;
     send({ type: "cmd", line: button.dataset.dir });
@@ -2236,13 +2184,13 @@
   // Double-clicking a room on the map opens it, the same way double-clicking
   // anything else does. That is also how a room gets a background picture:
   // the window that opens is a drop target like any other.
-  mapPanel.addEventListener("dblclick", function (event) {
+  bind(mapPanel, "dblclick", function (event) {
     const square = event.target.closest(".map-cell");
     if (!square || !square.dataset.dbref) return;
     send({ type: "open", dbref: Number(square.dataset.dbref) });
   });
 
-  mapPanel.addEventListener("keydown", function (event) {
+  bind(mapPanel, "keydown", function (event) {
     if (event.key !== "Enter" && event.key !== " ") return;
     const square = event.target.closest(".map-cell");
     if (!square || !square.dataset.dbref) return;
@@ -2612,8 +2560,8 @@
 
     let asked = null;
     const colour = function () {
-      if (asked) clearTimeout(asked);
-      asked = setTimeout(function () {
+      if (asked) stop(asked);
+      asked = after(200, function () {
         asked = null;
         fetch("/tokenise", {
           method: "POST",
@@ -2810,7 +2758,7 @@
 
   // One click, not two: a shortcut is a button on a bar rather than an icon on
   // a desktop, and buttons are pressed once.
-  shortcutBar.addEventListener("click", function (event) {
+  bind(shortcutBar, "click", function (event) {
     const button = event.target.closest(".shortcut");
     if (!button) return;
     send({ type: "open", dbref: Number(button.dataset.dbref) });
@@ -2902,11 +2850,11 @@
     };
     resizeByCorners(panel, { width: 200, height: 120 }, sized);
 
-    const bar = document.createElement("div");
-    bar.className = "detail-bar";
+    const titlebar = document.createElement("div");
+    titlebar.className = "detail-bar";
     // The gesture every desktop has. On the bar rather than the whole window,
     // because double-clicking a list or a picture means something else.
-    bar.addEventListener("dblclick", function (event) {
+    titlebar.addEventListener("dblclick", function (event) {
       if (event.target.closest("button")) return;
       toggleFill(key, panel);
       const box = panel.getBoundingClientRect();
@@ -2949,11 +2897,11 @@
       if (options.onClose) options.onClose();
     });
     controls.append(close);
-    bar.append(title, controls);
+    titlebar.append(title, controls);
 
     const body = document.createElement("div");
     body.className = "detail-body";
-    panel.append(bar, body);
+    panel.append(titlebar, body);
     document.body.appendChild(panel);
     windows.set(key, panel);
     raise(panel);
@@ -3028,9 +2976,9 @@
       // animation and so no event to wait for — and a window that never left
       // would be far worse than one that left too quickly.
       panel.classList.add("closing");
-      setTimeout(function () {
+      after(120, function () {
         panel.remove();
-      }, 120);
+      });
     }
     windows.delete(key);
     restoreTo.delete(key);
@@ -3489,9 +3437,9 @@
       // Asked for again, so the window shows the name the world actually took
       // — which is not always the one that was typed at it. A player name
       // already in use is refused, and the field must not go on showing it.
-      setTimeout(function () {
+      after(120, function () {
         send({ type: "open", dbref: view.dbref });
-      }, 120);
+      });
     };
 
     field.addEventListener("change", save);
@@ -3514,8 +3462,8 @@
    * attribute value and should not sit around being one.
    */
   function passwordForm() {
-    const form = document.createElement("form");
-    form.className = "detail-password";
+    const sheet = document.createElement("form");
+    sheet.className = "detail-password";
 
     const fields = {};
     for (const [key, label, hint] of [
@@ -3530,7 +3478,7 @@
       field.autocomplete = hint;
       field.className = "detail-edit";
       row.appendChild(field);
-      form.appendChild(row);
+      sheet.appendChild(row);
       fields[key] = field;
     }
 
@@ -3538,9 +3486,9 @@
     button.type = "submit";
     button.className = "detail-button";
     button.textContent = "Change password";
-    form.appendChild(button);
+    sheet.appendChild(button);
 
-    form.addEventListener("submit", function (event) {
+    sheet.addEventListener("submit", function (event) {
       event.preventDefault();
       const old = fields.old.value;
       const fresh = fields.fresh.value;
@@ -3573,7 +3521,7 @@
       fields.again.value = "";
     });
 
-    return form;
+    return sheet;
   }
 
   /** The right control for one attribute, from what the registry said it is. */
@@ -3622,9 +3570,9 @@
       });
       // Asked for again, so the window shows what the world actually accepted
       // rather than what was typed at it.
-      setTimeout(function () {
+      after(120, function () {
         send({ type: "open", dbref: dbref });
-      }, 120);
+      });
     };
 
     field.addEventListener("change", save);
@@ -3708,7 +3656,7 @@
 
   // ---- Input ----
 
-  form.addEventListener("submit", function (event) {
+  bind(form, "submit", function (event) {
     event.preventDefault();
     const line = input.value;
     if (!line.trim()) return;
@@ -3723,7 +3671,7 @@
     input.value = "";
   });
 
-  input.addEventListener("keydown", function (event) {
+  bind(input, "keydown", function (event) {
     if (event.key === "ArrowUp" && historyAt > 0) {
       event.preventDefault();
       historyAt -= 1;
@@ -3737,11 +3685,111 @@
 
   // Clicking anywhere that is not a control puts the cursor back in the input,
   // so typing works without hunting for the box.
-  document.addEventListener("click", function (event) {
+  bind(document, "click", function (event) {
     if (event.target.closest("button, input, a")) return;
     if (window.getSelection().toString()) return;
     input.focus();
   });
 
-  connect();
-})();
+  // ---- Leaving, and being handed what was left ----
+
+  /**
+   * Take this desktop off the page and say what it was looking at.
+   *
+   * Everything undone here is something that would otherwise outlive the
+   * closure it belongs to: listeners on the page's own elements, timers, and
+   * the windows that were appended to the body. What is *not* undone is the
+   * scrollback — the same element goes on holding it, so a swap keeps every
+   * line that has been said, which is more than a reload manages.
+   */
+  function detach() {
+    bindings.forEach(function (one) {
+      one[0].removeEventListener(one[1], one[2], one[3]);
+    });
+    bindings.length = 0;
+    timers.forEach(function (id) {
+      clearTimeout(id);
+      clearInterval(id);
+    });
+    timers.length = 0;
+
+    // Windows live on the body rather than inside anything this desktop owns,
+    // so they have to be taken down by name.
+    windows.forEach(function (panel) {
+      panel.remove();
+    });
+    windows.clear();
+    closeMenu();
+    if (snapHint) snapHint.remove();
+
+    // Emptied rather than left: the desktop replacing this one redraws them
+    // from what it is handed, and a half-drawn room in the gap between the two
+    // would be the only thing anybody actually saw go wrong.
+    icons.textContent = "";
+    mapPanel.textContent = "";
+    shortcutBar.textContent = "";
+
+    return { last: last };
+  }
+
+  /** Draw what a desktop before this one was looking at. */
+  function restore(state) {
+    if (!state || !state.last) return;
+    CARRIED.forEach(function (kind) {
+      if (state.last[kind]) receive(state.last[kind]);
+    });
+  }
+
+  restore(saved);
+
+  return {
+    receive: receive,
+    opened: opened,
+    closed: closed,
+    note: note,
+    offerReload: offerReload,
+    detach: detach,
+  };
+}
+
+// ---- What the shell talks to ----
+//
+// A module, not an object, because that is what `import` hands back — and the
+// import is the whole point: a new desktop can be fetched into a page that is
+// already running, which a reload cannot do without taking the socket with it.
+//
+// One desktop at a time. `attach` builds it, `detach` takes it away and hands
+// back what it was looking at, and the shell gives that to the next one.
+
+let live = null;
+
+export function attach(ctx, saved) {
+  live = makeApp(ctx, saved);
+}
+
+export function detach() {
+  if (!live) return null;
+  const saved = live.detach();
+  live = null;
+  return saved;
+}
+
+export function receive(message) {
+  if (live) live.receive(message);
+}
+
+export function opened() {
+  if (live) live.opened();
+}
+
+export function closed() {
+  if (live) live.closed();
+}
+
+export function note(text) {
+  if (live) live.note(text);
+}
+
+export function offerReload() {
+  if (live) live.offerReload();
+}

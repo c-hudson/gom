@@ -125,11 +125,29 @@ served with. The gate answers it **alone**, so it still works during the one
 moment a page most wants to ask: while the world is being replaced.
 
 The desktop asks at every hello, which arrives once when the page boots and
-again from every world that takes the connections over. A new stylesheet is
-swapped in place, because that costs nothing and loses nothing. New JavaScript
-is *offered*: a line in the world window with a Reload button, because a reload
-throws away open windows and anything half typed into an editor, and that is
-the person's to spend rather than the server's.
+again from every world that takes the connections over. What happens next
+depends on what changed:
+
+| changed | what happens | the socket |
+|---|---|---|
+| `desktop.css` | the `<link>` is swapped | untouched |
+| `app.js` | the new desktop is imported and attached | untouched |
+| `shell.js`, `index.html` | a Reload button is offered | lost on reload |
+
+The page is in two halves for exactly this reason. `shell.js` holds the
+WebSocket and imports `app.js`; when the server reports a new desktop it
+imports the new one, asks the old one to `detach`, and hands what comes back to
+the new one's `attach`. The socket is never touched, so the world sees no close
+and nobody in the room sees anybody leave — the same bargain the gate and the
+world already have, one level up. The scrollback survives too, which a reload
+does not manage.
+
+The shell is the part that cannot be swapped, because it is what is holding the
+connection, so it stays small and changes rarely. Two rules keep the desktop
+swappable, and both are enforced by tests: anything listened to on `document`,
+`window` or an element from `index.html` goes through `bind`, and any timer
+through `every` or `after`, so `detach` can take them all away again; and the
+socket is not reachable from `app.js` at all.
 
 ## The world
 

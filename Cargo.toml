@@ -30,6 +30,24 @@ tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
+# Only for the tests, and for one test: parsing the page's JavaScript.
+#
+# There is no browser and no JavaScript engine on the machine this is built on,
+# so for a long time the page was checked by reading it — structural
+# assertions, function bodies sliced out by hand, a scanner looking for names
+# declared nowhere. That found real bugs, and it also shipped two: a call to a
+# variable that existed in another function, and a reference to a control that
+# had been deleted. Both threw on the first line that ran and left the page
+# with no desktop at all, and both were invisible to every test, because every
+# test was looking at text.
+#
+# A parser is not a browser and cannot say the page works. It can say the page
+# *runs*, which is the failure the greps could never see.
+[dev-dependencies]
+boa_ast = "0.22.0"
+boa_interner = "0.22.0"
+boa_parser = "0.22.0"
+
 # The server.
 [[bin]]
 name = "gom"

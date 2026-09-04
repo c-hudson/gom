@@ -79,4 +79,9 @@
 
 </div>
 
-<script src="/app.js"></script>
+<!-- The shell, not the desktop. It holds the socket and imports the desktop
+     behind it, so a new front end can be brought in without dropping the
+     connection — the same bargain the gate and the world already have. A
+     module, because that is what `import` needs, and deferred by nature, so
+     the elements above are all there by the time it runs. -->
+<script type="module" src="/shell.js"></script>

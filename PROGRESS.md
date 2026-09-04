@@ -2933,3 +2933,38 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   one has painted, so there is no unstyled moment in between.
 - 26.7: Checked live — touching `desktop.css` moved the `css` tag and left the
   other three alone, which is the property the whole thing rests on.
+- 26.8: The page is in two halves. `shell.js` holds the WebSocket and imports
+  `app.js`; a new desktop is imported into the running page and handed the same
+  socket. A reload cannot do this — it destroys the page's heap and the socket
+  goes with it — but an import does not, and that is the whole trick. Same
+  bargain as the gate and the world, one level up.
+- 26.8: The order in `bring` is the load-bearing part. The new desktop is
+  imported *first* and only then is the running one asked to let go, so a fetch
+  that fails leaves a working page still working and still connected, with a
+  reload offered instead. Detaching first would have thrown away a good desktop
+  to discover there was nothing to replace it with.
+- 26.8: `app.js` became a factory rather than an IIFE — `makeApp(ctx, saved)`,
+  with module-level `attach`/`detach`/`receive` around it. Every line of it
+  kept its indentation and its closure, so the diff is the wiring and nothing
+  else. A swap builds a new closure and the old one goes with everything in it.
+- 26.8: The hazard is teardown, not the socket. A listener left on `document`
+  after a swap is a closure firing for ever against a desktop that no longer
+  exists. So everything bound to a lasting target goes through `bind` and every
+  timer through `every`/`after`, and two tests fail if a raw one appears.
+  Renaming two locals (`bar`, `form`) that shadowed page elements was part of
+  it: a rule you cannot check by looking is not a rule.
+- 26.8: `detach` returns the last message of each kind that shapes the screen,
+  and the new desktop replays them. So a swap redraws from what the old one was
+  looking at rather than waiting on a world that has no reason to push again —
+  and the scrollback is simply left alone, which a reload cannot manage.
+- 26.8: Added `boa_parser` as a **dev**-dependency, and a test that parses
+  `app.js` and `shell.js` as ES modules. There is no browser here, so every
+  other page test reads the page as text — and text is what a `ReferenceError`
+  looks fine in. Two have shipped that way (`kind` in the wrong function,
+  `roll` after the control was deleted); both threw on the first line that ran
+  and left the page with no desktop at all. A parser cannot say the page works.
+  It says the page runs, which is the half nothing covered. Verified it catches
+  a broken brace and a truncated file, and that the pre-split `app.js` parses.
+- 26.8: Checked live that `/app.js?v=<tag>` is served as
+  `application/javascript` — a module with the wrong type is refused by the
+  browser outright, with no error the page can catch.
