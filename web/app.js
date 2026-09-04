@@ -2582,7 +2582,7 @@ function makeApp(ctx, saved) {
             // The world may be being replaced, or the page offline. Colour is
             // decoration; the editor goes on working without it.
           });
-      }, 200);
+      });
     };
 
     const redraw = function () {
@@ -3707,10 +3707,19 @@ function makeApp(ctx, saved) {
     }
   });
 
-  // Clicking anywhere that is not a control puts the cursor back in the input,
-  // so typing works without hunting for the box.
+  // Clicking the desktop puts the cursor back in the command line, so typing
+  // works without hunting for the box.
+  //
+  // Two things it must not do. It must not take the cursor out of anything
+  // that takes text — the list here was "button, input, a", and a `textarea`
+  // was not on it, so clicking into a script editor put the cursor straight
+  // back in the command line and made the editor impossible to type in. And it
+  // must not reach inside a window at all: a click on a window is never
+  // somebody asking for the command line, whatever it landed on.
   bind(document, "click", function (event) {
-    if (event.target.closest("button, input, a")) return;
+    const at = event.target;
+    if (at.closest("button, input, textarea, select, a, [contenteditable]")) return;
+    if (at.closest(".detail, #textwindow-bar")) return;
     if (window.getSelection().toString()) return;
     input.focus();
   });

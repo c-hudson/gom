@@ -124,9 +124,12 @@ The file versions are length and modification time — the same tag the files ar
 served with. The gate answers it **alone**, so it still works during the one
 moment a page most wants to ask: while the world is being replaced.
 
-The desktop asks at every hello, which arrives once when the page boots and
-again from every world that takes the connections over. What happens next
-depends on what changed:
+The desktop asks at every hello — one when the page boots, one from every world
+that takes the connections over — and again when a tab is brought back to the
+front or its window clicked into, held to one look every thirty seconds. The
+hello covers a restart; the other two cover a deploy of nothing but page files,
+which needs no restart and so produces no hello. What happens next depends on
+what changed:
 
 | changed | what happens | the socket |
 |---|---|---|

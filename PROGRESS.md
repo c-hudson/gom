@@ -2991,3 +2991,23 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   Open several windows, type into a script editor without saving, touch
   app.js, and watch the desktop come back with the text still in it and the
   telnet session next door saying nothing at all.
+- 26.10: Clicking into the script editor put the cursor straight back in the
+  command line, which made it impossible to type in. The rule listed the
+  controls a click might land on — "button, input, a" — and a `textarea` was
+  not among them. It has been that way since step 3.4; nothing recent caused
+  it, and the editor has presumably never been properly typeable. Now nothing
+  that takes text is taken from, and a click anywhere inside a window is left
+  alone entirely: a click on a window is never somebody asking for the command
+  line, whatever it landed on.
+- 26.10: A hello is not enough on its own. The page's files are read from disk
+  on every request, so replacing them needs no restart — and no restart means
+  no hello, so a deploy of nothing but `app.js` would never have been noticed.
+  A tab brought back to the front, or a window clicked into from another
+  application, now looks too. Not polling: that is somebody arriving to look at
+  the page, which is exactly when it matters and no use at all when nobody is
+  there. Held to one look every thirty seconds, except after a hello, which is
+  never held back because a restart is the case the whole thing exists for.
+- 26.10: A stray third argument left on the colour debounce by the 26.8 edit —
+  `after(200, fn, 200)`, where the trailing 200 was the old `setTimeout`
+  delay. Ignored, so the timing never changed, but it read as though it meant
+  something.

@@ -1456,6 +1456,54 @@ mod tests {
     }
 
     #[test]
+    fn the_command_line_does_not_take_the_cursor_out_of_an_editor() {
+        // Reported, and it made the script editor unusable: clicking into it
+        // put the cursor straight back in the command line, so nothing could
+        // be typed. The rule listed the controls a click might land on —
+        // "button, input, a" — and a textarea was not among them.
+        let js = asset("app.js");
+        let click = body_of(&js, "bind(document, \"click\", function (event) {");
+        for takes_text in ["textarea", "select", "contenteditable"] {
+            assert!(
+                click.contains(takes_text),
+                "clicking a {takes_text} would move the cursor to the command line:\n{click}"
+            );
+        }
+        // And a click inside a window is never somebody asking for the command
+        // line, whatever it happened to land on.
+        assert!(
+            click.contains(".detail"),
+            "a click inside a window reaches the command line:\n{click}"
+        );
+    }
+
+    #[test]
+    fn a_page_only_deploy_is_noticed_without_a_restart() {
+        // The files are read from disk on every request, so replacing them
+        // needs no restart — and a hello is the only thing a restart produces.
+        // A deploy of nothing but app.js would never have been noticed at all.
+        let shell = asset("shell.js");
+        assert!(
+            shell.contains("visibilitychange"),
+            "a tab brought back to the front never looks again"
+        );
+        assert!(
+            shell.contains(r#"window.addEventListener("focus", checkOnAttention)"#),
+            "a window clicked into from another application never looks again"
+        );
+        // Not polling, and held back so that somebody switching between two
+        // windows does not ask on every switch.
+        let attention = top_body_of(&shell, "function checkOnAttention()");
+        assert!(
+            attention.contains("AGAIN_AFTER"),
+            "attention asks as often as it is paid:\n{attention}"
+        );
+        // But a hello is never held back: a restart is the case it is for.
+        let hello = top_body_of(&shell, "function checkVersion()");
+        assert!(!hello.contains("AGAIN_AFTER"), "a restart could go unnoticed:\n{hello}");
+    }
+
+    #[test]
     fn open_windows_come_back_after_a_swap() {
         // Otherwise a swap is a reload that keeps the socket: the connection
         // survives and everything on screen does not, which is most of what a

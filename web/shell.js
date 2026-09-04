@@ -215,11 +215,36 @@ function swap(tag) {
 // A page could go on running last week's desktop against today's world for as
 // long as it was left open.
 //
-// So the desktop asks, at every hello: one arrives when the page boots and one
-// from every world that takes the connections over. Nothing polls, because the
-// moment worth checking is a moment that announces itself.
+// So the desktop asks at every hello: one arrives when the page boots and one
+// from every world that takes the connections over. That covers a restart —
+// but only a restart. The page's own files are read from disk on every
+// request, so replacing them needs no restart at all, and a deploy of nothing
+// but `app.js` produces no hello and would never be noticed.
+//
+// Which is why the two below are here as well. They are not polling: a tab
+// being brought back to the front, or a window being clicked into from another
+// application, is somebody arriving to look at this page — which is exactly
+// when it is worth knowing whether the page is still the current one, and no
+// use whatsoever knowing while nobody is there.
+
+/** How long an answer stands before attention is worth another one.
+    A hello is never held back: a restart is the case this exists for. */
+const AGAIN_AFTER = 30000;
+let lookedAt = 0;
+
+function checkOnAttention() {
+  const now = Date.now();
+  if (now - lookedAt < AGAIN_AFTER) return;
+  checkVersion();
+}
+
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) checkOnAttention();
+});
+window.addEventListener("focus", checkOnAttention);
 
 function checkVersion() {
+  lookedAt = Date.now();
   fetch("/version", { cache: "no-store" })
     .then(function (response) {
       return response.ok ? response.json() : null;
