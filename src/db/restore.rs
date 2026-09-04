@@ -167,6 +167,13 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
     });
 
     world.resume_lsn(reached.max(from_lsn));
+
+    // Built once, here, rather than trusted to have been kept correctly by
+    // every path a world can arrive down. It is derived and never written, so
+    // this is the only moment it could be wrong at, and the cost is one walk
+    // of the store at boot — about ten milliseconds at a million objects,
+    // against a lifetime of not needing a pass to find out whether it drifted.
+    world.reindex_owners();
     let to_lsn = world.next_lsn();
 
     Ok((
@@ -220,6 +227,8 @@ fn wind_back(
     });
 
     world.resume_lsn(header.lsn);
+    // The other way a world arrives whole. Same reason as above.
+    world.reindex_owners();
     let to_lsn = world.next_lsn();
 
     Ok((

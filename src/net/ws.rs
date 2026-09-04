@@ -98,6 +98,30 @@ pub enum ClientMessage {
     },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
+    /// The object explorer's search box and checkmarks.
+    ///
+    /// Every field is a request rather than a permission — `all` in
+    /// particular, which the page only offers to somebody who may control
+    /// other people's things but which arrives here from a page that could
+    /// have been made to send anything. It is checked again where it is
+    /// answered.
+    Explore {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        people: bool,
+        #[serde(default)]
+        objects: bool,
+        #[serde(default)]
+        connected: bool,
+        #[serde(default)]
+        all: bool,
+        /// Open the window if it is not already there. Set by the WHO object
+        /// and by the first search from a window that is already open; a
+        /// search typed into an open window does not need it.
+        #[serde(default)]
+        open: bool,
+    },
     /// Keep-alive from the page.
     Ping,
 }

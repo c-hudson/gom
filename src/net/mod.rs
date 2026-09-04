@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod explore;
 pub mod http;
 pub mod map;
 pub mod gate;
@@ -84,6 +85,24 @@ pub enum Wire {
 /// lock, and holding all three together is what makes a command's effects and
 /// its output atomic: nobody can connect, move or speak in between a command
 /// changing the world and its results being sent out.
+///
+/// Which is exactly why the object explorer's walk of the whole store is not a
+/// command. Atomic is the right bargain for something that finishes; for
+/// something that might read a million objects it would be a promise that
+/// nobody may type for a tenth of a second. See [`Hub::carry_on_searching`].
+/// A search that has not finished walking, kept between slices.
+///
+/// It carries what it has found rather than sending each slice on its own, so
+/// the window is given a whole answer that grows rather than a list that
+/// arrives in pieces and has to be stitched together at the far end.
+struct InFlight {
+    who: Dbref,
+    ask: crate::net::explore::Ask,
+    scan: crate::net::explore::Scan,
+    found: Vec<crate::net::explore::Found>,
+    looked: usize,
+}
+
 pub struct Hub {
     pub world: World,
     pub presence: Presence,
@@ -119,6 +138,13 @@ pub struct Hub {
     /// socket becomes a relay and nothing about a connection lives in the half
     /// that gets replaced.
     stages: HashMap<u64, Stage>,
+    /// Searches part way through a walk of the whole store, by session.
+    ///
+    /// Only ever one per connection: typing another letter into the search box
+    /// abandons whatever the last letter started, which is what anybody typing
+    /// means by it and also what stops a fast typist from setting a dozen
+    /// walks going at once.
+    searches: HashMap<u64, InFlight>,
     /// Set when `@restart` has been run and this world is to be replaced.
     ///
     /// A flag rather than an action: the process is ended by whoever is
@@ -219,6 +245,7 @@ impl Hub {
             gate: None,
             stages: HashMap::new(),
             hosts: HashMap::new(),
+            searches: HashMap::new(),
             restart_wanted: None,
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
@@ -461,6 +488,28 @@ impl Hub {
                 }
                 Err(why) => Some(serde_json::json!({ "type": "error", "text": why })),
             },
+            ClientMessage::Explore {
+                query,
+                people,
+                objects,
+                connected,
+                all,
+                open,
+            } => {
+                self.begin_search(
+                    session,
+                    who,
+                    crate::net::explore::Ask {
+                        pattern: crate::net::explore::Pattern::parse(&query),
+                        people,
+                        objects,
+                        connected,
+                        all,
+                    },
+                    open,
+                );
+                None
+            }
             ClientMessage::Ping => Some(serde_json::json!({ "type": "pong" })),
         };
         if let Some(event) = answer {
@@ -649,6 +698,145 @@ impl Hub {
         }
         tracing::info!(%asked_by, "@restart: the world is going down to be replaced");
         self.restart_wanted = Some(asked_by);
+    }
+
+    // ---- The object explorer ----
+    //
+    // Most searches are answered here and now, because most searches are
+    // lookups: who is connected, who exists, what somebody owns. Only a walk
+    // of the whole store comes back unfinished, and only somebody who may
+    // control other people's things can ask for one.
+    //
+    // A walk that comes back unfinished is *not* finished here. It is left in
+    // `searches` and picked up by `carry_on_searching`, which is called from a
+    // task that lets go of the lock between every slice — because the whole
+    // point is that a search of a very large world must not be a moment in
+    // which nobody else can type.
+
+    fn begin_search(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        ask: crate::net::explore::Ask,
+        open: bool,
+    ) {
+        // Whatever the last keystroke started is abandoned. Anybody typing
+        // means the newest thing they typed, and this is also what stops a
+        // fast typist setting a dozen walks going at once.
+        self.searches.remove(&session);
+        let answer = crate::net::explore::ask(&self.world, &self.presence, who, &ask, None);
+        let done = answer.more.is_none();
+        self.report_search(session, who, &ask, &answer, open, done);
+        if let Some(scan) = answer.more {
+            self.searches.insert(
+                session,
+                InFlight {
+                    who,
+                    ask,
+                    scan,
+                    found: answer.found,
+                    looked: answer.looked,
+                },
+            );
+        }
+    }
+
+    /// Give every unfinished search one slice. Whether any work was done.
+    ///
+    /// Returns true while there is more to do, so the caller knows to come
+    /// straight back rather than wait — after dropping the lock, which is the
+    /// only reason this is shaped as a slice at all.
+    pub fn carry_on_searching(&mut self) -> bool {
+        let sessions: Vec<u64> = self.searches.keys().copied().collect();
+        let mut working = false;
+        for session in sessions {
+            let Some(held) = self.searches.remove(&session) else {
+                continue;
+            };
+            working = true;
+            let answer = crate::net::explore::ask(
+                &self.world,
+                &self.presence,
+                held.who,
+                &held.ask,
+                Some(held.scan),
+            );
+            let mut found = held.found;
+            found.extend(answer.found);
+            let capped = answer.capped || found.len() >= crate::net::explore::MOST_RESULTS;
+            found.truncate(crate::net::explore::MOST_RESULTS);
+            let looked = held.looked + answer.looked;
+
+            let more = if capped { None } else { answer.more };
+            let done = more.is_none();
+            let so_far = crate::net::explore::Answer {
+                found: found.clone(),
+                looked,
+                capped,
+                more,
+            };
+            self.report_search(session, held.who, &held.ask, &so_far, false, done);
+            if let Some(scan) = more {
+                self.searches.insert(
+                    session,
+                    InFlight {
+                        who: held.who,
+                        ask: held.ask,
+                        scan,
+                        found,
+                        looked,
+                    },
+                );
+            }
+        }
+        working
+    }
+
+    /// Push what a search has found so far to the connection that asked.
+    fn report_search(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        ask: &crate::net::explore::Ask,
+        answer: &crate::net::explore::Answer,
+        open: bool,
+        done: bool,
+    ) {
+        let rows: Vec<serde_json::Value> = answer
+            .found
+            .iter()
+            .map(|one| {
+                serde_json::json!({
+                    "dbref": one.dbref.0,
+                    "name": one.name,
+                    "kind": one.kind,
+                    "where": one.where_,
+                    "connected": one.connected,
+                })
+            })
+            .collect();
+        let event = serde_json::json!({
+            "type": "explorer",
+            "open": open,
+            "done": done,
+            "rows": rows,
+            "looked": answer.looked,
+            "capped": answer.capped,
+            // Sent every time rather than once at login: the page hides the
+            // checkmark on it, and a profile can be changed under somebody
+            // while they are connected.
+            "may_see_all": crate::net::explore::may_see_everything(&self.world, who),
+            "asked": {
+                "people": ask.people,
+                "objects": ask.objects,
+                "connected": ask.connected,
+                "all": ask.all && crate::net::explore::may_see_everything(&self.world, who),
+            },
+        });
+        self.to_gate(ToGate::Send {
+            session,
+            wire: Wire::Event(event),
+        });
     }
 
     /// Whether somebody has asked for this world to be replaced.
@@ -1567,7 +1755,7 @@ impl Hub {
             }
             crate::lang::host::into_parts(host)
         };
-        let (out, shown, sent, booted, opened) = out;
+        let (out, shown, sent, booted, opened, explored) = out;
         for panel in shown {
             self.open_panel(panel);
         }
@@ -1590,6 +1778,40 @@ impl Hub {
                     session: session.id,
                     wire: Wire::Event(event.clone()),
                 });
+            }
+        }
+        // The object explorer, asked for by a script — `WHO` in the master
+        // room, and anything anybody builds like it. Started here rather than
+        // in the host for the same reason the editors are: what a search may
+        // see is a permission question, and a script runs as its owner rather
+        // than as the person looking at it.
+        for want in explored {
+            let connected = want.preset == "connected";
+            let ask = crate::net::explore::Ask {
+                pattern: crate::net::explore::Pattern::parse(""),
+                // The WHO preset: people, connected, and the answer already in
+                // the window. Anything else opens it as it is, with nothing
+                // ticked but people, for somebody to ask their own question.
+                people: true,
+                objects: !connected,
+                connected,
+                all: false,
+            };
+            let sessions: Vec<u64> = self
+                .presence
+                .sessions_for(want.viewer)
+                .iter()
+                .map(|s| s.id)
+                .collect();
+            if sessions.is_empty() {
+                // A terminal has no window to open one in. Said rather than
+                // silently dropped, because a person who double-clicked
+                // nothing and got nothing has no way to tell which.
+                self.send_text(want.viewer, "The explorer needs a browser.");
+                continue;
+            }
+            for session in sessions {
+                self.begin_search(session, want.viewer, ask.clone(), true);
             }
         }
         // Anyone a script showed the door. After the panels, so a script that
@@ -5797,6 +6019,163 @@ mod tests {
     }
 
     #[test]
+    fn a_search_answers_the_connection_that_asked_and_no_other() {
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+        h.message(
+            5,
+            crate::net::ws::ClientMessage::Explore {
+                query: String::new(),
+                people: true,
+                objects: false,
+                connected: true,
+                all: false,
+                open: true,
+            },
+        );
+        let events = drain_events(&mut rx);
+        let answer = events
+            .iter()
+            .find(|e| e["type"] == "explorer")
+            .expect("no answer came back");
+        assert_eq!(answer["open"], true, "it did not ask for a window");
+        assert_eq!(answer["done"], true, "a lookup came back unfinished");
+        assert_eq!(answer["asked"]["connected"], true);
+        let rows = answer["rows"].as_array().expect("no rows");
+        assert!(
+            rows.iter().any(|r| r["dbref"] == Dbref::GOD.0),
+            "God is connected and not in the answer: {rows:?}"
+        );
+        assert!(rows.iter().all(|r| r["kind"] == "player"));
+    }
+
+    #[test]
+    fn a_search_does_not_take_a_persons_word_for_what_they_may_see() {
+        // The checkmark is hidden for anybody who cannot control other
+        // people's things — and a hidden checkmark is not a permission, since
+        // a page can be made to send whatever it likes.
+        let (mut h, mut rx) = wired();
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        let hers = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "her lamp", ada)
+            .unwrap();
+        let mine = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "his lamp", Dbref::GOD)
+            .unwrap();
+        h.browser_opened(6, ada, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        h.message(
+            6,
+            crate::net::ws::ClientMessage::Explore {
+                query: "lamp".to_string(),
+                people: false,
+                objects: true,
+                connected: false,
+                all: true,
+                open: false,
+            },
+        );
+        let events = drain_events(&mut rx);
+        let answer = events.iter().find(|e| e["type"] == "explorer").unwrap();
+        assert_eq!(
+            answer["may_see_all"], false,
+            "an ordinary player is offered the whole world"
+        );
+        assert_eq!(
+            answer["asked"]["all"], false,
+            "the answer claims it searched everything"
+        );
+        let rows = answer["rows"].as_array().unwrap();
+        assert!(
+            rows.iter().any(|r| r["dbref"] == hers.0),
+            "she cannot find her own lamp: {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r["dbref"] == mine.0),
+            "she found somebody else's lamp: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_walk_of_everything_finishes_across_slices_and_then_stops() {
+        // What `run_searches` drives, driven by hand. The first answer comes
+        // back unfinished and the search is held; slices carry it on; and when
+        // it is done nothing is left behind, because a search nobody is
+        // waiting for is a walk of the whole store nobody asked for.
+        let (mut h, mut rx) = wired();
+        for i in 0..40 {
+            let it = h
+                .world
+                .create(crate::db::object::ObjType::Thing, format!("thing {i}"), Dbref::GOD)
+                .unwrap();
+            h.world.move_to(it, Dbref::LIMBO).unwrap();
+        }
+        h.browser_opened(7, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        h.message(
+            7,
+            crate::net::ws::ClientMessage::Explore {
+                // Matches nothing, so nothing can end the walk early.
+                query: "no object is called this".to_string(),
+                people: false,
+                objects: true,
+                connected: false,
+                all: true,
+                open: true,
+            },
+        );
+        let _ = drain_events(&mut rx);
+
+        let mut slices = 0;
+        while h.carry_on_searching() {
+            slices += 1;
+            assert!(slices < 200, "a walk of a tiny world would not stop");
+        }
+        assert!(h.searches.is_empty(), "a finished search was kept");
+        let events = drain_events(&mut rx);
+        if let Some(last) = events.iter().rev().find(|e| e["type"] == "explorer") {
+            assert_eq!(last["done"], true, "the last word was not that it finished");
+        }
+    }
+
+    #[test]
+    fn a_new_search_abandons_the_one_before_it() {
+        // Somebody typing means the newest thing they typed. Without this a
+        // fast typist would have a dozen walks of the whole store going at
+        // once, each of them work nobody wants any more.
+        let (mut h, mut rx) = wired();
+        for i in 0..40 {
+            let it = h
+                .world
+                .create(crate::db::object::ObjType::Thing, format!("thing {i}"), Dbref::GOD)
+                .unwrap();
+            h.world.move_to(it, Dbref::LIMBO).unwrap();
+        }
+        h.browser_opened(8, Dbref::GOD, "10.0.0.1", &Config::default());
+        let searching = |query: &str| crate::net::ws::ClientMessage::Explore {
+            query: query.to_string(),
+            people: false,
+            objects: true,
+            connected: false,
+            all: true,
+            open: false,
+        };
+        h.message(8, searching("nothing is called this"));
+        h.message(8, searching("nothing is called that"));
+        let _ = drain_events(&mut rx);
+        assert!(h.searches.len() <= 1, "two searches for one connection");
+    }
+
+    #[test]
     fn a_ping_is_answered_on_the_connection_it_came_from() {
         let (mut h, mut rx) = wired();
         h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
@@ -6325,7 +6704,14 @@ mod tests {
         };
         assert_eq!(
             names(bars.last().unwrap()),
-            ["Admin", "Logout", "Picture Editor", "Script Editor"]
+            [
+                "Admin",
+                "Logout",
+                "Object Explorer",
+                "Picture Editor",
+                "Script Editor",
+                "WHO"
+            ]
         );
 
         ws.send(r#"{"type":"cmd","line":"@create Help"}"#).await;
@@ -6340,7 +6726,15 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["Admin", "Help", "Logout", "Picture Editor", "Script Editor"],
+            vec![
+                "Admin",
+                "Help",
+                "Logout",
+                "Object Explorer",
+                "Picture Editor",
+                "Script Editor",
+                "WHO"
+            ],
             "{shortcuts:?}"
         );
 

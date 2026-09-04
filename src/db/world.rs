@@ -81,6 +81,24 @@ pub struct World {
     free: Vec<usize>,
     /// Lowercased player name to dbref, so `connect` is a lookup rather than a scan.
     players: HashMap<String, Dbref>,
+    /// Owner to the things they own, so "everything of mine" is a lookup
+    /// rather than a walk of the whole store.
+    ///
+    /// **Derived, and never written down.** Rebuilt from the objects
+    /// themselves every time a world is loaded, which is the whole reason it
+    /// is shaped this way rather than as a chain threaded through the objects.
+    /// A chain lives *in* the database: it is snapshotted, so it can come back
+    /// wrong, so it needs a pass to find and repair it. This cannot come back
+    /// wrong, because it does not come back at all. Within a run it is kept by
+    /// the same four methods that keep `players`, and `World` has no public
+    /// `get_mut` precisely so that nothing can change an owner behind them.
+    ///
+    /// Sorted vectors rather than sets: an owner's dbrefs then sit contiguous,
+    /// which is the difference between one cache line per eight of them and a
+    /// random jump into a million-element store per one. Insertion is a binary
+    /// search and a memmove of four-byte integers, which for any owner a
+    /// person could accumulate is not measurable.
+    owned: HashMap<Dbref, Vec<Dbref>>,
 
     /// Changes made since the last flush, oldest first.
     pending: Vec<ChangeRecord>,
@@ -113,6 +131,7 @@ impl Default for World {
             objects: Vec::new(),
             free: Vec::new(),
             players: HashMap::new(),
+            owned: HashMap::new(),
             pending: Vec::new(),
             // Sequence numbers start at 1, leaving 0 to mean "before anything".
             next_lsn: 1,
@@ -289,6 +308,7 @@ impl World {
                     if gone.otype == ObjType::Player {
                         w.players.remove(&gone.name.to_lowercase());
                     }
+                    w.disown(gone.owner, gone.id);
                 }
             }
             Op::Move { id, after, .. } => {
@@ -422,6 +442,73 @@ impl World {
         self.players.get(&name.trim().to_lowercase()).copied()
     }
 
+    /// Every character, in no particular order.
+    ///
+    /// The index is keyed by name because that is what `connect` asks it, and
+    /// this is the other question anybody has of it: who are all of them. Both
+    /// are answered without touching an object that is not a player.
+    pub fn player_dbrefs(&self) -> Vec<Dbref> {
+        self.players.values().copied().collect()
+    }
+
+    /// Everything `owner` owns, in dbref order.
+    ///
+    /// The order is not decoration: it is what makes two answers to the same
+    /// question the same answer, and what lets a search that had to stop
+    /// half-way say where it got to.
+    pub fn owned_by(&self, owner: Dbref) -> &[Dbref] {
+        self.owned.get(&owner).map_or(&[], Vec::as_slice)
+    }
+
+    /// Note that `owner` owns `id`. Idempotent: the same pair twice is once.
+    fn own(&mut self, owner: Dbref, id: Dbref) {
+        if owner == Dbref::NOTHING {
+            return;
+        }
+        let list = self.owned.entry(owner).or_default();
+        if let Err(at) = list.binary_search(&id) {
+            list.insert(at, id);
+        }
+    }
+
+    /// Note that `owner` no longer owns `id`.
+    fn disown(&mut self, owner: Dbref, id: Dbref) {
+        let Some(list) = self.owned.get_mut(&owner) else {
+            return;
+        };
+        if let Ok(at) = list.binary_search(&id) {
+            list.remove(at);
+        }
+        // An owner who owns nothing is not an entry. Otherwise the map grows
+        // by one for every character ever created and never shrinks.
+        if list.is_empty() {
+            self.owned.remove(&owner);
+        }
+    }
+
+    /// Build the index from the objects, throwing away whatever was there.
+    ///
+    /// Called wherever a world arrives whole rather than a change at a time:
+    /// a snapshot read off disk, or a standby's copy. Everything else keeps it
+    /// as it goes.
+    pub fn reindex_owners(&mut self) {
+        self.owned.clear();
+        let pairs: Vec<(Dbref, Dbref)> = self
+            .objects
+            .iter()
+            .filter_map(Option::as_ref)
+            .map(|o| (o.owner, o.id))
+            .collect();
+        for (owner, id) in pairs {
+            if owner == Dbref::NOTHING {
+                continue;
+            }
+            // Straight to the end: the objects are walked in dbref order, so
+            // every list is built sorted without a search or a shuffle.
+            self.owned.entry(owner).or_default().push(id);
+        }
+    }
+
     /// Does `container` hold `item`, at any depth? Used to refuse containment
     /// loops before they are created.
     pub fn contains_transitively(&self, container: Dbref, item: Dbref) -> bool {
@@ -479,6 +566,7 @@ impl World {
         if otype == ObjType::Player {
             self.players.insert(name.to_lowercase(), id);
         }
+        self.own(owner, id);
 
         let slot = id.index().expect("allocated dbrefs are non-negative");
         self.objects[slot] = Some(obj.clone());
@@ -581,6 +669,10 @@ impl World {
         if object.otype == ObjType::Player {
             self.players.insert(object.name.to_lowercase(), id);
         }
+        // An object arriving whole brings its owner with it. Doing this here
+        // as well as in `reindex_owners` is what lets a journal be replayed on
+        // top of a snapshot without a second pass over everything.
+        self.own(object.owner, id);
         self.next_lsn = self.next_lsn.max(1);
         self.objects[slot] = Some(object);
     }
@@ -679,6 +771,8 @@ impl World {
     pub fn set_owner(&mut self, id: Dbref, owner: Dbref) -> Result<()> {
         let before = self.expect(id)?.owner;
         self.object_mut(id).owner = owner;
+        self.disown(before, id);
+        self.own(owner, id);
         self.record(Op::SetOwner {
             id,
             before,
@@ -884,6 +978,10 @@ impl World {
             && let Some(object) = slot.take()
         {
             self.free.push(index);
+            // Every destruction goes through here, which is why this is the
+            // one place the index has to be told about one.
+            let owner = object.owner;
+            self.disown(owner, id);
             self.record(Op::Destroy {
                 id,
                 object: Box::new(object),
@@ -905,6 +1003,146 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+
+    /// What the index claims, and what walking every object says. These must
+    /// be the same answer or the index is worse than not having one.
+    fn index_agrees(w: &World) {
+        let mut scanned: HashMap<Dbref, Vec<Dbref>> = HashMap::new();
+        for o in w.iter() {
+            if o.owner != Dbref::NOTHING {
+                scanned.entry(o.owner).or_default().push(o.id);
+            }
+        }
+        for list in scanned.values_mut() {
+            list.sort();
+        }
+        let mut owners: Vec<Dbref> = scanned.keys().copied().collect();
+        owners.sort();
+        for owner in &owners {
+            assert_eq!(
+                w.owned_by(*owner),
+                scanned[owner].as_slice(),
+                "the index disagrees with the store about what {owner} owns"
+            );
+        }
+        // And nothing the store does not know about.
+        let mut claimed: Vec<Dbref> = w.owned.keys().copied().collect();
+        claimed.sort();
+        assert_eq!(claimed, owners, "the index holds owners the store does not");
+    }
+
+    #[test]
+    fn the_owner_index_follows_every_way_a_thing_can_change_hands() {
+        // One sequence through all four ways: made, given away, made by
+        // somebody else, and destroyed. The index is checked after each,
+        // because an index that is only right at the end is an index that is
+        // wrong while anybody is looking at it.
+        let mut w = World::new();
+        let god = w.create_self_owned(ObjType::Player, "God").unwrap();
+        let ada = w.create(ObjType::Player, "Ada", god).unwrap();
+        index_agrees(&w);
+
+        let lamp = w.create(ObjType::Thing, "brass lamp", god).unwrap();
+        let key = w.create(ObjType::Thing, "brass key", god).unwrap();
+        index_agrees(&w);
+        assert_eq!(w.owned_by(god), &[god, ada, lamp, key]);
+
+        w.set_owner(lamp, ada).unwrap();
+        index_agrees(&w);
+        assert_eq!(w.owned_by(ada), &[lamp]);
+        assert_eq!(w.owned_by(god), &[god, ada, key]);
+
+        w.destroy(key).unwrap();
+        index_agrees(&w);
+        assert_eq!(w.owned_by(god), &[god, ada]);
+
+        // An owner left owning nothing is not an entry, or the map would grow
+        // by one for every character ever created and never shrink.
+        w.set_owner(lamp, god).unwrap();
+        index_agrees(&w);
+        assert!(!w.owned.contains_key(&ada), "an empty owner is still held");
+    }
+
+    #[test]
+    fn the_owner_index_is_in_dbref_order() {
+        // Not decoration. It is what makes two answers to the same question
+        // the same answer, and what lets a search that had to stop half way
+        // say where it got to.
+        let mut w = World::new();
+        let god = w.create_self_owned(ObjType::Player, "God").unwrap();
+        let a = w.create(ObjType::Thing, "a", god).unwrap();
+        let b = w.create(ObjType::Thing, "b", god).unwrap();
+        let c = w.create(ObjType::Thing, "c", god).unwrap();
+        // Given away and taken back, so the entry is rebuilt out of order.
+        let ada = w.create(ObjType::Player, "Ada", god).unwrap();
+        w.set_owner(b, ada).unwrap();
+        w.set_owner(b, god).unwrap();
+        let owned = w.owned_by(god);
+        assert!(owned.windows(2).all(|two| two[0] < two[1]), "{owned:?}");
+        assert_eq!(owned, &[god, a, b, c, ada]);
+    }
+
+    #[test]
+    fn rebuilding_the_index_finds_what_keeping_it_found() {
+        // The claim the whole design rests on: because it is derived, a world
+        // that has been changed a hundred ways and a world rebuilt from
+        // scratch cannot disagree. There is nothing to repair because there is
+        // nothing that persists to be wrong.
+        let mut w = World::new();
+        let god = w.create_self_owned(ObjType::Player, "God").unwrap();
+        let ada = w.create(ObjType::Player, "Ada", god).unwrap();
+        let mut made = Vec::new();
+        for i in 0..40 {
+            let owner = if i % 3 == 0 { ada } else { god };
+            made.push(w.create(ObjType::Thing, format!("thing {i}"), owner).unwrap());
+        }
+        for (i, id) in made.iter().enumerate() {
+            if i % 5 == 0 {
+                w.set_owner(*id, if i % 2 == 0 { ada } else { god }).unwrap();
+            }
+            if i % 7 == 0 {
+                // Refused for the handful of low dbrefs the bootstrap holds,
+                // and that is fine: what is being checked is that the index
+                // agrees with the store, whatever the store allowed.
+                let _ = w.destroy(*id);
+            }
+        }
+        let kept: Vec<(Dbref, Vec<Dbref>)> = {
+            let mut all: Vec<(Dbref, Vec<Dbref>)> =
+                w.owned.iter().map(|(k, v)| (*k, v.clone())).collect();
+            all.sort();
+            all
+        };
+        w.reindex_owners();
+        let rebuilt: Vec<(Dbref, Vec<Dbref>)> = {
+            let mut all: Vec<(Dbref, Vec<Dbref>)> =
+                w.owned.iter().map(|(k, v)| (*k, v.clone())).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(kept, rebuilt, "keeping it and rebuilding it disagree");
+        index_agrees(&w);
+    }
+
+    #[test]
+    fn a_world_read_back_off_disk_knows_who_owns_what() {
+        // A snapshot carries objects, not indexes. If loading did not rebuild
+        // this, every server would come back up with an empty one and quietly
+        // answer "you own nothing" for ever.
+        let mut w = World::new();
+        let god = w.create_self_owned(ObjType::Player, "God").unwrap();
+        let lamp = w.create(ObjType::Thing, "brass lamp", god).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("gom-owned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = crate::db::snapshot::write(&w, &dir).unwrap();
+        let (back, _) = crate::db::snapshot::read(&path).unwrap();
+        assert_eq!(back.owned_by(god), &[god, lamp]);
+        index_agrees(&back);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// A world with the three bootstrap objects in place, built through the

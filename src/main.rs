@@ -817,6 +817,10 @@ async fn run_world(args: WorldArgs) -> Result<()> {
         hub.lock().expect("hub lock").attach_fetcher(fetcher);
     }
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
+    // Its own task rather than a turn inside the script ticker: a hundred
+    // milliseconds between slices would make a walk of a large world take
+    // minutes, and searching is something somebody is sitting and waiting for.
+    let searcher = tokio::spawn(run_searches(Arc::clone(&hub)));
 
     // Two ways this ends, and both are orderly. The socket closing is the
     // ordinary one — the gate has gone, or is replacing this world. SIGTERM is
@@ -837,6 +841,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
     flusher.abort();
     dumper.abort();
     ticker.abort();
+    searcher.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -1067,6 +1072,37 @@ async fn run_scripts(hub: net::Shared, tick_ms: u64) {
         ticker.tick().await;
         let Ok(mut hub) = hub.lock() else { break };
         hub.run_scripts();
+    }
+}
+
+/// Give every unfinished search a slice, letting go of the lock between each.
+///
+/// The one place in the server that deliberately does a piece of work and then
+/// stops. Everything else holds the world lock for as long as it takes, which
+/// is right when what it takes is bounded — but a search of the whole store is
+/// not bounded by anything except how big somebody's world has grown, and at a
+/// million objects it is about a tenth of a second. A tenth of a second in
+/// which nobody can type is not something to spend on a search box.
+///
+/// So: one slice of about two milliseconds, drop the lock, and hand the
+/// runtime back. Under no other load that finishes a million objects in
+/// roughly the same tenth of a second it would have taken anyway; under load
+/// it interleaves with everything else, which is the point. When nothing is
+/// searching it sleeps, rather than spinning on an empty map.
+async fn run_searches(hub: net::Shared) {
+    const IDLE: std::time::Duration = std::time::Duration::from_millis(25);
+    loop {
+        let working = {
+            let Ok(mut hub) = hub.lock() else { break };
+            hub.carry_on_searching()
+        };
+        if working {
+            // Straight back for the next slice, but not before everything else
+            // waiting has had its turn.
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(IDLE).await;
+        }
     }
 }
 

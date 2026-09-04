@@ -160,6 +160,51 @@ swappable, and both are enforced by tests: anything listened to on `document`,
 through `every` or `after`, so `detach` can take them all away again; and the
 socket is not reachable from `app.js` at all.
 
+## The object explorer
+
+One window. `WHO` in the master room opens it with People and Connected already
+ticked and the answer already in it; the Object Explorer beside it opens it with
+nothing decided. Two windows would have been two lists of people to keep
+agreeing with each other.
+
+The search box takes part of a name, or a pattern: `*` for any run and `?` for
+exactly one. Wildcards only bite when you type one — `bra` finds the brass lamp,
+`br*ss` does not, because three letters typed into a search box mean "containing
+these".
+
+Four checkmarks: **People**, **Objects**, **Connected only** (which narrows
+people and greys out when there are none in the question), and **All**, which is
+shown only to somebody who may control other people's things. A hidden checkmark
+is not a permission, so `all` is checked again where it is answered.
+
+### Why it does not stop the server
+
+Every connection, the scheduler and the journal go through one lock. A search
+holding it is a search that stops the world, and a full name scan measures at
+122 ms per million objects in a debug build. So the questions are separated by
+what they can be answered *from*:
+
+| question | answered from | cost |
+|---|---|---|
+| connected people | `Presence` | who is here |
+| all people | `World.players` | how many characters exist |
+| your things | `World.owned_by` | what you own |
+| everything | a walk | the world |
+
+Only the last is a walk, and only somebody who may control other people's things
+can ask for one. `World.owned` — owner to their things — is **derived at load and
+never written down**. A chain threaded through the objects would be snapshotted,
+so it could come back wrong, so it would need a pass to find and repair it. This
+cannot come back wrong because it does not come back at all; within a run it is
+kept by the same methods that keep `players`, and `World` has no public
+`get_mut` so nothing can change an owner behind them.
+
+The walk itself comes back unfinished on purpose. `explore::ask` does about two
+milliseconds of work and says where it got to; `run_searches` drops the lock,
+yields, and comes back. A million objects is sixty slices — the same tenth of a
+second it would have taken anyway, in pieces nobody waits behind. It stops early
+at 200 results, so only a search matching *nothing* ever reaches the end.
+
 ## The world
 
 Rooms sit on a grid. `@dig Observatory = north` makes a room to the north and

@@ -1634,7 +1634,14 @@ mod tests {
         // and an application nobody could reach would not be an application.
         assert_eq!(
             names,
-            ["Admin", "Logout", "Picture Editor", "Script Editor"]
+            [
+                "Admin",
+                "Logout",
+                "Object Explorer",
+                "Picture Editor",
+                "Script Editor",
+                "WHO"
+            ]
         );
     }
 

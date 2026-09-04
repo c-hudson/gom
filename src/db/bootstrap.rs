@@ -267,6 +267,8 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
             write_picture_editor as fn(&mut World, Dbref),
         ),
         ("script-editor", "Script Editor", write_script_editor),
+        ("who", "WHO", write_who),
+        ("explorer", "Object Explorer", write_explorer),
     ] {
         match existing(world, tool) {
             Some(id) => {
@@ -486,6 +488,46 @@ fn write_script_editor(world: &mut World, id: Dbref) {
     stamp_script(world, id, "\
 on double_click
   edit \"script\" of me
+end double_click
+",
+    );
+}
+
+/// WHO, which is the object explorer with its question already asked.
+///
+/// The oldest command in any MUD, and here it is not a command at all: it is
+/// the same window the explorer opens, with People and Connected already
+/// ticked and the answer already in it. Which is the whole reason there is one
+/// window rather than two — a WHO that was its own thing would be a second
+/// list of people to keep agreeing with the first.
+fn write_who(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Double-click to see who is connected. It is the object explorer with \
+         People and Connected already ticked, so you can widen the search from \
+         there rather than starting again.",
+    );
+    stamp_script(world, id, "\
+on double_click
+  explore \"connected\"
+end double_click
+",
+    );
+}
+
+/// The same window, opened with nothing decided.
+fn write_explorer(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Double-click to search the world: people, your own things, and — if \
+         you may control other people's — everything. The box takes part of a \
+         name, or a pattern with * and ?.",
+    );
+    stamp_script(world, id, "\
+on double_click
+  explore \"\"
 end double_click
 ",
     );
@@ -1002,8 +1044,9 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 6,
-            "Admin, Logout, the two editors, the Approval Gallery and Connect Four"
+            seeded, 8,
+            "Admin, Logout, the two editors, WHO, the Object Explorer, \
+             the Approval Gallery and Connect Four"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1479,20 +1522,22 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            6,
-            "Admin, Logout, two editors, the Gallery and Connect Four"
+            8,
+            "Admin, Logout, two editors, WHO, the Explorer, the Gallery and Connect Four"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 6, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 8, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
             "Picture Editor",
             "Script Editor",
+            "WHO",
+            "Object Explorer",
             "Approval Gallery",
             "Connect Four",
         ] {

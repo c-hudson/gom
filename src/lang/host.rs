@@ -80,6 +80,7 @@ pub struct WorldHost<'a> {
     /// front of somebody needs the hub, which knows their connections, and the
     /// host is built fresh every tick.
     opened: Vec<Opened>,
+    explored: Vec<Explored>,
     /// Characters a script has asked to be disconnected.
     ///
     /// Collected for the same reason as the two above: connections belong to
@@ -102,6 +103,21 @@ pub struct Opened {
     pub viewer: Dbref,
     pub target: Dbref,
     pub kind: String,
+}
+
+/// The object explorer, asked for by a script.
+///
+/// Deliberately not an `Opened` with a kind of its own. Every editor is an
+/// editor *of* something, and this is a search — there is no object it is
+/// showing, and pretending there was would mean inventing one for `WHO` to
+/// point at.
+#[derive(Debug, Clone)]
+pub struct Explored {
+    pub viewer: Dbref,
+    /// What the checkmarks start as. `"connected"` is the `WHO` preset: people
+    /// and connected, with the answer already in the window. Anything else
+    /// opens it as it is, for somebody to ask their own question.
+    pub preset: String,
 }
 
 /// A panel a script has asked to be put in front of somebody.
@@ -128,6 +144,7 @@ impl<'a> WorldHost<'a> {
             shown: Vec::new(),
             sent: Vec::new(),
             opened: Vec::new(),
+            explored: Vec::new(),
             booted: Vec::new(),
             request: None,
             fetcher: None,
@@ -665,6 +682,21 @@ impl Host for WorldHost<'_> {
             // Opened for whoever set the script off, like everything else a
             // script puts on a screen. Which object is being edited is the
             // argument; who is looking at it never is.
+            // The object explorer. Like `edit`, it is shown to whoever set the
+            // script off — a script that could name whose screen to open a
+            // window on would be a script that could fill somebody else's
+            // desktop from across the world.
+            "explore" => {
+                if self.actor == Dbref::NOTHING {
+                    return Err("nobody set this off, so there is nobody to show it to".into());
+                }
+                self.explored.push(Explored {
+                    viewer: self.actor,
+                    preset: Self::text_of(args, 0).trim().to_lowercase(),
+                });
+                Ok(Value::Nothing)
+            }
+
             "edit" => {
                 if self.actor == Dbref::NOTHING {
                     return Err("nobody set this off, so there is nobody to show it to".into());
@@ -1059,10 +1091,24 @@ pub fn into_output(host: WorldHost<'_>) -> Output {
 
 /// Everything a tick produced: what was said, what windows and editors were
 /// opened, what one object asked another to do, and who was shown the door.
-pub fn into_parts(
-    host: WorldHost<'_>,
-) -> (Output, Vec<Shown>, Vec<Sent>, Vec<Dbref>, Vec<Opened>) {
-    (host.out, host.shown, host.sent, host.booted, host.opened)
+pub type Parts = (
+    Output,
+    Vec<Shown>,
+    Vec<Sent>,
+    Vec<Dbref>,
+    Vec<Opened>,
+    Vec<Explored>,
+);
+
+pub fn into_parts(host: WorldHost<'_>) -> Parts {
+    (
+        host.out,
+        host.shown,
+        host.sent,
+        host.booted,
+        host.opened,
+        host.explored,
+    )
 }
 
 /// How many other things one script may set off in a single turn.

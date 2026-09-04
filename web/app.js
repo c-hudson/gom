@@ -730,6 +730,9 @@ function makeApp(ctx, saved) {
       case "editor":
         openEditor(message);
         break;
+      case "explorer":
+        showExplorer(message);
+        break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
         break;
@@ -3149,6 +3152,227 @@ function makeApp(ctx, saved) {
   // items, some buttons, and how many may be picked — and this decides what
   // that looks like. Neither end knows anything about the other's business,
   // which is what makes the Approval Gallery a script rather than a feature.
+
+  // ---- The object explorer ----
+  //
+  // One window, and `WHO` is that window with its question already asked. Two
+  // would have meant two lists of people to keep agreeing with each other.
+  //
+  // Nothing here decides what may be seen. The checkmarks are a request; the
+  // answer says what was actually searched, and the window follows the answer
+  // rather than what it asked for — so a page that asked for the whole world
+  // and was given its own things shows its own things, and shows that it did.
+
+  const EXPLORER = "explorer";
+
+  /** What the window last asked for, so a keystroke can ask again. */
+  let exploring = null;
+
+  function showExplorer(view) {
+    const made = windows.get(EXPLORER);
+    const panel = made || buildExplorer();
+    if (!panel) return;
+    drawFound(panel, view);
+    if (view.open && made) raise(made);
+  }
+
+  /** Ask the world, with whatever the window is currently set to. */
+  function askExplorer(open) {
+    if (!exploring) return;
+    send({
+      type: "explore",
+      query: exploring.query,
+      people: exploring.people,
+      objects: exploring.objects,
+      connected: exploring.connected,
+      all: exploring.all,
+      open: !!open,
+    });
+  }
+
+  function buildExplorer() {
+    const made = makeWindow({
+      key: EXPLORER,
+      title: "Object Explorer",
+      className: "detail-explorer",
+    });
+    opening.set(made.key, { type: "explorer", open: true, rows: [] });
+
+    const find = document.createElement("div");
+    find.className = "explorer-find";
+
+    const box = document.createElement("label");
+    box.className = "explorer-box";
+    const field = document.createElement("input");
+    field.type = "search";
+    field.placeholder = "name, or br*ss, or ad?ick";
+    field.setAttribute("aria-label", "Filter by name");
+    field.autocomplete = "off";
+    box.appendChild(field);
+    find.appendChild(box);
+
+    const ticks = document.createElement("div");
+    ticks.className = "explorer-ticks";
+    const boxes = {};
+    for (const [key, label] of [
+      ["people", "People"],
+      ["objects", "Objects"],
+      ["connected", "Connected only"],
+      ["all", "All"],
+    ]) {
+      const tick = document.createElement("label");
+      tick.className = "explorer-tick";
+      tick.dataset.tick = key;
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      const mark = document.createElement("span");
+      mark.className = "explorer-mark";
+      const text = document.createElement("span");
+      text.textContent = label;
+      tick.append(input, mark, text);
+      ticks.appendChild(tick);
+      boxes[key] = input;
+    }
+    find.appendChild(ticks);
+    made.body.appendChild(find);
+
+    const list = document.createElement("div");
+    list.className = "explorer-list";
+    made.body.appendChild(list);
+
+    const foot = document.createElement("div");
+    foot.className = "explorer-foot";
+    made.body.appendChild(foot);
+
+    made.panel.explorer = { field: field, boxes: boxes, list: list, foot: foot };
+
+    // Typed rather than pressed: a search box that needed a button would be a
+    // search box people stopped using. Debounced, because a keystroke is not a
+    // question — it is somebody part way through asking one.
+    let soon = null;
+    const changed = function () {
+      if (soon) stop(soon);
+      soon = after(180, function () {
+        soon = null;
+        readExplorer(made.panel);
+        askExplorer(false);
+      });
+    };
+    field.addEventListener("input", changed);
+    for (const key of Object.keys(boxes)) {
+      boxes[key].addEventListener("change", function () {
+        readExplorer(made.panel);
+        askExplorer(false);
+      });
+    }
+    return made.panel;
+  }
+
+  /** Take what the window is set to, and remember it as the question. */
+  function readExplorer(panel) {
+    const parts = panel.explorer;
+    if (!parts) return;
+    exploring = {
+      query: parts.field.value,
+      people: parts.boxes.people.checked,
+      objects: parts.boxes.objects.checked,
+      connected: parts.boxes.connected.checked,
+      all: parts.boxes.all.checked,
+    };
+  }
+
+  function drawFound(panel, view) {
+    const parts = panel.explorer;
+    if (!parts) return;
+
+    // The answer decides, not the request. A page that asked for the whole
+    // world and was given its own things must show its own things and say so,
+    // or somebody would read a short list as an empty world.
+    const asked = view.asked || {};
+    for (const key of ["people", "objects", "connected", "all"]) {
+      if (typeof asked[key] === "boolean") parts.boxes[key].checked = asked[key];
+    }
+    readExplorer(panel);
+
+    // Hidden rather than disabled for somebody who cannot control other
+    // people's things: a control that is there but refuses is a control that
+    // has to be explained.
+    const all = parts.boxes.all.closest(".explorer-tick");
+    if (all) all.hidden = !view.may_see_all;
+    // It narrows people and says nothing about objects, so it stops offering
+    // to when there are no people in the question.
+    const only = parts.boxes.connected.closest(".explorer-tick");
+    if (only) only.classList.toggle("explorer-idle", !parts.boxes.people.checked);
+    parts.boxes.connected.disabled = !parts.boxes.people.checked;
+
+    parts.list.textContent = "";
+    const rows = Array.isArray(view.rows) ? view.rows : [];
+    if (!parts.boxes.people.checked && !parts.boxes.objects.checked) {
+      parts.list.appendChild(explorerNote("Nothing is ticked, so there is nothing to look through."));
+    } else if (!rows.length) {
+      parts.list.appendChild(
+        explorerNote(view.done ? "Nothing here is called that." : "Searching…")
+      );
+    } else {
+      for (const one of rows) parts.list.appendChild(explorerRow(one));
+    }
+
+    const counted = rows.length + (view.capped ? "+" : "");
+    parts.foot.textContent = view.done
+      ? counted + " found"
+      : counted + " found · searching " + (view.looked || 0) + "…";
+  }
+
+  function explorerNote(text) {
+    const said = document.createElement("p");
+    said.className = "explorer-none";
+    said.textContent = text;
+    return said;
+  }
+
+  function explorerRow(one) {
+    const row = document.createElement("div");
+    row.className = "explorer-row";
+    row.dataset.dbref = one.dbref;
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+
+    const ref = document.createElement("span");
+    ref.className = "explorer-ref";
+    ref.textContent = "#" + one.dbref;
+
+    const who = document.createElement("span");
+    who.className = "explorer-who";
+    const name = document.createElement("b");
+    name.textContent = one.name;
+    who.appendChild(name);
+    if (one.where) {
+      const where = document.createElement("span");
+      where.className = "explorer-where";
+      where.textContent = one.kind === "exit" ? one.where : "in " + one.where;
+      who.appendChild(where);
+    }
+
+    row.append(ref, who);
+    // A chair is not asleep, it is a chair — so a thing is given no state
+    // rather than one that would read as being away.
+    if (one.connected !== null && one.connected !== undefined) {
+      const state = document.createElement("span");
+      state.className = one.connected ? "explorer-state explorer-up" : "explorer-state";
+      state.textContent = one.connected ? "connected" : "away";
+      row.appendChild(state);
+    }
+
+    // The same gesture as an icon: what a row stands for is an object, and
+    // double-clicking an object is how this desktop opens one.
+    row.addEventListener("dblclick", function () {
+      send({ type: "open", dbref: one.dbref });
+    });
+    row.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") send({ type: "open", dbref: one.dbref });
+    });
+    return row;
+  }
 
   function openPanel(view) {
     const chosen = new Set();

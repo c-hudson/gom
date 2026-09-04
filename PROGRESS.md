@@ -3036,3 +3036,40 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   thing to leave out of the answer is the asker, who appears in its own
   container's contents. Bounded at 32 levels: containment cannot loop, and a
   function that would hang the server if it ever did is not worth the saving.
+- 27.2: The object explorer. One window: `WHO` opens it with its question
+  already asked, the Object Explorer opens it with nothing decided. Two windows
+  would have been two lists of people to keep agreeing with each other.
+- 27.2: An owner index on `World` — owner to their things, sorted vectors,
+  derived at load and never written down. A chain threaded through the objects
+  is what old servers do, and it is why they need a pass to find and repair it:
+  the chain is in the database, so it can come back wrong. This cannot, because
+  it does not come back at all. It is also faster to walk — an owner's dbrefs
+  sit contiguous, against one random jump into the whole store per hop.
+- 27.2: Measured before deciding anything. A full name scan is 1.2 ms at ten
+  thousand objects, 12 ms at a hundred thousand and 122 ms at a million, in a
+  debug build. A hand-rolled allocation-free matcher was four times *slower*
+  than `to_lowercase().contains()`, whose substring search is vectorised — the
+  obvious micro-optimisation was the wrong move.
+- 27.2: So every question but one is a lookup: connected from `Presence`, all
+  people from `World.players`, your things from the new index. Only "All" walks,
+  and only somebody who may control other people's things may ask for it.
+- 27.2: That walk comes back unfinished on purpose. About two milliseconds of
+  work, then it says where it got to; `run_searches` drops the lock, yields, and
+  comes back. A million objects is sixty slices — the same tenth of a second in
+  total, in pieces nobody waits behind. Its own task rather than a turn in the
+  script ticker: a hundred milliseconds between slices would make a large search
+  take minutes, and somebody is sitting there waiting for it.
+- 27.2: A cap of 200 rather than pages. Nobody reads the four hundredth row;
+  they narrow the search. What the cap buys is that a search which *matches* is
+  over at once however large the world is, and only a search matching nothing
+  has to reach the end of anything.
+- 27.2: The checkmarks are a request, not a permission. `all` is checked again
+  where it is answered, and the window follows what the answer says was actually
+  searched rather than what it asked for — so a page that asked for the world
+  and got its own things shows its own things, and shows that it did.
+- 27.2: New GOMTalk verb `explore`, and it is not an `edit` with a new kind.
+  Every editor is an editor *of* something; this is a search, with no object it
+  is showing, and pretending there was one would mean inventing something for
+  `WHO` to point at.
+- 27.2: Checked live over a real WebSocket: a WHO came back having looked at
+  exactly one object, which is the whole performance claim in one number.
