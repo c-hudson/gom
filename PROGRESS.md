@@ -3021,3 +3021,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   lighting up on each one the pointer crosses is the furniture that was taken
   away in 26.4. There is one world window, it is always there, and it is the
   one that has to say what it does.
+- 27.1: Connect Four inside a folder announced there was nobody to play
+  against while standing in a room full of people. It asked `things(here)`, and
+  `here` for a game inside a folder is the folder — so it found the folder's
+  contents, which are no players at all.
+- 27.1: New GOMTalk function `around(x)`: everything in the place `x` is in,
+  and in every place that place is in, outward until the room. Not
+  `things(here)` with a loop bolted on — the question a thing in a box wants
+  answered is "who is near me", and that is a different question from "what is
+  in my container". Somebody standing in a room can be reached by a thing in a
+  box on its floor, and this is the function that says so.
+- 27.1: It walks outward from what `x` is *in* rather than from `x`, because
+  what is around a box is not what is inside it — which also means the only
+  thing to leave out of the answer is the asker, who appears in its own
+  container's contents. Bounded at 32 levels: containment cannot loop, and a
+  function that would hang the server if it ever did is not worth the saving.

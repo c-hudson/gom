@@ -17,6 +17,13 @@ use crate::lang::net::{self, Fetcher, Method, Request, RequestId};
 use crate::net::panel::{Button, Draft, Item, Layout, Select};
 use crate::lang::value::Value;
 use crate::lang::vm::Host;
+
+/// How far outward `around` will walk before giving up.
+///
+/// Containment cannot loop — the world refuses to build one — so this is not
+/// a guard against something that happens. It is a guard against a function
+/// that would hang the server if it ever did.
+const MOST_LEVELS: usize = 32;
 use crate::perm;
 use crate::session::Presence;
 
@@ -964,6 +971,48 @@ impl Host for WorldHost<'_> {
                     None => Value::Nothing,
                 })
             }
+            // Everything in the same place as this, and in every place that
+            // place is in, outward until the room.
+            //
+            // `things(here)` is not the same question, and the difference is
+            // where a reported bug lived: an object sitting inside a folder
+            // has that folder as `here`, so a game that looked for players
+            // with `things(here)` found the folder's contents and announced
+            // that there was nobody to play against — while the room it was
+            // standing in was full of people. Somebody in a room can be
+            // reached by a thing in a box on the floor of that room, and this
+            // is the function that says so.
+            "around" => {
+                let from = args
+                    .first()
+                    .and_then(|v| self.resolve(v))
+                    .unwrap_or_else(|| self.where_am_i());
+                let mut found: Vec<String> = Vec::new();
+                // Outward from what it is *in*, not from itself: what is
+                // around a box is not what is inside it. Which also means the
+                // only thing that has to be left out of the answer is the
+                // asker, who is in its own container's contents.
+                let mut at = self.world.get(from).map_or(Dbref::NOTHING, |o| o.location);
+                let mut climbed: Vec<Dbref> = vec![from];
+                // Bounded rather than trusted. Containment cannot loop — the
+                // world refuses to make one — but a function that walked for
+                // ever if it ever did would turn an impossible bug into a hung
+                // server.
+                for _ in 0..MOST_LEVELS {
+                    if at == Dbref::NOTHING || climbed.contains(&at) {
+                        break;
+                    }
+                    climbed.push(at);
+                    let Some(object) = self.world.get(at) else { break };
+                    for id in &object.contents {
+                        if *id != from {
+                            found.push(id.to_string());
+                        }
+                    }
+                    at = object.location;
+                }
+                Ok(Value::text(found.join(" ")))
+            }
             "pending" => {
                 // Only for scripts whose owner could moderate by hand. A queue
                 // is a list of things people have not agreed to show yet.
@@ -1046,7 +1095,7 @@ pub const VERBS: &[&str] = &[
 /// The functions a script may call, for `help`.
 pub const FUNCTIONS: &[&str] = &[
     "length", "upper", "lower", "trim", "name", "number", "words", "word", "contents",
-    "here", "random", "things", "pending",
+    "here", "random", "things", "around", "pending",
 ];
 
 #[cfg(test)]
@@ -1131,6 +1180,59 @@ mod tests {
         let mut scene = scene();
         let refused = run_for_booted(&mut scene, "quit me").unwrap_err();
         assert!(refused.contains("takes nothing"), "{refused}");
+    }
+
+    #[test]
+    fn a_thing_in_a_box_can_still_see_the_room_it_is_standing_in() {
+        // The reported bug, exactly. Connect Four looked for players with
+        // `things(here)`, and `here` for a game inside a folder is the folder
+        // — so it found the folder's contents, found no players, and announced
+        // that there was nobody to play against while standing in a room full
+        // of people.
+        let mut scene = scene();
+        let folder = scene
+            .world
+            .create(ObjType::Thing, "Applications", scene.alice)
+            .unwrap();
+        scene.world.move_to(folder, Dbref::LIMBO).unwrap();
+        scene.world.move_to(scene.lamp, folder).unwrap();
+
+        // What it used to ask, and the answer that caused the bug.
+        let inside = run(&mut scene, "tell the actor things(here)").unwrap();
+        assert!(
+            !inside.lines_for(scene.alice).is_empty(),
+            "the control said nothing at all, so it proves nothing either way"
+        );
+        assert!(
+            !inside.lines_for(scene.alice).join(" ").contains(&scene.alice.to_string()),
+            "the old question found her after all, so this proves nothing"
+        );
+
+        // What it asks now.
+        let outward = run(&mut scene, "tell the actor around(me)").unwrap();
+        let said = outward.lines_for(scene.alice).join(" ");
+        assert!(
+            said.contains(&scene.alice.to_string()),
+            "somebody standing in the room is out of reach of a thing on its floor: {said}"
+        );
+        assert!(
+            said.contains(&folder.to_string()),
+            "the box it is in is not in reach either: {said}"
+        );
+    }
+
+    #[test]
+    fn looking_outward_never_counts_the_same_place_twice() {
+        // A thing in a room is in the room's contents, and the room is what
+        // the walk climbs to — so without this the thing would find itself.
+        let mut scene = scene();
+        let outward = run(&mut scene, "tell the actor around(me)").unwrap();
+        let said = outward.lines_for(scene.alice).join(" ");
+        let mine = scene.lamp.to_string();
+        assert!(
+            !said.split(' ').any(|word| word == mine),
+            "a thing found itself standing next to itself: {said}"
+        );
     }
 
     fn run(scene: &mut Scene, source: &str) -> Result<Output, String> {
