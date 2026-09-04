@@ -144,6 +144,26 @@ pub async fn handler(
 }
 
 /// Serve one browser for as long as it stays connected.
+/// Turn serde's complaint into something an operator can act on.
+///
+/// `unknown variant \`explore\`` is a true sentence and a useless one. It has
+/// exactly one cause: the page is newer than the world it is talking to. The
+/// page's files are read from disk on every request, so a deploy replaces them
+/// at once — while the world is a running process holding the binary it was
+/// started from, and only `@restart` replaces that. So a page that has been
+/// updated and a world that has not is not an edge case, it is the ordinary
+/// order of a deploy, and the message should say what to do about it.
+fn explain_refusal(complaint: &str) -> String {
+    if complaint.contains("unknown variant") {
+        return format!(
+            "This desktop is newer than the world it is talking to, so the world \
+             does not know what it just asked for ({complaint}). Rebuild and \
+             @restart to load the new world; the page is already up to date."
+        );
+    }
+    format!("bad message: {complaint}")
+}
+
 async fn run(
     socket: WebSocket,
     link: std::sync::Arc<crate::ipc::link::WorldLink>,
@@ -225,7 +245,7 @@ async fn run(
                     Err(e) => {
                         let _ = tx.send(Wire::Event(json!({
                             "type": "error",
-                            "text": format!("bad message: {e}"),
+                            "text": explain_refusal(&e.to_string()),
                         })));
                     }
                 }
@@ -248,6 +268,32 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_ahead_of_its_world_is_told_what_to_do_about_it() {
+        // Reported: `bad message: unknown variant \`explore\`` — a true
+        // sentence and a useless one. It has one cause and one cure, and
+        // neither is in it. The page's files are read from disk on every
+        // request, so a deploy replaces them at once; the world is a running
+        // process holding the binary it started from, and only `@restart`
+        // replaces that. A page ahead of its world is the ordinary order of a
+        // deploy rather than an edge case.
+        let said = explain_refusal("unknown variant `explore`, expected one of `cmd`");
+        assert!(said.contains("@restart"), "{said}");
+        assert!(said.contains("newer than the world"), "{said}");
+        // The complaint is still in there: whoever reads this may want to know
+        // which message it was.
+        assert!(said.contains("explore"), "{said}");
+    }
+
+    #[test]
+    fn every_other_complaint_is_reported_as_it_was_made() {
+        // A malformed frame is the page's own bug, and dressing it up as a
+        // deploy problem would send somebody restarting a perfectly good world.
+        let said = explain_refusal("invalid type: floating point `55.5`, expected i64");
+        assert!(said.starts_with("bad message: "), "{said}");
+        assert!(!said.contains("@restart"), "{said}");
+    }
+
     use super::*;
 
     fn parse(raw: &str) -> Result<ClientMessage, serde_json::Error> {

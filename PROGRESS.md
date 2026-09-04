@@ -3073,3 +3073,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   `WHO` to point at.
 - 27.2: Checked live over a real WebSocket: a WHO came back having looked at
   exactly one object, which is the whole performance claim in one number.
+- 27.3: The search box's placeholder read "name, or br*ss, or ad?ick". The
+  second example reads as something it should not, which is nobody's fault but
+  the person who wrote it. It says "Name" now, and there is a wider lesson in
+  it: a placeholder is on screen for everybody who opens the window, whether or
+  not they wanted an example, so an example is the wrong thing to spend one on.
+  The wildcards are explained in the object's own description, which is read by
+  somebody who went looking for them.
+- 27.3: `bad message: unknown variant \`explore\`` is a true sentence and a
+  useless one. It has exactly one cause and one cure, and neither was in it: the
+  page's files are read from disk on every request, so a deploy replaces them at
+  once, while the world is a running process holding the binary it started from
+  and only `@restart` replaces that. A page ahead of its world is the ordinary
+  order of a deploy, not an edge case, and the message now says so and says what
+  to do. Every other complaint is still reported exactly as it was made —
+  dressing a malformed frame up as a deploy problem would send somebody
+  restarting a perfectly good world.

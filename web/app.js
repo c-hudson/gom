@@ -3205,7 +3205,7 @@ function makeApp(ctx, saved) {
     box.className = "explorer-box";
     const field = document.createElement("input");
     field.type = "search";
-    field.placeholder = "name, or br*ss, or ad?ick";
+    field.placeholder = "Name";
     field.setAttribute("aria-label", "Filter by name");
     field.autocomplete = "off";
     box.appendChild(field);

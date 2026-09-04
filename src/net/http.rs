@@ -1625,6 +1625,22 @@ mod tests {
     }
 
     #[test]
+    fn the_search_box_suggests_nothing_but_what_to_type_in_it() {
+        // A placeholder is on screen for everybody who opens the window,
+        // whether or not they were looking for an example — so an example is
+        // the wrong thing to spend it on. Wildcards are explained in the
+        // object's own description, which is read by somebody who went looking.
+        let js = asset("app.js");
+        let build = body_of(&js, "function buildExplorer()");
+        let at = build
+            .find("field.placeholder = ")
+            .expect("the search box has no placeholder");
+        let line = build[at..].lines().next().unwrap_or_default();
+        assert!(line.contains("\"Name\""), "{line}");
+        assert!(!line.contains('?') && !line.contains('*'), "{line}");
+    }
+
+    #[test]
     fn a_json_string_cannot_be_broken_out_of() {
         // Every value `/version` reports is an ETag, and an ETag is quoted by
         // construction — so the character that would end the string early is
