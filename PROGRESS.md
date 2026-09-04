@@ -2866,3 +2866,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   another function's scope, which was the shape of the `kind` bug in 24.3 —
   that half is covered by the tests that slice a single function body, and the
   two together cover both.
+- 26.4: The corner grips draw nothing now. They showed a bracket while a window
+  was hovered, so four marks appeared on every window the pointer crossed — a
+  box drawn around the one thing whose job is to be unobtrusive. The area and
+  the cursor stay, and the cursor is how every window on every desktop
+  announces this anyway.
+- 26.4: **Moving an icon was refused outright**, with `invalid type: floating
+  point 55.5, expected i64`. A box measured on screen is a float —
+  `getBoundingClientRect` answers 55.5 as readily as 55 — and the world stores
+  a whole number of pixels, so the drag went nowhere and the icon sprang back.
+  Rounded at the boundary rather than in each caller: there is one place where
+  a position leaves the page, and a rule applied anywhere else is a rule the
+  next caller forgets.

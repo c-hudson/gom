@@ -659,10 +659,15 @@ html, body {
 
 /* ---- Corner grips ----
  *
- * One on each corner of anything resizable. Big enough to hit without care and
- * invisible until the pointer is near, because four visible tabs on every
- * window would be four pieces of furniture on a page that is mostly other
- * people's pictures.
+ * One on each corner of anything resizable, and *nothing drawn at all*. They
+ * used to show a corner bracket while the window was hovered, which meant four
+ * marks appearing on every window the pointer crossed — furniture on a page
+ * that is mostly other people's pictures, and a box drawn around a thing whose
+ * whole job is to be unobtrusive.
+ *
+ * The pointer still says so: the cursor changes over each corner, which is how
+ * every window on every desktop announces this and is the one hint that costs
+ * nothing to look at.
  *
  * Above the window's own contents, or a picture filling its window would take
  * the corners away from it. */
@@ -679,21 +684,6 @@ html, body {
 .grip-sw { bottom: -2px; left: -2px; cursor: nesw-resize; }
 .grip-se { bottom: -2px; right: -2px; cursor: nwse-resize; }
 
-/* A hint of the corner it holds, on hover and while dragging. */
-.detail:hover > .grip::after,
-#desktop.resizing .grip::after {
-  content: "";
-  position: absolute;
-  inset: 2px;
-  border: 2px solid var(--edge);
-  border-radius: 3px;
-}
-.grip-nw::after { border-right: none; border-bottom: none; }
-.grip-ne::after { border-left: none; border-bottom: none; }
-.grip-sw::after { border-right: none; border-top: none; }
-.grip-se::after { border-left: none; border-top: none; }
-.grip:hover::after { border-color: var(--accent); }
-
 /* The world window keeps its own top-left grip, which is drawn always because
    it is also the thing that says the window can be resized at all. The other
    three appear once it is floating: docked, the layout pins its bottom and
@@ -705,13 +695,6 @@ html, body {
 #desktop.text-floating #textwindow > .grip-ne,
 #desktop.text-floating #textwindow > .grip-sw,
 #desktop.text-floating #textwindow > .grip-se { display: block; }
-#desktop.text-floating #textwindow > .grip::after {
-  content: "";
-  position: absolute;
-  inset: 2px;
-  border: 2px solid var(--edge);
-  border-radius: 3px;
-}
 
 #textwindow-bar {
   display: flex;

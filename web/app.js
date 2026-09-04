@@ -810,10 +810,31 @@
     };
   }
 
-  /** Tell the world where things were put, in one message. */
+  /**
+   * Tell the world where things were put, in one message.
+   *
+   * Rounded here, at the edge, because here is where it stops being the
+   * page's business. A box measured on screen is a float — `getBoundingClientRect`
+   * answers 55.5 as readily as 55 — and the world stores a whole number of
+   * pixels, so an unrounded drag was refused outright with "invalid type:
+   * floating point `55.5`, expected i64" and the icon sprang back.
+   *
+   * At the boundary rather than in each caller: there is one place where these
+   * leave the page, and a rule applied anywhere else is a rule the next caller
+   * will forget.
+   */
   function reportPlaces(places) {
     if (!places.length) return;
-    send({ type: "place_icons", at: places });
+    send({
+      type: "place_icons",
+      at: places.map(function (spot) {
+        return {
+          dbref: Math.round(spot.dbref),
+          x: Math.round(spot.x),
+          y: Math.round(spot.y),
+        };
+      }),
+    });
   }
 
   /**

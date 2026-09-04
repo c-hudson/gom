@@ -1277,6 +1277,50 @@ mod tests {
     }
 
     #[test]
+    fn a_corner_grip_draws_nothing() {
+        // It used to show a bracket while the window was hovered, so four
+        // marks appeared on every window the pointer crossed — a box drawn
+        // around a thing whose whole job is to be unobtrusive.
+        let css = asset("desktop.css");
+        assert!(
+            !css.contains(".grip::after") && !css.contains(".grip-nw::after"),
+            "a corner grip still draws itself"
+        );
+        let grip = css
+            .split("\n.grip {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no grip is styled");
+        for painted in ["border", "background", "outline", "box-shadow"] {
+            assert!(!grip.contains(painted), "a grip paints {painted}:\n{grip}");
+        }
+    }
+
+    #[test]
+    fn a_corner_grip_still_works_and_still_says_so() {
+        // Invisible is not the same as absent. The area stays, and the cursor
+        // is what announces it — which is how every window on every desktop
+        // says this, and the one hint that costs nothing to look at.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("function resizeByCorners"), "nothing resizes by corner");
+        for corner in ["nw", "ne", "sw", "se"] {
+            let rule = css
+                .split(&format!(".grip-{corner} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("no .grip-{corner}"));
+            assert!(rule.contains("resize"), ".grip-{corner} has no cursor: {rule}");
+        }
+        let grip = css
+            .split("\n.grip {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no grip is styled");
+        assert!(grip.contains("width") && grip.contains("height"), "a grip has no area: {grip}");
+    }
+
+    #[test]
     fn a_docked_world_window_keeps_the_one_corner_that_can_move_it() {
         // Its bottom and right edges are pinned by the layout, so the other
         // three corners would have nowhere to take it and the grip would slide
@@ -2352,6 +2396,24 @@ mod tests {
         );
         assert!(js.contains("entry.at"), "the room's position is not read");
         assert!(js.contains("\"place_icons\""), "nothing tells the room");
+    }
+
+    #[test]
+    fn a_place_leaves_the_page_as_a_whole_number() {
+        // A box measured on screen is a float — `getBoundingClientRect`
+        // answers 55.5 as readily as 55 — and the world stores a whole number
+        // of pixels. An unrounded drag was refused outright, with "invalid
+        // type: floating point `55.5`, expected i64", and the icon sprang back.
+        //
+        // Rounded at the boundary rather than in each caller: there is one
+        // place where these leave the page, and a rule applied anywhere else
+        // is a rule the next caller will forget.
+        let js = asset("app.js");
+        let report = body_of(&js, "function reportPlaces(places)");
+        assert!(
+            report.contains("Math.round(spot.x)") && report.contains("Math.round(spot.y)"),
+            "a measured position goes to the world as a float:\n{report}"
+        );
     }
 
     #[test]
