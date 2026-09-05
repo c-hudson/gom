@@ -3417,3 +3417,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   character class became five names declared nowhere. The character before the
   slash is a letter, so only the word can tell — it looks at the word now, and
   a genuine division is still a division.
+- 28.8: A window is named by its kind as well as its object. Reported: resize an
+  object's properties, then double-click it, and the player came back wearing
+  the settings table's size. A window remembers how big it was made under its
+  key, and the key was the object alone — so every kind of window on one thing
+  shared one shape, and whichever was resized last decided it for all of them.
+- 28.8: It also means the two can be open together, which is the right answer
+  for a player in particular: looking at what a thing *is* should not close what
+  it is doing.
+- 28.8: Two places knew the shape of that key and both now agree. What looks for
+  an object's windows matches either prefix and the object at the end — never a
+  panel, because closing one of those answers "cancel" to whatever script is
+  waiting on it.

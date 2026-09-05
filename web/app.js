@@ -1876,8 +1876,11 @@ function makeApp(ctx, saved) {
     // match a window open on `#12`.
     const tail = ":" + dbref;
     windows.forEach(function (panel, key) {
-      const editor = key.indexOf("editor:") === 0;
-      if (key === "object" + tail || (editor && key.slice(-tail.length) === tail)) {
+      // Both shapes end in the object: `object:<kind>:<n>` and
+      // `editor:<kind>:<n>`. A panel does not, and must not — closing one
+      // answers "cancel" to whatever script is waiting on it.
+      const ours = key.indexOf("object:") === 0 || key.indexOf("editor:") === 0;
+      if (ours && key.slice(-tail.length) === tail) {
         mine.push(key);
       }
     });
@@ -3392,7 +3395,16 @@ function makeApp(ctx, saved) {
   function openWindow(view) {
     const kind = view.view || "properties";
     const made = makeWindow({
-      key: "object:" + view.dbref,
+      // The kind is part of the name, and it has to be. A window remembers how
+      // big it was made under its key, and a jukebox and a settings table are
+      // not the same shape — so keyed on the object alone, resizing one sized
+      // the other, and opening the second brought back a size chosen for
+      // something else entirely.
+      //
+      // It also means the two can be open together, which is the right answer
+      // for a player: looking at what a thing *is* should not close what it is
+      // doing.
+      key: "object:" + kind + ":" + view.dbref,
       title: view.name,
       className: kind === "picture" ? "detail-picture" : "detail-" + kind,
       // Only for something you control. On anything else the window is a

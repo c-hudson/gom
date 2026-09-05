@@ -2115,6 +2115,29 @@ mod tests {
     }
 
     #[test]
+    fn two_kinds_of_window_on_one_object_are_two_windows() {
+        // Reported: resize an object's properties, then double-click it, and
+        // the player came back wearing the settings table's size. A window
+        // remembers how big it was made under its key, and the key was the
+        // object alone — so every kind of window on one thing shared one shape.
+        let js = asset("app.js");
+        let open = body_of(&js, "function openWindow(view)");
+        assert!(
+            open.contains(r#"key: "object:" + kind + ":" + view.dbref"#),
+            "every window on one object still shares a key:\n{open}"
+        );
+
+        // And what looks for them still finds both shapes. The colon matters:
+        // without it the tail of #2 would match a window open on #12.
+        let which = body_of(&js, "function windowsFor(dbref)");
+        assert!(which.contains(r#"key.indexOf("object:") === 0"#), "{which}");
+        assert!(which.contains(r#"key.indexOf("editor:") === 0"#), "{which}");
+        assert!(which.contains("key.slice(-tail.length) === tail"), "{which}");
+        // Still never a panel: closing one answers "cancel" to a waiting script.
+        assert!(!which.contains("panel:"), "{which}");
+    }
+
+    #[test]
     fn a_panel_a_script_is_waiting_on_is_not_closed_by_a_double_click() {
         // A panel belongs to a script rather than to an object, it is not keyed
         // by one, and closing it answers "cancel" to whatever is waiting. A
@@ -2125,7 +2148,9 @@ mod tests {
             !which.contains("panel:"),
             "a script's panel counts as the object's window:\n{which}"
         );
-        assert!(which.contains("\"object\" + tail"), "{which}");
+        // Both shapes of key that stand for an object: `object:<kind>:<n>` and
+        // `editor:<kind>:<n>`.
+        assert!(which.contains(r#"key.indexOf("object:") === 0"#), "{which}");
         assert!(which.contains("editor:"), "an editor on it does not count:\n{which}");
         // The colon is what keeps it honest: without it the tail of #2 would
         // match a window open on #12.
