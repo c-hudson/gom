@@ -3352,3 +3352,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 28.4: A browser will not play sound at somebody who has not touched the page,
   and one press is the whole cure — so the refusal is caught and the window
   says so. Silence with no explanation would read as a broken jukebox.
+- 28.5: A Sound Player in Limbo beside Connect Four, and it is the shortest of
+  the seeded tools by a long way: no script at all. An object is a player
+  because its `VIEW` says so, so what makes this one a jukebox is one
+  attribute, and anybody who sets the same on a shoebox has a jukebox in a
+  shoebox. The object is an example rather than a mechanism.
+- 28.5: A script would also have taken the double-click away from the window it
+  is meant to open, since a scripted object answers its own double-click.
+- 28.5: Its `TEXT` is the playlist, and the playlist starts out explaining
+  itself — lines that are not web addresses are skipped, so the instructions
+  live in the thing they are instructions for and cost nothing to keep there.
+- 28.5: The playlist is written **only when it is empty**. `seed_admin_tools`
+  runs on every start, and the playlist is precisely the part somebody is
+  expected to change: a starting point that came back after every restart would
+  be a starting point nobody could leave. The view and the description are
+  still maintained, because those are the server's.

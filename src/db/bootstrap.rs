@@ -307,6 +307,26 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // Beside the game, and for the same reason: a jukebox is somewhere you go
+    // and stand, not something that follows you about on a shortcut bar.
+    match existing(world, "sound-player") {
+        Some(id) => {
+            if refresh(world, id, write_sound_player) {
+                tracing::info!("the Sound Player has been brought up to date");
+            }
+        }
+        None => {
+            if world.exists(Dbref::LIMBO)
+                && let Ok(id) = world.create(ObjType::Thing, "Sound Player", god)
+            {
+                added += 1;
+                world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "sound-player");
+                write_sound_player(world, id);
+            }
+        }
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // What this server wrote it may replace; a gallery somebody has
@@ -531,6 +551,62 @@ on double_click
 end double_click
 ",
     );
+}
+
+/// A jukebox, and the shortest of these by a long way.
+///
+/// There is no script at all. An object is a sound player because its `VIEW`
+/// says so, and nothing else — so what makes this one a jukebox is one
+/// attribute, and anybody who sets the same attribute on a shoebox has a
+/// jukebox in a shoebox. That is the point of doing it through the view rather
+/// than through a blessed object: this one is an example, not a mechanism.
+///
+/// Its `TEXT` is the playlist, and its playlist starts out explaining itself.
+/// Lines that are not web addresses are skipped, so the instructions can live
+/// in the thing they are instructions for and cost nothing.
+fn write_sound_player(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "A jukebox. Double-click it for the player: a progress bar you can drag, \
+         and everybody in the room hears the same thing at the same time. Its \
+         TEXT is the playlist — one web address per line — and a sound file \
+         dropped onto it is added to the end.",
+    );
+    // The view is the whole of what makes this a player. Set the same on
+    // anything else and that is a player too.
+    let _ = world.set_attr_internal(id, "VIEW", "sound");
+
+    // Only when there is nothing there. This runs on every start, and the
+    // playlist is precisely the part somebody is expected to change — a
+    // starting point that came back every restart would be a starting point
+    // nobody could leave.
+    if world.attr_value(id, "TEXT").unwrap_or_default().trim().is_empty() {
+        let _ = world.set_attr_internal(
+            id,
+            "TEXT",
+            "\
+# This is the playlist. One web address to a line.
+#
+# A line that is not a web address is ignored, which is why these are here.
+# Only http and https: anything else is refused, because a playlist that
+# could hold any address at all would be a way of running things inside
+# somebody else's browser.
+#
+# A YouTube link plays through YouTube's own player. Anything else has to be
+# a sound file whose host allows other sites to read it.
+#
+# Drop a sound file onto this object and it becomes a track inside it. It
+# will not play for anybody until an administrator has approved it.
+",
+        );
+    }
+
+    // No script, and stamped as having none. `refresh` compares the stamp with
+    // a fingerprint of whatever `SCRIPT` holds now, so this says "the server
+    // wrote this and left it scriptless" — and the moment somebody gives it a
+    // script, it stops being the server's to rewrite.
+    stamp_script(world, id, "");
 }
 
 /// Connect Four, written in GOMTalk like anything anybody else would build.
@@ -1039,9 +1115,9 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 8,
+            seeded, 9,
             "Admin, Logout, the two editors, WHO, the Object Explorer, \
-             the Approval Gallery and Connect Four"
+             the Approval Gallery, Connect Four and the Sound Player"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1435,6 +1511,54 @@ mod tests {
     }
 
     #[test]
+    fn a_playlist_somebody_has_written_survives_a_restart() {
+        // `seed_admin_tools` runs on every start, and the playlist is exactly
+        // the part somebody is expected to change. A starting point that came
+        // back every restart would be a starting point nobody could leave.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let player = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "sound-player")
+            .expect("no sound player")
+            .id;
+
+        let mine = "https://example.org/a.mp3\nhttps://example.org/b.mp3";
+        w.set_attr(player, "TEXT", mine, Dbref::GOD).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(
+            w.attr_value(player, "TEXT").unwrap_or_default(),
+            mine,
+            "a restart overwrote the playlist"
+        );
+
+        // But the parts the server does maintain are still put back.
+        w.set_attr(player, "VIEW", "folder", Dbref::GOD).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(player, "VIEW").unwrap_or_default(), "sound");
+    }
+
+    #[test]
+    fn the_sound_player_is_a_player_because_of_its_view_and_has_no_script() {
+        // Which is the whole point of doing it this way: the object is an
+        // example, not a mechanism. A script would also take the double-click
+        // away from the window it is meant to open.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let player = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "sound-player")
+            .expect("no sound player");
+        assert_eq!(player.attr_value("VIEW").unwrap_or_default(), "sound");
+        assert!(
+            player.attr_value("SCRIPT").unwrap_or_default().is_empty(),
+            "the player has a script, which would swallow the double-click"
+        );
+        // It starts in the room people arrive in, beside the game.
+        assert_eq!(player.location, Dbref::LIMBO);
+    }
+
+    #[test]
     fn every_seeded_tool_is_stamped_when_it_is_written() {
         // A tool with no stamp is upgraded once on trust. One written by this
         // server should never be in that position.
@@ -1517,15 +1641,16 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            8,
-            "Admin, Logout, two editors, WHO, the Explorer, the Gallery and Connect Four"
+            9,
+            "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
+             Connect Four and the Sound Player"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 8, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 9, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -1535,6 +1660,7 @@ mod tests {
             "Object Explorer",
             "Approval Gallery",
             "Connect Four",
+            "Sound Player",
         ] {
             assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
         }
