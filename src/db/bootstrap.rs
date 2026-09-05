@@ -584,7 +584,7 @@ on challenge
     tell the actor "A challenge is already waiting to be answered."
     exit challenge
   end if
-  put around(me) into everyone
+  put around(the actor) into everyone
   put 0 into found
   new panel "Connect Four"
   choose "one"
@@ -853,7 +853,7 @@ on command_challenge who
     tell the actor "A challenge is already waiting to be answered."
     exit command_challenge
   end if
-  put around(me) into everyone
+  put around(the actor) into everyone
   put "" into found
   repeat with i = 1 to words(everyone)
     put word(i, everyone) into someone

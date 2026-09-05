@@ -1771,6 +1771,182 @@ mod tests {
     }
 
     #[test]
+    fn the_world_window_starts_pinned_along_the_bottom() {
+        // Where every other chat window is, and the only place a growing log
+        // does not walk over the room.
+        let js = asset("app.js");
+        let html = asset("index.html");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("pinned: true"), "it does not start pinned");
+        assert!(
+            html.contains(r#"id="textwindow-pin""#),
+            "there is no way to unpin it"
+        );
+        // Beside the minimise, which is where the request put it.
+        let bar = html
+            .split(r#"<div id="textwindow-bar">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .expect("no title bar");
+        let pin = bar.find("textwindow-pin").expect("the pin is not on the bar");
+        let least = bar.find("textwindow-minimize").expect("no minimise");
+        assert!(pin < least, "the pin is not next to the minimise:\n{bar}");
+
+        // Placed by the stylesheet, not by arithmetic in the script: centring
+        // and hanging off the bottom stay true while a browser is resized.
+        let rule = css
+            .split("#desktop.text-pinned #textwindow,")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("nothing pins the window");
+        assert!(rule.contains("position: fixed"), "{rule}");
+        assert!(rule.contains("left: 50%") && rule.contains("translateX(-50%)"), "{rule}");
+        assert!(css.contains("#desktop.text-pinned #inputbar { bottom: var(--gap); }"));
+    }
+
+    #[test]
+    fn the_pin_is_ink_on_the_bar_rather_than_a_sticker() {
+        // An emoji is a colour glyph: it arrives with its own palette and
+        // reads as something stuck to the title bar however transparent the
+        // button behind it is. A drawn path takes `currentColor` instead, so
+        // it is the same ink as the minimise beside it in every theme.
+        let html = asset("index.html");
+        let css = asset("desktop.css");
+        let pin = html
+            .split(r#"<button id="textwindow-pin""#)
+            .nth(1)
+            .and_then(|rest| rest.split("</button>").next())
+            .expect("there is no pin");
+        assert!(pin.contains("<svg"), "the pin is not drawn: {pin}");
+        assert!(
+            !pin.chars().any(|c| c as u32 > 0x2500),
+            "the pin still carries a glyph of its own: {pin}"
+        );
+        let rule = css
+            .split("#textwindow-pin svg {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the pin's drawing is not styled");
+        assert!(rule.contains("fill: currentColor"), "{rule}");
+        assert!(rule.contains("background: none"), "{rule}");
+        // And the button behind it, which it shares with the minimise.
+        let button = css
+            .split("#textwindow-minimize,\n#textwindow-pin {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the pin does not share the minimise's button");
+        assert!(button.contains("background: none"), "{button}");
+        assert!(button.contains("border: 0"), "{button}");
+    }
+
+    #[test]
+    fn the_log_and_the_box_are_always_the_same_width() {
+        // They are one thing. Two widths would make them two things that
+        // happen to be near each other, and the seam between them would show
+        // it from either end.
+        let css = asset("desktop.css");
+        let pinned = css
+            .split("#desktop.text-pinned #textwindow,")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("nothing pins the window");
+        // One rule for both, so there is one width and no second place for it
+        // to be set differently.
+        assert!(pinned.contains("#desktop.text-pinned #inputbar"), "{pinned}");
+        assert!(pinned.contains("width: var(--text-width)"), "{pinned}");
+
+        // And floating, where the script does the placing, the box is given
+        // the window's measured width rather than one of its own.
+        let js = asset("app.js");
+        let apply = body_of(&js, "function applyGeometry()");
+        assert!(
+            apply.contains("form.style.width = box.width"),
+            "a floating box is not the width of its window:\n{apply}"
+        );
+    }
+
+    #[test]
+    fn a_pinned_window_can_be_resized_but_not_carried_about() {
+        // It has one place. A bar that could still be dragged would move a
+        // window that the stylesheet then puts straight back.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let drag = body_of(&js, "function dragBy(handle, panel, surfaces, onMoved, onGrab, refuse)");
+        assert!(
+            drag.contains("if (refuse && refuse()) return;"),
+            "a drag is not refused before it starts:\n{drag}"
+        );
+        // Asked before anything moves: dragBy moves the panel itself, so a
+        // refusal arriving from the callback would arrive too late.
+        let refused = drag.find("refuse()").expect("no refusal");
+        let moves = drag.find("panel.style.left").expect("nothing moves");
+        assert!(refused < moves, "the refusal comes after the move:\n{drag}");
+        assert!(css.contains("#desktop.text-pinned #textwindow-bar { cursor: default; }"));
+
+        // The bottom corners go, because the bottom edge is where it is
+        // pinned and a grip that could not move anything would be a lie.
+        assert!(
+            css.contains("#desktop.text-pinned #textwindow > .grip-sw,")
+                && css.contains("#desktop.text-pinned #textwindow > .grip-se { display: none; }"),
+            "the bottom grips are still offered on a pinned window"
+        );
+        // The top ones stay, and are how it is made taller.
+        assert!(css.contains("#desktop.text-pinned #textwindow > .grip-ne { display: block; }"));
+    }
+
+    #[test]
+    fn the_seam_between_the_log_and_the_box_is_not_rounded() {
+        // One block rather than two windows nearly meeting. The box keeps its
+        // darker ground, which is what says it is the part you type into.
+        let css = asset("desktop.css");
+        let joined = css
+            .split("#desktop.text-pinned #textwindow,
+#desktop.text-floating #textwindow {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the log's bottom corners are still round");
+        assert!(joined.contains("border-bottom-left-radius: 0"), "{joined}");
+        assert!(joined.contains("border-bottom-right-radius: 0"), "{joined}");
+        let box_ = css
+            .split("#desktop.text-pinned #input,
+#desktop.text-floating #input {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the box's top corners are still round");
+        assert!(box_.contains("border-top-left-radius: 0"), "{box_}");
+        assert!(box_.contains("border-top-right-radius: 0"), "{box_}");
+        // Unchanged, and deliberately so.
+        assert!(
+            css.contains("background: var(--panel-solid);"),
+            "the box lost the darker ground that says what it is"
+        );
+    }
+
+    #[test]
+    fn the_box_holds_two_lines_and_sends_on_enter() {
+        // A textarea means Enter has to be spelled out: left alone it makes a
+        // line, and every chat window in the world sends.
+        let html = asset("index.html");
+        assert!(html.contains(r#"<textarea id="input""#), "still one line");
+        assert!(html.contains(r#"rows="2""#), "not two lines");
+
+        let js = asset("app.js");
+        let keys = body_of(&js, "bind(input, \"keydown\", function (event) {");
+        assert!(
+            keys.contains("event.key === \"Enter\" && !event.shiftKey"),
+            "Enter does not send:\n{keys}"
+        );
+        // And the arrows belong to the text before the history, or a two-line
+        // box could not be moved around in.
+        assert!(keys.contains("atEdge(input, \"start\")"), "{keys}");
+        assert!(keys.contains("atEdge(input, \"end\")"), "{keys}");
+        // The browser's own drag handle is gone: it would let somebody pull
+        // the box up over the log they are reading.
+        assert!(asset("desktop.css").contains("resize: none;"));
+    }
+
+    #[test]
     fn a_window_can_be_resized_from_any_corner() {
         // One corner means moving a window before it can be made bigger in the
         // direction you actually wanted. The browser's own `resize` is the
@@ -1791,7 +1967,7 @@ mod tests {
             "panel windows are not resizable by corner"
         );
         assert!(
-            js.contains("resizeByCorners(textwindow,"),
+            js.contains("resizeByCorners(\n    textwindow,"),
             "the world window is not resizable by corner"
         );
         // And the browser's own is gone, or the two would fight over the same
@@ -1809,11 +1985,11 @@ mod tests {
         // size but the corner that moves the position does not stop moving.
         let js = asset("app.js");
         let body = js
-            .split("function resizeByCorners(element, least, onSize)")
+            .split("function resizeByCorners(element, least, onSize, centred)")
             .nth(1)
             .and_then(|rest| rest.split("\n  let drag").next())
             .expect("app.js has no resizeByCorners");
-        let clamp = body.find("Math.max(\n          least.width").expect("no clamp");
+        let clamp = body.find("least.width,").expect("no clamp");
         let corner = body.find("corner.x < 0 ? from.left").expect("no corner");
         assert!(clamp < corner, "the position is worked out before the size is limited");
     }
@@ -3591,7 +3767,11 @@ mod tests {
             // at runtime, as the world window is resized.
             if matches!(
                 name.as_str(),
-                "--text-height" | "--text-width" | "--map-size" | "--map-width"
+                "--text-height"
+                    | "--text-width"
+                    | "--map-size"
+                    | "--map-width"
+                    | "--input-height"
             ) {
                 continue;
             }

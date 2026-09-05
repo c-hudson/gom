@@ -768,7 +768,8 @@ html, body {
 
 /* There is deliberately no close button: the text window is how the world
    speaks to you, so it may be made small but never dismissed. */
-#textwindow-minimize {
+#textwindow-minimize,
+#textwindow-pin {
   background: none;
   border: 0;
   color: var(--ink-dim);
@@ -778,7 +779,34 @@ html, body {
   cursor: pointer;
 }
 
-#textwindow-minimize:hover { color: var(--ink); }
+#textwindow-minimize:hover,
+#textwindow-pin:hover { color: var(--ink); }
+
+/* The pin is drawn, not typed. An emoji is a colour glyph — it brings its own
+   palette and reads as a sticker on the bar however transparent the button
+   behind it is — so this is a path that takes `currentColor` and nothing else.
+   Background and border come from the rule above, which it shares with the
+   minimise: whatever the theme paints the bar, the pin is ink on it. */
+#textwindow-pin {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.25rem;
+}
+
+#textwindow-pin svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  fill: currentColor;
+  background: none;
+  /* Unpinned it tilts rather than becoming a different picture: one shape, so
+     the control reads as one thing in two states instead of two controls. */
+  transition: transform 0.12s ease;
+}
+
+#textwindow-pin[aria-pressed="true"] { color: var(--accent); }
+#textwindow-pin[aria-pressed="true"]:hover { color: var(--accent-soft); }
+#textwindow-pin[aria-pressed="false"] svg { transform: rotate(45deg); opacity: 0.75; }
 
 #output {
   flex: 1;
@@ -799,6 +827,7 @@ html, body {
 
 #input {
   width: 100%;
+  display: block;
   padding: 0.5rem 0.7rem;
   background: var(--panel-solid);
   border: 1px solid var(--edge);
@@ -806,6 +835,11 @@ html, body {
   color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13.5px;
+  /* Two lines, and only as many as it is given. The browser's own handle would
+     let somebody drag it over the log it belongs under, and the log is what
+     they are reading while they type. */
+  line-height: 1.45;
+  resize: none;
 }
 
 #input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -1815,6 +1849,75 @@ html, body {
   padding: 0;
 }
 [data-theme="fluent"] .detail-close:hover { background: #c42b1c; color: #fff; }
+
+/* ---- Pinned along the bottom ----
+ *
+ * Where this window starts, and where a chat window is on every other thing
+ * that has one: across the bottom, most of the width of the screen, with the
+ * input joined to the log rather than floating below it.
+ *
+ * The stylesheet does the placing, not the script. Centring and hanging off
+ * the bottom are two things CSS already knows how to keep true while a browser
+ * is being resized, and a script that recomputed them on every resize event
+ * would be a worse version of the same answer. Only two numbers come from
+ * outside: how wide somebody has made it, and how tall the input turned out to
+ * be — which nobody can know until the font has been found. */
+#desktop.text-pinned #textwindow,
+#desktop.text-pinned #inputbar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--text-width);
+  max-width: calc(100% - var(--gap) * 2);
+  z-index: 5;
+  margin: 0;
+  justify-self: auto;
+}
+
+#desktop.text-pinned #inputbar { bottom: var(--gap); }
+
+#desktop.text-pinned #textwindow {
+  bottom: calc(var(--gap) + var(--input-height, 3.4rem));
+  height: var(--text-height);
+}
+
+/* Minimised, it is its bar and nothing else — which is the one time the height
+   must not come from the number somebody dragged it to. */
+#desktop.text-pinned #textwindow.minimized { height: auto; }
+
+/* The rows it came from collapse, exactly as they do when it is dragged out.
+   Otherwise the desktop keeps a hole the size of a window that is no longer
+   in it. */
+#desktop.text-pinned { grid-template-rows: auto 1fr 0 0; }
+
+/* One block, not two things that happen to be touching. The log's bottom
+   corners and the input's top corners are square, so the seam between them
+   reads as a seam rather than as two windows nearly meeting.
+   The input keeps its darker ground: that is what says it is the part you
+   type into. */
+#desktop.text-pinned #textwindow,
+#desktop.text-floating #textwindow {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom: none;
+}
+
+#desktop.text-pinned #input,
+#desktop.text-floating #input {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+/* Its bar is a label rather than a handle, so it must not say otherwise. */
+#desktop.text-pinned #textwindow-bar { cursor: default; }
+
+/* The bottom two corners go: the bottom edge is where it is pinned, and a grip
+   that could not move anything would be a control that lied. The top two stay,
+   and are how it is made taller or narrower. */
+#desktop.text-pinned #textwindow > .grip-sw,
+#desktop.text-pinned #textwindow > .grip-se { display: none; }
+
+#desktop.text-pinned #textwindow > .grip-ne { display: block; }
 
 /* ---- Windows that have been dragged out of the layout ----
  *

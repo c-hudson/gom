@@ -31,6 +31,7 @@ function makeApp(ctx, saved) {
   const desktop = document.getElementById("desktop");
   const textwindow = document.getElementById("textwindow");
   const minimize = document.getElementById("textwindow-minimize");
+  const pin = document.getElementById("textwindow-pin");
   const grip = document.getElementById("textwindow-grip");
   const bar = document.getElementById("textwindow-bar");
   const icons = document.getElementById("icons");
@@ -122,6 +123,28 @@ function makeApp(ctx, saved) {
   /** Fraction of the viewport the window may not exceed. */
   const MAX_HEIGHT_FRACTION = 0.85;
 
+  /**
+   * How wide the pinned window starts.
+   *
+   * A percentage rather than pixels, so it is still nine tenths of the screen
+   * on the next screen. Somebody who resizes it gets a number instead, kept in
+   * `pinnedWidth`, and that is theirs until they change it.
+   */
+  const PINNED_WIDTH = "90%";
+
+  /**
+   * Tell the stylesheet how tall the input turned out to be.
+   *
+   * The pinned log sits directly on top of the input, and only the browser
+   * knows how tall two lines of text plus its padding comes to — it depends on
+   * the font it actually found. So it is measured once it is on screen and
+   * handed back as a number the stylesheet can subtract.
+   */
+  function measureInput() {
+    const tall = form.offsetHeight;
+    if (tall > 0) desktop.style.setProperty("--input-height", tall + "px");
+  }
+
   // How far a picture may be framed either side of "just fills the frame".
   // 100 is that neutral point, so below it is zooming *out*: the picture is
   // drawn smaller than its box and sits within it, showing all of itself and
@@ -136,6 +159,20 @@ function makeApp(ctx, saved) {
     width: null,
     minimized: false,
     theme: null,
+    /// Pinned along the bottom of the screen, which is where this starts.
+    ///
+    /// A chat window belongs at the bottom — it is where every other one is,
+    /// and it is the only place a growing log does not walk over the room. So
+    /// that is the default, and unpinning gives back the window that can be
+    /// carried about, which is what it used to be and always.
+    pinned: true,
+    /// How wide it is *while pinned*, or null for the nine tenths it starts at.
+    ///
+    /// Kept apart from `width` so that pinning does not take the size somebody
+    /// chose for the floating window and unpinning gives it back. They are two
+    /// shapes for two arrangements, and one number could only be right for one
+    /// of them.
+    pinnedWidth: null,
     // Where the world window and the map have been dragged to, if they have.
     // Null means "wherever the layout puts you", which is where they start.
     textAt: null,
@@ -177,6 +214,8 @@ function makeApp(ctx, saved) {
     if (!saved) return;
     if (typeof saved.height === "number") geometry.height = saved.height;
     if (typeof saved.width === "number") geometry.width = saved.width;
+    if (typeof saved.pinned === "boolean") geometry.pinned = saved.pinned;
+    if (typeof saved.pinnedWidth === "number") geometry.pinnedWidth = saved.pinnedWidth;
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
@@ -224,6 +263,8 @@ function makeApp(ctx, saved) {
     if (!ui || typeof ui !== "object") return;
     if (typeof ui.height === "number") geometry.height = ui.height;
     if (typeof ui.width === "number") geometry.width = ui.width;
+    if (typeof ui.pinned === "boolean") geometry.pinned = ui.pinned;
+    if (typeof ui.pinnedWidth === "number") geometry.pinnedWidth = ui.pinnedWidth;
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
@@ -254,17 +295,42 @@ function makeApp(ctx, saved) {
     if (geometry.width !== null) {
       style.setProperty("--text-width", geometry.width + "px");
     }
-    // Dragged out of the layout, or still in it. The row it came from is
-    // collapsed when it leaves, or the desktop would keep a hole its size.
-    place(textwindow, geometry.textAt);
+    // Three arrangements, and only one of them can be true at a time.
+    //
+    //   * **pinned** — along the bottom of the screen, the width of most of it,
+    //     the input joined to the log as one block. Where it starts.
+    //   * **floating** — dragged out of the layout and lying on the desktop.
+    //   * **docked** — back in the grid cell it came from.
+    //
+    // Pinning gives up the position, so the two cannot disagree about where
+    // this window is.
+    const pinned = !!geometry.pinned;
+    const floating = !pinned && !!geometry.textAt;
+    desktop.classList.toggle("text-pinned", pinned);
+    desktop.classList.toggle("text-floating", floating);
+
+    place(textwindow, floating ? geometry.textAt : null);
     // The map's size is not carried here: `--map-width` in the stylesheet is
     // the one place that says how big it is, in the grid and out of it. It
     // used to be measured as the map was picked up, which meant a size taken
     // once while it happened to be collapsed was then kept for ever.
     place(mapPanel, geometry.mapAt);
-    desktop.classList.toggle("text-floating", !!geometry.textAt);
 
-    if (geometry.textAt) {
+    if (pinned) {
+      // Left to the stylesheet, which centres it and hangs it off the bottom
+      // — so a browser being resized needs nothing from here. Only the two
+      // measurements nobody else knows are set: how wide it is, and how tall
+      // the input turned out to be, which decides where the log stops.
+      textwindow.style.width = "";
+      textwindow.style.height = "";
+      place(form, null);
+      form.style.width = "";
+      style.setProperty(
+        "--text-width",
+        geometry.pinnedWidth ? geometry.pinnedWidth + "px" : PINNED_WIDTH
+      );
+      measureInput();
+    } else if (floating) {
       // Out of the grid there is no row to take a size from, so it carries its
       // own. Minimised, it is only as tall as its bar.
       textwindow.style.width = (geometry.width || 420) + "px";
@@ -272,7 +338,7 @@ function makeApp(ctx, saved) {
         ? "auto"
         : (geometry.height || 260) + "px";
       // The input belongs to the world window and travels with it; leaving it
-      // pinned to the bottom of the screen would split one thing in two.
+      // at the bottom of the screen would split one thing in two.
       const box = textwindow.getBoundingClientRect();
       place(form, { x: geometry.textAt.x, y: geometry.textAt.y + box.height });
       form.style.width = box.width + "px";
@@ -282,6 +348,15 @@ function makeApp(ctx, saved) {
       place(form, null);
       form.style.width = "";
     }
+
+    // The shape does not change — only its angle, and the stylesheet does that
+    // from `aria-pressed`. One control in two states rather than two glyphs.
+    pin.title = pinned ? "Unpin" : "Pin to the bottom";
+    pin.setAttribute("aria-pressed", pinned ? "true" : "false");
+    pin.setAttribute(
+      "aria-label",
+      pinned ? "Unpin the world window from the bottom" : "Pin the world window to the bottom"
+    );
 
     textwindow.classList.toggle("minimized", geometry.minimized);
     desktop.classList.toggle("text-minimized", geometry.minimized);
@@ -376,6 +451,16 @@ function makeApp(ctx, saved) {
     if (!value) output.scrollTop = output.scrollHeight;
   }
 
+  // Pinned or carried about. Pinning gives up wherever the window had been
+  // dragged to, because a pinned window has one place and remembering a second
+  // one would only be a way for the two to disagree.
+  bind(pin, "click", function () {
+    geometry.pinned = !geometry.pinned;
+    if (geometry.pinned) geometry.textAt = null;
+    applyGeometry();
+    saveGeometry();
+  });
+
   bind(minimize, "click", function () {
     setMinimized(!geometry.minimized);
   });
@@ -390,10 +475,22 @@ function makeApp(ctx, saved) {
   // by default. The world window and the map are dragged by their bars — not
   // by their whole surface, the way the floating windows are, because one is
   // full of text to select and the other of squares to click.
-  dragBy(bar, textwindow, null, function (at) {
-    geometry.textAt = at;
-    applyGeometry();
-  });
+  // A pinned window has one place, so its bar is a label rather than a handle.
+  // Refused here rather than by taking the listener away, so that pinning and
+  // unpinning is one flag and not a rewiring.
+  dragBy(
+    bar,
+    textwindow,
+    null,
+    function (at) {
+      geometry.textAt = at;
+      applyGeometry();
+    },
+    null,
+    function () {
+      return !!geometry.pinned;
+    }
+  );
   dragBy(mapPanel, mapPanel, "#map, .map-title", function (at) {
     geometry.mapAt = at;
   });
@@ -426,7 +523,7 @@ function makeApp(ctx, saved) {
    * the size, and working that out in one place keeps the two from disagreeing
    * — which is what makes a window appear to jump as it is resized.
    */
-  function resizeByCorners(element, least, onSize) {
+  function resizeByCorners(element, least, onSize, centred) {
     for (const corner of CORNERS) {
       const hold = document.createElement("div");
       hold.className = "grip grip-" + corner.at;
@@ -455,9 +552,13 @@ function makeApp(ctx, saved) {
         // Clamped first, then the corner worked out from the size that was
         // actually allowed. The other way round, a window held at its minimum
         // would go on sliding as the pointer kept moving.
+        // Twice the movement for a window held in the middle of the screen:
+        // both edges move, so an edge that followed the pointer one-for-one
+        // would be an edge going half as fast as the hand dragging it.
+        const reach = centred && centred() ? 2 : 1;
         const width = Math.max(
           least.width,
-          from.width + (event.clientX - from.x) * corner.x
+          from.width + (event.clientX - from.x) * corner.x * reach
         );
         const height = Math.max(
           least.height,
@@ -511,8 +612,18 @@ function makeApp(ctx, saved) {
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
 
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
-    geometry.width = Math.round(Math.max(MIN_WIDTH, width));
-    if (geometry.textAt) {
+    const wide = Math.round(Math.max(MIN_WIDTH, width));
+    if (geometry.pinned) {
+      // Held in the middle, so both edges move and the corner keeps up with
+      // the pointer only if the width changes by twice the distance.
+      const reached = Math.round(
+        Math.max(MIN_WIDTH, drag.width - (event.clientX - drag.x) * 2)
+      );
+      geometry.pinnedWidth = Math.min(reached, window.innerWidth);
+    } else {
+      geometry.width = wide;
+    }
+    if (!geometry.pinned && geometry.textAt) {
       // Grow up and to the left, exactly as it does inside the grid, by moving
       // the corner the grip is holding rather than the one opposite it.
       geometry.textAt = {
@@ -541,13 +652,27 @@ function makeApp(ctx, saved) {
   // there is one idea of how big this window is however it was made that size.
   const worldSize = function (width, height, left, top) {
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
-    geometry.width = Math.max(MIN_WIDTH, width);
+    const wide = Math.round(Math.max(MIN_WIDTH, width));
+    // Two shapes for two arrangements. Pinning must not take the size somebody
+    // chose for the floating window, and unpinning has to give it back.
+    if (geometry.pinned) {
+      geometry.pinnedWidth = Math.min(wide, window.innerWidth);
+    } else {
+      geometry.width = wide;
+    }
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
-    if (geometry.textAt) geometry.textAt = { x: left, y: top };
+    if (!geometry.pinned && geometry.textAt) geometry.textAt = { x: left, y: top };
     applyGeometry();
   };
   worldSize.finished = saveGeometry;
-  resizeByCorners(textwindow, { width: MIN_WIDTH, height: MIN_HEIGHT }, worldSize);
+  resizeByCorners(
+    textwindow,
+    { width: MIN_WIDTH, height: MIN_HEIGHT },
+    worldSize,
+    function () {
+      return !!geometry.pinned;
+    }
+  );
 
   // The grip is focusable, so the keyboard can resize too.
   bind(grip, "keydown", function (event) {
@@ -3861,11 +3986,15 @@ function makeApp(ctx, saved) {
    * @param onMoved   told where it ended up, for panels whose position is
    *                  remembered on the character
    */
-  function dragBy(handle, panel, surfaces, onMoved, onGrab) {
+  function dragBy(handle, panel, surfaces, onMoved, onGrab, refuse) {
     let from = null;
     handle.addEventListener("pointerdown", function (event) {
       if (event.target.closest("button, input, select, textarea, a, label")) return;
       if (surfaces && !event.target.matches(surfaces)) return;
+      // Asked before anything is grabbed rather than after something has been
+      // moved: this function moves the panel itself, so a refusal that came
+      // back from `onMoved` would arrive after the window had already gone.
+      if (refuse && refuse()) return;
       if (onGrab) onGrab();
       // The resize handle lives in the bottom-right corner and is drawn by the
       // browser rather than by us, so it has to be kept out of the way here.
@@ -3906,30 +4035,81 @@ function makeApp(ctx, saved) {
 
   bind(form, "submit", function (event) {
     event.preventDefault();
-    const line = input.value;
-    if (!line.trim()) return;
+    const typed = input.value;
+    if (!typed.trim()) return;
 
-    if (!send({ type: "cmd", line: line })) {
-      write("Not connected.", "error");
-      return;
+    // Sent a line at a time. The box holds two of them now, so somebody can
+    // paste four commands into it or write one with Shift+Enter — and the
+    // world takes a line at a time, exactly as a terminal hands it one.
+    const lines = typed.split("\n").filter(function (line) {
+      return line.trim() !== "";
+    });
+    for (const line of lines) {
+      if (!send({ type: "cmd", line: line })) {
+        write("Not connected.", "error");
+        return;
+      }
     }
 
-    history.push(line);
+    history.push(typed);
     historyAt = history.length;
     input.value = "";
+    growInput();
   });
 
   bind(input, "keydown", function (event) {
-    if (event.key === "ArrowUp" && historyAt > 0) {
+    // Enter sends and Shift+Enter makes a line, which is what every chat
+    // window does and the opposite of what a textarea does left alone.
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit"));
+      return;
+    }
+    // The arrows belong to the text first and to the history second. In a box
+    // that holds two lines, Up means "the line above" whenever there is one —
+    // so history is only reached from the top of what has been typed, which is
+    // where somebody pressing Up for an old command already is.
+    if (event.key === "ArrowUp" && historyAt > 0 && atEdge(input, "start")) {
       event.preventDefault();
       historyAt -= 1;
       input.value = history[historyAt];
-    } else if (event.key === "ArrowDown") {
+      growInput();
+    } else if (event.key === "ArrowDown" && atEdge(input, "end")) {
       event.preventDefault();
       historyAt = Math.min(historyAt + 1, history.length);
       input.value = historyAt === history.length ? "" : history[historyAt];
+      growInput();
     }
   });
+
+  /** Whether the caret is at one end of the box, with nothing selected. */
+  function atEdge(field, which) {
+    if (field.selectionStart !== field.selectionEnd) return false;
+    const at = field.selectionStart;
+    if (which === "start") return at === 0;
+    return at === field.value.length;
+  }
+
+  /**
+   * Let the box grow past its two lines, up to a point.
+   *
+   * Two lines is what it is for; four is where it stops, because the input
+   * growing without limit would eat the log above it — and the log is the
+   * thing somebody is reading while they type.
+   */
+  const MOST_INPUT_LINES = 4;
+  function growInput() {
+    const lines = Math.min(
+      MOST_INPUT_LINES,
+      Math.max(2, input.value.split("\n").length)
+    );
+    if (Number(input.rows) !== lines) {
+      input.rows = lines;
+      measureInput();
+    }
+  }
+
+  bind(input, "input", growInput);
 
   // Clicking the desktop puts the cursor back in the command line, so typing
   // works without hunting for the box.

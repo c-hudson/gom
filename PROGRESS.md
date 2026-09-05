@@ -3115,3 +3115,50 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   Deliberate rather than overlooked: doubling would push every icon above the
   default back onto the full picture and give back most of the saving, for a
   softness that has to be looked for.
+- 27.5: The world window starts pinned along the bottom of the screen, nine
+  tenths of its width, centred, with the input joined to the log as one block.
+  That is where every other chat window is, and the only place a growing log
+  does not walk over the room. A pin control on the title bar, beside the
+  minimise, gives back the window that can be carried about — which is what it
+  used to be, and is no longer the default.
+- 27.5: The stylesheet does the placing, not the script. Centring and hanging
+  off the bottom are two things CSS keeps true while a browser is resized, and
+  a script recomputing them on every resize event would be a worse version of
+  the same answer. Two numbers come from outside: how wide somebody has made
+  it, and how tall the input turned out to be — which nobody can know until the
+  font has been found, so it is measured and handed back as `--input-height`.
+- 27.5: `pinnedWidth` is kept apart from `width`. Two shapes for two
+  arrangements: pinning must not take the size somebody chose for the floating
+  window, and unpinning has to give it back.
+- 27.5: Pinned it resizes but does not move. The bottom two grips go — the
+  bottom edge is where it is pinned, and a grip that could not move anything
+  would be a control that lied — and the bar's cursor stops saying otherwise.
+  The refusal is in `dragBy` before anything is grabbed, because that function
+  moves the panel itself: a refusal returning from the callback would arrive
+  after the window had already gone.
+- 27.5: A window held in the middle of the screen changes width by twice the
+  distance the pointer moves, since both edges move. Without that the corner
+  runs at half the speed of the hand dragging it.
+- 27.5: Two lines instead of one, so a textarea — which means Enter has to be
+  spelled out: it sends, Shift+Enter makes a line, and the box grows to four
+  lines and stops, because an input growing without limit eats the log somebody
+  is reading while they type. The arrows belong to the text first and the
+  history second, reached only from the top or bottom of what has been typed.
+  A submission is split into lines and sent one at a time, exactly as a
+  terminal hands the world one.
+- 27.5: The seam between log and box is square at both edges, so they read as
+  one block rather than two windows nearly meeting, and they are given one
+  width by one rule. The box keeps its darker ground, which is what says it is
+  the part you type into.
+- 27.5: The pin is drawn rather than typed. An emoji is a colour glyph: it
+  brings its own palette and reads as a sticker on the title bar however
+  transparent the button behind it is. A path taking `currentColor` is ink on
+  the bar in every theme, and it tilts rather than becoming a second picture —
+  one control in two states.
+- 27.5: Connect Four again, and this time the right fix. `around(me)` walks
+  outward from the object, which is right for a thing on the floor of a room
+  and wrong for an application: those live in a folder in the master room, and
+  the master room is not anywhere — the walk reached #0 and stopped, having
+  found nobody, while two people stood together in Limbo. An application on
+  somebody's desktop is wherever *they* are, so both ways of finding an
+  opponent now ask `around(the actor)`. Same function, right argument.

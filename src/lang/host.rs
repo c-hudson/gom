@@ -1003,17 +1003,21 @@ impl Host for WorldHost<'_> {
                     None => Value::Nothing,
                 })
             }
-            // Everything in the same place as this, and in every place that
-            // place is in, outward until the room.
+            // Everything in the same place as the thing named, and in every
+            // place that place is in, outward until the room.
             //
             // `things(here)` is not the same question, and the difference is
             // where a reported bug lived: an object sitting inside a folder
             // has that folder as `here`, so a game that looked for players
             // with `things(here)` found the folder's contents and announced
-            // that there was nobody to play against — while the room it was
-            // standing in was full of people. Somebody in a room can be
-            // reached by a thing in a box on the floor of that room, and this
-            // is the function that says so.
+            // that there was nobody to play against.
+            //
+            // Which thing to ask about matters as much as the walk. A global
+            // application lives in a folder in the master room, and the master
+            // room is not anywhere — walking outward from the *object* arrives
+            // at #0 and stops, still having found nobody. An application on
+            // somebody's desktop is wherever *they* are, so what these ask
+            // about is `the actor`. Same function, right argument.
             "around" => {
                 let from = args
                     .first()
@@ -1264,6 +1268,67 @@ mod tests {
         assert!(
             said.contains(&folder.to_string()),
             "the box it is in is not in reach either: {said}"
+        );
+    }
+
+    #[test]
+    fn an_application_in_the_master_room_looks_where_the_person_is() {
+        // Reported twice, and the second time was the real one. The first fix
+        // walked outward from the *object*, which is right for a thing lying
+        // on the floor of a room and wrong for an application: those live in a
+        // folder in the master room, and the master room is not anywhere. The
+        // walk reached #0 and stopped, having found nobody, while two people
+        // stood together in Limbo.
+        //
+        // An application on somebody's desktop is wherever they are. So it
+        // asks about `the actor`, and this is the arrangement that broke.
+        let mut scene = scene();
+        let folder = scene
+            .world
+            .create(ObjType::Thing, "Applications", Dbref::GOD)
+            .unwrap();
+        scene.world.move_to(folder, Dbref::MASTER).unwrap();
+        scene.world.move_to(scene.lamp, folder).unwrap();
+
+        let bob = scene
+            .world
+            .create(ObjType::Player, "Bob", Dbref::GOD)
+            .unwrap();
+        scene.world.move_to(bob, Dbref::LIMBO).unwrap();
+
+        // Alice, who set it off, is in Limbo with Bob. The object is not.
+        let from_object = run(&mut scene, "tell the actor around(me)").unwrap();
+        assert!(
+            !from_object.lines_for(scene.alice).join(" ").contains(&bob.to_string()),
+            "asking about the object found him, so this proves nothing"
+        );
+
+        let from_person = run(&mut scene, "tell the actor around(the actor)").unwrap();
+        let said = from_person.lines_for(scene.alice).join(" ");
+        assert!(
+            said.contains(&bob.to_string()),
+            "an application cannot see who is standing with the person using it: {said}"
+        );
+    }
+
+    #[test]
+    fn connect_four_asks_about_the_person_rather_than_itself() {
+        // The script that had the bug, checked where it lives rather than
+        // where it was copied to. Both ways of finding an opponent — the
+        // double-click and the typed `challenge` — have to ask the same thing.
+        let source = crate::db::bootstrap::CONNECT_FOUR;
+        assert!(
+            !source.contains("things(here)"),
+            "it still asks what is in its own container"
+        );
+        assert_eq!(
+            source.matches("around(the actor)").count(),
+            2,
+            "both ways of finding somebody should ask about the person"
+        );
+        assert!(
+            !source.contains("around(me)"),
+            "something still asks about the object"
         );
     }
 
