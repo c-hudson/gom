@@ -1825,7 +1825,7 @@ function makeApp(ctx, saved) {
       openCrowd(cell.crowd);
       return;
     }
-    send({ type: "open", dbref: Number(cell.dataset.dbref) });
+    openOrClose(Number(cell.dataset.dbref));
   });
 
   // The keyboard equivalent of a double-click.
@@ -1838,8 +1838,46 @@ function makeApp(ctx, saved) {
       openCrowd(cell.crowd);
       return;
     }
-    send({ type: "open", dbref: Number(cell.dataset.dbref) });
+    openOrClose(Number(cell.dataset.dbref));
   });
+
+  /**
+   * Open the thing, or put it away if it is already open.
+   *
+   * The gesture that opens something is the obvious one for closing it again,
+   * and a desktop where the way to shut a window is to go and find its corner
+   * cross is a desktop that makes you hunt. Double-clicking twice now leaves
+   * you where you started.
+   *
+   * What counts as "already open" is a window that stands for *this object* —
+   * its own window, and any editor opened on it. Not a panel: a panel belongs
+   * to a script rather than to an object, it is not keyed by one, and closing
+   * one answers "cancel" to whatever is waiting on it. A double-click must not
+   * quietly do that.
+   */
+  function openOrClose(dbref) {
+    const open = windowsFor(dbref);
+    if (open.length) {
+      for (const key of open) closeWindow(key);
+      return;
+    }
+    send({ type: "open", dbref: dbref });
+  }
+
+  /** The keys of every open window that stands for this object. */
+  function windowsFor(dbref) {
+    const mine = [];
+    // The colon is what keeps this honest: without it the tail of `#2` would
+    // match a window open on `#12`.
+    const tail = ":" + dbref;
+    windows.forEach(function (panel, key) {
+      const editor = key.indexOf("editor:") === 0;
+      if (key === "object" + tail || (editor && key.slice(-tail.length) === tail)) {
+        mine.push(key);
+      }
+    });
+    return mine;
+  }
 
   // ---- Dropping a picture onto something ----
   //
@@ -2989,7 +3027,10 @@ function makeApp(ctx, saved) {
   bind(shortcutBar, "click", function (event) {
     const button = event.target.closest(".shortcut");
     if (!button) return;
-    send({ type: "open", dbref: Number(button.dataset.dbref) });
+    // The same gesture doing the same thing. These are icons too; that they
+    // take one click rather than two is about where they sit, not about what
+    // pressing one means.
+    openOrClose(Number(button.dataset.dbref));
   });
 
   // ---- Detail windows ----

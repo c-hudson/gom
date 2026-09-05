@@ -1806,6 +1806,59 @@ mod tests {
     }
 
     #[test]
+    fn double_clicking_a_thing_twice_leaves_you_where_you_started() {
+        // The gesture that opens something is the obvious one for closing it
+        // again. A desktop where the way to shut a window is to go and find
+        // its corner cross is a desktop that makes you hunt.
+        let js = asset("app.js");
+        let toggle = body_of(&js, "function openOrClose(dbref)");
+        assert!(toggle.contains("windowsFor(dbref)"), "{toggle}");
+        assert!(toggle.contains("closeWindow(key)"), "nothing closes:\n{toggle}");
+        // And the second press asks the world for nothing: the window is
+        // already here, so opening it again would be a round trip to be told
+        // what the page can see.
+        let asks = toggle.find("send({ type: \"open\"").expect("nothing opens");
+        let closes = toggle.find("closeWindow(key)").expect("nothing closes");
+        assert!(
+            closes < asks,
+            "it asks the world before noticing the window is open:\n{toggle}"
+        );
+
+        // Every way of opening a thing goes through it, keyboard included —
+        // Enter on an icon is the double-click's equivalent and must not be a
+        // second, different answer.
+        for way in [
+            "bind(icons, \"dblclick\", function (event) {",
+            "bind(icons, \"keydown\", function (event) {",
+            "bind(shortcutBar, \"click\", function (event) {",
+        ] {
+            let handler = body_of(&js, way);
+            assert!(
+                handler.contains("openOrClose("),
+                "{way} still opens without looking:\n{handler}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_panel_a_script_is_waiting_on_is_not_closed_by_a_double_click() {
+        // A panel belongs to a script rather than to an object, it is not keyed
+        // by one, and closing it answers "cancel" to whatever is waiting. A
+        // double-click must not quietly do that.
+        let js = asset("app.js");
+        let which = body_of(&js, "function windowsFor(dbref)");
+        assert!(
+            !which.contains("panel:"),
+            "a script's panel counts as the object's window:\n{which}"
+        );
+        assert!(which.contains("\"object\" + tail"), "{which}");
+        assert!(which.contains("editor:"), "an editor on it does not count:\n{which}");
+        // The colon is what keeps it honest: without it the tail of #2 would
+        // match a window open on #12.
+        assert!(which.contains("\":\" + dbref"), "{which}");
+    }
+
+    #[test]
     fn the_controls_sit_together_at_the_end_of_the_title_bar() {
         // `space-between` with a title and two controls spreads all three
         // across the bar, and the pin ended up marooned in the middle instead

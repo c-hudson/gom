@@ -3199,3 +3199,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   leave eighty pixels showing, which is enough to find a window by and not
   enough to read one — and the part hanging over is the part a page grows
   scrollbars to reach.
+- 27.8: Double-clicking a thing that is already open closes it. The gesture
+  that opens something is the obvious one for putting it away, and a desktop
+  where the only way to shut a window is to go and find its corner cross is a
+  desktop that makes you hunt. Every way of opening goes through the one
+  function, keyboard included: Enter on an icon is the double-click's
+  equivalent and must not be a second, different answer.
+- 27.8: The second press asks the world for nothing. The window is already
+  here, so opening it again would be a round trip to be told what the page can
+  already see.
+- 27.8: What counts as already open is a window that stands for *that object* —
+  its own window, and any editor opened on it. Not a panel: a panel belongs to
+  a script rather than to an object, it is not keyed by one, and closing it
+  answers "cancel" to whatever is waiting on it. A double-click must not
+  quietly do that, so Connect Four's board and the Approval Gallery are left
+  alone by this.
+- 27.8: Matched with a leading colon, because without it the tail of `#2` would
+  match a window open on `#12`.
