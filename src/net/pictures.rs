@@ -716,6 +716,58 @@ pub fn waiting(world: &crate::db::world::World) -> Vec<Dbref> {
     found.into_iter().map(|(_, id)| id).collect()
 }
 
+/// Every sound waiting to be approved, newest first.
+///
+/// The same shape and the same ordering rule as the pictures: uploaded-at is
+/// RFC 3339 and sorts as text, ties break by dbref, so the order is the same
+/// every time it is asked for.
+pub fn waiting_sounds(world: &crate::db::world::World) -> Vec<Dbref> {
+    let mut found: Vec<(String, Dbref)> = world
+        .iter()
+        .filter(|o| o.attr_value("_SND_STATE").unwrap_or_default() == "pending")
+        .map(|o| {
+            (
+                o.attr_value("_SND_AT").unwrap_or_default().to_string(),
+                o.id,
+            )
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Destroy an uploaded sound: the bytes, and every trace of it on the object.
+///
+/// The object goes with it, unlike a picture. A picture is something a lamp
+/// wears and the lamp is still a lamp without it; a track *is* the sound — an
+/// object left behind carrying nothing would be a nameless empty thing in
+/// somebody's jukebox.
+pub fn remove_sound(world: &mut crate::db::world::World, target: Dbref) -> Result<usize, String> {
+    let Some(object) = world.get(target) else {
+        return Ok(0);
+    };
+    let hash = object.attr_value("_SND_FULL").unwrap_or_default().to_string();
+    let mut gone = 0;
+    if let Some(hash) = BlobHash::parse(&hash) {
+        // Not if something else is wearing the same sound. Two tracks of the
+        // same recording are one blob, and rejecting one must not silence the
+        // other.
+        if !referenced_elsewhere(world, &hash, target) {
+            // Best effort, and the object goes either way. Bytes that could not
+            // be purged are a few kilobytes nothing points at any more; a track
+            // that survived being rejected is a moderator's decision undone.
+            // Of the two, only one is worth failing over, and it is not this.
+            match world.purge_blob(&hash) {
+                Ok(true) => gone += 1,
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, %target, "a rejected sound's bytes stayed"),
+            }
+        }
+    }
+    world.destroy(target).map_err(|e| e.to_string())?;
+    Ok(gone)
+}
+
 /// Destroy an object's picture: the bytes, and every trace of it on the object.
 ///
 /// Returns how many stored pictures were actually removed. The object itself is

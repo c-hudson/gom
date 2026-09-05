@@ -921,6 +921,27 @@ impl Hub {
     ) {
         use crate::net::music;
 
+        // The approval queue is a player whose playlist is everything waiting
+        // to be judged. It reuses the whole window — the list, the bar, the
+        // controls — and differs in three ways: only somebody who may approve
+        // may open it, what it plays carries `review=1`, and nothing about it
+        // is broadcast, because judging a sound is not a thing a room does
+        // together.
+        let queue = music::is_queue(&self.world, player);
+        if queue && !crate::perm::may_moderate(&self.world, who) {
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "error",
+                    "text": "Only somebody who can approve sounds may open that.",
+                }),
+            );
+            return;
+        }
+        if queue {
+            self.judge_sound(session, who, player, action, track);
+            return;
+        }
         if !music::is_player(&self.world, player) {
             self.send_event(
                 session,
@@ -1023,6 +1044,97 @@ impl Hub {
             // Nowhere to be heard, but whoever asked still gets an answer.
             None => self.send_event(session, event),
         }
+    }
+
+    /// The approval queue: listen, allow, or destroy.
+    ///
+    /// Answered to the one connection that asked. Everything else about sound
+    /// goes to the room, and this is the exception on purpose — a queue is a
+    /// list of things nobody else may hear yet.
+    fn judge_sound(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        player: Dbref,
+        action: &str,
+        track: Option<usize>,
+    ) {
+        use crate::net::music;
+
+        let list = music::pending_list(&self.world);
+        // Which row was meant. Named by position, resolved to the object here,
+        // so a stale window cannot act on something that has since moved.
+        let chosen = track.and_then(|at| list.get(at)).and_then(|t| t.dbref);
+
+        match action {
+            "approve" | "reject" => {
+                let Some(target) = chosen else {
+                    self.send_event(
+                        session,
+                        serde_json::json!({ "type": "error", "text": "Pick something first." }),
+                    );
+                    return;
+                };
+                self.world.set_actor(who);
+                let said = if action == "approve" {
+                    match self.world.set_attr_internal(target, "_SND_STATE", "approved") {
+                        Ok(()) => format!(
+                            "\"{}\" is approved and will play now.",
+                            self.world.get(target).map(|o| o.name.clone()).unwrap_or_default()
+                        ),
+                        Err(why) => why.to_string(),
+                    }
+                } else {
+                    let name = self
+                        .world
+                        .get(target)
+                        .map(|o| o.name.clone())
+                        .unwrap_or_default();
+                    match crate::net::pictures::remove_sound(&mut self.world, target) {
+                        Ok(_) => format!("\"{name}\" is gone."),
+                        Err(why) => why,
+                    }
+                };
+                // Whatever was playing was very likely the thing just judged.
+                self.playing.remove(&player);
+                self.send_text(who, &said);
+                self.push_views();
+            }
+            "stop" | "pause" => {
+                self.playing.remove(&player);
+            }
+            "play" => {
+                let wanted = track.unwrap_or(0);
+                if list.get(wanted).is_none() {
+                    self.send_event(
+                        session,
+                        serde_json::json!({
+                            "type": "error",
+                            "text": "Nothing is waiting to be approved.",
+                        }),
+                    );
+                    return;
+                }
+                self.playing.insert(
+                    player,
+                    music::Playing {
+                        track: wanted,
+                        since: music::now_ms(),
+                        offset: 0.0,
+                        paused: false,
+                    },
+                );
+            }
+            // `ask`, `seek`, and anything else: say where things stand. There
+            // is no seeking through a queue and no advancing past the end of
+            // one — a moderator listens to a thing and decides about it.
+            _ => {}
+        }
+
+        let now = music::now_ms();
+        let state = self.playing.get(&player).copied();
+        let event = music::event(&self.world, player, state.as_ref(), now);
+        self.send_event(session, event);
     }
 
     fn nothing_to_play(&self, list: &[crate::net::music::Track]) -> serde_json::Value {
@@ -6563,6 +6675,116 @@ mod tests {
         let tracks = listed["tracks"].as_array().unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0]["waiting"], true);
+    }
+
+    /// The seeded approval queue, and one sound waiting in it.
+    fn a_queue() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, Dbref) {
+        let (mut h, rx) = wired();
+        let queue = h
+            .world
+            .iter()
+            .find(|o| o.attr_value("_TOOL").unwrap_or_default() == "sound-approval")
+            .expect("no approval queue")
+            .id;
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+
+        let track = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Something", ada)
+            .unwrap();
+        h.world.move_to(track, Dbref::LIMBO).unwrap();
+        for (name, value) in [
+            ("_SND_FULL", "a".repeat(64)),
+            ("_SND_STATE", "pending".to_string()),
+            ("_SND_BY", ada.to_string()),
+            ("_SND_NAME", "Something".to_string()),
+        ] {
+            h.world.set_attr_internal(track, name, value).unwrap();
+        }
+        (h, rx, queue, track, ada)
+    }
+
+    #[test]
+    fn only_somebody_who_may_approve_can_open_the_queue() {
+        let (mut h, mut rx, queue, _track, ada) = a_queue();
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+        control(&mut h, 2, queue, "ask");
+        let events = drain_events(&mut rx);
+        assert!(events.iter().all(|e| e["type"] != "sound"), "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "error"));
+    }
+
+    #[test]
+    fn the_queue_lists_what_is_waiting_and_tells_only_the_asker() {
+        // Judging a sound is not something a room does together, so this is
+        // the one part of the feature that is not broadcast.
+        let (mut h, mut rx, queue, track, ada) = a_queue();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, queue, "ask");
+        let events = drain_events(&mut rx);
+        let sounds: Vec<&serde_json::Value> =
+            events.iter().filter(|e| e["type"] == "sound").collect();
+        assert_eq!(sounds.len(), 1, "the queue was broadcast: {sounds:?}");
+        assert_eq!(sounds[0]["review"], true);
+        let tracks = sounds[0]["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["dbref"], track.as_i64());
+        // The address that lets a moderator hear what nobody else can.
+        assert!(
+            tracks[0]["src"].as_str().unwrap_or_default().contains("review=1"),
+            "{tracks:?}"
+        );
+    }
+
+    #[test]
+    fn approving_lets_it_play_and_rejecting_destroys_it() {
+        let (mut h, mut rx, queue, track, _ada) = a_queue();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        h.message(
+            1,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: queue.as_i64(),
+                action: "approve".to_string(),
+                at: 0.0,
+                track: Some(0),
+            },
+        );
+        assert_eq!(
+            h.world.attr_value(track, "_SND_STATE").unwrap_or_default(),
+            "approved"
+        );
+        // And it has left the queue.
+        assert!(crate::net::pictures::waiting_sounds(&h.world).is_empty());
+
+        // Rejecting takes the object with it, unlike a picture: a track *is*
+        // the sound, and an object left behind carrying nothing would be a
+        // nameless empty thing in somebody's jukebox.
+        let (mut h, mut rx, queue, track, _ada) = a_queue();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+        h.message(
+            1,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: queue.as_i64(),
+                action: "reject".to_string(),
+                at: 0.0,
+                track: Some(0),
+            },
+        );
+        assert!(!h.world.exists(track), "the rejected track is still there");
     }
 
     #[test]

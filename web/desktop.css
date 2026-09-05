@@ -2479,3 +2479,9 @@ html, body {
   color: var(--ink-dim);
   font-size: 0.8rem;
 }
+
+/* The three things a queue is for, against each row. */
+.sound-judge { display: flex; gap: 0.25rem; flex: 0 0 auto; }
+.sound-small { padding: 0.1rem 0.4rem; font-size: 0.72rem; }
+.sound-danger { color: var(--danger-ink); }
+.sound-danger:hover { background: var(--danger); color: var(--on-accent); }

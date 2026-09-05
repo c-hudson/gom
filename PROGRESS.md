@@ -3367,3 +3367,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   expected to change: a starting point that came back after every restart would
   be a starting point nobody could leave. The view and the description are
   still maintained, because those are the server's.
+- 28.6: Sound Approval is a sound player whose playlist is everything waiting
+  to be judged, and that is the whole trick: it reuses the window that already
+  exists — the list, the bar, the controls — and adds only Listen, Approve and
+  Delete against each row. Its own object beside the Approval Gallery rather
+  than a section of it, because a sound cannot be blurred and a queue of them
+  has nothing in common with a wall of blurred pictures except the word
+  "pending".
+- 28.6: What makes it the queue is its `_TOOL`, which the server sets and
+  nobody else can. An ordinary jukebox cannot be turned into one by writing an
+  attribute, which matters because opening it is how a sound nobody has
+  approved gets heard at all.
+- 28.6: It is the one part of the feature that is **not** broadcast. Everything
+  else about sound goes to the room; judging is not something a room does
+  together, and a queue is a list of things nobody else may hear yet.
+- 28.6: Rejecting destroys the object as well as the bytes, unlike a picture. A
+  picture is something a lamp wears and the lamp is still a lamp without it; a
+  track *is* the sound, and an object left behind carrying nothing would be a
+  nameless empty thing in somebody's jukebox.
+- 28.6: The purge is best effort and the object goes either way. Bytes that
+  could not be purged are a few kilobytes nothing points at any more; a track
+  that survived being rejected is a moderator's decision undone. Only one of
+  those is worth failing over, and it is not the bytes. A blob still wanted by
+  a second track is left alone entirely.
+- 28.6: Delete asks first. Approving by mistake can be undone by rejecting
+  afterwards; rejecting destroys the bytes and nothing gets them back.

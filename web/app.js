@@ -3953,7 +3953,12 @@ function makeApp(ctx, saved) {
       const times = wrap.querySelector(".sound-times");
       const list = wrap.querySelector(".sound-list");
 
-      if (needsAClick && mine && heard.playing) {
+      if (mine && heard.review) {
+        const count = (heard.tracks || []).length;
+        now.textContent = count
+          ? count + (count === 1 ? " sound is" : " sounds are") + " waiting to be approved."
+          : "Nothing is waiting to be approved.";
+      } else if (needsAClick && mine && heard.playing) {
         now.textContent = "Press play to listen — your browser will not start on its own.";
       } else if (mine && track) {
         now.textContent = (heard.playing ? "Playing " : "Paused — ") + track.name;
@@ -3971,6 +3976,50 @@ function makeApp(ctx, saved) {
 
       drawTracks(list, mine ? heard : null);
     });
+  }
+
+  /**
+   * Listen, allow, or destroy — the three things a queue is for.
+   *
+   * Delete is asked about first. Approving something by mistake can be undone
+   * by rejecting it afterwards; rejecting destroys the bytes, and nothing gets
+   * them back.
+   */
+  function judgeButtons(index, name) {
+    const keys = document.createElement("span");
+    keys.className = "sound-judge";
+
+    const hear = document.createElement("button");
+    hear.type = "button";
+    hear.className = "sound-key sound-small";
+    hear.textContent = "Listen";
+    hear.addEventListener("click", function (event) {
+      event.stopPropagation();
+      needsAClick = false;
+      tellJukebox("play", { track: index });
+    });
+
+    const allow = document.createElement("button");
+    allow.type = "button";
+    allow.className = "sound-key sound-small";
+    allow.textContent = "Approve";
+    allow.addEventListener("click", function (event) {
+      event.stopPropagation();
+      tellJukebox("approve", { track: index });
+    });
+
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "sound-key sound-small sound-danger";
+    drop.textContent = "Delete";
+    drop.addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (!confirm('Delete "' + name + '"? The sound itself is destroyed.')) return;
+      tellJukebox("reject", { track: index });
+    });
+
+    keys.append(hear, allow, drop);
+    return keys;
   }
 
   /** Seconds as minutes and seconds, which is how anybody reads a song. */
@@ -4014,7 +4063,10 @@ function makeApp(ctx, saved) {
       }
 
       const start = function () {
-        if (track.waiting) return;
+        // In the queue everything is waiting — that is what a queue is — and
+        // hearing it is the entire job. Anywhere else, a track nobody has
+        // approved is not music yet.
+        if (track.waiting && !view.review) return;
         needsAClick = false;
         tellJukebox("play", { track: index });
       };
@@ -4022,6 +4074,11 @@ function makeApp(ctx, saved) {
       row.addEventListener("keydown", function (event) {
         if (event.key === "Enter") start();
       });
+
+      if (view.review) {
+        row.classList.remove("sound-waiting");
+        row.appendChild(judgeButtons(index, track.name));
+      }
       list.appendChild(row);
     });
   }

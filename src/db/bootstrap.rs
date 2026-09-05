@@ -327,6 +327,26 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // Its own thing beside the Gallery, not a section of it. A sound cannot be
+    // blurred, so a queue of them has nothing in common with a wall of blurred
+    // pictures except the word "pending" — and one window that did both would
+    // be two lists sharing a title.
+    match existing(world, "sound-approval") {
+        Some(id) => {
+            if refresh(world, id, write_sound_approval) {
+                tracing::info!("the Sound Approval has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Sound Approval", god) {
+                added += 1;
+                world.move_to(id, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "sound-approval");
+                write_sound_approval(world, id);
+            }
+        }
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // What this server wrote it may replace; a gallery somebody has
@@ -606,6 +626,34 @@ fn write_sound_player(world: &mut World, id: Dbref) {
     // a fingerprint of whatever `SCRIPT` holds now, so this says "the server
     // wrote this and left it scriptless" — and the moment somebody gives it a
     // script, it stops being the server's to rewrite.
+    stamp_script(world, id, "");
+}
+
+/// The queue of sounds waiting to be allowed.
+///
+/// A sound player, and that is the whole trick: its playlist is everything
+/// waiting rather than anything anybody wrote, so it reuses the window that
+/// already exists — the list, the bar, the controls — and adds only Approve
+/// and Delete against each row. What makes it the queue rather than a jukebox
+/// is its `_TOOL`, which the server sets and nobody else can, so an ordinary
+/// player cannot be turned into one by writing an attribute.
+///
+/// Only somebody who may approve can open it, checked where it is answered.
+/// What it plays carries `review=1`, which is the one way a sound nobody has
+/// approved is ever heard — and nothing about it is broadcast to the room,
+/// because judging a sound is not something a room does together.
+fn write_sound_approval(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Sounds people have uploaded and nobody has allowed yet. Double-click \
+         to hear them one at a time and decide. Nothing here plays for anybody \
+         else until it is approved.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "sound");
+    // Seen by the people who can act on it, the same rule the Admin object
+    // uses: being able to see it and being able to use it are one question.
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@approve");
     stamp_script(world, id, "");
 }
 
@@ -1115,9 +1163,9 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 9,
-            "Admin, Logout, the two editors, WHO, the Object Explorer, \
-             the Approval Gallery, Connect Four and the Sound Player"
+            seeded, 10,
+            "Admin, Logout, the two editors, WHO, the Object Explorer, the \
+             Approval Gallery, Sound Approval, Connect Four and the Sound Player"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1641,16 +1689,16 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            9,
+            10,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
-             Connect Four and the Sound Player"
+             Sound Approval, Connect Four and the Sound Player"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 9, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 10, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -1661,6 +1709,7 @@ mod tests {
             "Approval Gallery",
             "Connect Four",
             "Sound Player",
+            "Sound Approval",
         ] {
             assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
         }

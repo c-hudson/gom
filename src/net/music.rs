@@ -163,6 +163,44 @@ pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
     list
 }
 
+/// Whether this object is the approval queue rather than an ordinary jukebox.
+///
+/// One flag, set by the server when it seeds the thing. A playlist that is
+/// "everything waiting to be judged" is not a playlist anybody wrote, so it
+/// cannot come from `TEXT` — and it must not be something an ordinary player
+/// can be turned into by setting an attribute.
+pub fn is_queue(world: &World, id: Dbref) -> bool {
+    world.attr_value(id, "_TOOL").unwrap_or_default() == "sound-approval"
+}
+
+/// Everything waiting to be approved, as a playlist.
+///
+/// The addresses carry `review=1`, which is what lets a moderator hear a sound
+/// nobody else can. It is a request and not a permission: the world checks
+/// separately that whoever asked may actually approve, so the flag on its own
+/// gets nobody anything.
+pub fn pending_list(world: &World) -> Vec<Track> {
+    crate::net::pictures::waiting_sounds(world)
+        .into_iter()
+        .filter_map(|id| {
+            let thing = world.get(id)?;
+            let named = thing.attr_value("_SND_NAME").unwrap_or_default();
+            Some(Track {
+                src: format!("/sound/{}?review=1", id.as_i64()),
+                name: if named.is_empty() {
+                    thing.name.clone()
+                } else {
+                    named.to_string()
+                },
+                dbref: Some(id),
+                // Every one of them is. The window uses this to know it is
+                // looking at a queue rather than at music.
+                waiting: true,
+            })
+        })
+        .collect()
+}
+
 /// Whether a line is something a page may be asked to load.
 ///
 /// `TEXT` is writable by anybody who can `@set` the object, so this is the one
@@ -192,7 +230,12 @@ fn pretty_url(url: &str) -> String {
 
 /// What the page is told about a player, whether or not anything is playing.
 pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) -> serde_json::Value {
-    let list = playlist(world, player);
+    let queue = is_queue(world, player);
+    let list = if queue {
+        pending_list(world)
+    } else {
+        playlist(world, player)
+    };
     let entries: Vec<serde_json::Value> = list
         .iter()
         .map(|track| {
@@ -209,6 +252,9 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
         "dbref": player.as_i64(),
         "name": world.get(player).map(|o| o.name.clone()).unwrap_or_default(),
         "tracks": entries,
+        // A queue is judged, not listened to: the window shows Approve and
+        // Delete against each row, and nothing here is broadcast to a room.
+        "review": queue,
         "track": state.map(|s| s.track),
         "playing": state.is_some_and(|s| !s.paused),
         "at": state.map_or(0.0, |s| s.at(now)),
