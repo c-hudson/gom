@@ -2133,6 +2133,102 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_after_a_keyword_is_not_read_as_a_division() {
+        // Twice now this has cost a real edit: `return /^[A-Za-z0-9_-]$/` was
+        // read as a division, its contents were read as code, and the
+        // character class became five names declared nowhere. The character
+        // before the slash is a letter, so only the *word* can tell.
+        let read = code_only("function f(s) { return /^[A-Za-z0-9_-]+$/.test(s); }");
+        assert!(
+            !read.contains("Za"),
+            "the pattern was read as code:\n{read}"
+        );
+        // And a genuine division is still a division.
+        let divided = code_only("const half = total / 2; const rate = a / b;");
+        assert!(divided.contains("total / 2"), "{divided}");
+        assert!(divided.contains("a / b"), "{divided}");
+        // A word that merely ends in one of them is not one of them.
+        let named = code_only("const returned = x / y;");
+        assert!(named.contains("x / y"), "{named}");
+    }
+
+    #[test]
+    fn youtube_is_not_fetched_until_something_needs_it() {
+        // The one external thing this page has ever loaded, and a desktop that
+        // never plays a YouTube link must never ask youtube.com for anything.
+        let js = asset("app.js");
+        let html = asset("index.html");
+        // Nothing in the markup *fetches* anything from there. The word
+        // itself appears — the comment beside the empty frame explains why it
+        // is empty — and a test looking for the word would be defeated by the
+        // sentence saying so. What matters is that nothing has it as a source.
+        for reaching in ["src=\"https://www.youtube", "src=\"https://youtube", "src=\"//"] {
+            assert!(
+                !html.contains(reaching),
+                "the page fetches from outside whether or not anybody wants it"
+            );
+        }
+        // The script is appended by a function, not written at the top level.
+        let load = body_of(&js, "function loadYouTube()");
+        assert!(load.contains("youtube.com/iframe_api"), "{load}");
+        assert!(load.contains("appendChild"), "{load}");
+        // And that function is reached from following a track, not from boot.
+        let follow = body_of(&js, "function followTube(id, should)");
+        assert!(follow.contains("loadYouTube()"), "{follow}");
+    }
+
+    #[test]
+    fn a_video_is_named_by_a_known_alphabet_and_nothing_else() {
+        // Whatever is written in a playlist ends up inside a request to
+        // somebody else's site, so the identifier is checked rather than the
+        // address it arrived in.
+        let js = asset("app.js");
+        let read = body_of(&js, "function youtubeId(url)");
+        assert!(
+            read.contains("[A-Za-z0-9_-]"),
+            "the video name is not checked:\n{read}"
+        );
+        // Only over http and https, which is what the server admits anyway.
+        assert!(read.contains("https?"), "{read}");
+    }
+
+    #[test]
+    fn only_one_player_is_ever_playing() {
+        // Two of them both believing they are the one playing is two songs at
+        // once, which is the obvious way for this to go wrong.
+        let js = asset("app.js");
+        let follow = body_of(&js, "function followSound()");
+        assert!(follow.contains("jukebox.pause()"), "{follow}");
+        assert!(follow.contains("stopTube()"), "{follow}");
+        // Both directions, which is the actual property: the YouTube branch
+        // pauses the audio element, and the audio branch stops YouTube.
+        let picking = follow
+            .split("const video = youtubeId(track.src);")
+            .nth(1)
+            .expect("nothing chooses between them");
+        let (tube_branch, audio_branch) = picking
+            .split_once("stopTube();")
+            .expect("the audio path never stops the other one");
+        assert!(
+            tube_branch.contains("jukebox.pause()"),
+            "a YouTube track plays over the audio element:\n{tube_branch}"
+        );
+        assert!(
+            audio_branch.contains("jukebox.src") || audio_branch.contains("want"),
+            "the audio path does not carry on after stopping the other:\n{audio_branch}"
+        );
+    }
+
+    #[test]
+    fn a_video_that_refuses_to_be_embedded_says_so() {
+        // An uploader can forbid it and there is nothing to be done — but a
+        // player that simply sat there would look broken rather than refused.
+        let js = asset("app.js");
+        assert!(js.contains("onError"), "a refused video is not noticed");
+        assert!(js.contains("tubeRefused"), "and nothing says so");
+    }
+
+    #[test]
     fn the_music_is_not_inside_the_desktop_that_gets_replaced() {
         // A desktop swap takes down every window, and a deploy is routine — so
         // an audio element that lived in one would stop the music mid-song
@@ -3824,6 +3920,32 @@ mod tests {
     /// slash that begins a regular expression rather than a division, and an
     /// apostrophe in an English sentence all defeat pattern matching, and each
     /// of them appears in this file.
+    /// Whether the code so far ends in a word after which a `/` is a pattern.
+    ///
+    /// All of these are places a value has *not* just ended, so a slash cannot
+    /// be dividing anything.
+    fn ends_with_keyword(so_far: &str) -> bool {
+        let tail = so_far.trim_end();
+        let word: String = tail
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        // Only when the slash actually followed the word, rather than the word
+        // sitting somewhere earlier on the line.
+        if word.is_empty() || tail.len() == so_far.len() && !so_far.ends_with(&word) {
+            return false;
+        }
+        matches!(
+            word.as_str(),
+            "return" | "typeof" | "instanceof" | "case" | "in" | "of" | "delete" | "void"
+                | "new" | "do" | "else" | "yield" | "await" | "throw"
+        )
+    }
+
     fn code_only(js: &str) -> String {
         #[derive(PartialEq)]
         enum In {
@@ -3854,7 +3976,16 @@ mod tests {
                     // already have ended. After a name, a number, `)` or `]`
                     // it is a division — and `bytes / (1024 * 1024)` read as
                     // a pattern swallowed the rest of the line.
-                    '/' if matches!(prev, '(' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | '{' | '}' | ';' | '[') => {
+                    // A `/` starts a pattern only where a value cannot already
+                    // have ended. The punctuation below is the easy half; the
+                    // word check is the other, because `return /^x$/.test(s)`
+                    // is ordinary JavaScript and the character before the
+                    // slash there is a letter. Missing it read the pattern as a
+                    // division and then read its contents as code, which is how
+                    // `[A-Za-z0-9_-]` became five names declared nowhere.
+                    '/' if matches!(prev, '(' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | '{' | '}' | ';' | '[')
+                        || ends_with_keyword(&out) =>
+                    {
                         state = In::Regex;
                         out.push(' ');
                     }

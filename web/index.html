@@ -107,6 +107,17 @@
      desktop is running, exactly the way the scrollback survives. -->
 <audio id="jukebox" preload="none"></audio>
 
+<!-- Where a YouTube track plays, and out here for the same reason as the
+     audio above: a desktop swap must not stop the music.
+
+     Empty, and it stays empty until somebody plays a YouTube link — the script
+     and the iframe are fetched then and not before, so a desktop that never
+     plays one never asks youtube.com for anything. YouTube's own player is the
+     only way its audio can be played at all: the media itself is signed,
+     IP-locked and served without CORS, so nothing we could write would be
+     allowed to read it. -->
+<div id="jukebox-tube" hidden><div id="jukebox-tube-slot"></div></div>
+
 <!-- The shell, not the desktop. It holds the socket and imports the desktop
      behind it, so a new front end can be brought in without dropping the
      connection — the same bargain the gate and the world already have. A

@@ -3749,6 +3749,119 @@ function makeApp(ctx, saved) {
   // wall clock steps when a machine syncs time and jumps when a laptop wakes
   // up, and either would move the music.
 
+  // ---- YouTube ----
+  //
+  // The one source that cannot be played by anything we write. YouTube's media
+  // lives on addresses that are signed by running YouTube's own obfuscated
+  // player code, are locked to the address that asked for them, and are served
+  // without any header letting another site read them — so a browser refuses to
+  // load them into an element of ours, and the only way round that is to proxy
+  // the stream through this server, which is the one thing a jukebox playing
+  // "from YouTube" must not do.
+  //
+  // So: their player, in a hidden frame, driven by the same controls as
+  // everything else. Fetched **the first time somebody plays a YouTube link**
+  // and never before, so a desktop that plays none asks youtube.com for
+  // nothing at all.
+
+  const tube = document.getElementById("jukebox-tube");
+  /** Their player object, once it exists. */
+  let tubePlayer = null;
+  let tubeReady = false;
+  /** Set when a video refuses to be embedded, so the window can say so. */
+  let tubeRefused = "";
+
+  /**
+   * The video a link names, if it names one.
+   *
+   * Strict about the identifier rather than trusting the address it came from:
+   * whatever is written in a playlist ends up inside a request to somebody
+   * else's site, and eleven characters of a known alphabet is the whole of
+   * what a video is called.
+   */
+  function youtubeId(url) {
+    const text = String(url || "");
+    let found = "";
+    const short = text.match(/^https?:\/\/(?:www\.)?youtu\.be\/([^?&/]+)/i);
+    const watch = text.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch\?(?:.*&)?v=([^&]+)/i);
+    const embed = text.match(/^https?:\/\/(?:www\.)?youtube\.com\/(?:embed|shorts|live)\/([^?&/]+)/i);
+    if (short) found = short[1];
+    else if (watch) found = watch[1];
+    else if (embed) found = embed[1];
+    if (!found) return "";
+    return /^[A-Za-z0-9_-]{6,20}$/.test(found) ? found : "";
+  }
+
+  /** Fetch their player, once, the first time one is actually wanted. */
+  function loadYouTube() {
+    if (tubePlayer || document.getElementById("youtube-api")) return;
+    // The name their script calls when it is ready. A global, because that is
+    // the only way it will talk to us.
+    window.onYouTubeIframeAPIReady = makeTube;
+    const script = document.createElement("script");
+    script.id = "youtube-api";
+    script.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(script);
+  }
+
+  function makeTube() {
+    if (tubePlayer || !window.YT || !window.YT.Player) return;
+    tubePlayer = new window.YT.Player("jukebox-tube-slot", {
+      height: "0",
+      width: "0",
+      playerVars: { autoplay: 0, controls: 0, disablekb: 1, playsinline: 1 },
+      events: {
+        onReady: function () {
+          tubeReady = true;
+          followSound();
+        },
+        onStateChange: function (event) {
+          // 0 is ended. Said rather than decided, exactly as the audio element
+          // says it: the server ignores a report about a track that is no
+          // longer the one playing.
+          if (event.data === 0 && heard) {
+            send({
+              type: "sound",
+              dbref: heard.dbref,
+              action: "ended",
+              track: heard.track,
+            });
+          }
+        },
+        onError: function () {
+          // An upload can forbid being embedded, and there is nothing to be
+          // done about it — but a player that simply sat there would look
+          // broken rather than refused.
+          tubeRefused = "YouTube will not let that one play outside its own site.";
+          drawSound();
+        },
+      },
+    });
+  }
+
+  function stopTube() {
+    if (tubePlayer && tubeReady && tubePlayer.pauseVideo) tubePlayer.pauseVideo();
+  }
+
+  /** Put their player where the room says the track should be. */
+  function followTube(id, should) {
+    if (!tubePlayer) {
+      loadYouTube();
+      return;
+    }
+    if (!tubeReady || !tubePlayer.getPlayerState) return;
+    const showing = tubePlayer.getVideoData ? tubePlayer.getVideoData() : null;
+    if (!showing || showing.video_id !== id) {
+      tubeRefused = "";
+      tubePlayer.loadVideoById({ videoId: id, startSeconds: Math.max(0, should) });
+      return;
+    }
+    if (Math.abs(tubePlayer.getCurrentTime() - should) > 0.5) {
+      tubePlayer.seekTo(Math.max(0, should), true);
+    }
+    tubePlayer.playVideo();
+  }
+
   /** What the room last said it was playing. */
   let heard = null;
   /** When that arrived, on the clock that does not step. */
@@ -3778,19 +3891,37 @@ function makeApp(ctx, saved) {
     return (heard.at || 0) + (performance.now() - heardAt) / 1000;
   }
 
-  /** How long the track is, once the browser has found out. */
+  /** Whether what is playing is a YouTube link, and which video. */
+  function tubeNow() {
+    const track = playingTrack();
+    return track ? youtubeId(track.src) : "";
+  }
+
+  /** How long the track is, once whoever is playing it has found out. */
   function soundLength() {
-    const length = jukebox.duration;
+    const length = tubeNow() && tubePlayer && tubeReady && tubePlayer.getDuration
+      ? tubePlayer.getDuration()
+      : jukebox.duration;
     return isFinite(length) && length > 0 ? length : 0;
   }
 
-  /** Make the audio element agree with what the room says. */
+  /** Make whichever player is right agree with what the room says. */
   function followSound() {
     const track = playingTrack();
     if (!track || !heard.playing) {
       if (!jukebox.paused) jukebox.pause();
+      stopTube();
       return;
     }
+    // One at a time, whichever it is. Two players both believing they are the
+    // one playing is two songs at once.
+    const video = youtubeId(track.src);
+    if (video) {
+      if (!jukebox.paused) jukebox.pause();
+      followTube(video, soundShouldBe());
+      return;
+    }
+    stopTube();
     // Compared as the browser resolves it, or a relative `/sound/5` would never
     // equal the absolute address the element reports back.
     const want = new URL(track.src, location.href).href;
@@ -3831,7 +3962,18 @@ function makeApp(ctx, saved) {
    * until it has caught up, which nobody can hear.
    */
   function keepInStep() {
-    if (!heard || !heard.playing || jukebox.paused) return;
+    if (!heard || !heard.playing) return;
+    if (tubeNow()) {
+      // Their player takes a rate, but not reliably and not quietly, so a
+      // YouTube track is only ever corrected by seeking — and only when it has
+      // drifted far enough that a seek is the lesser noise.
+      if (!tubePlayer || !tubeReady || !tubePlayer.getCurrentTime) return;
+      if (Math.abs(tubePlayer.getCurrentTime() - soundShouldBe()) > 1.5) {
+        tubePlayer.seekTo(Math.max(0, soundShouldBe()), true);
+      }
+      return;
+    }
+    if (jukebox.paused) return;
     const drift = jukebox.currentTime - soundShouldBe();
     if (Math.abs(drift) > 0.5) {
       seekTo(soundShouldBe());
@@ -3953,7 +4095,9 @@ function makeApp(ctx, saved) {
       const times = wrap.querySelector(".sound-times");
       const list = wrap.querySelector(".sound-list");
 
-      if (mine && heard.review) {
+      if (mine && tubeRefused && tubeNow()) {
+        now.textContent = tubeRefused;
+      } else if (mine && heard.review) {
         const count = (heard.tracks || []).length;
         now.textContent = count
           ? count + (count === 1 ? " sound is" : " sounds are") + " waiting to be approved."

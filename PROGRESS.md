@@ -3392,3 +3392,28 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   a second track is left alone entirely.
 - 28.6: Delete asks first. Approving by mistake can be undone by rejecting
   afterwards; rejecting destroys the bytes and nothing gets them back.
+- 28.7: YouTube plays through YouTube's own player, in a hidden frame, driven by
+  the same controls as everything else. It is the one source nothing we write
+  could play: the media sits on addresses signed by running their obfuscated
+  player code, locked to whoever asked for them, and served without any header
+  letting another site read them — so a browser refuses to load them into an
+  element of ours, and the only way round is to proxy the stream through this
+  server, which is the one thing "streams from YouTube" must not mean.
+- 28.7: Fetched the first time somebody plays a YouTube link and never before,
+  so a desktop that plays none asks youtube.com for nothing at all. This is the
+  first external resource the page has ever loaded, and that is worth it being
+  the case only when somebody has asked for it.
+- 28.7: The video is named by a known alphabet rather than trusted from the
+  address it arrived in — whatever is in a playlist ends up inside a request to
+  somebody else's site. One player is ever playing: the YouTube branch pauses
+  the audio element and the audio branch stops YouTube, because two of them both
+  believing they are the one playing is two songs at once.
+- 28.7: A video whose uploader forbids embedding says so. There is nothing to be
+  done about it, but a player sitting silently would look broken rather than
+  refused. And YouTube is only ever corrected by seeking, and only past a second
+  and a half: their player takes a playback rate neither reliably nor quietly.
+- 28.7: Fixed the page scanner, which had now cost two real edits. `return
+  /^[A-Za-z0-9_-]$/` was read as a division and its contents read as code, so a
+  character class became five names declared nowhere. The character before the
+  slash is a letter, so only the word can tell — it looks at the word now, and
+  a genuine division is still a division.
