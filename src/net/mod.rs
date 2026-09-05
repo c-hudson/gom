@@ -5076,32 +5076,34 @@ mod tests {
     }
 
     #[test]
-    fn the_column_buttons_sit_under_their_columns() {
-        // In the same grid as the board, which is what makes them line up:
-        // eight to a row means the ninth row falls directly under the eighth,
-        // square by square. A row of buttons *outside* the grid has to be
-        // lined up with it by hand, and was not — every panel gets a Cancel,
-        // so nine buttons spread across eight columns and the one under a
-        // column was its neighbour.
+    fn the_board_is_the_only_thing_a_column_is_played_from() {
+        // There used to be a row of numbers under the grid. They came from the
+        // days when a square could not be clicked, and every one of them did
+        // exactly what the column above it already did — so what they added
+        // was a second way to do one thing and eight more places for the eye
+        // to go. Every square carries its own column, which is what makes the
+        // row of numbers unnecessary rather than merely redundant.
         let (mut h, mut rx, game, ada, bob) = a_game();
         let watch = playing(&mut h, &mut rx, game, ada, bob);
         let board = &watch.boards[&20];
 
         assert_eq!(board["columns"], 8, "the board is not eight to a row");
         let items = board["items"].as_array().unwrap();
-        assert_eq!(items.len(), 72, "64 squares and a row of eight beneath");
+        assert_eq!(items.len(), 64, "the board is not just its squares");
 
-        // The last row is the numbers, each keyed to the column above it.
-        for c in 0..8 {
-            let button = &items[64 + c];
-            assert_eq!(button["label"], (c + 1).to_string());
-            assert_eq!(button["key"], (c + 1).to_string());
-            // Directly above it, the bottom square of the same column.
-            assert_eq!(items[56 + c]["key"], button["key"]);
+        // Every square, in every row, keyed to the column it stands in.
+        for r in 0..8 {
+            for c in 0..8 {
+                assert_eq!(
+                    items[r * 8 + c]["key"],
+                    (c + 1).to_string(),
+                    "the square at row {r} column {c} does not play its column"
+                );
+            }
         }
 
-        // And nothing is left in the row underneath that has to line up with
-        // anything: Restart and the way out, neither of which names a column.
+        // And underneath, nothing that names a column: Restart and the way
+        // out, which is all a row of controls should have to line up with.
         let buttons: Vec<&str> = board["buttons"]
             .as_array()
             .unwrap()
@@ -5113,7 +5115,9 @@ mod tests {
     }
 
     #[test]
-    fn pressing_the_number_under_a_column_plays_that_column() {
+    fn clicking_any_square_in_a_column_plays_that_column() {
+        // What replaced the numbers, and what made them removable: the piece
+        // goes where it would fall, not where it was clicked.
         let (mut h, mut rx, game, ada, bob) = a_game();
         let mut watch = playing(&mut h, &mut rx, game, ada, bob);
         play(&mut h, &mut rx, &mut watch, 20, "7");

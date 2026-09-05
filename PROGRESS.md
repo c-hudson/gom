@@ -3162,3 +3162,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   found nobody, while two people stood together in Limbo. An application on
   somebody's desktop is wherever *they* are, so both ways of finding an
   opponent now ask `around(the actor)`. Same function, right argument.
+- 27.6: The row of numbers under the Connect Four board is gone. It came from
+  the days when a square could not be clicked, and by the time squares could,
+  every one of those numbers did exactly what the column above it already did —
+  so what it added was a second way to do one thing and eight more places for
+  the eye to go.
+- 27.6: What made it removable rather than merely redundant: every square
+  already carries its own column as its key, and a piece goes where it would
+  fall rather than where it was clicked. So the board is the control, and the
+  numbers were a label for a control that had grown one of its own.
+- 27.6: The panel is 64 items now instead of 72, and the test that used to
+  check the ninth row lines up with the eighth checks instead that every square
+  in every row plays its own column — which is the property the removal rests
+  on rather than a count of what happens to be there.

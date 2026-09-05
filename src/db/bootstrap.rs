@@ -831,11 +831,6 @@ on draw
       highlight number(word(i, win))
     end repeat
     if the STATE of me is "playing" then
-      repeat with c = 1 to 8
-        add c c
-      end repeat
-    end if
-    if the STATE of me is "playing" then
       button "restart" "Restart"
     else
       button "again" "New game"
