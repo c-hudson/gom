@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod sounds;
 pub mod explore;
 pub mod http;
 pub mod map;

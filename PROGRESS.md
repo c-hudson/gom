@@ -3216,3 +3216,53 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   alone by this.
 - 27.8: Matched with a leading colon, because without it the tail of `#2` would
   match a window open on `#12`.
+- 28.1: `GET /sound/<n>`, and the HTTP Range support this server has never had.
+  A media element seeks by asking for byte ranges, and Safari decides whether a
+  thing can be seeked at all from whether the *first* answer carries
+  `Accept-Ranges` — so that header goes on every reply here, not only the
+  partial ones.
+- 28.1: The range crosses the gate **unresolved**. `bytes=500-` and
+  `bytes=-30000` mean nothing until the length is known, and the length depends
+  on which blob the world picks for this viewer — so the gate passes on what was
+  asked and the world clamps it against a file it has just measured. Both ends
+  of a `Range` are inclusive and a Rust slice's are not; that conversion happens
+  in exactly one place, which is the only way it stays a detail.
+- 28.1: **The blob read now happens with the world lock let go.** It never did.
+  `Call::Picture` took the one mutex every connection, the scheduler and the
+  journal go through, and held it across a whole-file read off disk — tolerable
+  at two megabytes and nobody noticed. A song is several, re-read on every drag
+  of the handle, which would have made seeking the most expensive thing anybody
+  on the server could do. The world answers *what to fetch*; the fetching
+  happens after the guard is dropped. The picture path is fixed too: same bug,
+  smaller.
+- 28.1: `Blobs::get_span` and `Blobs::size`, so a range reads only the part it
+  wants. Slicing after a whole-file read would have saved the copy across the
+  socket and not the thing that costs — and a blob never changes, which is what
+  makes seeking into one need no lock and no revalidation.
+- 28.1: `If-Range`, which matters here in a way it never did for pictures:
+  `/sound/<n>` is a *mutable* address. Point the object at another file while
+  somebody is scrubbing and, without this, they would be handed the middle of a
+  different song and splice the two together — a decoder error nobody could
+  reproduce from a log. A validator that no longer matches means start again.
+- 28.1: A ranged request is never answered `304`. The picture route
+  short-circuits on `If-None-Match` before looking at anything else, which is
+  right for something with no ranges and would leave a media element waiting
+  for bytes that never come.
+- 28.1: `416` carrying the real length rather than `404`, because a browser
+  given a `404` abandons the element instead of asking again for something
+  sensible. Several ranges at once are answered with the whole file:
+  `multipart/byteranges` is a lot of machinery for something every client
+  already copes with.
+- 28.1: `nosniff` on the sound route, and a closed list of content types
+  checked on the way out. Pictures are safe from content-sniffing because
+  `media::derive` decodes and re-encodes them — the bytes on disk are provably
+  an image this server produced. Audio has no such step: it is stored as it
+  arrived. That makes this the sharpest edge in the feature.
+- 28.1: A sound that has not been approved is served to **nobody**, not even
+  the person who could approve it, unless they say that is what they are doing.
+  There is no blur to fall back on: a few seconds of degraded audio says less
+  than the filename does and costs a transcoder to make.
+- 28.1: The live proof that a range actually arrives over the wire needs a
+  sound to have been uploaded, which is 28.2. What is checked so far is the
+  route, the refusal without a session, and eleven tests over the clamping and
+  the headers.

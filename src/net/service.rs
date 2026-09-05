@@ -121,16 +121,42 @@ impl WorldEars for Service {
                 };
                 crate::net::pictures::answer_splash(&hub, &self.config)
             }
+            // Two halves on purpose, and the brace is doing the work: the
+            // permission question is answered holding the world lock, and the
+            // disk read happens after it has been let go. Everything on this
+            // server — every typed line, the scheduler, the journal — goes
+            // through that one lock, and a whole file read while holding it is
+            // one person's picture becoming everybody's pause.
             Call::Picture {
                 viewer,
                 target,
                 thumb,
                 review,
             } => {
-                let Ok(hub) = self.hub.lock() else {
-                    return Reply::Away;
+                let errand = {
+                    let Ok(hub) = self.hub.lock() else {
+                        return Reply::Away;
+                    };
+                    crate::net::pictures::answer_picture(&hub, viewer, target, thumb, review)
                 };
-                crate::net::pictures::answer_picture(&hub, viewer, target, thumb, review)
+                crate::net::pictures::run_errand(errand, None)
+            }
+            // The same shape, and here it is not a nicety: a song is several
+            // megabytes and a browser dragging the handle along one asks for a
+            // dozen pieces of it.
+            Call::Sound {
+                viewer,
+                target,
+                span,
+                review,
+            } => {
+                let errand = {
+                    let Ok(hub) = self.hub.lock() else {
+                        return Reply::Away;
+                    };
+                    crate::net::sounds::answer_sound(&hub, viewer, target, review)
+                };
+                crate::net::pictures::run_errand(errand, span)
             }
             Call::Describe { viewer, target } => {
                 let Ok(hub) = self.hub.lock() else {

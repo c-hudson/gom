@@ -135,6 +135,23 @@ pub enum Call {
     GuestLogin {
         host: String,
     },
+    /// An uploaded sound, or a part of one.
+    ///
+    /// The range crosses **unresolved**, and that is the point. `bytes=500-`
+    /// and `bytes=-30000` both need the total length before they mean anything,
+    /// and the total depends on which blob the world picks for this viewer — so
+    /// the gate cannot work them out and must not try. It passes on what was
+    /// asked for; the world clamps it against the file it decided to serve.
+    Sound {
+        viewer: Dbref,
+        target: Dbref,
+        #[serde(default)]
+        span: Option<Span>,
+        /// The same flag the pictures have: asked in order to judge it. A sound
+        /// nobody has approved is silent to everyone else.
+        #[serde(default)]
+        review: bool,
+    },
     /// The master room's background, for the login page.
     Splash,
     Picture {
@@ -203,11 +220,25 @@ pub enum Reply {
     Bytes {
         content_type: String,
         etag: String,
+        /// Where these bytes start in the whole thing, and how big the whole
+        /// thing is. Both zero-and-length for an answer that is the whole file,
+        /// which is every picture — it is only a range reply that needs to say
+        /// which part of what it is.
+        #[serde(default)]
+        from: u64,
+        #[serde(default)]
+        total: u64,
         /// In the frame's body, as with `Call::Upload`.
         #[serde(skip)]
         bytes: Vec<u8>,
     },
     NotFound,
+    /// A range that starts past the end of what there is.
+    ///
+    /// Its own reply rather than a `NotFound`, because the answer HTTP wants is
+    /// `416` carrying the real length — and a `404` makes a browser give up on
+    /// the element rather than ask again for something sensible.
+    TooFar { total: u64 },
     /// An upload's JSON answer, ready to hand back as it stands.
     Uploaded { body: String },
     /// The world is being replaced. The gate turns this into a 503 and a
@@ -280,6 +311,21 @@ pub enum ToGate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<Dbref>,
     },
+}
+
+/// A byte range, as HTTP means one, before anything has resolved it.
+///
+/// Both forms are inclusive at both ends, which is how `Range` is written and
+/// is *not* how a Rust slice is — the one place this has to be converted is the
+/// one place to get it wrong, so it is converted once, in the world, against a
+/// length it has just measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "span", rename_all = "snake_case")]
+pub enum Span {
+    /// `bytes=first-last`, or `bytes=first-` when there is no last.
+    Whence { first: u64, last: Option<u64> },
+    /// `bytes=-len`: the last `len` bytes, however long the thing turns out.
+    Suffix { len: u64 },
 }
 
 /// A message split into the part that is described and the part that is bulk.
@@ -410,6 +456,8 @@ mod tests {
             reply: Reply::Bytes {
                 content_type: "image/jpeg".into(),
                 etag: "abc".into(),
+                from: 0,
+                total: bytes.len() as u64,
                 bytes: bytes.clone(),
             },
         };

@@ -211,6 +211,14 @@ pub struct Web {
     /// This is the limit that protects the server, not the one above: a picture
     /// can be small on the wire and enormous once decoded.
     pub max_upload_pixels: u64,
+    /// The most an uploaded sound may weigh.
+    ///
+    /// Its own number because a song is not a photograph: three minutes of
+    /// ordinary MP3 is four or five megabytes, where two is generous for a
+    /// picture. There is no pixel-style second limit, because audio is not
+    /// decompressed to anything the server has to hold — it is stored as it
+    /// arrives and streamed straight out again.
+    pub max_upload_audio_bytes: usize,
 }
 
 impl Default for Web {
@@ -220,6 +228,7 @@ impl Default for Web {
             session_ttl_secs: 86_400,
             max_upload_bytes: 2 * 1024 * 1024,
             max_upload_pixels: 24_000_000,
+            max_upload_audio_bytes: 12 * 1024 * 1024,
         }
     }
 }
@@ -240,6 +249,10 @@ pub struct World {
     /// Getting one approved, or having one removed, frees a place. Anyone who
     /// may moderate has no limit.
     pub pending_pictures_per_player: usize,
+    /// And how many sounds. Counted separately: they are a different queue,
+    /// approved by looking at a different thing, and a person who has filled
+    /// the picture queue has said nothing about music.
+    pub pending_sounds_per_player: usize,
     pub icons_before_crowd: usize,
     /// How many least-idle players keep their own icon once consolidation kicks in.
     pub crowd_individual: usize,
@@ -256,6 +269,7 @@ impl Default for World {
             default_home: 2,
             start_room: 2,
             pending_pictures_per_player: 2,
+            pending_sounds_per_player: 2,
             icons_before_crowd: 6,
             crowd_individual: 4,
             crowd_thumbnails: 4,

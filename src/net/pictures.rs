@@ -39,7 +39,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::db::blob::BlobHash;
 use crate::db::object::{Dbref, ObjType};
 use crate::media::{self, Purpose};
-use crate::ipc::protocol::Reply;
+use crate::ipc::protocol::{Reply, Span};
 use crate::perm;
 
 /// `?as=` — what the picture is meant to be, when the object's own type is not
@@ -334,21 +334,92 @@ pub fn answer_picture(
     target: Dbref,
     thumb: bool,
     review: bool,
-) -> Reply {
-    let Some((hash, content_type)) = served_to(&hub.world, viewer, target, thumb, review) else {
+) -> Option<Errand> {
+    let (hash, content_type) = served_to(&hub.world, viewer, target, thumb, review)?;
+    Some(Errand {
+        store: hub.world.blobs()?.clone(),
+        hash,
+        content_type: content_type.to_string(),
+    })
+}
+
+/// A blob to fetch, once the world lock has been let go of.
+///
+/// The permission question is answered in the world, holding the lock, because
+/// that is the invariant this whole file exists to defend. The *reading* is a
+/// whole file off a disk, and holding the one lock every connection and the
+/// scheduler go through while that happens is how one large picture becomes
+/// everybody's problem. So the world says what to fetch and from where, hands
+/// it back, and the fetching happens with nobody waiting.
+///
+/// `Blobs` is only a path, so carrying one out of the lock costs a `PathBuf`.
+pub struct Errand {
+    pub store: crate::db::blob::Blobs,
+    pub hash: BlobHash,
+    pub content_type: String,
+}
+
+/// Do the errand: read the bytes, or the part of them that was asked for.
+///
+/// Called with the world lock **not** held. Nothing here touches the world —
+/// `Blobs` is a path, and a blob never changes, which is what makes reading one
+/// something that needs no coordination with anybody.
+///
+/// The span is resolved *here*, against a length measured a moment ago, because
+/// this is the only place that knows it. `Range` counts both of its ends
+/// inclusively and a Rust slice does not; converting in one place is how that
+/// stays a detail rather than an off-by-one waiting to happen.
+pub fn run_errand(errand: Option<Errand>, span: Option<Span>) -> Reply {
+    let Some(errand) = errand else {
         return Reply::NotFound;
     };
-    match hub.world.blobs().map(|store| store.get(&hash)) {
-        Some(Ok(Some(bytes))) => Reply::Bytes {
-            content_type: content_type.to_string(),
+    let etag = format!("\"{}\"", errand.hash);
+
+    let Some(span) = span else {
+        // The whole thing: every picture, and the first request for a song.
+        // One read, nothing measured.
+        let Ok(Some(bytes)) = errand.store.get(&errand.hash) else {
+            return Reply::NotFound;
+        };
+        return Reply::Bytes {
+            content_type: errand.content_type,
             // The tag is the hash of what is actually being sent. A viewer who
             // was seeing the blur and is now allowed the real picture gets a
             // different tag and so a fresh copy, without anything having to
             // remember to invalidate anything.
-            etag: format!("\"{hash}\""),
+            etag,
+            from: 0,
+            total: bytes.len() as u64,
             bytes,
-        },
-        _ => Reply::NotFound,
+        };
+    };
+
+    let Ok(Some(total)) = errand.store.size(&errand.hash) else {
+        return Reply::NotFound;
+    };
+    let (first, last) = match span {
+        // A suffix longer than the file is the whole file — what the
+        // specification says, and the only sensible reading anyway.
+        Span::Suffix { len } => (total.saturating_sub(len.min(total)), total.saturating_sub(1)),
+        Span::Whence { first, last } => (
+            first,
+            last.unwrap_or(total.saturating_sub(1))
+                .min(total.saturating_sub(1)),
+        ),
+    };
+    if total == 0 || first >= total || first > last {
+        return Reply::TooFar { total };
+    }
+    let len = (last - first + 1) as usize;
+    let Ok(Some(bytes)) = errand.store.get_span(&errand.hash, first, len) else {
+        return Reply::NotFound;
+    };
+    Reply::Bytes {
+        content_type: errand.content_type,
+        etag,
+        from: first,
+        total,
+        bytes,
     }
 }
 
@@ -392,6 +463,8 @@ pub fn answer_splash(hub: &crate::net::Hub, config: &crate::config::Config) -> R
             Some(Ok(Some(bytes))) => Reply::Bytes {
                 content_type: content_type.to_string(),
                 etag: format!("\"{hash}\""),
+                from: 0,
+                total: bytes.len() as u64,
                 bytes,
             },
             _ => Reply::NotFound,
@@ -409,6 +482,8 @@ pub fn answer_splash(hub: &crate::net::Hub, config: &crate::config::Config) -> R
         Ok(bytes) => Reply::Bytes {
             content_type: crate::net::http::content_type(&relative).to_string(),
             etag: String::new(),
+            from: 0,
+            total: bytes.len() as u64,
             bytes,
         },
         Err(_) => Reply::NotFound,
@@ -642,6 +717,139 @@ mod tests {
 
     /// A world with a store, a moderator, an ordinary player, and one object
     /// carrying a picture in a given state.
+    /// A store holding one blob of a known length, for the range tests.
+    fn a_blob_of(len: usize) -> (scratch::Dir, Errand) {
+        let dir = scratch::Dir::new();
+        let store = dir.blobs();
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let hash = store.put(&bytes).expect("storing");
+        let errand = Errand {
+            store,
+            hash,
+            content_type: "audio/mpeg".to_string(),
+        };
+        (dir, errand)
+    }
+
+    fn sliced(errand: Errand, span: Option<Span>) -> (u64, u64, Vec<u8>) {
+        match run_errand(Some(errand), span) {
+            Reply::Bytes {
+                from, total, bytes, ..
+            } => (from, total, bytes),
+            other => panic!("expected bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_range_covers_both_of_the_bytes_it_names() {
+        // HTTP counts both ends in and a Rust slice does not. This is the one
+        // place that difference is converted, so it is the one place to get it
+        // wrong: `bytes=0-499` is five hundred bytes, not four hundred and
+        // ninety-nine.
+        let (_dir, errand) = a_blob_of(1000);
+        let (from, total, bytes) = sliced(
+            errand,
+            Some(Span::Whence {
+                first: 0,
+                last: Some(499),
+            }),
+        );
+        assert_eq!((from, total, bytes.len()), (0, 1000, 500));
+    }
+
+    #[test]
+    fn an_open_ended_range_runs_to_the_end() {
+        let (_dir, errand) = a_blob_of(1000);
+        let (from, total, bytes) = sliced(
+            errand,
+            Some(Span::Whence {
+                first: 900,
+                last: None,
+            }),
+        );
+        assert_eq!((from, total, bytes.len()), (900, 1000, 100));
+    }
+
+    #[test]
+    fn a_suffix_is_counted_back_from_the_end() {
+        let (_dir, errand) = a_blob_of(1000);
+        let (from, total, bytes) = sliced(errand, Some(Span::Suffix { len: 100 }));
+        assert_eq!((from, total, bytes.len()), (900, 1000, 100));
+    }
+
+    #[test]
+    fn a_suffix_longer_than_the_file_is_the_file() {
+        // What the specification says, and the only sensible reading anyway.
+        let (_dir, errand) = a_blob_of(50);
+        let (from, total, bytes) = sliced(errand, Some(Span::Suffix { len: 4000 }));
+        assert_eq!((from, total, bytes.len()), (0, 50, 50));
+    }
+
+    #[test]
+    fn a_range_that_runs_off_the_end_is_cut_rather_than_refused() {
+        // Asking for more than there is happens on every last request of every
+        // download. It is not an error; it is the end of the file.
+        let (_dir, errand) = a_blob_of(100);
+        let (from, total, bytes) = sliced(
+            errand,
+            Some(Span::Whence {
+                first: 90,
+                last: Some(9999),
+            }),
+        );
+        assert_eq!((from, total, bytes.len()), (90, 100, 10));
+    }
+
+    #[test]
+    fn a_range_starting_past_the_end_says_how_long_the_thing_is() {
+        // `416`, carrying the real length — a `404` here makes a browser give
+        // up on the element rather than ask again for something sensible.
+        let (_dir, errand) = a_blob_of(100);
+        match run_errand(
+            Some(errand),
+            Some(Span::Whence {
+                first: 500,
+                last: None,
+            }),
+        ) {
+            Reply::TooFar { total } => assert_eq!(total, 100),
+            other => panic!("expected TooFar, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn asking_for_no_range_still_hands_over_everything() {
+        // Every picture, and the first request for a song.
+        let (_dir, errand) = a_blob_of(321);
+        let (from, total, bytes) = sliced(errand, None);
+        assert_eq!((from, total, bytes.len()), (0, 321, 321));
+    }
+
+    #[test]
+    fn the_bytes_of_a_range_are_the_bytes_at_that_offset() {
+        // The part a length check cannot catch: right size, wrong place.
+        let (_dir, errand) = a_blob_of(1000);
+        let whole = match run_errand(
+            Some(Errand {
+                store: errand.store.clone(),
+                hash: errand.hash.clone(),
+                content_type: errand.content_type.clone(),
+            }),
+            None,
+        ) {
+            Reply::Bytes { bytes, .. } => bytes,
+            other => panic!("{other:?}"),
+        };
+        let (_, _, part) = sliced(
+            errand,
+            Some(Span::Whence {
+                first: 250,
+                last: Some(299),
+            }),
+        );
+        assert_eq!(part, &whole[250..=299]);
+    }
+
     fn scene(state: &str) -> (scratch::Dir, World, Dbref, Dbref, Dbref) {
         let dir = scratch::Dir::new();
         let mut w = world();

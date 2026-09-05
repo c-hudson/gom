@@ -21,7 +21,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::config::Config;
 use crate::db::object::Dbref;
-use crate::ipc::protocol::{Call, Reply};
+use crate::ipc::protocol::{Call, Reply, Span};
 
 /// Name of the cookie holding a browser's session token, over TLS.
 pub const COOKIE: &str = "gom_session";
@@ -177,6 +177,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/picture/{dbref}", get(picture))
         .route("/picture/{dbref}/thumb", get(thumbnail))
+        .route("/sound/{dbref}", get(sound))
         .route(
             "/upload/{dbref}",
             post(upload)
@@ -801,6 +802,7 @@ async fn splash(State(state): State<AppState>) -> Response {
             content_type,
             etag,
             bytes,
+            ..
         } => {
             let mut response = (
                 StatusCode::OK,
@@ -824,6 +826,206 @@ async fn splash(State(state): State<AppState>) -> Response {
         // No background, or one still waiting to be looked at. The page copes:
         // the image simply does not paint and it keeps its plain ground.
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The one byte range this server will answer, out of the `Range` header.
+///
+/// Only `bytes`, and only one. Several at once are legal and a browser does
+/// occasionally ask, but answering means `multipart/byteranges`, and the honest
+/// alternative — hand over the whole thing — is something every client already
+/// handles. Anything unparseable is treated the same way, for the same reason.
+///
+/// Nothing is resolved here. `bytes=500-` and `bytes=-30000` only mean
+/// something once the length is known, and the length depends on which blob the
+/// world picks for this viewer — so the gate passes on what was asked and lets
+/// the world clamp it.
+fn wanted_span(headers: &HeaderMap) -> Option<Span> {
+    let asked = headers.get(header::RANGE)?.to_str().ok()?;
+    let rest = asked.trim().strip_prefix("bytes=")?;
+    if rest.contains(',') {
+        return None;
+    }
+    let (first, last) = rest.split_once('-')?;
+    let (first, last) = (first.trim(), last.trim());
+    if first.is_empty() {
+        let len: u64 = last.parse().ok()?;
+        // `bytes=-0` asks for nothing at all, which is not a range.
+        return if len == 0 {
+            None
+        } else {
+            Some(Span::Suffix { len })
+        };
+    }
+    let first: u64 = first.parse().ok()?;
+    let last = if last.is_empty() {
+        None
+    } else {
+        Some(last.parse().ok()?)
+    };
+    Some(Span::Whence { first, last })
+}
+
+/// Serve an uploaded sound, whole or in pieces.
+///
+/// Unlike a picture, this one has to answer ranges: a media element seeks by
+/// asking for them, and Safari decides whether a thing can be seeked at all by
+/// looking for `Accept-Ranges` on the very first answer. So that header goes on
+/// every reply here, including the ones that are not partial.
+async fn sound(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    Query(query): Query<PictureQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(viewer) = requester(&state, &headers) else {
+        return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
+    };
+    let target = Dbref::new(dbref);
+    let asked = wanted_span(&headers);
+    let mut reply = ask_for_sound(&state, viewer, target, query.reviewing(), asked).await;
+
+    // `If-Range` matters here in a way it never did for pictures, because
+    // `/sound/<n>` is a *mutable* address: point the object at another file
+    // while somebody is scrubbing and, without this, they would be handed the
+    // middle of a different song and quietly splice the two together. A
+    // validator that no longer matches means "start again", so the whole thing
+    // is sent instead of a piece of something else.
+    if asked.is_some()
+        && let Some(sent) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok())
+        && let Reply::Bytes { etag, .. } = &reply
+        && sent.trim() != etag
+    {
+        reply = ask_for_sound(&state, viewer, target, query.reviewing(), None).await;
+        return whole_sound(reply);
+    }
+
+    match reply {
+        Reply::Bytes {
+            content_type,
+            etag,
+            from,
+            total,
+            bytes,
+        } => {
+            // A conditional request that also carries a range must go on to the
+            // range. Answering 304 here — which is what the picture route does,
+            // and rightly, having no ranges — leaves a media element waiting
+            // for bytes that never come.
+            if asked.is_none()
+                && headers
+                    .get(header::IF_NONE_MATCH)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|sent| sent == etag)
+            {
+                return (
+                    StatusCode::NOT_MODIFIED,
+                    [(header::ETAG, etag), (header::ACCEPT_RANGES, "bytes".into())],
+                    (),
+                )
+                    .into_response();
+            }
+            let last = from + bytes.len() as u64 - 1;
+            let partial = asked.is_some();
+            let mut response = (
+                if partial {
+                    StatusCode::PARTIAL_CONTENT
+                } else {
+                    StatusCode::OK
+                },
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::ETAG, etag),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    // The bytes are whatever was uploaded — audio has no
+                    // re-encoding step the way pictures do — so this server
+                    // must not let a browser second-guess the type it named.
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    (
+                        header::CACHE_CONTROL,
+                        "private, max-age=300, must-revalidate".to_string(),
+                    ),
+                    // `private` already keeps this out of shared caches; saying
+                    // so as well costs a line and means a proxy that ignores
+                    // one may still notice the other.
+                    (header::VARY, "Cookie".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
+            if partial
+                && let Ok(value) = HeaderValue::from_str(&format!("bytes {from}-{last}/{total}"))
+            {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            response
+        }
+        // A range starting past the end. `416` carrying the real length, not a
+        // `404`: a browser given a 404 abandons the element, where this one
+        // tells it what it should have asked for.
+        Reply::TooFar { total } => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_RANGE, format!("bytes */{total}")),
+            ],
+            (),
+        )
+            .into_response(),
+        Reply::Away => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "2")],
+            "The world is restarting.",
+        )
+            .into_response(),
+        _ => (StatusCode::NOT_FOUND, "There is no sound there.").into_response(),
+    }
+}
+
+async fn ask_for_sound(
+    state: &AppState,
+    viewer: Dbref,
+    target: Dbref,
+    review: bool,
+    span: Option<Span>,
+) -> Reply {
+    state
+        .link
+        .ask(Call::Sound {
+            viewer,
+            target,
+            span,
+            review,
+        })
+        .await
+}
+
+/// The whole file, for the one case that has to start over: a `If-Range` whose
+/// validator no longer matches what is there.
+fn whole_sound(reply: Reply) -> Response {
+    match reply {
+        Reply::Bytes {
+            content_type,
+            etag,
+            bytes,
+            ..
+        } => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::ETAG, etag),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=300, must-revalidate".to_string(),
+                ),
+                (header::VARY, "Cookie".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        _ => (StatusCode::NOT_FOUND, "There is no sound there.").into_response(),
     }
 }
 
@@ -891,6 +1093,7 @@ async fn serve_picture(
             content_type,
             etag,
             bytes,
+            ..
         } => {
             if headers
                 .get(header::IF_NONE_MATCH)
@@ -1264,6 +1467,73 @@ mod tests {
         assert_eq!(content_type("library.jpg"), "image/jpeg");
         assert_eq!(content_type("scene.SVG"), "image/svg+xml");
         assert_eq!(content_type("mystery"), "application/octet-stream");
+    }
+
+    fn asking_for(range: &str) -> Option<Span> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_str(range).unwrap());
+        wanted_span(&headers)
+    }
+
+    #[test]
+    fn a_range_is_read_exactly_as_it_was_written() {
+        // Both ends inclusive, which is how HTTP counts and is not how a Rust
+        // slice does. Nothing is resolved here: `bytes=500-` means nothing
+        // until somebody knows how long the thing is, and the gate does not.
+        assert_eq!(
+            asking_for("bytes=0-499"),
+            Some(Span::Whence { first: 0, last: Some(499) })
+        );
+        assert_eq!(
+            asking_for("bytes=500-"),
+            Some(Span::Whence { first: 500, last: None })
+        );
+        assert_eq!(asking_for("bytes=-30000"), Some(Span::Suffix { len: 30000 }));
+        // The probe Safari sends before it will believe a thing can be seeked.
+        assert_eq!(
+            asking_for("bytes=0-1"),
+            Some(Span::Whence { first: 0, last: Some(1) })
+        );
+    }
+
+    #[test]
+    fn anything_that_cannot_be_answered_asks_for_the_whole_thing() {
+        // Several ranges at once are legal and a browser does occasionally ask.
+        // Answering means multipart/byteranges; handing over the whole file is
+        // the honest alternative, and every client copes with it.
+        assert_eq!(asking_for("bytes=0-100,500-600"), None);
+        // And anything else that cannot be read, for the same reason.
+        assert_eq!(asking_for("items=0-10"), None);
+        assert_eq!(asking_for("bytes=abc-def"), None);
+        assert_eq!(asking_for("bytes="), None);
+        // `bytes=-0` asks for nothing at all, which is not a range.
+        assert_eq!(asking_for("bytes=-0"), None);
+        assert_eq!(wanted_span(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn a_ranged_request_is_never_answered_with_a_not_modified() {
+        // The picture route short-circuits on `If-None-Match` before looking at
+        // anything else, which is right for something that has no ranges. Doing
+        // it here would leave a media element waiting for bytes that never
+        // come, so the 304 is reached only when nothing was asked for.
+        let code = std::fs::read_to_string("src/net/http.rs").expect("its own source");
+        let handler = code
+            .split("async fn sound(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nasync fn ask_for_sound").next())
+            .expect("no sound handler");
+        let guard = handler
+            .find("asked.is_none()")
+            .expect("the 304 is not guarded by whether a range was asked for");
+        let not_modified = handler.find("NOT_MODIFIED").expect("no 304 at all");
+        assert!(guard < not_modified, "the guard comes after the answer");
+        // Every reply says ranges are possible, not only the partial ones:
+        // Safari decides whether a thing can be seeked from the first answer.
+        assert!(handler.matches("ACCEPT_RANGES").count() >= 3, "{handler}");
+        assert!(handler.contains("nosniff"), "audio is served without nosniff");
+        assert!(handler.contains("RANGE_NOT_SATISFIABLE"), "no 416");
+        assert!(handler.contains("bytes */{total}"), "416 does not say how long");
     }
 
     #[test]

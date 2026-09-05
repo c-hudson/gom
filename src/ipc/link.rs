@@ -465,6 +465,8 @@ mod tests {
             Reply::Bytes {
                 content_type: "image/jpeg".into(),
                 etag: "e".into(),
+                from: 0,
+                total: 3,
                 bytes: vec![1, 2, 3],
             },
         );

@@ -172,6 +172,44 @@ impl Blobs {
         }
     }
 
+    /// How big a blob is, without reading it.
+    pub fn size(&self, hash: &BlobHash) -> Result<Option<u64>> {
+        match std::fs::metadata(self.path_of(hash)) {
+            Ok(meta) => Ok(Some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("sizing {}", hash.as_str())),
+        }
+    }
+
+    /// Read part of a blob without reading the rest of it.
+    ///
+    /// A blob never changes — that is what content-addressing means — so a seek
+    /// into one needs no lock, no revalidation and no coordination with
+    /// anything else that might be reading it. Which is the whole reason this
+    /// is worth having: somebody dragging the handle along a four-minute song
+    /// asks for a dozen ranges, and `get` would read the entire song a dozen
+    /// times to hand back a few kilobytes each time.
+    ///
+    /// A range that runs past the end comes back short rather than failing:
+    /// the caller has already clamped it against `size`, and a file that
+    /// shrank underneath us is not a case worth inventing an error for.
+    pub fn get_span(&self, hash: &BlobHash, from: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = self.path_of(hash);
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+        };
+        file.seek(SeekFrom::Start(from))
+            .with_context(|| format!("seeking {}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(len as u64)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("reading {}", path.display()))?;
+        Ok(Some(bytes))
+    }
+
     /// Remove a blob for good.
     ///
     /// This is what a moderator's Delete does, and it is deliberately not

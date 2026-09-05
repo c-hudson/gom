@@ -84,6 +84,7 @@ pub const VIEWS: &[&str] = &[
     "note",
     "gallery",
     "script",
+    "sound",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -371,6 +372,62 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         default: "",
         internal: true,
         doc: "When the picture was uploaded.",
+    },
+    // ---- Uploaded sound ----
+    //
+    // The picture attributes above with one deliberate absence: there is no
+    // `_SND_BLUR`. A blurred picture still says "a picture is here and nobody
+    // has looked at it yet"; a degraded few seconds of audio says less than the
+    // filename does, and costs a transcoder to make. A sound that has not been
+    // approved simply does not play.
+    AttrSpec {
+        name: "_SND_FULL",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "The uploaded sound, by content hash.",
+    },
+    AttrSpec {
+        name: "_SND_TYPE",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Content type of the stored sound.",
+    },
+    AttrSpec {
+        name: "_SND_STATE",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Whether the uploaded sound is pending or approved. \
+              Nothing plays until it is approved.",
+    },
+    AttrSpec {
+        name: "_SND_BY",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Who uploaded the sound, so their pending count can be told.",
+    },
+    AttrSpec {
+        name: "_SND_AT",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "When the sound was uploaded.",
+    },
+    AttrSpec {
+        name: "_SND_NAME",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "What the file was called, for the playlist to show.",
     },
     AttrSpec {
         name: "_PASSWORD",
