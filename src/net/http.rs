@@ -2086,7 +2086,7 @@ mod tests {
         // its corner cross is a desktop that makes you hunt.
         let js = asset("app.js");
         let toggle = body_of(&js, "function openOrClose(dbref)");
-        assert!(toggle.contains("windowsFor(dbref)"), "{toggle}");
+        assert!(toggle.contains("opened.get(dbref)"), "{toggle}");
         assert!(toggle.contains("closeWindow(key)"), "nothing closes:\n{toggle}");
         // And the second press asks the world for nothing: the window is
         // already here, so opening it again would be a round trip to be told
@@ -2136,14 +2136,63 @@ mod tests {
             "every window on one object still shares a key:\n{open}"
         );
 
-        // And what looks for them still finds both shapes. The colon matters:
-        // without it the tail of #2 would match a window open on #12.
-        let which = body_of(&js, "function windowsFor(dbref)");
-        assert!(which.contains(r#"key.indexOf("object:") === 0"#), "{which}");
-        assert!(which.contains(r#"key.indexOf("editor:") === 0"#), "{which}");
-        assert!(which.contains("key.slice(-tail.length) === tail"), "{which}");
-        // Still never a panel: closing one answers "cancel" to a waiting script.
-        assert!(!which.contains("panel:"), "{which}");
+        // And the two really can be open together — the toggle now closes only
+        // the one it opened, so a double-click while the properties are up
+        // opens the folder rather than shutting the properties.
+        let toggle = body_of(&js, "function openOrClose(dbref)");
+        assert!(toggle.contains("opened.get(dbref)"), "{toggle}");
+    }
+
+    #[test]
+    fn a_space_typed_on_a_focused_icon_does_not_shut_the_window() {
+        // What "it closes when you click the icons" turned out to mean. An icon
+        // keeps focus after being clicked, so a space typed on the way to the
+        // command line reached the keyboard handler and shut the window that
+        // had just been opened. Space is a typing key.
+        let js = asset("app.js");
+        let keys = body_of(&js, "bind(icons, \"keydown\", function (event) {");
+        assert!(
+            keys.contains("event.key !== \"Enter\""),
+            "Enter no longer opens an icon:\n{keys}"
+        );
+        assert!(
+            !keys.contains("event.key !== \" \""),
+            "Space still works an icon:\n{keys}"
+        );
+    }
+
+    #[test]
+    fn a_double_click_closes_only_what_a_double_click_opened() {
+        // Got wrong twice. It used to close any window standing for the object,
+        // so double-clicking an icon while its properties were open shut the
+        // properties instead of opening the folder — and a window somebody had
+        // opened from the settings control was closed by a gesture that never
+        // opened it.
+        let js = asset("app.js");
+        let toggle = body_of(&js, "function openOrClose(dbref)");
+        assert!(
+            toggle.contains("opened.get(dbref)"),
+            "it does not ask what it opened:\n{toggle}"
+        );
+        assert!(
+            !toggle.contains("windowsFor("),
+            "it still closes every window on the object:\n{toggle}"
+        );
+        // A window closed by its own cross leaves a name behind, so what is
+        // remembered has to be checked against what is actually open.
+        assert!(toggle.contains("windows.has(key)"), "{toggle}");
+
+        // And the record is made where a window actually appears, since the
+        // page cannot know which kind the world will send back.
+        assert!(
+            js.contains("noteOpened(made.key, view.dbref)"),
+            "nothing records which window a double-click produced"
+        );
+        let note = body_of(&js, "function noteOpened(key, dbref)");
+        assert!(
+            note.contains("watchFor"),
+            "any window at all would be claimed by the last double-click:\n{note}"
+        );
     }
 
     #[test]
@@ -2151,19 +2200,26 @@ mod tests {
         // A panel belongs to a script rather than to an object, it is not keyed
         // by one, and closing it answers "cancel" to whatever is waiting. A
         // double-click must not quietly do that.
+        // It cannot happen now by construction rather than by exclusion: the
+        // toggle closes a key it opened itself, and it only ever opens through
+        // `openWindow` — a panel arrives by a different path entirely and is
+        // never recorded, so there is nothing for a double-click to close.
         let js = asset("app.js");
-        let which = body_of(&js, "function windowsFor(dbref)");
+        let note = body_of(&js, "function noteOpened(key, dbref)");
         assert!(
-            !which.contains("panel:"),
-            "a script's panel counts as the object's window:\n{which}"
+            note.contains("opened.set(dbref, key)"),
+            "nothing records what was opened:\n{note}"
         );
-        // Both shapes of key that stand for an object: `object:<kind>:<n>` and
-        // `editor:<kind>:<n>`.
-        assert!(which.contains(r#"key.indexOf("object:") === 0"#), "{which}");
-        assert!(which.contains("editor:"), "an editor on it does not count:\n{which}");
-        // The colon is what keeps it honest: without it the tail of #2 would
-        // match a window open on #12.
-        assert!(which.contains("\":\" + dbref"), "{which}");
+        // Recorded from `openWindow`, which panels do not go through.
+        assert!(
+            js.contains("noteOpened(made.key, view.dbref)"),
+            "the record is not made where a window is built"
+        );
+        let panels = body_of(&js, "function openPanel(view)");
+        assert!(
+            !panels.contains("noteOpened("),
+            "a script's panel is claimed by the last double-click:\n{panels}"
+        );
     }
 
     #[test]

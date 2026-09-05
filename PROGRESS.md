@@ -3446,3 +3446,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   click opened a folder and the next click shut it. The toggle belongs to the
   double-click, which is where it was asked for; opening what is already open
   brings it to the front, which is what a shortcut has always meant.
+- 29.1: The double-click toggle stops closing things nobody asked it to. Two
+  causes, and the second is what the report actually meant.
+- 29.1: **Space worked an icon.** An icon keeps focus after being clicked, so a
+  space typed on the way to the command line reached the keyboard handler and
+  shut the window that had just been opened. "It closes when you click the
+  icons" was a space, not a click. Enter only now: Space is a typing key.
+- 29.1: And the toggle closed **any** window standing for the object, so
+  double-clicking an icon while its properties were open shut the properties
+  instead of opening the folder — and a window opened from the settings control
+  or a menu was closed by a gesture that had never opened it. It closes only a
+  window it opened itself. A window is put away by whatever put it there.
+- 29.1: Which the page cannot know in advance, because the world decides the
+  window kind from the object's view — so a double-click notes what it asked
+  about and claims the next window that comes back for it. A panel never goes
+  through that path, so a script's panel cannot be claimed by construction
+  rather than by a list of exclusions.

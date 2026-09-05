@@ -1834,8 +1834,13 @@ function makeApp(ctx, saved) {
   });
 
   // The keyboard equivalent of a double-click.
+  //
+  // Enter, and *not* Space. An icon keeps focus after being clicked, so a
+  // space typed on the way to the command line was reaching this and shutting
+  // the window that had just been opened — which is what "it closes when you
+  // click the icons" turned out to mean. Space is a typing key.
   bind(icons, "keydown", function (event) {
-    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.key !== "Enter") return;
     const cell = event.target.closest(".icon");
     if (!cell) return;
     event.preventDefault();
@@ -1847,44 +1852,54 @@ function makeApp(ctx, saved) {
   });
 
   /**
-   * Open the thing, or put it away if it is already open.
+   * Windows this gesture opened, so this gesture can put them away.
+   *
+   * By object, because that is what a double-click names. The *key* is what
+   * goes in, because a key names one window and an object may have several.
+   */
+  const opened = new Map();
+
+  /**
+   * Open the thing, or put it away if this same gesture is what opened it.
    *
    * The gesture that opens something is the obvious one for closing it again,
-   * and a desktop where the way to shut a window is to go and find its corner
-   * cross is a desktop that makes you hunt. Double-clicking twice now leaves
-   * you where you started.
+   * and a desktop where the way to shut a window is to hunt for its corner
+   * cross is a desktop that makes you hunt.
    *
-   * What counts as "already open" is a window that stands for *this object* —
-   * its own window, and any editor opened on it. Not a panel: a panel belongs
-   * to a script rather than to an object, it is not keyed by one, and closing
-   * one answers "cancel" to whatever is waiting on it. A double-click must not
-   * quietly do that.
+   * But **only what it opened itself**, and that is the part this got wrong
+   * twice. It used to close any window standing for the object — so
+   * double-clicking an icon while its properties were open shut the properties
+   * instead of opening the folder, and a window somebody had opened from the
+   * settings control or from a menu was closed by a gesture that had never
+   * opened it. A window is put away by whatever put it there.
    */
   function openOrClose(dbref) {
-    const open = windowsFor(dbref);
-    if (open.length) {
-      for (const key of open) closeWindow(key);
+    const key = opened.get(dbref);
+    if (key && windows.has(key)) {
+      closeWindow(key);
+      opened.delete(dbref);
       return;
     }
+    // Stale: closed by its own cross, or never opened. Ask again.
+    opened.delete(dbref);
+    watchFor = dbref;
     send({ type: "open", dbref: dbref });
   }
 
-  /** The keys of every open window that stands for this object. */
-  function windowsFor(dbref) {
-    const mine = [];
-    // The colon is what keeps this honest: without it the tail of `#2` would
-    // match a window open on `#12`.
-    const tail = ":" + dbref;
-    windows.forEach(function (panel, key) {
-      // Both shapes end in the object: `object:<kind>:<n>` and
-      // `editor:<kind>:<n>`. A panel does not, and must not — closing one
-      // answers "cancel" to whatever script is waiting on it.
-      const ours = key.indexOf("object:") === 0 || key.indexOf("editor:") === 0;
-      if (ours && key.slice(-tail.length) === tail) {
-        mine.push(key);
-      }
-    });
-    return mine;
+  /**
+   * The object whose window we asked for and have not seen arrive yet.
+   *
+   * The page cannot know which window a double-click will produce — the world
+   * decides that from the object's view — so it notes what it asked about and
+   * claims the next window that comes back for it.
+   */
+  let watchFor = null;
+
+  /** Called by `makeWindow` once a window exists, to record whose it is. */
+  function noteOpened(key, dbref) {
+    if (watchFor === null || dbref !== watchFor) return;
+    opened.set(dbref, key);
+    watchFor = null;
   }
 
   // ---- Dropping a picture onto something ----
@@ -3417,6 +3432,8 @@ function makeApp(ctx, saved) {
       properties: kind === "properties" || !view.mine ? null : view.dbref,
     });
     opening.set(made.key, view);
+    // If a double-click asked for this, it is a double-click's to close again.
+    noteOpened(made.key, view.dbref);
     // Named here so a picture can be dropped on a window you already have open
     // rather than hunted for in the icon column again.
     made.panel.dataset.dbref = view.dbref;
@@ -5016,6 +5033,9 @@ function makeApp(ctx, saved) {
     });
     windows.clear();
     opening.clear();
+    // A new desktop did not open these, so it does not get to close them by
+    // double-click until it has opened one itself.
+    opened.clear();
     closeMenu();
     if (snapHint) snapHint.remove();
 
