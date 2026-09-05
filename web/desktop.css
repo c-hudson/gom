@@ -2319,3 +2319,163 @@ html, body {
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---- The jukebox ----
+ *
+ * A window onto what the room is playing, rather than a player of its own.
+ * Everything it shows comes from the last report the server sent, so two of
+ * these open on one object show the same thing rather than two opinions.
+ *
+ * Built from the same tokens as everything else, and given no colour of its
+ * own: the one thing worth picking out is the track actually playing. */
+.detail-sound { width: min(400px, 92vw); }
+
+.sound {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.6rem 0.7rem 0.5rem;
+  cursor: default;
+}
+
+.sound-now {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--ink);
+  min-height: 1.2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The handle. Its own track and thumb, because a browser's default slider is
+   a different shape in every one of them and this sits inside a window whose
+   look is decided here. */
+.sound-bar {
+  width: 100%;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+.sound-bar::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-strong);
+}
+
+.sound-bar::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-strong);
+}
+
+.sound-bar::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.sound-bar::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.sound-bar:disabled { opacity: 0.4; cursor: default; }
+.sound-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+.sound-times {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+  min-height: 1em;
+}
+
+.sound-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.sound-key {
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--ink-dim);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+}
+
+.sound-key:hover { background: var(--surface-hover); color: var(--ink); }
+.sound-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.sound-list {
+  max-height: 40vh;
+  overflow: auto;
+  border-top: 1px solid var(--titlebar-edge);
+  padding-top: 0.35rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.sound-track {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 3px 6px;
+  border-left: 2px solid transparent;
+  border-radius: 3px;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.sound-track:hover { background: var(--surface); }
+.sound-track:focus-visible { outline: none; background: var(--surface-hover); }
+
+/* The one thing worth picking out. */
+.sound-playing {
+  border-left-color: var(--accent);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* In the list, and marked, and not music yet. Saying nothing about it at all
+   would look like the upload had failed. */
+.sound-waiting { opacity: 0.55; cursor: default; }
+
+.sound-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sound-note {
+  flex: 0 0 auto;
+  font-size: 0.7rem;
+  color: var(--ink-dim);
+  font-style: italic;
+}
+
+.sound-empty {
+  margin: 0;
+  padding: 1rem 0.4rem;
+  text-align: center;
+  color: var(--ink-dim);
+  font-size: 0.8rem;
+}

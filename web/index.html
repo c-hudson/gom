@@ -99,6 +99,14 @@
 
 </div>
 
+<!-- The jukebox, and it is outside the desktop on purpose.
+     Everything inside `#desktop` is torn down and rebuilt when a new front end
+     is brought in, and a deploy is a routine event — so an audio element that
+     lived in a window would stop the music mid-song every time somebody pushed
+     a change. Out here it is the same element throughout, adopted by whichever
+     desktop is running, exactly the way the scrollback survives. -->
+<audio id="jukebox" preload="none"></audio>
+
 <!-- The shell, not the desktop. It holds the socket and imports the desktop
      behind it, so a new front end can be brought in without dropping the
      connection — the same bargain the gate and the world already have. A

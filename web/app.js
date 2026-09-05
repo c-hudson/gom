@@ -38,6 +38,8 @@ function makeApp(ctx, saved) {
   const title = document.getElementById("textwindow-title");
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
+  // Outside the desktop, so a swap cannot stop the music. See index.html.
+  const jukebox = document.getElementById("jukebox");
 
   let me = null;
 
@@ -956,6 +958,9 @@ function makeApp(ctx, saved) {
         break;
       case "explorer":
         showExplorer(message);
+        break;
+      case "sound":
+        hearSound(message);
         break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
@@ -3427,6 +3432,14 @@ function makeApp(ctx, saved) {
         }
         break;
 
+      case "sound":
+        made.body.appendChild(soundPanel(view.dbref));
+        // The window has no state of its own: it asks, and draws whatever
+        // comes back. Which is also what makes a second window on the same
+        // jukebox show the same thing rather than a second opinion.
+        send({ type: "sound", dbref: view.dbref, action: "ask" });
+        break;
+
       case "folder":
       case "gallery":
         made.body.appendChild(shelf(view, kind));
@@ -3719,6 +3732,306 @@ function makeApp(ctx, saved) {
     });
     return row;
   }
+
+  // ---- The jukebox ----
+  //
+  // The room plays, not the window. Everybody standing there hears whatever is
+  // going, whether or not they have opened anything — so the audio element and
+  // everything that drives it live out here, and the window is a view onto it
+  // rather than the thing itself. That is also why the element is outside
+  // `#desktop`: a desktop swap takes down every window, and a deploy is a
+  // routine event, so music that lived in one would stop mid-song every time
+  // somebody pushed a change.
+  //
+  // The clock is one number per report. Where the song should be is the offset
+  // the server sent plus however long ago it arrived — and *however long ago*
+  // is measured with `performance.now()`, which only ever counts forward. The
+  // wall clock steps when a machine syncs time and jumps when a laptop wakes
+  // up, and either would move the music.
+
+  /** What the room last said it was playing. */
+  let heard = null;
+  /** When that arrived, on the clock that does not step. */
+  let heardAt = 0;
+  /** Set once a browser has refused to play to somebody who has not asked. */
+  let needsAClick = false;
+  /** True while somebody is dragging the handle, so drawing leaves it alone. */
+  let scrubbing = false;
+
+  function hearSound(view) {
+    heard = view;
+    heardAt = performance.now();
+    followSound();
+    drawSound();
+  }
+
+  /** Which entry is playing, if any. */
+  function playingTrack() {
+    if (!heard || heard.track === null || heard.track === undefined) return null;
+    return (heard.tracks || [])[heard.track] || null;
+  }
+
+  /** Where the track should be by now, in seconds. */
+  function soundShouldBe() {
+    if (!heard) return 0;
+    if (!heard.playing) return heard.at || 0;
+    return (heard.at || 0) + (performance.now() - heardAt) / 1000;
+  }
+
+  /** How long the track is, once the browser has found out. */
+  function soundLength() {
+    const length = jukebox.duration;
+    return isFinite(length) && length > 0 ? length : 0;
+  }
+
+  /** Make the audio element agree with what the room says. */
+  function followSound() {
+    const track = playingTrack();
+    if (!track || !heard.playing) {
+      if (!jukebox.paused) jukebox.pause();
+      return;
+    }
+    // Compared as the browser resolves it, or a relative `/sound/5` would never
+    // equal the absolute address the element reports back.
+    const want = new URL(track.src, location.href).href;
+    if (jukebox.src !== want) {
+      jukebox.src = want;
+      seekTo(0);
+    }
+    const should = soundShouldBe();
+    if (Math.abs(jukebox.currentTime - should) > 0.5) seekTo(should);
+    if (jukebox.paused) {
+      const started = jukebox.play();
+      if (started && started.catch) {
+        started.catch(function () {
+          // Not a failure. A browser will not play sound at somebody who has
+          // not touched the page yet, and one click is the whole cure.
+          needsAClick = true;
+          drawSound();
+        });
+      }
+    }
+  }
+
+  /** Seek, and survive a browser that is not ready to be seeked yet. */
+  function seekTo(seconds) {
+    try {
+      jukebox.currentTime = Math.max(0, seconds);
+    } catch (e) {
+      // Nothing loaded far enough to seek into. The next report will try again.
+    }
+  }
+
+  /**
+   * Keep this listener with the rest of the room.
+   *
+   * A hard seek is audible, so it is kept for real divergence — a tab that was
+   * in the background with its timers throttled, or a stall while something
+   * buffered. Anything smaller is nudged by running one per cent fast or slow
+   * until it has caught up, which nobody can hear.
+   */
+  function keepInStep() {
+    if (!heard || !heard.playing || jukebox.paused) return;
+    const drift = jukebox.currentTime - soundShouldBe();
+    if (Math.abs(drift) > 0.5) {
+      seekTo(soundShouldBe());
+      jukebox.playbackRate = 1;
+      return;
+    }
+    jukebox.playbackRate = Math.abs(drift) > 0.1 ? (drift > 0 ? 0.99 : 1.01) : 1;
+  }
+
+  every(4000, keepInStep);
+
+  bind(jukebox, "ended", function () {
+    if (!heard) return;
+    // Said rather than decided. The server ignores a report about a track that
+    // is no longer the one playing, so two people finishing together cannot
+    // skip two.
+    send({
+      type: "sound",
+      dbref: heard.dbref,
+      action: "ended",
+      track: heard.track,
+    });
+  });
+
+  /** Once the length is known the bar can be drawn against something. */
+  bind(jukebox, "loadedmetadata", drawSound);
+
+  function tellJukebox(action, extra) {
+    if (!heard) return;
+    const message = { type: "sound", dbref: heard.dbref, action: action };
+    if (extra) {
+      for (const key of Object.keys(extra)) message[key] = extra[key];
+    }
+    send(message);
+  }
+
+  // ---- The window onto it ----
+
+  function soundPanel(dbref) {
+    const wrap = document.createElement("div");
+    wrap.className = "sound";
+    wrap.dataset.dbref = dbref;
+
+    const now = document.createElement("p");
+    now.className = "sound-now";
+    wrap.appendChild(now);
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.className = "sound-bar";
+    slider.min = "0";
+    slider.max = "1000";
+    slider.value = "0";
+    slider.setAttribute("aria-label", "Position in the track");
+    wrap.appendChild(slider);
+
+    const times = document.createElement("p");
+    times.className = "sound-times";
+    wrap.appendChild(times);
+
+    const controls = document.createElement("div");
+    controls.className = "sound-controls";
+    for (const [action, label, title] of [
+      ["prev", "\u23ee", "Previous"],
+      ["play", "\u25b6", "Play"],
+      ["pause", "\u23f8", "Pause"],
+      ["stop", "\u23f9", "Stop"],
+      ["next", "\u23ed", "Next"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sound-key";
+      button.dataset.action = action;
+      button.textContent = label;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      button.addEventListener("click", function () {
+        // The one gesture that also counts as being asked: a browser that
+        // refused to play unprompted will play after this.
+        needsAClick = false;
+        tellJukebox(action);
+      });
+      controls.appendChild(button);
+    }
+    wrap.appendChild(controls);
+
+    const list = document.createElement("div");
+    list.className = "sound-list";
+    wrap.appendChild(list);
+
+    // Dragged locally, sent on release. A message per pixel would be a message
+    // per pixel for everybody else in the room as well.
+    slider.addEventListener("input", function () {
+      scrubbing = true;
+      drawSound();
+    });
+    slider.addEventListener("change", function () {
+      scrubbing = false;
+      const length = soundLength();
+      if (!length) return;
+      tellJukebox("seek", { at: (Number(slider.value) / 1000) * length });
+    });
+
+    return wrap;
+  }
+
+  /** Redraw whichever sound windows are open. */
+  function drawSound() {
+    const panels = document.querySelectorAll(".sound");
+    if (!panels.length) return;
+    const track = playingTrack();
+    const length = soundLength();
+    const at = soundShouldBe();
+
+    panels.forEach(function (wrap) {
+      const mine = heard && String(heard.dbref) === wrap.dataset.dbref;
+      const now = wrap.querySelector(".sound-now");
+      const bar = wrap.querySelector(".sound-bar");
+      const times = wrap.querySelector(".sound-times");
+      const list = wrap.querySelector(".sound-list");
+
+      if (needsAClick && mine && heard.playing) {
+        now.textContent = "Press play to listen — your browser will not start on its own.";
+      } else if (mine && track) {
+        now.textContent = (heard.playing ? "Playing " : "Paused — ") + track.name;
+      } else {
+        now.textContent = "Nothing playing.";
+      }
+
+      if (!scrubbing) {
+        bar.value = mine && length ? String(Math.round((at / length) * 1000)) : "0";
+      }
+      bar.disabled = !mine || !length;
+      times.textContent = length
+        ? clock((Number(bar.value) / 1000) * length) + " / " + clock(length)
+        : "";
+
+      drawTracks(list, mine ? heard : null);
+    });
+  }
+
+  /** Seconds as minutes and seconds, which is how anybody reads a song. */
+  function clock(seconds) {
+    const whole = Math.max(0, Math.floor(seconds));
+    const minutes = Math.floor(whole / 60);
+    const rest = whole % 60;
+    return minutes + ":" + (rest < 10 ? "0" : "") + rest;
+  }
+
+  function drawTracks(list, view) {
+    list.textContent = "";
+    const tracks = (view && view.tracks) || [];
+    if (!tracks.length) {
+      const empty = document.createElement("p");
+      empty.className = "sound-empty";
+      empty.textContent =
+        "Nothing in the playlist. Write web addresses into this object's text, " +
+        "or drop a sound file onto it.";
+      list.appendChild(empty);
+      return;
+    }
+    tracks.forEach(function (track, index) {
+      const row = document.createElement("div");
+      row.className = "sound-track";
+      if (index === view.track) row.classList.add("sound-playing");
+      if (track.waiting) row.classList.add("sound-waiting");
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+
+      const name = document.createElement("span");
+      name.className = "sound-name";
+      name.textContent = track.name;
+      row.appendChild(name);
+
+      if (track.waiting) {
+        const note = document.createElement("span");
+        note.className = "sound-note";
+        note.textContent = "waiting for approval";
+        row.appendChild(note);
+      }
+
+      const start = function () {
+        if (track.waiting) return;
+        needsAClick = false;
+        tellJukebox("play", { track: index });
+      };
+      row.addEventListener("dblclick", start);
+      row.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") start();
+      });
+      list.appendChild(row);
+    });
+  }
+
+  // The bar has to move while a track plays, and nothing else would move it:
+  // the server says where things are when they *change*, not four times a
+  // second for ever.
+  every(250, function () {
+    if (heard && heard.playing) drawSound();
+  });
 
   function openPanel(view) {
     const chosen = new Set();

@@ -1596,9 +1596,12 @@ mod tests {
     /// The elements the page itself provides, which a desktop borrows and must
     /// give back. Everything else it puts on screen it also removes, because it
     /// made the node and the node goes with it.
-    const LASTING: [&str; 12] = [
+    const LASTING: [&str; 13] = [
         "document", "window", "output", "form", "input", "desktop", "textwindow",
         "minimize", "grip", "bar", "icons", "mapPanel",
+        // Outside the desktop entirely, so that a swap cannot stop the music —
+        // which makes it the one element most in need of this rule.
+        "jukebox",
     ];
 
     #[test]
@@ -2127,6 +2130,95 @@ mod tests {
         // The colon is what keeps it honest: without it the tail of #2 would
         // match a window open on #12.
         assert!(which.contains("\":\" + dbref"), "{which}");
+    }
+
+    #[test]
+    fn the_music_is_not_inside_the_desktop_that_gets_replaced() {
+        // A desktop swap takes down every window, and a deploy is routine — so
+        // an audio element that lived in one would stop the music mid-song
+        // every time somebody pushed a change. It sits outside, and is adopted
+        // by whichever desktop is running, the way the scrollback is.
+        // Outside it, not before it: what matters is that it is a sibling of
+        // `#desktop` rather than a child, so nothing that empties the desktop
+        // reaches it. The desktop is the last top-level element to close, so
+        // "not between its opening tag and its closing one" is the question.
+        let html = asset("index.html");
+        let audio = html.find("<audio id=\"jukebox\"").expect("there is no jukebox");
+        let opens = html.find("<div id=\"desktop\"").expect("no desktop");
+        let closes = html[opens..]
+            .rfind("\n</div>")
+            .map(|at| opens + at)
+            .expect("the desktop never closes");
+        assert!(
+            audio < opens || audio > closes,
+            "the jukebox is inside the desktop and would be torn down with it"
+        );
+        // And the desktop really is what gets emptied, or this proves nothing.
+        assert!(
+            asset("app.js").contains("windows.forEach(function (panel) {"),
+            "nothing tears windows down, so this test is checking nothing"
+        );
+    }
+
+    #[test]
+    fn where_the_song_should_be_is_measured_on_a_clock_that_cannot_step() {
+        // `Date.now()` is the wall clock: it steps when a machine syncs time
+        // and jumps when a laptop wakes up, and either would move the music.
+        let js = asset("app.js");
+        let should = body_of(&js, "function soundShouldBe()");
+        assert!(should.contains("performance.now()"), "{should}");
+        assert!(!should.contains("Date.now()"), "{should}");
+        // And the anchor it counts from is set when a report arrives.
+        let heard = body_of(&js, "function hearSound(view)");
+        assert!(heard.contains("performance.now()"), "{heard}");
+    }
+
+    #[test]
+    fn a_listener_that_falls_behind_is_nudged_before_it_is_yanked() {
+        // A hard seek is audible; one per cent of speed is not. So the seek is
+        // kept for real divergence — a throttled background tab, a stall while
+        // something buffered — and anything smaller is caught up quietly.
+        let js = asset("app.js");
+        let step = body_of(&js, "function keepInStep()");
+        assert!(step.contains("playbackRate"), "nothing nudges: {step}");
+        assert!(step.contains("seekTo"), "nothing corrects a real gap: {step}");
+        let nudge = step.find("playbackRate").expect("no nudge");
+        let yank = step.find("seekTo").expect("no seek");
+        assert!(yank < nudge, "it seeks before it considers nudging:\n{step}");
+    }
+
+    #[test]
+    fn dragging_the_handle_tells_the_room_once_rather_than_per_pixel() {
+        // A message per pixel would be a message per pixel for everybody else
+        // in the room as well.
+        let js = asset("app.js");
+        let panel = body_of(&js, "function soundPanel(dbref)");
+        assert!(
+            panel.contains("slider.addEventListener(\"change\""),
+            "nothing is sent when the handle is let go:\n{panel}"
+        );
+        let sends = panel
+            .split("slider.addEventListener(\"input\"")
+            .nth(1)
+            .and_then(|rest| rest.split("});").next())
+            .expect("nothing follows the drag");
+        assert!(
+            !sends.contains("tellJukebox"),
+            "every pixel of a drag is sent to the room:\n{sends}"
+        );
+    }
+
+    #[test]
+    fn a_browser_that_will_not_play_unprompted_says_so() {
+        // Not a failure: a browser refuses to play sound at somebody who has
+        // not touched the page, and one press is the whole cure. Silence with
+        // no explanation would read as a broken jukebox.
+        let js = asset("app.js");
+        let follow = body_of(&js, "function followSound()");
+        assert!(follow.contains("needsAClick = true"), "{follow}");
+        assert!(follow.contains(".catch("), "a refusal would be an unhandled rejection");
+        // And pressing anything clears it.
+        assert!(js.contains("needsAClick = false"), "nothing ever clears it");
     }
 
     #[test]
@@ -3997,6 +4089,7 @@ mod tests {
             "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
             "encodeURIComponent", "decodeURIComponent", "Event", "CustomEvent",
+            "isFinite", "performance", "Audio", "URL",
         ]
         .into_iter()
         .collect();

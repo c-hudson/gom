@@ -3334,3 +3334,21 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   moment would otherwise skip a track between them.
 - 28.3: A track waiting for approval is stepped over, not stopped at — and if
   that is all there is, the refusal says so rather than silently doing nothing.
+- 28.4: The room plays, not the window. Everybody standing there hears what is
+  going whether or not they have opened anything, so the audio element and
+  everything driving it live outside the desktop and the window is a view onto
+  it. Which is also the fix for a real hazard: a desktop swap takes down every
+  window, and a deploy is routine, so music that lived in one would stop
+  mid-song every time somebody pushed a change.
+- 28.4: Where a song should be is measured with `performance.now()`, never the
+  wall clock. `Date.now()` steps when a machine syncs time and jumps when a
+  laptop wakes up, and either would move the music under the listener.
+- 28.4: Falling behind is nudged before it is yanked. A hard seek is audible
+  and one per cent of speed is not, so a seek is kept for real divergence — a
+  background tab whose timers were throttled, a stall while something buffered
+  — and anything under half a second is caught up quietly.
+- 28.4: The handle is dragged locally and sent on release. A message per pixel
+  would be a message per pixel for everybody else in the room as well.
+- 28.4: A browser will not play sound at somebody who has not touched the page,
+  and one press is the whole cure — so the refusal is caught and the window
+  says so. Silence with no explanation would read as a broken jukebox.
