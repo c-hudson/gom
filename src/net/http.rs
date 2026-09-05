@@ -1266,6 +1266,7 @@ async fn upload(
             who,
             target: Dbref::new(dbref),
             which: query.which.name().to_string(),
+            name: query.name.clone(),
             bytes: body.to_vec(),
         })
         .await;

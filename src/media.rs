@@ -126,7 +126,7 @@ impl std::fmt::Display for MediaError {
 
 impl std::error::Error for MediaError {}
 
-fn bytes_in_words(count: usize) -> String {
+pub fn bytes_in_words(count: usize) -> String {
     if count >= 1024 * 1024 {
         format!("{:.1} MB", count as f64 / (1024.0 * 1024.0))
     } else {

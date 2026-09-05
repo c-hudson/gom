@@ -201,6 +201,10 @@ pub enum Call {
         who: Dbref,
         target: Dbref,
         which: String,
+        /// What the file was called. A raw-body upload carries no filename, so
+        /// the page sends one — and it is only ever a name to show.
+        #[serde(default)]
+        name: String,
         /// Carried in the frame's body rather than the header, so a photograph
         /// does not go through JSON one byte at a time.
         #[serde(skip)]
@@ -480,6 +484,7 @@ mod tests {
                 who: Dbref::new(5),
                 target: Dbref::new(6),
                 which: "icon".into(),
+                name: "a photograph.jpg".into(),
                 bytes: bytes.clone(),
             },
         };

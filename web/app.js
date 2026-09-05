@@ -2165,9 +2165,9 @@ function makeApp(ctx, saved) {
     const file = event.dataTransfer.files && event.dataTransfer.files[0];
     if (!file) return;
     if (event.dataTransfer.files.length > 1) {
-      write("One picture at a time. Sending the first.", "error");
+      write("One file at a time. Sending the first.", "error");
     }
-    sendPicture(file, Number(target.dataset.dbref), target);
+    sendFile(file, Number(target.dataset.dbref), target);
   });
 
   /**
@@ -2299,6 +2299,87 @@ function makeApp(ctx, saved) {
    * The checks here are for speed of feedback only — the server decodes the
    * file and decides for itself, and its answer is the one that counts.
    */
+  /**
+   * Send whatever was dropped, by whichever path it belongs on.
+   *
+   * The two are genuinely different journeys, not one with a flag. A picture is
+   * shrunk here before it goes, because the server would only shrink it again
+   * and sending four megabytes to have it turned into two hundred kilobytes is
+   * four megabytes wasted. A sound is sent exactly as it is: there is nothing
+   * the page could do to it that would not be worse than the original.
+   */
+  function sendFile(file, dbref, target) {
+    if (file.type.startsWith("audio/") || soundByName(file.name)) {
+      sendSound(file, dbref, target);
+      return;
+    }
+    sendPicture(file, dbref, target);
+  }
+
+  /** The endings this server takes as a sound, matching what it sniffs for. */
+  const SOUND_ENDINGS = ["mp3", "ogg", "oga", "flac", "wav"];
+
+  /**
+   * Whether a name ends in one of them.
+   *
+   * A fallback for a browser that offered no type, and nothing more: the
+   * server reads the bytes and does not take either the name or the type on
+   * trust. Written as a list rather than a pattern because the list is the
+   * thing worth reading, and it is the same list the server sniffs for.
+   */
+  function soundByName(name) {
+    const text = String(name || "");
+    const dot = text.lastIndexOf(".");
+    if (dot < 0) return false;
+    return SOUND_ENDINGS.indexOf(text.slice(dot + 1).toLowerCase()) !== -1;
+  }
+
+  /**
+   * A sound, sent whole.
+   *
+   * The filename travels as a query rather than in the body, because the body
+   * *is* the file — there is no multipart wrapper to put it in. The server uses
+   * it as a name to show and for nothing else; what kind of file this is it
+   * decides for itself, by reading the bytes.
+   */
+  function sendSound(file, dbref, target) {
+    const into = target.dataset.name || "it";
+    write("Sending " + file.name + "…");
+    if (target.classList) target.classList.add("uploading");
+
+    fetch("/upload/" + dbref + "?name=" + encodeURIComponent(file.name), {
+      method: "POST",
+      body: file,
+      credentials: "same-origin",
+      headers: { "Content-Type": file.type || "audio/mpeg" },
+    })
+      .then(function (response) {
+        return response.json().then(function (body) {
+          return { ok: response.ok, body: body };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          write(result.body.error || "That sound was refused.", "error");
+          return;
+        }
+        if (result.body.state === "pending") {
+          write(
+            '"' + file.name + '" is in ' + into + ", and will not play for " +
+              "anybody until an administrator approves it."
+          );
+        } else {
+          write('"' + file.name + '" is in ' + into + " and ready to play.");
+        }
+      })
+      .catch(function () {
+        write("That sound could not be sent.", "error");
+      })
+      .finally(function () {
+        if (target.classList) target.classList.remove("uploading");
+      });
+  }
+
   function sendPicture(file, dbref, target) {
     if (!file.type.startsWith("image/")) {
       write('"' + file.name + '" is not a picture.', "error");

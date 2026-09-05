@@ -80,6 +80,56 @@ impl As {
 pub struct UploadQuery {
     #[serde(default, rename = "as")]
     pub which: As,
+    /// What the file was called, for a track to be named after.
+    ///
+    /// A raw-body upload carries no filename, so the page sends one. Only ever
+    /// used as a name to show — never as a path, never to decide a type.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// What was actually uploaded, read from the bytes rather than from whatever
+/// the browser called it.
+///
+/// A `Content-Type` header is a claim by whoever is uploading; this is the
+/// file saying what it is. It matters more for audio than for pictures,
+/// because a picture is decoded and re-encoded — whatever arrives, what is
+/// stored is provably an image this server produced — while a sound is kept
+/// exactly as it came in. So the magic bytes are the only thing that ever
+/// decides a stored sound is a sound.
+pub fn audio_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    // A bare MPEG frame sync: eleven bits set. An MP3 with its tag stripped
+    // starts this way and nothing else here does — a JPEG begins `FF D8`, and
+    // `D8 & E0` is not `E0`.
+    if bytes.len() > 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        return Some("audio/mpeg");
+    }
+    None
+}
+
+/// How many sounds this person has waiting to be approved.
+///
+/// Counted by looking rather than kept as a tally, exactly as the pictures are:
+/// approving or removing one frees a place immediately, and there is no second
+/// number that can drift away from the first.
+pub fn pending_sounds_for(world: &crate::db::world::World, who: Dbref) -> usize {
+    world
+        .iter()
+        .filter(|o| o.attr_value("_SND_STATE").unwrap_or_default() == "pending")
+        .filter(|o| o.attr_value("_SND_BY").unwrap_or_default() == who.to_string())
+        .count()
 }
 
 /// The attribute an uploaded picture is hung on, and how large to keep it.
@@ -132,8 +182,15 @@ pub fn answer_upload(
     who: Dbref,
     target: Dbref,
     which: &str,
+    name: &str,
     bytes: Vec<u8>,
 ) -> Reply {
+    // Decided from the bytes, before anything else looks at them. A sound and a
+    // picture go different ways from here, and only the file itself gets to say
+    // which — a `Content-Type` is a claim by whoever is uploading.
+    if let Some(content_type) = audio_type(&bytes) {
+        return answer_sound_upload(hub, config, who, target, name, content_type, bytes);
+    }
     let which = As::parse(which);
     let allowed = {
         let Ok(hub) = hub.lock() else {
@@ -207,6 +264,153 @@ pub fn answer_upload(
             "height": derived.height,
         })
         .to_string(),
+    }
+}
+
+/// A sound dropped onto something.
+///
+/// Unlike a picture, this does not become an attribute of what it was dropped
+/// on: it becomes a **new thing inside it**. A jukebox holds records. Approval
+/// is per track and `_SND_STATE` is one value, so a player carrying its own
+/// sound could hold exactly one song and could not have that approved
+/// separately from the next one.
+///
+/// There is also no `media::derive` step here. Audio is stored exactly as it
+/// arrived, which is why [`audio_type`] reads the bytes rather than the header,
+/// and why the serving route sets `nosniff`.
+fn answer_sound_upload(
+    hub: &crate::net::Shared,
+    config: &crate::config::Config,
+    who: Dbref,
+    into: Dbref,
+    name: &str,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Reply {
+    // Its own limit. A song is not a photograph: three minutes of ordinary MP3
+    // is four or five megabytes, where two is generous for a picture.
+    let most = config.web.max_upload_audio_bytes;
+    if bytes.len() > most {
+        return refused(format!(
+            "That sound is {}, and {} is the most this server takes.",
+            media::bytes_in_words(bytes.len()),
+            media::bytes_in_words(most)
+        ));
+    }
+
+    let Ok(mut hub) = hub.lock() else {
+        return Reply::Away;
+    };
+    if !perm::may_run(&hub.world, who, "@upload") {
+        return refused("You are not allowed to upload.");
+    }
+    let Some(object) = hub.world.get(into) else {
+        return refused(format!("There is no object {into}."));
+    };
+    let (its_name, otype) = (object.name.clone(), object.otype);
+    // You must control what you are dropping it into. A track becomes a thing
+    // inside that object, and putting things inside somebody else's box is a
+    // change to their box.
+    if !perm::can(&hub.world, who, into, perm::Access::Write) {
+        return refused(format!("You do not control {its_name}."));
+    }
+    if otype == ObjType::Exit {
+        return refused("An exit cannot hold anything.");
+    }
+
+    if !perm::may_moderate(&hub.world, who) {
+        let allowed = config.world.pending_sounds_per_player;
+        let waiting = pending_sounds_for(&hub.world, who);
+        if waiting >= allowed {
+            return refused(format!(
+                "You already have {waiting} sound{} waiting to be approved, \
+                 and {allowed} at a time is the limit. Once one of them is \
+                 approved or removed you can upload another.",
+                if waiting == 1 { "" } else { "s" }
+            ));
+        }
+    }
+
+    hub.world.set_actor(who);
+    let track = match keep_sound(&mut hub.world, into, who, name, content_type, bytes) {
+        Ok(track) => track,
+        Err(why) => return refused(why),
+    };
+    let state = hub
+        .world
+        .attr_value(track, "_SND_STATE")
+        .unwrap_or_default()
+        .to_string();
+    hub.push_views();
+
+    Reply::Uploaded {
+        body: serde_json::json!({
+            "ok": true,
+            "sound": true,
+            "dbref": track.as_i64(),
+            "into": into.as_i64(),
+            "state": state,
+        })
+        .to_string(),
+    }
+}
+
+/// Make the track, and hang the sound on it.
+fn keep_sound(
+    world: &mut crate::db::world::World,
+    into: Dbref,
+    who: Dbref,
+    name: &str,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Result<Dbref, String> {
+    let full = world.put_blob(bytes).map_err(|e| e.to_string())?;
+    // Somebody who could already approve a sound has, by uploading it,
+    // approved this one.
+    let state = if perm::may_moderate(world, who) {
+        "approved"
+    } else {
+        "pending"
+    };
+    let shown = track_name(name);
+    let track = world
+        .create(ObjType::Thing, shown.clone(), who)
+        .map_err(|e| e.to_string())?;
+    world.move_to(track, into).map_err(|e| e.to_string())?;
+
+    let now = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default();
+    for (attribute, value) in [
+        ("_SND_FULL", full.as_str().to_string()),
+        ("_SND_TYPE", content_type.to_string()),
+        ("_SND_STATE", state.to_string()),
+        ("_SND_BY", who.to_string()),
+        ("_SND_AT", now),
+        ("_SND_NAME", shown),
+    ] {
+        world
+            .set_attr_internal(track, attribute, value)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(track)
+}
+
+/// A name to show, out of whatever the page said the file was called.
+///
+/// Only ever a name. Any path is thrown away rather than cleaned — a filename
+/// that arrived with directories in it is not one this server has any business
+/// reconstructing — and the extension goes with it, because "song.mp3" is a
+/// file and "song" is a track.
+fn track_name(name: &str) -> String {
+    let bare = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    let bare = bare.rsplit_once('.').map_or(bare, |(stem, _)| stem);
+    let cleaned: String = bare.chars().filter(|c| !c.is_control()).take(64).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "a sound".to_string()
+    } else {
+        cleaned.to_string()
     }
 }
 
@@ -574,10 +778,16 @@ fn referenced_elsewhere(
 
 /// Body limit for the upload route, as a tower layer.
 pub fn body_limit(config: &Arc<crate::config::Config>) -> axum::extract::DefaultBodyLimit {
-    // Some slack over the picture limit, so an upload that is a little too big
-    // is refused by the image pipeline with an explanation rather than by the
+    // The larger of the two limits, because one route carries both kinds and
+    // this layer cannot know which is coming. Each kind then checks its own and
+    // can say which was exceeded — which is the point of the slack as well: an
+    // upload a little too big is refused with an explanation rather than by the
     // web server with a bare 413.
-    axum::extract::DefaultBodyLimit::max(config.web.max_upload_bytes + 64 * 1024)
+    let most = config
+        .web
+        .max_upload_bytes
+        .max(config.web.max_upload_audio_bytes);
+    axum::extract::DefaultBodyLimit::max(most + 64 * 1024)
 }
 
 #[cfg(test)]
@@ -717,6 +927,47 @@ mod tests {
 
     /// A world with a store, a moderator, an ordinary player, and one object
     /// carrying a picture in a given state.
+    #[test]
+    fn what_a_file_is_comes_from_the_file() {
+        // A `Content-Type` is a claim by whoever is uploading. It matters more
+        // here than for pictures: a picture is decoded and re-encoded, so what
+        // is stored is provably an image this server made, while a sound is
+        // kept exactly as it arrived.
+        assert_eq!(audio_type(b"ID3\x04\x00rest of it"), Some("audio/mpeg"));
+        assert_eq!(audio_type(b"OggS\x00\x02rest"), Some("audio/ogg"));
+        assert_eq!(audio_type(b"fLaC\x00\x00rest"), Some("audio/flac"));
+        assert_eq!(audio_type(b"RIFF____WAVEfmt "), Some("audio/wav"));
+        // A tagless MP3 begins with a frame sync: eleven bits set.
+        assert_eq!(audio_type(b"\xff\xfb\x90\x00"), Some("audio/mpeg"));
+
+        // And the things that must not be mistaken for one. A JPEG starts
+        // `FF D8`, which is the near miss the frame-sync check has to survive.
+        assert_eq!(audio_type(b"\xff\xd8\xff\xe0\x00\x10JFIF"), None);
+        assert_eq!(audio_type(b"\x89PNG\r\n\x1a\n"), None);
+        assert_eq!(audio_type(b"<svg xmlns=\"...\">"), None);
+        assert_eq!(audio_type(b"GIF89a"), None);
+        assert_eq!(audio_type(b""), None);
+        assert_eq!(audio_type(b"RIFF____AVI "), None);
+    }
+
+    #[test]
+    fn a_track_is_named_after_the_file_and_nothing_else_about_it() {
+        // Only ever a name. A filename that arrived with directories in it is
+        // not one this server has any business reconstructing.
+        assert_eq!(track_name("Nocturne.mp3"), "Nocturne");
+        assert_eq!(track_name("/home/someone/music/Nocturne.mp3"), "Nocturne");
+        assert_eq!(track_name("C:\\Music\\Nocturne.mp3"), "Nocturne");
+        assert_eq!(track_name("../../etc/passwd"), "passwd");
+        assert_eq!(track_name("  spaced  .ogg"), "spaced");
+        assert_eq!(track_name(""), "a sound");
+        assert_eq!(track_name("   "), "a sound");
+        assert_eq!(track_name(".mp3"), "a sound");
+        // Control characters would be a way to write anywhere on a line.
+        assert_eq!(track_name("one\ntwo.mp3"), "onetwo");
+        // And a name nobody could read is a name nobody needs.
+        assert!(track_name(&"x".repeat(500)).len() <= 64);
+    }
+
     /// A store holding one blob of a known length, for the range tests.
     fn a_blob_of(len: usize) -> (scratch::Dir, Errand) {
         let dir = scratch::Dir::new();

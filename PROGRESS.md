@@ -3266,3 +3266,36 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   sound to have been uploaded, which is 28.2. What is checked so far is the
   route, the refusal without a session, and eleven tests over the clamping and
   the headers.
+- 28.2: An audio file dropped on something goes up whole and becomes a **new
+  thing inside it**, rather than an attribute of it. A jukebox holds records:
+  approval is per track and `_SND_STATE` is one value, so a player carrying its
+  own sound could hold exactly one song and could not have that approved
+  separately from the next.
+- 28.2: What a file *is* comes from the file. A `Content-Type` is a claim by
+  whoever is uploading, and it matters more here than for pictures — a picture
+  is decoded and re-encoded, so what is stored is provably an image this server
+  made, while a sound is kept exactly as it arrived. The magic bytes are the
+  only thing that decides. The near miss worth knowing about: a JPEG begins
+  `FF D8` and a tagless MP3 begins with eleven set bits, and `D8 & E0` is not
+  `E0`.
+- 28.2: Its own size limit — three minutes of ordinary MP3 is four or five
+  megabytes where two is generous for a picture — and its own pending queue,
+  because somebody who has filled the picture queue has said nothing about
+  music. One route carries both kinds, so the body limit is the larger of the
+  two and each kind then checks its own and can say which was exceeded.
+- 28.2: A track is named after the file and nothing else about it. Any path is
+  thrown away rather than cleaned: a filename that arrived with directories in
+  it is not one this server has business reconstructing.
+- 28.2: The page sends a picture shrunk and a sound whole. Two genuinely
+  different journeys rather than one with a flag — the server would only shrink
+  a picture again, and there is nothing the page could do to a sound that would
+  not be worse than the original.
+- 28.2: **Checked live, end to end, which is what 28.1 could not do yet.**
+  Uploaded a file, then asked for pieces of it: a whole request is `200` with
+  `Accept-Ranges` and `nosniff`; `bytes=100-199` is `206`, `bytes 100-199/5010`,
+  and byte-for-byte the right hundred bytes rather than merely the right
+  number of them; `bytes=-50` resolves to `4960-5009`; past the end is `416`
+  carrying the real length; a stale `If-Range` gets the whole file back instead
+  of the middle of something else; and a conditional request **with** a range
+  gets `206` and not `304`, which was the trap that would have left a media
+  element waiting for bytes that never came.

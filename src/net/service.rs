@@ -199,6 +199,7 @@ impl WorldEars for Service {
                 who,
                 target,
                 which,
+                name,
                 bytes,
             } => crate::net::pictures::answer_upload(
                 &self.hub,
@@ -206,6 +207,7 @@ impl WorldEars for Service {
                 who,
                 target,
                 &which,
+                &name,
                 bytes,
             ),
         }
