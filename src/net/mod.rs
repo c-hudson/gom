@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod music;
 pub mod sounds;
 pub mod explore;
 pub mod http;
@@ -91,6 +92,21 @@ pub enum Wire {
 /// command. Atomic is the right bargain for something that finishes; for
 /// something that might read a million objects it would be a promise that
 /// nobody may type for a tenth of a second. See [`Hub::carry_on_searching`].
+/// The next entry that can actually be played, from `from` and going `step`.
+///
+/// Tracks waiting for approval are stepped over rather than stopped at: they
+/// are in the list, and they are marked, and they are not music yet.
+fn playable_at(list: &[crate::net::music::Track], from: usize, step: isize) -> Option<usize> {
+    let mut at = from as isize;
+    while at >= 0 && (at as usize) < list.len() {
+        if !list[at as usize].waiting {
+            return Some(at as usize);
+        }
+        at += step;
+    }
+    None
+}
+
 /// A search that has not finished walking, kept between slices.
 ///
 /// It carries what it has found rather than sending each slice on its own, so
@@ -139,6 +155,14 @@ pub struct Hub {
     /// socket becomes a relay and nothing about a connection lives in the half
     /// that gets replaced.
     stages: HashMap<u64, Stage>,
+    /// What each sound player is playing, and since when.
+    ///
+    /// Deliberately not written down. Its whole content is "where in this song
+    /// are we now" — a position journalled on every drag of a handle would be a
+    /// change record per frame, and a world that came back up mid-song would be
+    /// claiming to know something it does not. It dies with this process, and
+    /// the room falls silent, which is honest.
+    playing: HashMap<Dbref, crate::net::music::Playing>,
     /// Searches part way through a walk of the whole store, by session.
     ///
     /// Only ever one per connection: typing another letter into the search box
@@ -246,6 +270,7 @@ impl Hub {
             gate: None,
             stages: HashMap::new(),
             hosts: HashMap::new(),
+            playing: HashMap::new(),
             searches: HashMap::new(),
             restart_wanted: None,
             live: std::collections::HashSet::new(),
@@ -509,6 +534,15 @@ impl Hub {
                     },
                     open,
                 );
+                None
+            }
+            ClientMessage::Sound {
+                dbref,
+                action,
+                at,
+                track,
+            } => {
+                self.sound_control(session, who, Dbref::new(dbref), &action, at, track);
                 None
             }
             ClientMessage::Ping => Some(serde_json::json!({ "type": "pong" })),
@@ -838,6 +872,173 @@ impl Hub {
             session,
             wire: Wire::Event(event),
         });
+    }
+
+    // ---- Sound ----
+
+    /// Send one event to every connection of every player in a room.
+    ///
+    /// `&self`, which is what keeps it simple: `world`, `presence` and
+    /// `send_event` are all immutable borrows and sit together happily, so
+    /// there is no collecting into a vector first the way `open_panel` has to.
+    /// A caller holding a mutable borrow of a `Hub` field across the call will
+    /// not compile — finish the change, then say so.
+    ///
+    /// The list is fixed at the moment it is called, exactly as `Output::to_room`
+    /// fixes one: somebody who walks in a moment later did not hear what
+    /// happened before they arrived, and is told the state as part of arriving.
+    pub fn send_room_event(&self, room: Dbref, event: &serde_json::Value) {
+        let Some(here) = self.world.get(room) else {
+            return;
+        };
+        // Players only. A room holds things and exits as well, and neither of
+        // those is on the end of a socket.
+        for id in here.contents.iter().copied() {
+            if self.world.get(id).map(|o| o.otype) != Some(ObjType::Player) {
+                continue;
+            }
+            for session in self.presence.sessions_for(id) {
+                self.send_event(session.id, event.clone());
+            }
+        }
+    }
+
+    /// A control pressed on a sound player, or a question about one.
+    ///
+    /// Not `push_if_changed`. That skips a resend when the state matches what a
+    /// session was last sent, and identical state is exactly what has to be
+    /// resent here: walk out of a room and back in and the digest still
+    /// matches, so nothing would be sent and somebody would stand in a room
+    /// where music is playing, hearing silence, for the life of the connection.
+    fn sound_control(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        player: Dbref,
+        action: &str,
+        at: f64,
+        track: Option<usize>,
+    ) {
+        use crate::net::music;
+
+        if !music::is_player(&self.world, player) {
+            self.send_event(
+                session,
+                serde_json::json!({ "type": "error", "text": "That is not a sound player." }),
+            );
+            return;
+        }
+        // Anybody in the room. It is a jukebox: whoever is standing there can
+        // change the record.
+        if !music::within_reach(&self.world, who, player) {
+            self.send_event(
+                session,
+                serde_json::json!({ "type": "error", "text": "You are not near that." }),
+            );
+            return;
+        }
+
+        let list = music::playlist(&self.world, player);
+        let now = music::now_ms();
+        let held = self.playing.get(&player).copied();
+
+        let next = match action {
+            // Just tell me. This is what a window asks when it opens, what a
+            // desktop asks after it has been swapped, and what covers walking
+            // into a room where something is already playing.
+            "ask" => held,
+            "stop" => None,
+            "pause" => held.map(|state| music::Playing {
+                offset: state.at(now),
+                since: now,
+                paused: true,
+                ..state
+            }),
+            "play" => {
+                let wanted = track.or(held.map(|s| s.track)).unwrap_or(0);
+                match playable_at(&list, wanted, 1) {
+                    Some(index) => Some(music::Playing {
+                        track: index,
+                        since: now,
+                        // Carrying on from where it was paused, unless this is
+                        // a different track, which starts at its beginning.
+                        offset: match held {
+                            Some(state) if state.track == index => state.at(now),
+                            _ => 0.0,
+                        },
+                        paused: false,
+                    }),
+                    None => {
+                        self.send_event(session, self.nothing_to_play(&list));
+                        None
+                    }
+                }
+            }
+            "seek" => held.map(|state| music::Playing {
+                offset: at.max(0.0),
+                since: now,
+                ..state
+            }),
+            "next" | "prev" => {
+                let step: isize = if action == "next" { 1 } else { -1 };
+                let from = held.map_or(0, |s| s.track as isize + step);
+                playable_at(&list, from.max(0) as usize, step).map(|index| music::Playing {
+                    track: index,
+                    since: now,
+                    offset: 0.0,
+                    paused: false,
+                })
+            }
+            // A track finished. Ignored unless it is the one actually playing,
+            // so two listeners reaching the end together cannot skip two.
+            "ended" => match (held, track) {
+                (Some(state), Some(said)) if said == state.track => {
+                    playable_at(&list, state.track + 1, 1).map(|index| music::Playing {
+                        track: index,
+                        since: now,
+                        offset: 0.0,
+                        paused: false,
+                    })
+                }
+                _ => held,
+            },
+            _ => held,
+        };
+
+        match next {
+            Some(state) => {
+                self.playing.insert(player, state);
+            }
+            None => {
+                self.playing.remove(&player);
+            }
+        }
+        // The borrow of `playing` is finished before this, which is not an
+        // accident: `send_room_event` takes `&self`, so anything still holding
+        // a field mutably would not compile.
+        let state = self.playing.get(&player).copied();
+        let event = music::event(&self.world, player, state.as_ref(), now);
+        match music::room_of(&self.world, player) {
+            Some(room) => self.send_room_event(room, &event),
+            // Nowhere to be heard, but whoever asked still gets an answer.
+            None => self.send_event(session, event),
+        }
+    }
+
+    fn nothing_to_play(&self, list: &[crate::net::music::Track]) -> serde_json::Value {
+        let waiting = list.iter().filter(|t| t.waiting).count();
+        let text = if list.is_empty() {
+            "There is nothing in that playlist yet.".to_string()
+        } else if waiting == list.len() {
+            format!(
+                "Nothing there can be played yet: {waiting} track{} still \
+                 waiting to be approved.",
+                if waiting == 1 { " is" } else { "s are" }
+            )
+        } else {
+            "There is nothing there to play.".to_string()
+        };
+        serde_json::json!({ "type": "error", "text": text })
     }
 
     /// Whether somebody has asked for this world to be replaced.
@@ -6178,6 +6379,190 @@ mod tests {
         h.message(8, searching("nothing is called that"));
         let _ = drain_events(&mut rx);
         assert!(h.searches.len() <= 1, "two searches for one connection");
+    }
+
+    /// A jukebox in Limbo, two people standing by it, and one playable track.
+    fn a_jukebox() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, Dbref) {
+        let (mut h, rx) = wired();
+        let player = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Jukebox", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(player, Dbref::LIMBO).unwrap();
+        h.world.set_attr(player, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(
+                player,
+                "TEXT",
+                "https://example.org/one.mp3\nhttps://example.org/two.mp3",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        (h, rx, player, ada, Dbref::GOD)
+    }
+
+    /// Named apart from the panel `press` above: this one works a jukebox.
+    fn control(h: &mut Hub, session: u64, player: Dbref, action: &str) {
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: player.as_i64(),
+                action: action.to_string(),
+                at: 0.0,
+                track: None,
+            },
+        );
+    }
+
+    #[test]
+    fn everybody_in_the_room_is_told_what_is_playing() {
+        // The point of a jukebox rather than a personal music player: one
+        // person presses play and the room hears it.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        let events = drain_events(&mut rx);
+        let sounds: Vec<&serde_json::Value> =
+            events.iter().filter(|e| e["type"] == "sound").collect();
+        assert_eq!(sounds.len(), 2, "not everyone was told: {sounds:?}");
+        assert!(sounds.iter().all(|e| e["playing"] == true));
+        assert!(sounds.iter().all(|e| e["track"] == 0));
+        // And the clock the listeners work from.
+        assert!(sounds.iter().all(|e| e["now"].as_i64().unwrap_or(0) > 0));
+    }
+
+    #[test]
+    fn somebody_in_another_room_cannot_work_the_controls() {
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.world.move_to(ada, Dbref::MASTER).unwrap();
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+        let _ = god;
+
+        control(&mut h, 2, player, "play");
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "error"),
+            "reaching across rooms was allowed: {events:?}"
+        );
+        assert!(events.iter().all(|e| e["type"] != "sound"));
+    }
+
+    #[test]
+    fn asking_what_is_playing_changes_nothing() {
+        // What a window asks when it opens, what a desktop asks after it has
+        // been swapped, and what covers walking into a room where something is
+        // already going. It must not itself start or stop anything.
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "ask");
+        let events = drain_events(&mut rx);
+        let answer = events.iter().find(|e| e["type"] == "sound").expect("no answer");
+        assert_eq!(answer["playing"], true, "asking stopped the music");
+        assert_eq!(answer["track"], 0);
+    }
+
+    #[test]
+    fn a_track_ending_twice_only_advances_once() {
+        // Two listeners reach the end of the same song at the same moment and
+        // both say so. Without the guard the playlist would skip a track.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        control(&mut h, 1, player, "play");
+        let _ = drain_events(&mut rx);
+
+        let ended = |h: &mut Hub, session: u64, which: usize| {
+            h.message(
+                session,
+                crate::net::ws::ClientMessage::Sound {
+                    dbref: player.as_i64(),
+                    action: "ended".to_string(),
+                    at: 0.0,
+                    track: Some(which),
+                },
+            );
+        };
+        ended(&mut h, 1, 0);
+        ended(&mut h, 2, 0);
+        let events = drain_events(&mut rx);
+        let last = events.iter().rev().find(|e| e["type"] == "sound").unwrap();
+        assert_eq!(last["track"], 1, "the second report skipped a track");
+    }
+
+    #[test]
+    fn pausing_holds_the_place_and_playing_carries_on_from_it() {
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        control(&mut h, 1, player, "pause");
+        let events = drain_events(&mut rx);
+        let held = events.iter().rev().find(|e| e["type"] == "sound").unwrap();
+        assert_eq!(held["playing"], false);
+        assert_eq!(held["track"], 0, "pausing lost the track");
+
+        control(&mut h, 1, player, "play");
+        let events = drain_events(&mut rx);
+        let back = events.iter().rev().find(|e| e["type"] == "sound").unwrap();
+        assert_eq!(back["playing"], true);
+        assert_eq!(back["track"], 0, "playing again started something else");
+    }
+
+    #[test]
+    fn stopping_leaves_nothing_playing() {
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        control(&mut h, 1, player, "stop");
+        let events = drain_events(&mut rx);
+        let last = events.iter().rev().find(|e| e["type"] == "sound").unwrap();
+        assert_eq!(last["playing"], false);
+        assert!(last["track"].is_null(), "stopping left a track: {last:?}");
+        assert!(!h.playing.contains_key(&player), "the state was kept");
+    }
+
+    #[test]
+    fn a_track_waiting_for_approval_is_stepped_over_rather_than_played() {
+        // It is in the list, and it is marked, and it is not music yet.
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.world.set_attr(player, "TEXT", "", Dbref::GOD).unwrap();
+        let track = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Not yet", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(track, player).unwrap();
+        h.world.set_attr_internal(track, "_SND_STATE", "pending").unwrap();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        let events = drain_events(&mut rx);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "error"
+                    && e["text"].as_str().unwrap_or_default().contains("approved")),
+            "it did not say why nothing played: {events:?}"
+        );
+        assert!(!h.playing.contains_key(&player));
+        // But it is still in the list, and still marked.
+        let listed = events.iter().rev().find(|e| e["type"] == "sound").unwrap();
+        let tracks = listed["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["waiting"], true);
     }
 
     #[test]

@@ -3299,3 +3299,38 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   of the middle of something else; and a conditional request **with** a range
   gets `206` and not `304`, which was the trap that would have left a media
   element waiting for bytes that never came.
+- 28.3: A playlist is two things joined — the URLs written in the object's
+  `TEXT`, and the tracks dropped into it, which are things inside it carrying a
+  sound. Neither is more real than the other. Both come back in an order that
+  does not wander (the lines as typed, the tracks by dbref), so two people
+  looking at one player see the same list and a position in it means the same
+  thing to both.
+- 28.3: An object is a sound player because of its `VIEW`, and nothing else.
+  That is what makes this something anybody can build rather than one blessed
+  object: set the view and the thing is a player, whatever it is called.
+- 28.3: `TEXT` is writable by anybody who can `@set` the object, so only `http`
+  and `https` lines get into a playlist. `javascript:` and `data:` are the two
+  that would turn a playlist into a way of running things inside somebody
+  else's page, and `file:` is a way of asking their browser about their disk.
+- 28.3: Playback is **not written down**. Its whole content is "where in this
+  song are we now" — journalling that would be a change record per frame of a
+  drag, and a world coming back up mid-song would be claiming to know something
+  it does not. It dies with the process and the room falls silent, which is at
+  least honest.
+- 28.3: `send_room_event` takes `&self`, so `world`, `presence` and
+  `send_event` sit together as immutable borrows and there is no collecting
+  session ids into a vector first the way `open_panel` has to.
+- 28.3: Not `push_if_changed`, and the reason is sharper than "the key would
+  collide". It skips a resend when the state matches what a session was last
+  sent — so walk out of a room and back in, and the digest still matches, and
+  nothing is sent, and somebody stands in a room where music is playing hearing
+  silence for the life of their connection.
+- 28.3: An `ask` action, which is what a window sends when it opens. One thing
+  covers walking into a room where something is already playing, a desktop that
+  has just been swapped, and a world that has just been replaced — none of which
+  any push could have reached.
+- 28.3: A track ending is reported by the listener, and ignored unless it is the
+  one actually playing. Two people reaching the end of the same song at the same
+  moment would otherwise skip a track between them.
+- 28.3: A track waiting for approval is stepped over, not stopped at — and if
+  that is all there is, the refusal says so rather than silently doing nothing.

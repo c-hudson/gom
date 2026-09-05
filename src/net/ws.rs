@@ -98,6 +98,24 @@ pub enum ClientMessage {
     },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
+    /// A control on a sound player: play, pause, stop, seek, or tell me what
+    /// is playing here.
+    ///
+    /// Every field is a request. Which object, whether that object is a player
+    /// at all, and whether this person is standing near enough to touch it are
+    /// all decided where it is answered.
+    Sound {
+        dbref: i64,
+        action: String,
+        /// Seconds into the track, for a seek.
+        #[serde(default)]
+        at: f64,
+        /// Which entry in the playlist. For `ended`, which one finished — a
+        /// report about a track that is no longer the one playing is ignored,
+        /// so two listeners reaching the end together cannot skip two.
+        #[serde(default)]
+        track: Option<usize>,
+    },
     /// The object explorer's search box and checkmarks.
     ///
     /// Every field is a request rather than a permission — `all` in

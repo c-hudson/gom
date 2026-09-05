@@ -1,0 +1,350 @@
+//! What a sound player is playing, and where that is heard.
+//!
+//! A playlist is two things joined: the lines written in the object's `TEXT`,
+//! which are URLs, and the tracks that have been dropped into it, which are
+//! things inside it carrying a sound. Both are entries; neither is more real
+//! than the other.
+//!
+//! Playback itself is **not written down**. It lives on the `Hub` and dies with
+//! the world that held it, which is the right answer for something whose whole
+//! content is "where in this song are we now": a position journalled on every
+//! drag of a handle would be a change record per frame, and a server that came
+//! back up mid-song would be claiming to know something it does not.
+//!
+//! The clock is one number per event. Each listener works out where they should
+//! be from the offset and how long ago the event arrived, so what enters the
+//! answer is the network's few tens of milliseconds and not the difference
+//! between two machines' idea of the time.
+
+use serde_json::json;
+
+use crate::db::object::{Dbref, ObjType};
+use crate::db::world::World;
+
+/// One entry in a playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    /// Where the sound comes from: a URL somebody wrote, or `/sound/<n>`.
+    pub src: String,
+    /// What to show in the list.
+    pub name: String,
+    /// The track object, when this entry is one. `None` for a written URL.
+    pub dbref: Option<Dbref>,
+    /// Set for a track that has been uploaded and not yet approved. It is in
+    /// the list, and it is greyed out, and it will not play — saying nothing at
+    /// all about it would look like the upload had failed.
+    pub waiting: bool,
+}
+
+/// What is playing on one object, and since when.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playing {
+    /// Which entry in the playlist.
+    pub track: usize,
+    /// Epoch milliseconds when this stretch of playing began.
+    pub since: i64,
+    /// How far into the track that moment was, in seconds.
+    pub offset: f64,
+    pub paused: bool,
+}
+
+impl Playing {
+    /// Where in the track this is, now.
+    pub fn at(&self, now: i64) -> f64 {
+        if self.paused {
+            return self.offset;
+        }
+        self.offset + ((now - self.since) as f64 / 1000.0).max(0.0)
+    }
+}
+
+/// Epoch milliseconds, which is the one thing both ends can agree to count in.
+pub fn now_ms() -> i64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// The room something is ultimately standing in.
+///
+/// Walks outward, because a player may sit inside a folder inside a room and
+/// the music is still heard by the people in the room. Bounded rather than
+/// trusted: containment cannot loop, and a walk that would hang the server if
+/// it ever did is not worth the saving.
+pub fn room_of(world: &World, id: Dbref) -> Option<Dbref> {
+    let mut at = id;
+    for _ in 0..32 {
+        let object = world.get(at)?;
+        if object.otype == ObjType::Room {
+            return Some(at);
+        }
+        if object.location == Dbref::NOTHING {
+            return None;
+        }
+        at = object.location;
+    }
+    None
+}
+
+/// Whether this person is close enough to work the controls.
+///
+/// Anybody in the room. It is a jukebox: whoever is standing there can change
+/// the record, the same way anybody present can join in a game of Connect Four.
+pub fn within_reach(world: &World, who: Dbref, player: Dbref) -> bool {
+    match (room_of(world, who), room_of(world, player)) {
+        (Some(theirs), Some(its)) => theirs == its,
+        _ => false,
+    }
+}
+
+/// Whether an object is meant to be a sound player at all.
+///
+/// Its `VIEW`, and nothing else. That is what makes this something anybody can
+/// build rather than one blessed object: set the view and the thing is a
+/// player, whatever it is otherwise called or however it got there.
+pub fn is_player(world: &World, id: Dbref) -> bool {
+    world
+        .attr_value(id, "VIEW")
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("sound")
+}
+
+/// Everything this player would play, in order.
+///
+/// Written URLs first, then whatever has been dropped in. Both in an order
+/// that does not wander: the lines as they were typed, and the tracks by
+/// dbref, so two people looking at the same player are looking at the same
+/// list and a position in it means the same thing to both.
+pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
+    let mut list = Vec::new();
+    let Some(object) = world.get(player) else {
+        return list;
+    };
+
+    for line in object.attr_value("TEXT").unwrap_or_default().lines() {
+        let line = line.trim();
+        // A blank line is spacing, and a `#` line is somebody's note to
+        // themselves. Neither is a song.
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !playable_url(line) {
+            continue;
+        }
+        list.push(Track {
+            name: pretty_url(line),
+            src: line.to_string(),
+            dbref: None,
+            waiting: false,
+        });
+    }
+
+    let mut inside: Vec<Dbref> = object.contents.clone();
+    inside.sort();
+    for id in inside {
+        let Some(thing) = world.get(id) else { continue };
+        let state = thing.attr_value("_SND_STATE").unwrap_or_default();
+        if state.is_empty() {
+            continue;
+        }
+        list.push(Track {
+            src: format!("/sound/{}", id.as_i64()),
+            name: {
+                let named = thing.attr_value("_SND_NAME").unwrap_or_default();
+                if named.is_empty() {
+                    thing.name.clone()
+                } else {
+                    named.to_string()
+                }
+            },
+            dbref: Some(id),
+            waiting: state == "pending",
+        });
+    }
+    list
+}
+
+/// Whether a line is something a page may be asked to load.
+///
+/// `TEXT` is writable by anybody who can `@set` the object, so this is the one
+/// place standing between a playlist and whatever somebody types into it. Only
+/// `http` and `https`: `javascript:` and `data:` are the two that turn a
+/// playlist into a way of running things in somebody else's page, and `file:`
+/// is a way of asking their browser about their own disk.
+pub fn playable_url(line: &str) -> bool {
+    let lowered = line.trim().to_lowercase();
+    lowered.starts_with("https://") || lowered.starts_with("http://")
+}
+
+/// A name for a URL nobody gave a name to: the last part of the path.
+fn pretty_url(url: &str) -> String {
+    let after = url.split("://").nth(1).unwrap_or(url);
+    let path = after.split(['?', '#']).next().unwrap_or(after);
+    let last = path.rsplit('/').find(|part| !part.is_empty());
+    match last {
+        Some(name) if name.contains('.') => name
+            .rsplit_once('.')
+            .map_or(name, |(stem, _)| stem)
+            .to_string(),
+        Some(name) => name.to_string(),
+        None => url.to_string(),
+    }
+}
+
+/// What the page is told about a player, whether or not anything is playing.
+pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) -> serde_json::Value {
+    let list = playlist(world, player);
+    let entries: Vec<serde_json::Value> = list
+        .iter()
+        .map(|track| {
+            json!({
+                "src": track.src,
+                "name": track.name,
+                "dbref": track.dbref.map(|d| d.as_i64()),
+                "waiting": track.waiting,
+            })
+        })
+        .collect();
+    json!({
+        "type": "sound",
+        "dbref": player.as_i64(),
+        "name": world.get(player).map(|o| o.name.clone()).unwrap_or_default(),
+        "tracks": entries,
+        "track": state.map(|s| s.track),
+        "playing": state.is_some_and(|s| !s.paused),
+        "at": state.map_or(0.0, |s| s.at(now)),
+        // The one number the clock rests on. A listener works out where they
+        // should be from this and how long ago it arrived, so what enters the
+        // answer is the network and not two machines disagreeing about the time.
+        "now": now,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::bootstrap::bootstrap;
+
+    fn scene() -> (World, Dbref) {
+        let mut world = World::new();
+        bootstrap(&mut world, Some("opensesame")).unwrap();
+        let player = world
+            .create(ObjType::Thing, "Jukebox", Dbref::GOD)
+            .unwrap();
+        world.move_to(player, Dbref::LIMBO).unwrap();
+        world.set_attr(player, "VIEW", "sound", Dbref::GOD).unwrap();
+        (world, player)
+    }
+
+    fn track_of(world: &mut World, into: Dbref, name: &str, state: &str) -> Dbref {
+        let id = world.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+        world.move_to(id, into).unwrap();
+        world.set_attr_internal(id, "_SND_STATE", state).unwrap();
+        world.set_attr_internal(id, "_SND_NAME", name).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_playlist_is_what_was_written_and_what_was_dropped_in() {
+        let (mut world, player) = scene();
+        world
+            .set_attr(
+                player,
+                "TEXT",
+                "https://example.org/music/one.mp3\n\n# a note to myself\nhttps://example.org/two.ogg",
+                Dbref::GOD,
+            )
+            .unwrap();
+        let dropped = track_of(&mut world, player, "Etude", "approved");
+
+        let list = playlist(&world, player);
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert_eq!(list[0].name, "one");
+        assert_eq!(list[1].name, "two");
+        assert_eq!(list[2].src, format!("/sound/{}", dropped.as_i64()));
+        assert_eq!(list[2].name, "Etude");
+        // A blank line is spacing and a `#` line is somebody's note. Neither is
+        // a song.
+        assert!(list.iter().all(|t| !t.name.contains("note")));
+    }
+
+    #[test]
+    fn only_a_scheme_a_page_may_follow_gets_into_a_playlist() {
+        // `TEXT` is writable by anybody who can `@set` the object, so this is
+        // the one thing standing between a playlist and whatever gets typed
+        // into it.
+        assert!(playable_url("https://example.org/a.mp3"));
+        assert!(playable_url("HTTP://example.org/a.mp3"));
+        assert!(!playable_url("javascript:alert(1)"));
+        assert!(!playable_url("data:audio/mpeg;base64,AAAA"));
+        assert!(!playable_url("file:///etc/passwd"));
+        assert!(!playable_url("/sound/5"));
+        assert!(!playable_url("just some words"));
+
+        let (mut world, player) = scene();
+        world
+            .set_attr(player, "TEXT", "javascript:alert(1)\ndata:audio/mp3,AA", Dbref::GOD)
+            .unwrap();
+        assert!(playlist(&world, player).is_empty());
+    }
+
+    #[test]
+    fn a_track_waiting_for_approval_is_listed_and_marked() {
+        // Saying nothing at all about it would look like the upload failed.
+        let (mut world, player) = scene();
+        track_of(&mut world, player, "Not yet", "pending");
+        let list = playlist(&world, player);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].waiting, "a pending track is not marked");
+    }
+
+    #[test]
+    fn a_jukebox_in_a_box_is_still_heard_in_the_room() {
+        // The same walk the rest of the desktop does: a thing inside a folder
+        // on the floor of a room is in that room.
+        let (mut world, player) = scene();
+        let crate_ = world.create(ObjType::Thing, "a crate", Dbref::GOD).unwrap();
+        world.move_to(crate_, Dbref::LIMBO).unwrap();
+        world.move_to(player, crate_).unwrap();
+        assert_eq!(room_of(&world, player), Some(Dbref::LIMBO));
+
+        let ada = world.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        world.move_to(ada, Dbref::LIMBO).unwrap();
+        assert!(within_reach(&world, ada, player));
+    }
+
+    #[test]
+    fn somebody_in_another_room_cannot_work_the_controls() {
+        let (mut world, player) = scene();
+        let ada = world.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        world.move_to(ada, Dbref::MASTER).unwrap();
+        assert!(!within_reach(&world, ada, player));
+    }
+
+    #[test]
+    fn where_a_track_is_follows_from_when_it_started() {
+        let state = Playing {
+            track: 0,
+            since: 10_000,
+            offset: 30.0,
+            paused: false,
+        };
+        assert!((state.at(10_000) - 30.0).abs() < 0.001);
+        assert!((state.at(15_000) - 35.0).abs() < 0.001);
+        // Paused, it is wherever it was stopped, however long ago that was.
+        let held = Playing {
+            paused: true,
+            ..state
+        };
+        assert!((held.at(999_999) - 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn an_object_is_a_player_because_of_its_view() {
+        // Which is what makes this something anybody can build rather than one
+        // blessed object.
+        let (mut world, player) = scene();
+        assert!(is_player(&world, player));
+        world.set_attr(player, "VIEW", "folder", Dbref::GOD).unwrap();
+        assert!(!is_player(&world, player));
+    }
+}
