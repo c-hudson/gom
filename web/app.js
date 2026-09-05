@@ -133,6 +133,80 @@ function makeApp(ctx, saved) {
   const PINNED_WIDTH = "90%";
 
   /**
+   * The most of the screen this window may take when it has to be made to fit.
+   *
+   * Not a limit on what somebody may drag it to. It is the size it is *put*
+   * back to when it would otherwise hang off the edge — unpinning is the way
+   * that happens, because a window ninety per cent of the screen wide becomes
+   * a window ninety per cent of the screen wide sitting wherever it used to
+   * be, and half of it is then past the edge.
+   */
+  const FIT_WIDTH = 0.9;
+  const FIT_HEIGHT = 0.5;
+  /** Room left around it, so "on screen" does not mean "touching the edge". */
+  const FIT_MARGIN = 12;
+
+  /**
+   * Bring the world window back inside the screen, if it has left it.
+   *
+   * Two separate jobs, and the order matters: made small enough first, then
+   * moved somewhere it fits — because where a thing fits depends on how big it
+   * is, and doing it the other way round places a window by a size it is about
+   * to stop having.
+   *
+   * Nothing is shrunk that already fits. A window somebody has made large and
+   * can see all of is a window they chose, and correcting it would be the page
+   * arguing with them about their own screen.
+   */
+  function fitOnScreen() {
+    const room = {
+      w: window.innerWidth - FIT_MARGIN * 2,
+      h: window.innerHeight - FIT_MARGIN * 2,
+    };
+    const box = textwindow.getBoundingClientRect();
+    const tall = box.height + form.offsetHeight;
+
+    // Written back only when it really is too big. `null` means "whatever the
+    // layout gives you", and turning that into a number would be a shrink
+    // nobody asked for — the window would stop following its column the moment
+    // anything measured it.
+    const wide = geometry.width || Math.round(box.width);
+    if (wide > room.w) {
+      geometry.width = Math.max(MIN_WIDTH, Math.round(window.innerWidth * FIT_WIDTH));
+    }
+    // The input travels with the log, so what has to fit is the two together.
+    if (tall > room.h) {
+      geometry.height = Math.max(MIN_HEIGHT, Math.round(window.innerHeight * FIT_HEIGHT));
+    }
+
+    // Moved, not shrunk, and measured from what it will actually be: a window
+    // that has just been made smaller fits somewhere the old size did not.
+    if (geometry.textAt) {
+      geometry.textAt = onScreenAt(
+        geometry.textAt,
+        geometry.width || box.width,
+        (geometry.height || box.height) + form.offsetHeight
+      );
+    }
+    if (geometry.mapAt) {
+      const map = mapPanel.getBoundingClientRect();
+      geometry.mapAt = onScreenAt(geometry.mapAt, map.width, map.height);
+    }
+  }
+
+  /** The nearest place a thing that size is wholly on the screen. */
+  function onScreenAt(at, width, height) {
+    const most = {
+      x: Math.max(0, window.innerWidth - width - FIT_MARGIN),
+      y: Math.max(0, window.innerHeight - height - FIT_MARGIN),
+    };
+    return {
+      x: Math.round(Math.min(Math.max(at.x, FIT_MARGIN), most.x)),
+      y: Math.round(Math.min(Math.max(at.y, FIT_MARGIN), most.y)),
+    };
+  }
+
+  /**
    * Tell the stylesheet how tall the input turned out to be.
    *
    * The pinned log sits directly on top of the input, and only the browser
@@ -291,9 +365,18 @@ function makeApp(ctx, saved) {
     }
     if (geometry.height !== null) {
       style.setProperty("--text-height", geometry.height + "px");
+    } else {
+      style.removeProperty("--text-height");
     }
+    // Cleared rather than left, and that is not tidiness. The pinned window
+    // sets this to nine tenths of the screen; unpinning without taking it back
+    // left a docked window nine tenths of the *screen* wide inside a column
+    // that is narrower than that, which is a page with scrollbars on it to
+    // reach a window it put there itself.
     if (geometry.width !== null) {
       style.setProperty("--text-width", geometry.width + "px");
+    } else {
+      style.removeProperty("--text-width");
     }
     // Three arrangements, and only one of them can be true at a time.
     //
@@ -456,7 +539,16 @@ function makeApp(ctx, saved) {
   // one would only be a way for the two to disagree.
   bind(pin, "click", function () {
     geometry.pinned = !geometry.pinned;
-    if (geometry.pinned) geometry.textAt = null;
+    if (geometry.pinned) {
+      geometry.textAt = null;
+    } else {
+      // Nine tenths of the screen wide, let go where it happened to be: half
+      // of it would be past the edge, and the page would grow scrollbars to
+      // reach a window it had just put there itself. Applied first so the
+      // measuring below sees the size it is going to have.
+      applyGeometry();
+      fitOnScreen();
+    }
     applyGeometry();
     saveGeometry();
   });
@@ -705,16 +797,23 @@ function makeApp(ctx, saved) {
     saveGeometry();
   });
 
-  // A window sized on a large screen must not swallow a small one.
+  // A window sized on a large screen must not swallow a small one — and a
+  // browser made narrower must not leave it hanging off the side.
   bind(window, "resize", function () {
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
     if (geometry.height !== null && geometry.height > ceiling) {
       geometry.height = Math.round(ceiling);
-      applyGeometry();
     }
+    fitOnScreen();
+    applyGeometry();
   });
 
   loadGeometry();
+  applyGeometry();
+  // A layout saved on a wider screen, or on another machine entirely, is the
+  // other way a window arrives already off the edge. Measured after the first
+  // apply, because until then there is nothing on screen to measure.
+  fitOnScreen();
   applyGeometry();
 
   // ---- Talking to the world ----
@@ -4011,9 +4110,18 @@ function makeApp(ctx, saved) {
     });
     handle.addEventListener("pointermove", function (event) {
       if (!from) return;
-      // Kept on screen: a window dragged off the edge is a window lost.
-      const x = Math.max(0, Math.min(event.clientX - from.x, window.innerWidth - 80));
-      const y = Math.max(0, Math.min(event.clientY - from.y, window.innerHeight - 40));
+      // Kept on screen, and all of it. This used to leave eighty pixels
+      // showing, which is enough to find a window by and not enough to read
+      // one — and the part hanging past the edge is the part that makes a page
+      // grow scrollbars to reach it.
+      const box = panel.getBoundingClientRect();
+      const at = onScreenAt(
+        { x: event.clientX - from.x, y: event.clientY - from.y },
+        box.width,
+        box.height
+      );
+      const x = at.x;
+      const y = at.y;
       panel.classList.add("floating");
       panel.style.left = x + "px";
       panel.style.top = y + "px";

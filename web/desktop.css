@@ -755,7 +755,11 @@ html, body {
 #textwindow-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  /* Not `space-between`. With a title and two controls that spread all three
+     across the bar, and the pin ended up marooned in the middle instead of
+     beside the minimise it belongs with. The title takes the slack instead, so
+     the controls stay together at the end where controls go. */
+  gap: 0.1rem;
   padding: 0.25rem 0.55rem;
   padding-left: 1.15rem;
   border-bottom: 1px solid var(--edge);
@@ -807,6 +811,16 @@ html, body {
 #textwindow-pin[aria-pressed="true"] { color: var(--accent); }
 #textwindow-pin[aria-pressed="true"]:hover { color: var(--accent-soft); }
 #textwindow-pin[aria-pressed="false"] svg { transform: rotate(45deg); opacity: 0.75; }
+
+/* The title takes whatever the controls do not, which is what keeps them
+   together rather than spread out along the bar. */
+#textwindow-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 #output {
   flex: 1;

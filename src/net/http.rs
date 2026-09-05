@@ -1806,6 +1806,112 @@ mod tests {
     }
 
     #[test]
+    fn the_controls_sit_together_at_the_end_of_the_title_bar() {
+        // `space-between` with a title and two controls spreads all three
+        // across the bar, and the pin ended up marooned in the middle instead
+        // of beside the minimise it belongs with. The title takes the slack
+        // instead.
+        let css = asset("desktop.css");
+        let bar = css
+            .split("#textwindow-bar {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no title bar");
+        // The declaration, not the word: the comment beside it explains why
+        // `space-between` was wrong, and a test looking for the word would be
+        // defeated by the sentence saying so.
+        assert!(
+            !bar.contains("justify-content: space-between"),
+            "the controls are still spread along the bar:\n{bar}"
+        );
+        let title = css
+            .split("#textwindow-title {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the title takes no space of its own");
+        assert!(title.contains("flex: 1"), "{title}");
+    }
+
+    #[test]
+    fn unpinning_does_not_leave_a_window_hanging_off_the_edge() {
+        // Nine tenths of the screen wide, let go where it happened to be: half
+        // of it is past the edge, and the page grows scrollbars to reach a
+        // window it put there itself.
+        let js = asset("app.js");
+        let unpin = body_of(&js, "bind(pin, \"click\", function () {");
+        assert!(
+            unpin.contains("fitOnScreen()"),
+            "unpinning does not check that it still fits:\n{unpin}"
+        );
+
+        // And the width the pinned window set has to be given back, or a
+        // docked window ends up nine tenths of the *screen* wide inside a
+        // column narrower than that.
+        let apply = body_of(&js, "function applyGeometry()");
+        assert!(
+            apply.contains("style.removeProperty(\"--text-width\")"),
+            "the pinned width outlives the pinning:\n{apply}"
+        );
+    }
+
+    #[test]
+    fn nothing_that_already_fits_is_shrunk() {
+        // The rule that keeps this from arguing with somebody about their own
+        // screen: a window they made large and can see all of is one they
+        // chose. Only what is genuinely too big is touched.
+        let js = asset("app.js");
+        let fit = body_of(&js, "function fitOnScreen()");
+        // Both sizes are written back inside a test, never unconditionally.
+        for (guard, wrote) in [("wide > room.w", "geometry.width ="), ("tall > room.h", "geometry.height =")] {
+            let at = fit.find(guard).unwrap_or_else(|| panic!("no {guard} check:\n{fit}"));
+            let set = fit.find(wrote).unwrap_or_else(|| panic!("nothing sets {wrote}"));
+            assert!(at < set, "{wrote} happens before anything asks whether it must:\n{fit}");
+        }
+        // A null width means "whatever the layout gives you". Turning it into
+        // a number would be a shrink nobody asked for.
+        assert!(fit.contains("geometry.width ||"), "{fit}");
+    }
+
+    #[test]
+    fn no_part_of_a_window_can_be_dragged_past_the_edge() {
+        // It used to leave eighty pixels showing, which is enough to find a
+        // window by and not enough to read one — and the part hanging past the
+        // edge is the part a page grows scrollbars to reach.
+        let js = asset("app.js");
+        let drag = body_of(&js, "function dragBy(handle, panel, surfaces, onMoved, onGrab, refuse)");
+        assert!(
+            drag.contains("onScreenAt("),
+            "a drag does not keep the window on screen:\n{drag}"
+        );
+        assert!(
+            !drag.contains("window.innerWidth - 80"),
+            "a window can still be dragged nearly all the way off:\n{drag}"
+        );
+        // And the sizes it is held to when it has to be made to fit.
+        assert!(js.contains("const FIT_WIDTH = 0.9;"), "no width to fit into");
+        assert!(js.contains("const FIT_HEIGHT = 0.5;"), "no height to fit into");
+    }
+
+    #[test]
+    fn a_browser_made_smaller_brings_the_window_back_inside_it() {
+        // The other way a window ends up off the edge, and the reason this is
+        // not only about unpinning. A layout saved on a wider screen arrives
+        // the same way, which is why it is checked at load too.
+        let js = asset("app.js");
+        let resized = body_of(&js, "bind(window, \"resize\", function () {");
+        assert!(resized.contains("fitOnScreen()"), "{resized}");
+        let start = js
+            .split("loadGeometry();")
+            .nth(1)
+            .and_then(|rest| rest.split("// ---- ").next())
+            .expect("nothing loads a layout");
+        assert!(
+            start.contains("fitOnScreen()"),
+            "a layout saved on a bigger screen comes back off the edge:\n{start}"
+        );
+    }
+
+    #[test]
     fn the_pin_is_ink_on_the_bar_rather_than_a_sticker() {
         // An emoji is a colour glyph: it arrives with its own palette and
         // reads as something stuck to the title bar however transparent the

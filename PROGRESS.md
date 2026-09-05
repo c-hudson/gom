@@ -3175,3 +3175,27 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   check the ninth row lines up with the eighth checks instead that every square
   in every row plays its own column — which is the property the removal rests
   on rather than a count of what happens to be there.
+- 27.7: The pin was marooned in the middle of the title bar. `space-between`
+  with a title and two controls spreads all three across the bar; the title
+  takes the slack instead, so the controls stay together at the end where
+  controls go.
+- 27.7: Unpinning left the window hanging off the edge, and the page grew
+  scrollbars to reach a window it had just put there itself. Two causes, and
+  both are fixed. The pinned window sets `--text-width` to nine tenths of the
+  *screen*, and nothing took it back — so a docked window ended up that wide
+  inside a column narrower than that. It is cleared now whenever no width has
+  been asked for.
+- 27.7: And `fitOnScreen`, run when unpinning, when the browser is resized, and
+  once at load — a layout saved on a wider screen arrives off the edge the same
+  way. Too wide becomes nine tenths of the screen, too tall becomes half of it,
+  and then it is moved somewhere that size fits. That order matters: where a
+  thing fits depends on how big it is, and doing it the other way round places
+  a window by a size it is about to stop having.
+- 27.7: Nothing that already fits is shrunk. Both sizes are written back only
+  inside the test that found them too big, and a `null` width is left null —
+  it means "whatever the layout gives you", and turning it into a number would
+  be a shrink nobody asked for and a window that stopped following its column.
+- 27.7: A drag can no longer put any part of a window past the edge. It used to
+  leave eighty pixels showing, which is enough to find a window by and not
+  enough to read one — and the part hanging over is the part a page grows
+  scrollbars to reach.
