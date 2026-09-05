@@ -2098,13 +2098,12 @@ mod tests {
             "it asks the world before noticing the window is open:\n{toggle}"
         );
 
-        // Every way of opening a thing goes through it, keyboard included —
-        // Enter on an icon is the double-click's equivalent and must not be a
-        // second, different answer.
+        // Both ways of *double*-clicking go through it — Enter on a focused
+        // icon is the double-click's equivalent and must not be a second,
+        // different answer.
         for way in [
             "bind(icons, \"dblclick\", function (event) {",
             "bind(icons, \"keydown\", function (event) {",
-            "bind(shortcutBar, \"click\", function (event) {",
         ] {
             let handler = body_of(&js, way);
             assert!(
@@ -2112,6 +2111,16 @@ mod tests {
                 "{way} still opens without looking:\n{handler}"
             );
         }
+
+        // And the shortcut bar does *not*, which is the point of naming it
+        // here. A shortcut takes one click, so toggling there made a single
+        // click open a folder and the next single click shut it again.
+        let shortcut = body_of(&js, "bind(shortcutBar, \"click\", function (event) {");
+        assert!(
+            !shortcut.contains("openOrClose("),
+            "one click on a shortcut toggles a window shut again:\n{shortcut}"
+        );
+        assert!(shortcut.contains("type: \"open\""), "{shortcut}");
     }
 
     #[test]
@@ -2241,6 +2250,65 @@ mod tests {
         assert!(
             audio_branch.contains("jukebox.src") || audio_branch.contains("want"),
             "the audio path does not carry on after stopping the other:\n{audio_branch}"
+        );
+    }
+
+    #[test]
+    fn the_youtube_frame_is_out_of_sight_but_still_rendered() {
+        // Reported as "it only plays for one person". A frame that is not being
+        // rendered is one several browsers refuse to play, so hiding it the
+        // obvious way — `hidden`, or `display: none` — hides it in the one way
+        // that also silences it.
+        let html = asset("index.html");
+        let frame = html
+            .split("<div id=\"jukebox-tube\"")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .expect("there is no frame");
+        assert!(
+            !frame.contains("hidden"),
+            "the frame is hidden in the way that stops it playing: {frame}"
+        );
+
+        let css = asset("desktop.css");
+        let rule = css
+            .split("#jukebox-tube {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the frame is not styled at all");
+        assert!(
+            !rule.contains("display: none"),
+            "the frame is not rendered, so it will not play:\n{rule}"
+        );
+        // Out of sight by being tiny, transparent and untouchable instead.
+        assert!(rule.contains("opacity: 0"), "{rule}");
+        assert!(rule.contains("pointer-events: none"), "{rule}");
+    }
+
+    #[test]
+    fn a_browser_that_quietly_declines_to_start_youtube_is_noticed() {
+        // The audio element rejects a promise when it will not play unprompted.
+        // Their player says nothing at all — it just sits there — so the only
+        // way to tell is to look a moment later. It matters because everybody
+        // in the room *except* whoever pressed the button is in exactly that
+        // position, and silence with no explanation reads as a broken jukebox.
+        let js = asset("app.js");
+        let watch = body_of(&js, "function watchTubeStart()");
+        assert!(watch.contains("getPlayerState()"), "nothing checks:\n{watch}");
+        assert!(watch.contains("needsAClick = true"), "and nothing says so");
+        // Through the recorded timer, or a desktop swap would leave it behind.
+        assert!(watch.contains("after("), "a raw timer:\n{watch}");
+        // Asking to play is what starts the watch, both ways of asking.
+        let follow = body_of(&js, "function followTube(id, should)");
+        assert_eq!(
+            follow.matches("watchTubeStart()").count(),
+            2,
+            "only one of the two ways of starting is checked:\n{follow}"
+        );
+        // And it clears itself the moment the thing actually plays.
+        assert!(
+            js.contains("event.data === 1 && needsAClick"),
+            "the warning would stay up after it started"
         );
     }
 

@@ -3429,3 +3429,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   an object's windows matches either prefix and the object at the end — never a
   panel, because closing one of those answers "cancel" to whatever script is
   waiting on it.
+- 28.9: A YouTube track played only for whoever pressed the button. Two causes,
+  both page-side — the server was answering correctly all along, which a test
+  of a non-owner pressing play confirmed before anything was changed.
+- 28.9: The frame was hidden with `hidden`, which is `display: none`, which is
+  the one way of hiding a frame that several browsers also refuse to *play*. It
+  is a transparent one-pixel square in a corner now: rendered, so it plays, and
+  invisible, so nobody has to look at it. There is no video to see in any case.
+- 28.9: And a browser will not start sound for somebody who has not asked it to
+  — which is everybody in the room except whoever pressed the button. The audio
+  element rejects a promise when that happens and the page already said so;
+  YouTube's player says nothing at all, it simply sits there, so the only way to
+  tell is to look a moment later. It looks, and says the same thing.
+- 28.9: The shortcut bar opens again rather than toggling. 27.8 gave the toggle
+  to every way of opening a thing, and a shortcut takes one click — so one
+  click opened a folder and the next click shut it. The toggle belongs to the
+  double-click, which is where it was asked for; opening what is already open
+  brings it to the front, which is what a shortcut has always meant.

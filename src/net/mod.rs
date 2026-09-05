@@ -6788,6 +6788,46 @@ mod tests {
     }
 
     #[test]
+    fn anybody_in_the_room_may_start_a_jukebox_they_do_not_own() {
+        // Reported: only the owner could start a YouTube track. Everything else
+        // — stopping, pausing — worked for everybody.
+        let (mut h, mut rx) = wired();
+        let player = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Jukebox", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(player, Dbref::LIMBO).unwrap();
+        h.world.set_attr(player, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(
+                player,
+                "TEXT",
+                "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        // Ada owns nothing and controls nothing. She is merely standing there.
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 2, player, "play");
+        let events = drain_events(&mut rx);
+        println!("--- what came back for a non-owner pressing play ---");
+        for e in &events {
+            println!("{}", serde_json::to_string(e).unwrap_or_default());
+        }
+        let sound = events.iter().find(|e| e["type"] == "sound");
+        assert!(sound.is_some(), "no sound event at all");
+        assert_eq!(sound.unwrap()["playing"], true, "a non-owner could not start it");
+    }
+
+    #[test]
     fn a_ping_is_answered_on_the_connection_it_came_from() {
         let (mut h, mut rx) = wired();
         h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());

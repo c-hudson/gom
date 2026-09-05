@@ -2485,3 +2485,25 @@ html, body {
 .sound-small { padding: 0.1rem 0.4rem; font-size: 0.72rem; }
 .sound-danger { color: var(--danger-ink); }
 .sound-danger:hover { background: var(--danger); color: var(--on-accent); }
+
+/* Where a YouTube track plays.
+ *
+ * Out of sight, and deliberately **not** `display: none`. A frame that is not
+ * being rendered is one several browsers refuse to play — so hiding it the
+ * obvious way is hiding it in the one way that also silences it. It is a
+ * one-pixel square in a corner instead, transparent and untouchable: rendered,
+ * so it plays, and invisible, so nobody has to look at it.
+ *
+ * There is no video to see in any case. What is wanted from YouTube here is
+ * the sound. */
+#jukebox-tube {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  overflow: hidden;
+}

@@ -3116,10 +3116,12 @@ function makeApp(ctx, saved) {
   bind(shortcutBar, "click", function (event) {
     const button = event.target.closest(".shortcut");
     if (!button) return;
-    // The same gesture doing the same thing. These are icons too; that they
-    // take one click rather than two is about where they sit, not about what
-    // pressing one means.
-    openOrClose(Number(button.dataset.dbref));
+    // Opens, and only opens. The toggle belongs to the double-click, and a
+    // shortcut takes one click — so toggling here made a single click open a
+    // folder and the next single click shut it again, which is not a thing
+    // anybody asked a shortcut bar to do. Opening what is already open brings
+    // it to the front, which is what pressing a shortcut has always meant.
+    send({ type: "open", dbref: Number(button.dataset.dbref) });
   });
 
   // ---- Detail windows ----
@@ -3782,6 +3784,8 @@ function makeApp(ctx, saved) {
   let tubeReady = false;
   /** Set when a video refuses to be embedded, so the window can say so. */
   let tubeRefused = "";
+  /** The pending "did it actually start?" check. */
+  let tubeWatch = null;
 
   /**
    * The video a link names, if it names one.
@@ -3828,6 +3832,12 @@ function makeApp(ctx, saved) {
           followSound();
         },
         onStateChange: function (event) {
+          // 1 is playing. Whatever the browser thought about being asked
+          // unprompted, it has plainly got over it.
+          if (event.data === 1 && needsAClick) {
+            needsAClick = false;
+            drawSound();
+          }
           // 0 is ended. Said rather than decided, exactly as the audio element
           // says it: the server ignores a report about a track that is no
           // longer the one playing.
@@ -3866,12 +3876,40 @@ function makeApp(ctx, saved) {
     if (!showing || showing.video_id !== id) {
       tubeRefused = "";
       tubePlayer.loadVideoById({ videoId: id, startSeconds: Math.max(0, should) });
+      watchTubeStart();
       return;
     }
     if (Math.abs(tubePlayer.getCurrentTime() - should) > 0.5) {
       tubePlayer.seekTo(Math.max(0, should), true);
     }
     tubePlayer.playVideo();
+    watchTubeStart();
+  }
+
+  /**
+   * Find out whether it really started, and say so if it did not.
+   *
+   * The audio element rejects a promise when a browser will not play to
+   * somebody who has not asked; their player says nothing at all, it simply
+   * sits there. So the only way to tell is to look a moment later — and the
+   * distinction matters, because everybody in the room *except* the person who
+   * pressed the button is in exactly that position, and silence with no
+   * explanation reads as a jukebox that does not work.
+   */
+  function watchTubeStart() {
+    if (tubeWatch) stop(tubeWatch);
+    tubeWatch = after(1500, function () {
+      tubeWatch = null;
+      if (!heard || !heard.playing || !tubeNow()) return;
+      if (!tubePlayer || !tubePlayer.getPlayerState) return;
+      // 1 is playing and 3 is buffering. Anything else, this long after being
+      // asked, is a browser declining.
+      const state = tubePlayer.getPlayerState();
+      if (state !== 1 && state !== 3) {
+        needsAClick = true;
+        drawSound();
+      }
+    });
   }
 
   /** What the room last said it was playing. */
@@ -4115,7 +4153,8 @@ function makeApp(ctx, saved) {
           ? count + (count === 1 ? " sound is" : " sounds are") + " waiting to be approved."
           : "Nothing is waiting to be approved.";
       } else if (needsAClick && mine && heard.playing) {
-        now.textContent = "Press play to listen — your browser will not start on its own.";
+        now.textContent =
+          "Press play to listen — your browser will not start sound on its own.";
       } else if (mine && track) {
         now.textContent = (heard.playing ? "Playing " : "Paused — ") + track.name;
       } else {
