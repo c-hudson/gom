@@ -3089,3 +3089,29 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   to do. Every other complaint is still reported exactly as it was made —
   dressing a malformed frame up as a deploy problem would send somebody
   restarting a perfectly good world.
+- 27.4: An icon is a sixty-four pixel box and it was being filled with a
+  thousand-pixel picture — two hundred and fifty times the pixels the box can
+  show, for every pictured object in the room, once per viewer per cold cache.
+  Every upload has had a two-hundred pixel thumbnail made and stored beside it
+  since thumbnails existed, with the same permission and blur rules, served
+  from the same route with `/thumb` on the end. Nothing had ever asked for it:
+  the only `/thumb` in the tree was a test fixture.
+- 27.4: Measured on the room art rather than guessed. The full picture is
+  94–172 KB and the thumbnail 5–7 KB — sixteen to twenty-nine times smaller. A
+  room with eight pictured objects goes from about 1.2 MB to about 50 KB.
+- 27.4: The full picture is still fetched, just on demand: opening a picture
+  window uses `ObjectView::picture`, which is untouched. So is the room
+  backdrop, which is stretched across a desktop and wants its 1440 pixels.
+- 27.4: Three things keep the address they had, each for its own reason. A file
+  that shipped with the server has no thumbnail and is a URL whose other end
+  this server does not own. An upload with no `_PIC_THUMB` — made before
+  thumbnails existed, or by hand — is decided here, where the object is, rather
+  than by asking for a thumbnail and coping with a 404: a URL known not to
+  resolve should not be built. And an icon drawn larger than a thumbnail is:
+  `ICON_SIZE` goes to 512 and zoom to 400, and asking two hundred pixels to
+  fill five hundred trades bytes for something anybody can see.
+- 27.4: The size comparison is in CSS pixels and does not double for a
+  high-density screen, so a 128-pixel icon on a 2x display is a 1.28x upscale.
+  Deliberate rather than overlooked: doubling would push every icon above the
+  default back onto the full picture and give back most of the saving, for a
+  softness that has to be looked for.

@@ -43,7 +43,7 @@ pub const PICTURE_EDGE: u32 = 1024;
 pub const LARGEST_EDGE: u32 = BACKGROUND_EDGE;
 
 /// Longest edge of a thumbnail.
-const THUMB_EDGE: u32 = 200;
+pub const THUMB_EDGE: u32 = 200;
 
 /// The blur is built from an image shrunk to this, so there is no detail left
 /// in it to recover.

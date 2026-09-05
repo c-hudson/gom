@@ -777,7 +777,10 @@ pub fn editor_event(
                         "dbref": o.id.as_i64(),
                         "name": o.name,
                         "what": o.otype.name(),
-                        "icon": versioned(o, icon_or_picture(o)),
+                        // A grid of small squares, so the same rule as an
+                        // icon: the thumbnail unless it would be drawn larger
+                        // than one.
+                        "icon": versioned(o, &small_enough(o, icon_or_picture(o))),
                         "zoom": frame.zoom,
                         "focus_x": frame.focus_x,
                         "focus_y": frame.focus_y,
@@ -925,9 +928,56 @@ fn is_picture(object: &crate::db::object::Object) -> bool {
 fn icon_for(object: &crate::db::object::Object) -> String {
     let icon = object.attr_value("ICON").unwrap_or_default();
     if !icon.trim().is_empty() {
-        return versioned(object, icon);
+        return versioned(object, &small_enough(object, icon));
     }
-    versioned(object, object.attr_value("PICTURE").unwrap_or_default())
+    let picture = object.attr_value("PICTURE").unwrap_or_default();
+    versioned(object, &small_enough(object, picture))
+}
+
+/// The thumbnail of an uploaded picture, when a thumbnail would do.
+///
+/// An icon is a sixty-four pixel box, and it was being filled with a picture a
+/// thousand pixels across — two hundred and fifty times the pixels the box can
+/// show, fetched once per viewer per cold cache, for every pictured object in
+/// the room. Every upload has already had a two-hundred pixel thumbnail made
+/// and stored beside it, with the same permission and blur rules, served from
+/// the same route with `/thumb` on the end. Nothing had ever asked for it.
+///
+/// Three things are left alone, and each for its own reason:
+///
+/// * a path to a file that shipped with the server, which has no thumbnail and
+///   is a URL this server does not own the other end of;
+/// * an upload with no `_PIC_THUMB` — made before thumbnails existed, or by
+///   hand. Decided here, where the object is, rather than by asking for a
+///   thumbnail and coping with a 404: a URL that is known not to resolve
+///   should not be built;
+/// * an icon drawn larger than the thumbnail is. `ICON_SIZE` goes up to 512
+///   and zoom to 400, and asking for two hundred pixels to fill five hundred
+///   would trade bytes for something anybody can see. Somebody who asked for a
+///   large icon asked to be able to look at it.
+///
+/// The comparison is against the drawn size in CSS pixels and does not double
+/// for a high-density screen, which means a 128-pixel icon on a 2× display is
+/// a 1.28× upscale. That is deliberate rather than overlooked: doubling would
+/// push every icon above the default back onto the full picture and give back
+/// most of the saving, for a softness that has to be looked for.
+fn small_enough(object: &crate::db::object::Object, url: &str) -> String {
+    let url = url.trim();
+    if !url.starts_with("/picture/") || url.ends_with("/thumb") {
+        return url.to_string();
+    }
+    if object.attr_value("_PIC_THUMB").unwrap_or_default().is_empty() {
+        return url.to_string();
+    }
+    let size: u32 = object
+        .attr_value("ICON_SIZE")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_ICON_SIZE);
+    let drawn = size.saturating_mul(Frame::of(object).zoom) / 100;
+    if drawn > crate::media::THUMB_EDGE {
+        return url.to_string();
+    }
+    format!("{url}/thumb")
 }
 
 /// Stamp an uploaded picture's URL with a version that changes when the
@@ -964,6 +1014,130 @@ pub fn versioned(object: &crate::db::object::Object, url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// An object with an uploaded picture, thumbnail and all.
+    fn pictured(world: &mut World, name: &str) -> Dbref {
+        let id = world.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+        world.move_to(id, Dbref::LIMBO).unwrap();
+        world
+            .set_attr_internal(id, "PICTURE", format!("/picture/{}", id.as_i64()))
+            .unwrap();
+        world.set_attr_internal(id, "_PIC_STATE", "approved").unwrap();
+        world.set_attr_internal(id, "_PIC_FULL", "0".repeat(64)).unwrap();
+        world.set_attr_internal(id, "_PIC_THUMB", "1".repeat(64)).unwrap();
+        id
+    }
+
+    #[test]
+    fn an_icon_asks_for_the_thumbnail_and_a_window_asks_for_the_picture() {
+        // The whole point of the change. An icon is a sixty-four pixel box and
+        // was being filled with a thousand-pixel picture, for every pictured
+        // object in the room, once per viewer per cold cache. The full picture
+        // is now fetched when somebody opens one, and not before.
+        let mut world = World::new();
+        crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
+        let lamp = pictured(&mut world, "brass lamp");
+
+        let icon = icon_for(world.get(lamp).unwrap());
+        assert!(
+            icon.starts_with(&format!("/picture/{}/thumb", lamp.as_i64())),
+            "an icon still fetches the whole picture: {icon}"
+        );
+        // And the version is still on it, or approving a picture would go on
+        // showing the blur the browser had cached.
+        assert!(icon.contains("?v="), "the thumbnail is not versioned: {icon}");
+
+        let window = object_view(&world, &Presence::new(), Dbref::GOD, lamp)
+            .expect("a view of it");
+        assert!(
+            window.picture.starts_with(&format!("/picture/{}", lamp.as_i64()))
+                && !window.picture.contains("/thumb"),
+            "opening it does not fetch the real picture: {}",
+            window.picture
+        );
+    }
+
+    #[test]
+    fn a_picture_with_no_thumbnail_keeps_the_address_that_works() {
+        // Uploaded before thumbnails existed, or set by hand. Decided where
+        // the object is rather than by asking for a thumbnail and coping with
+        // a 404: a URL known not to resolve should not be built.
+        let mut world = World::new();
+        crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
+        let old = pictured(&mut world, "old lamp");
+        world.set_attr_internal(old, "_PIC_THUMB", "").unwrap();
+        let icon = icon_for(world.get(old).unwrap());
+        assert!(!icon.contains("/thumb"), "{icon}");
+    }
+
+    #[test]
+    fn a_file_that_shipped_with_the_server_is_left_alone() {
+        // It has no thumbnail, and it is a URL whose other end this server
+        // does not own.
+        let mut world = World::new();
+        crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
+        let id = world.create(ObjType::Thing, "shelf", Dbref::GOD).unwrap();
+        world
+            .set_attr_internal(id, "ICON", "/assets/backgrounds/library.jpg")
+            .unwrap();
+        assert_eq!(
+            icon_for(world.get(id).unwrap()),
+            "/assets/backgrounds/library.jpg"
+        );
+    }
+
+    #[test]
+    fn an_icon_drawn_larger_than_a_thumbnail_asks_for_the_picture() {
+        // `ICON_SIZE` goes to 512 and zoom to 400. Asking for two hundred
+        // pixels to fill five hundred would trade bytes for something anybody
+        // can see, and somebody who asked for a large icon asked to look at it.
+        let mut world = World::new();
+        crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
+        let big = pictured(&mut world, "big lamp");
+        world.set_attr_internal(big, "ICON_SIZE", "512").unwrap();
+        assert!(!icon_for(world.get(big).unwrap()).contains("/thumb"));
+
+        // Zoomed in far enough to draw past the thumbnail's edge, likewise.
+        let zoomed = pictured(&mut world, "zoomed lamp");
+        world.set_attr_internal(zoomed, "ICON_SIZE", "64").unwrap();
+        world.set_attr_internal(zoomed, "ZOOM", "400").unwrap();
+        assert!(!icon_for(world.get(zoomed).unwrap()).contains("/thumb"));
+
+        // But the ordinary icon, and a moderately larger one, still do.
+        let plain = pictured(&mut world, "plain lamp");
+        assert!(icon_for(world.get(plain).unwrap()).contains("/thumb"));
+        let middling = pictured(&mut world, "middling lamp");
+        world.set_attr_internal(middling, "ICON_SIZE", "128").unwrap();
+        assert!(icon_for(world.get(middling).unwrap()).contains("/thumb"));
+    }
+
+    #[test]
+    fn a_room_full_of_pictures_fetches_no_full_pictures_to_draw_itself() {
+        // The claim end to end: standing in a room with pictures in it costs
+        // thumbnails, and nothing else, until somebody opens one.
+        let mut world = World::new();
+        crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
+        for i in 0..6 {
+            pictured(&mut world, &format!("lamp {i}"));
+        }
+        let mut presence = Presence::new();
+        presence.connect(Dbref::GOD, "10.0.0.1");
+        world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+
+        let room = room_view(&world, &presence, Dbref::GOD).expect("a room");
+        let pictured_icons: Vec<&String> = room
+            .contents
+            .iter()
+            .map(|c| &c.icon)
+            .filter(|icon| icon.starts_with("/picture/"))
+            .collect();
+        assert!(pictured_icons.len() >= 6, "{pictured_icons:?}");
+        assert!(
+            pictured_icons.iter().all(|icon| icon.contains("/thumb")),
+            "the room fetches full pictures to draw its icons: {pictured_icons:?}"
+        );
+    }
+
     use super::*;
     use crate::db::bootstrap::bootstrap;
 
