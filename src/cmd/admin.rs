@@ -62,6 +62,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_reload,
     },
     Command {
+        name: "@profiles",
+        aliases: &[],
+        help: "@profiles [name] — open the profile editor, or list them.",
+        handler: cmd_profiles,
+    },
+    Command {
         name: "@restart",
         aliases: &[],
         help: "@restart — load a new server binary. Nobody is disconnected.",
@@ -139,20 +145,39 @@ fn split_eq(args: &str) -> Option<(&str, &str)> {
 }
 
 fn cmd_profile(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
-    only_god(ctx)?;
     let args = args.trim();
 
+    // Reading and writing part company here. Whoever the command table lets
+    // run this may *look* — knowing what a profile grants is most of
+    // administration, and the dispatcher has already asked that question.
+    // Changing one is still God's, for the reason at the top of this file, and
+    // the check sits on the branch that changes rather than on the door.
     if args.is_empty() {
         return list_profiles(ctx);
     }
     match split_eq(args) {
         Some((left, value)) => {
+            only_god(ctx)?;
             let (name, field) = left
                 .split_once('/')
                 .ok_or(CmdError::NeedsArgument("@profile <name>/<field>=<value>"))?;
             set_field(ctx, name.trim(), field.trim(), value)
         }
         None => show_profile(ctx, args),
+    }
+}
+
+/// Open the profile editor, for somebody who has a window to open it in.
+///
+/// The listing goes out either way, because a terminal has nowhere to put a
+/// window and an empty answer would look like a refusal.
+fn cmd_profiles(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let wanted = args.trim().to_string();
+    ctx.show_profiles = Some(wanted.clone());
+    if wanted.is_empty() {
+        list_profiles(ctx)
+    } else {
+        show_profile(ctx, &wanted)
     }
 }
 
@@ -1120,14 +1145,14 @@ mod tests {
     }
 
     #[test]
-    fn only_god_may_touch_profiles() {
+    fn only_god_may_change_a_profile() {
         let (mut w, p, alice) = scene();
-        // Alice is an admin, which allows every *command* — and still not this.
-        // A profile granting @profile would grant the power to grant itself
-        // anything.
+        // Alice is an admin, which allows every *command*. Reading and writing
+        // part company here: a profile granting the power to edit profiles
+        // would grant the power to grant itself anything, so every form that
+        // changes one is still God's.
         for line in [
-            "@profile",
-            "@profile guest",
+            "@profile guest/commands=all",
             "@newprofile courier",
             "@delprofile guest",
             "@assign Alice=god",
@@ -1138,6 +1163,30 @@ mod tests {
         // And nothing happened in passing.
         assert!(profile::get(&w, "courier").is_none());
         assert_eq!(profile::assigned_names(&w, alice), vec!["admin"]);
+        assert!(matches!(
+            profile::get(&w, "guest").unwrap().commands,
+            profile::Commands::Only(_)
+        ));
+    }
+
+    #[test]
+    fn an_admin_may_read_a_profile_without_being_able_to_change_it() {
+        // Knowing what a profile grants — being able to answer "why can that
+        // person do that" — is most of what administration is, and it hands
+        // over no power at all.
+        let (mut w, p, alice) = scene();
+        let listed = said(&mut w, &p, alice, "@profile");
+        assert!(listed.contains("guest"), "an admin cannot list profiles: {listed}");
+        let shown = said(&mut w, &p, alice, "@profile guest");
+        assert!(shown.contains("guest"), "an admin cannot read one: {shown}");
+        assert_ne!(shown, "Only God may do that.");
+
+        // A player who was never given the command still cannot.
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        profile::assign(&mut w, bob, &["guest".to_string()]).unwrap();
+        let refused = said(&mut w, &p, bob, "@profile");
+        assert!(refused.contains("not allowed"), "{refused}");
     }
 
     #[test]

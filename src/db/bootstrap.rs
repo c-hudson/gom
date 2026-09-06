@@ -347,6 +347,22 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    match existing(world, "profiles") {
+        Some(id) => {
+            if refresh(world, id, write_profiles) {
+                tracing::info!("the Profiles tool has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Profiles", god) {
+                added += 1;
+                world.move_to(id, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "profiles");
+                write_profiles(world, id);
+            }
+        }
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // What this server wrote it may replace; a gallery somebody has
@@ -654,6 +670,28 @@ fn write_sound_approval(world: &mut World, id: Dbref) {
     // Seen by the people who can act on it, the same rule the Admin object
     // uses: being able to see it and being able to use it are one question.
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@approve");
+    stamp_script(world, id, "");
+}
+
+/// The profile editor, as an object.
+///
+/// A view and nothing else, like the Sound Player: the window is opened by what
+/// the object says it is, so a script would only get in the way of the
+/// double-click that opens it.
+///
+/// Seen by whoever may run `@profile`, which is the same question the editor
+/// asks when it is opened — so a shortcut somebody can see is a shortcut that
+/// will work, and one that would refuse is not offered.
+fn write_profiles(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Every profile, what each one may do, and who holds it. Double-click to \
+         open. Reading is for anybody who may run @profile; changing a profile \
+         is God's alone.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "profiles");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@profile");
     stamp_script(world, id, "");
 }
 
@@ -1163,9 +1201,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 10,
+            seeded, 11,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
-             Approval Gallery, Sound Approval, Connect Four and the Sound Player"
+             Approval Gallery, Sound Approval, Profiles, Connect Four and the \
+             Sound Player"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1689,16 +1728,16 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            10,
+            11,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
-             Sound Approval, Connect Four and the Sound Player"
+             Sound Approval, Profiles, Connect Four and the Sound Player"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 10, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 11, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -1710,6 +1749,7 @@ mod tests {
             "Connect Four",
             "Sound Player",
             "Sound Approval",
+            "Profiles",
         ] {
             assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
         }

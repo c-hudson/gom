@@ -190,6 +190,13 @@ pub struct ObjectView {
     /// the name alone would take a lamp called `Lamp;lantern;lamp` and leave
     /// it answering to one word.
     pub aliases: Vec<String>,
+    /// The profiles this character holds, for the section that lists them.
+    ///
+    /// Empty for anything that is not a person, and for a viewer with no
+    /// business knowing — which is everybody except the person themselves and
+    /// whoever may look at profiles at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
     /// Whether this window should offer to change a password.
     ///
     /// Only ever true on your own window, and only when you are allowed to run
@@ -563,6 +570,16 @@ pub fn object_view(
         idle,
         mine,
         aliases: object.aliases.clone(),
+        // Your own profiles are a fact about you. Somebody else's are a
+        // question about permissions, and the answer is the same one the
+        // editor asks.
+        profiles: if object.otype == ObjType::Player
+            && (viewer == target || crate::net::profiles::may_see(world, viewer))
+        {
+            crate::perm::profile::assigned_names(world, target)
+        } else {
+            Vec::new()
+        },
         may_change_password: viewer == target
             && object.otype == ObjType::Player
             && perm::may_run(world, viewer, "@password"),
@@ -1657,6 +1674,35 @@ mod tests {
             editor_event(&w, alice, theirs, "picture", "").unwrap()["mine"],
             false
         );
+    }
+
+    #[test]
+    fn a_persons_profiles_are_their_own_business_and_an_administrators() {
+        // Your own profiles are a fact about you. Somebody else's are a
+        // question about permissions, and the answer is the same one the
+        // editor asks.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        w.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut w, ada, &["admin".to_string()]).unwrap();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut w, bob, &["guest".to_string()]).unwrap();
+
+        let seen = |viewer: Dbref, target: Dbref| {
+            object_view(&w, &Presence::new(), viewer, target)
+                .map(|v| v.profiles)
+                .unwrap_or_default()
+        };
+        // Their own, always.
+        assert_eq!(seen(bob, bob), vec!["guest".to_string()]);
+        // An admin may look at profiles, so an admin may see whose they are.
+        assert_eq!(seen(ada, bob), vec!["guest".to_string()]);
+        // Somebody who may not is told nothing rather than told "none", which
+        // is why the window draws nothing at all rather than an empty heading.
+        assert!(seen(bob, ada).is_empty(), "a guest read an admin's profiles");
     }
 
     #[test]

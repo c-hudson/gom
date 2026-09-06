@@ -3485,6 +3485,13 @@ function makeApp(ctx, saved) {
    */
   function openWindow(view) {
     const kind = view.view || "properties";
+    // Not a window of its own: the profile editor is one window however it was
+    // reached, so this asks for it rather than building a second, empty frame
+    // around it.
+    if (kind === "profiles") {
+      askProfiles("");
+      return;
+    }
     const made = makeWindow({
       // The kind is part of the name, and it has to be. A window remembers how
       // big it was made under its key, and a jukebox and a settings table are
@@ -5118,6 +5125,32 @@ function makeApp(ctx, saved) {
       desc.className = "detail-desc";
       desc.textContent = view.desc;
       words.appendChild(desc);
+    }
+
+    // What this person is allowed to do, named rather than described. Sent
+    // only to the person themselves and to anybody who may look at profiles at
+    // all, so an empty list here means "not your business" as often as it means
+    // "none" — which is why nothing is drawn rather than an empty heading.
+    if (view.profiles && view.profiles.length) {
+      wrap.appendChild(heading2("Profiles"));
+      const held = document.createElement("ul");
+      held.className = "detail-list detail-profiles-list";
+      for (const name of view.profiles) {
+        const row = document.createElement("li");
+        row.textContent = name;
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        row.title = "Open the profile editor on " + name;
+        const open = function () {
+          askProfiles(name);
+        };
+        row.addEventListener("dblclick", open);
+        row.addEventListener("keydown", function (event) {
+          if (event.key === "Enter") open();
+        });
+        held.appendChild(row);
+      }
+      wrap.appendChild(held);
     }
 
     if (view.contents && view.contents.length) {

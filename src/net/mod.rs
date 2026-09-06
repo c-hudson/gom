@@ -1807,7 +1807,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, outcome) = {
+        let (mut out, moved, spoke, kill, wanted_profiles, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -1831,6 +1831,7 @@ impl Hub {
                 moved,
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
+                ctx.show_profiles.clone(),
                 outcome,
             )
         };
@@ -1868,6 +1869,15 @@ impl Hub {
             // Only a message. The certificate is not in this process, and the
             // gate answers on the asker's own connection.
             self.to_gate(ToGate::ReloadCertificates { who });
+        }
+        // The listing has already gone out, so a terminal has its answer. This
+        // is the extra a browser gets, and only on the connection that typed
+        // it: somebody with two windows open did not ask twice.
+        // On the connection that typed it, and only that one: somebody with
+        // two windows open did not ask twice. A terminal has `origin` too and
+        // simply drops the event, having already had the listing.
+        if let (Some(name), Some(session)) = (wanted_profiles, origin) {
+            self.profiles(session, who, "open", &name, None);
         }
 
         // Whatever the command did, the room may now want to answer it.

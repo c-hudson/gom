@@ -2775,3 +2775,9 @@ html, body {
   .profiles-row { grid-template-columns: auto 1fr; }
   .profiles-about { display: none; }
 }
+
+/* The profiles a person holds, on their properties. Double-click one for the
+   editor — the same window the Profiles tool opens, on that profile. */
+.detail-profiles-list li { cursor: pointer; }
+.detail-profiles-list li:hover { color: var(--accent); }
+.detail-profiles-list li:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

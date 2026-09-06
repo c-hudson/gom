@@ -245,6 +245,12 @@ pub struct Ctx<'a> {
     /// inside the dispatcher would leave everything above it holding a lock
     /// and a half-written journal.
     pub restart: bool,
+    /// A profile the actor has asked to be shown the editor for.
+    ///
+    /// Recorded rather than done, like the rest of these: a window is pushed
+    /// down a connection, and a command does not have one — it has an actor,
+    /// who may be reading this at a terminal with nowhere to put a window.
+    pub show_profiles: Option<String>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -285,6 +291,7 @@ impl<'a> Ctx<'a> {
             actor,
             out: Output::new(),
             moved: None,
+            show_profiles: None,
         }
     }
 

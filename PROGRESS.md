@@ -3532,3 +3532,22 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 29.4: The names the window cannot show — aliases, and commands since removed
   — are named at the bottom of the list and said to be kept as written, because
   a count that does not add up deserves an explanation.
+- 29.5: Three ways in. A **Profiles** tool inside the Admin object, seen by
+  whoever may run `@profile` — the same question the editor asks when it opens,
+  so a shortcut somebody can see is one that will work. A **`@profiles`**
+  command that opens the window for a browser and always prints the listing, so
+  a terminal has an answer rather than silence. And a **person's properties**,
+  where the profiles they hold are listed and double-clicking one opens the
+  editor on it.
+- 29.5: `@profile` itself now parts company between reading and writing. Whoever
+  the command table lets run it may look — knowing what a profile grants, and
+  being able to answer "why can that person do that", is most of what
+  administration is, and it hands over no power. Every form that *changes* a
+  profile still refuses anybody but God, and the check moved from the door to
+  the branch that changes.
+- 29.5: A person's profiles are sent to that person and to anybody who may look
+  at profiles at all — and to nobody else, at all, rather than as an empty list.
+  Which is why the window draws nothing instead of an empty heading: "none" and
+  "not your business" must not look the same.
+- 29.5: The editor is one window however it was reached, so an object whose view
+  is `profiles` asks for it rather than building a second empty frame around it.
