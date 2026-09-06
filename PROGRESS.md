@@ -3551,3 +3551,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   "not your business" must not look the same.
 - 29.5: The editor is one window however it was reached, so an object whose view
   is `profiles` asks for it rather than building a second empty frame around it.
+- 29.6: The desktop would not load at all. `const openedByClick` — added in 29.1
+  as plain `opened` — collided with the `function opened()` that the shell calls
+  when the socket comes up. A `const` and a function of one name in one scope is
+  an **early** error: the module fails before a line of it runs, `import()`
+  rejects, and the shell says the desktop could not be loaded. Which it did.
+- 29.6: The parser test passed on it, and that is the part worth keeping. Boa
+  parses the file perfectly, because early errors are not parse errors — so a
+  test that says "this is valid JavaScript" says nothing about whether the
+  module will start. Verified both ways: with the bug put back, the new check
+  fails naming the two lines and the parser test still passes.
+- 29.6: The same check found a second, quieter one shipped in 28.4. Two
+  *function* declarations of one name in a scope are legal and the last one
+  wins, so the `note` that writes a line to the log was shadowed by the `note`
+  that builds a paragraph inside a window — and "The desktop was updated" had
+  been building an orphan paragraph and throwing it away ever since.

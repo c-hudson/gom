@@ -1605,6 +1605,56 @@ mod tests {
     ];
 
     #[test]
+    fn nothing_is_declared_twice_in_the_same_scope() {
+        // This shipped, and the parser test above did not catch it: a `const`
+        // and a `function` of one name in one scope is an *early* error, so
+        // the module fails before a line of it runs — and boa's parser does
+        // not enforce early errors, so `app.js` parsed perfectly and the
+        // desktop would not load.
+        //
+        // Two function declarations of one name are legal, the last one
+        // quietly wins, and that had shipped too: a `note` that wrote a line
+        // to the log was shadowed by a `note` that builds a paragraph, so the
+        // "desktop was updated" message went nowhere.
+        //
+        // Only the top level of `makeApp`, which is two spaces in. Anything
+        // deeper is a scope of its own and may shadow freely.
+        for name in ["app.js", "shell.js"] {
+            let js = code_only(&asset(name));
+            let depth = if name == "app.js" { "  " } else { "" };
+            let mut seen: std::collections::HashMap<&str, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (number, line) in js.lines().enumerate() {
+                let Some(rest) = line.strip_prefix(depth) else { continue };
+                if rest.starts_with(' ') {
+                    continue;
+                }
+                let Some(what) = ["const ", "let ", "var ", "function "]
+                    .iter()
+                    .find_map(|word| rest.strip_prefix(word))
+                else {
+                    continue;
+                };
+                let named: &str = what
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                    .next()
+                    .unwrap_or_default();
+                if named.is_empty() {
+                    continue;
+                }
+                seen.entry(named).or_default().push(number + 1);
+            }
+            let twice: Vec<(&&str, &Vec<usize>)> =
+                seen.iter().filter(|(_, at)| at.len() > 1).collect();
+            assert!(
+                twice.is_empty(),
+                "web/{name} declares a name twice in one scope, which is either \
+                 an error the module never survives or a silent shadowing: {twice:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_page_is_javascript_a_browser_could_actually_run() {
         // The one thing every other page test cannot say. There is no browser
         // here, so everything else in this file reads the page as text — and
@@ -2086,7 +2136,7 @@ mod tests {
         // its corner cross is a desktop that makes you hunt.
         let js = asset("app.js");
         let toggle = body_of(&js, "function openOrClose(dbref)");
-        assert!(toggle.contains("opened.get(dbref)"), "{toggle}");
+        assert!(toggle.contains("openedByClick.get(dbref)"), "{toggle}");
         assert!(toggle.contains("closeWindow(key)"), "nothing closes:\n{toggle}");
         // And the second press asks the world for nothing: the window is
         // already here, so opening it again would be a round trip to be told
@@ -2140,7 +2190,7 @@ mod tests {
         // the one it opened, so a double-click while the properties are up
         // opens the folder rather than shutting the properties.
         let toggle = body_of(&js, "function openOrClose(dbref)");
-        assert!(toggle.contains("opened.get(dbref)"), "{toggle}");
+        assert!(toggle.contains("openedByClick.get(dbref)"), "{toggle}");
     }
 
     #[test]
@@ -2294,7 +2344,7 @@ mod tests {
         let js = asset("app.js");
         let toggle = body_of(&js, "function openOrClose(dbref)");
         assert!(
-            toggle.contains("opened.get(dbref)"),
+            toggle.contains("openedByClick.get(dbref)"),
             "it does not ask what it opened:\n{toggle}"
         );
         assert!(
@@ -2330,7 +2380,7 @@ mod tests {
         let js = asset("app.js");
         let note = body_of(&js, "function noteOpened(key, dbref)");
         assert!(
-            note.contains("opened.set(dbref, key)"),
+            note.contains("openedByClick.set(dbref, key)"),
             "nothing records what was opened:\n{note}"
         );
         // Recorded from `openWindow`, which panels do not go through.

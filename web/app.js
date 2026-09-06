@@ -853,8 +853,11 @@ function makeApp(ctx, saved) {
   }
 
   /** Something worth one line and no interruption — a desktop swapped out
-      from under someone should say so, and nothing more than say so. */
-  function note(text) {
+      from under someone should say so, and nothing more than say so.
+      Named apart from the `note` that builds a paragraph inside a window:
+      two function declarations of one name in one scope is legal, the last
+      one wins, and this one lost silently. */
+  function sayLine(text) {
     write(text, "system");
   }
 
@@ -1928,7 +1931,7 @@ function makeApp(ctx, saved) {
    * By object, because that is what a double-click names. The *key* is what
    * goes in, because a key names one window and an object may have several.
    */
-  const opened = new Map();
+  const openedByClick = new Map();
 
   /**
    * Open the thing, or put it away if this same gesture is what opened it.
@@ -1945,14 +1948,14 @@ function makeApp(ctx, saved) {
    * opened it. A window is put away by whatever put it there.
    */
   function openOrClose(dbref) {
-    const key = opened.get(dbref);
+    const key = openedByClick.get(dbref);
     if (key && windows.has(key)) {
       closeWindow(key);
-      opened.delete(dbref);
+      openedByClick.delete(dbref);
       return;
     }
     // Stale: closed by its own cross, or never opened. Ask again.
-    opened.delete(dbref);
+    openedByClick.delete(dbref);
     watchFor = dbref;
     send({ type: "open", dbref: dbref });
   }
@@ -1969,7 +1972,7 @@ function makeApp(ctx, saved) {
   /** Called by `makeWindow` once a window exists, to record whose it is. */
   function noteOpened(key, dbref) {
     if (watchFor === null || dbref !== watchFor) return;
-    opened.set(dbref, key);
+    openedByClick.set(dbref, key);
     watchFor = null;
   }
 
@@ -5695,7 +5698,7 @@ function makeApp(ctx, saved) {
     opening.clear();
     // A new desktop did not open these, so it does not get to close them by
     // double-click until it has opened one itself.
-    opened.clear();
+    openedByClick.clear();
     closeMenu();
     if (snapHint) snapHint.remove();
 
@@ -5741,7 +5744,7 @@ function makeApp(ctx, saved) {
     receive: receive,
     opened: opened,
     closed: closed,
-    note: note,
+    note: sayLine,
     offerReload: offerReload,
     detach: detach,
   };
