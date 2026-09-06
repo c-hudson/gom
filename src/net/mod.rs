@@ -1,5 +1,6 @@
 //! The network layer: connections, and the shared state they all reach into.
 
+pub mod profiles;
 pub mod music;
 pub mod sounds;
 pub mod explore;
@@ -536,6 +537,14 @@ impl Hub {
                 );
                 None
             }
+            ClientMessage::Profiles {
+                action,
+                name,
+                change,
+            } => {
+                self.profiles(session, who, &action, &name, change.as_ref());
+                None
+            }
             ClientMessage::Sound {
                 dbref,
                 action,
@@ -1044,6 +1053,57 @@ impl Hub {
             // Nowhere to be heard, but whoever asked still gets an answer.
             None => self.send_event(session, event),
         }
+    }
+
+    /// The profile editor: show what is there, or write what was asked for.
+    ///
+    /// Answered to the one connection that asked. A profile is not a room's
+    /// business, and two administrators looking at one at the same time are
+    /// looking at their own copies until one of them presses OK.
+    fn profiles(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        action: &str,
+        name: &str,
+        change: Option<&crate::net::profiles::Change>,
+    ) {
+        use crate::net::profiles;
+
+        if !profiles::may_see(&self.world, who) {
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "error",
+                    "text": "You are not allowed to look at profiles.",
+                }),
+            );
+            return;
+        }
+
+        if action == "apply"
+            && let Some(change) = change
+        {
+            match profiles::apply(&mut self.world, who, name, change) {
+                Ok(said) => {
+                    self.send_text(who, &said);
+                    // What somebody may do has changed, so what their desktop
+                    // offers them has to be asked again.
+                    self.push_views();
+                }
+                Err(why) => {
+                    self.send_event(
+                        session,
+                        serde_json::json!({ "type": "error", "text": why }),
+                    );
+                }
+            }
+        }
+
+        // Whatever happened, say where things now stand — so a refusal leaves
+        // the window showing the truth rather than what was asked for.
+        let event = profiles::event(&self.world, who, name);
+        self.send_event(session, event);
     }
 
     /// The approval queue: listen, allow, or destroy.
@@ -6828,6 +6888,95 @@ mod tests {
         let sound = events.iter().find(|e| e["type"] == "sound");
         assert!(sound.is_some(), "no sound event at all");
         assert_eq!(sound.unwrap()["playing"], true, "a non-owner could not start it");
+    }
+
+    #[test]
+    fn the_profile_editor_answers_the_one_who_asked_and_refuses_the_rest() {
+        // A profile is not a room's business, and two administrators looking at
+        // one are looking at their own copies until somebody presses OK.
+        let (mut h, mut rx) = wired();
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["admin".to_string()]).unwrap();
+        let bob = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Bob", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(bob, Dbref::LIMBO).unwrap();
+
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(2, bob, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        // An admin may look, and gets it to themselves.
+        h.message(
+            1,
+            crate::net::ws::ClientMessage::Profiles {
+                action: "open".to_string(),
+                name: "wizard".to_string(),
+                change: None,
+            },
+        );
+        let events = drain_events(&mut rx);
+        let seen: Vec<&serde_json::Value> =
+            events.iter().filter(|e| e["type"] == "profiles").collect();
+        assert_eq!(seen.len(), 1, "the editor was broadcast: {seen:?}");
+        assert_eq!(seen[0]["mine"], false, "an admin was offered the pencil");
+
+        // An ordinary player may not look at all.
+        h.message(
+            2,
+            crate::net::ws::ClientMessage::Profiles {
+                action: "open".to_string(),
+                name: String::new(),
+                change: None,
+            },
+        );
+        let events = drain_events(&mut rx);
+        assert!(events.iter().all(|e| e["type"] != "profiles"), "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "error"));
+    }
+
+    #[test]
+    fn an_apply_from_anybody_but_god_changes_nothing_and_says_so() {
+        let (mut h, mut rx) = wired();
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["admin".to_string()]).unwrap();
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        let before = crate::perm::profile::get(&h.world, "guest").unwrap();
+        h.message(
+            1,
+            crate::net::ws::ClientMessage::Profiles {
+                action: "apply".to_string(),
+                name: "guest".to_string(),
+                change: Some(crate::net::profiles::Change {
+                    all: true,
+                    ..Default::default()
+                }),
+            },
+        );
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "error"),
+            "an admin's apply was accepted silently: {events:?}"
+        );
+        assert_eq!(
+            crate::perm::profile::get(&h.world, "guest").unwrap(),
+            before,
+            "an admin made guest into God"
+        );
+        // And the window is still told the truth, so it shows what is really
+        // there rather than what was asked for.
+        assert!(events.iter().any(|e| e["type"] == "profiles"));
     }
 
     #[test]

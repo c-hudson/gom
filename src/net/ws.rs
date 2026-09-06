@@ -98,6 +98,22 @@ pub enum ClientMessage {
     },
     /// The desktop's layout, to be remembered on the character.
     Prefs { ui: Value },
+    /// The profile editor: show me, or write this.
+    ///
+    /// Seeing is a command permission; writing is God's. Both are decided where
+    /// this is answered, so a window that sends `apply` without being allowed
+    /// to gets a refusal and the world gets nothing.
+    Profiles {
+        #[serde(default)]
+        action: String,
+        /// Which profile is being looked at, or changed.
+        #[serde(default)]
+        name: String,
+        /// For `apply`: the whole desired state of that profile, because every
+        /// layer beneath replaces a profile rather than patching one.
+        #[serde(default)]
+        change: Option<crate::net::profiles::Change>,
+    },
     /// A control on a sound player: play, pause, stop, seek, or tell me what
     /// is playing here.
     ///

@@ -3486,3 +3486,33 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 29.2: And a keyboard route, because the buttons this replaced could be tabbed
   to. Taking them away without one would have taken the editors away from
   anybody not using a pointer.
+- 29.3: The profile editor's server half. Two permissions, and the difference
+  between them is the design. **Seeing** is a command permission like any other:
+  whoever may run `@profile` may open the editor and read every profile in it,
+  which is most of what administration actually is. **Changing** is God's and
+  stays God's — a profile granting the power to edit profiles would be a profile
+  granting the power to grant itself anything, and the danger of the second name
+  is that it looks like less.
+- 29.3: Somebody who may only look is shown every profile and everything each
+  one grants, but under People only themselves — and not by filtering a list
+  that was gathered. A list that was collected and then trimmed is a list that
+  was collected.
+- 29.3: Holders are built in one pass. The only existing way to ask walks every
+  object once *per profile*, so a window listing seven would have walked it
+  seven times.
+- 29.3: Commands are offered by canonical name only. `may_run` matches those and
+  never an alias, so offering an alias would offer something that grants
+  nothing.
+- 29.3: Which turned up a real trap. The shipped `guest` profile lists a dozen
+  **aliases** in its command set — `l`, `?`, `n`, `inv`, `wh` — alongside the
+  canonical names. They grant nothing, because `may_run` never looks at them,
+  but they are names somebody wrote. A round-trip through a checkbox editor was
+  silently deleting them: the editor never showed them, so it could not tick
+  them, so writing back the ticked list dropped them. `apply` keeps every name
+  the editor did not show. An editor that lists eighty commands must not delete
+  an eighty-first it never put on screen.
+- 29.3: A genuinely unknown name — a command since removed — is reported rather
+  than hidden, because a window that quietly dropped one would lose it too.
+- 29.3: An apply is refused for anybody but God, and the window is still told
+  the truth afterwards, so a refusal leaves it showing what is really there
+  rather than what was asked for.
