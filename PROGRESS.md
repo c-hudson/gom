@@ -3578,3 +3578,18 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   editor would shut and then reappear, once per profile that had been changed.
   An answer to something nobody is looking at any more is worth keeping and not
   worth showing.
+- 29.8: Somebody who connects into a room where music is playing now hears it.
+  They did not before: playback is announced when somebody *touches a control*,
+  so everybody already in the room hears it and an arrival was never in the room
+  when that happened. The principle was in the plan — "told the state as part of
+  arriving" — and the arriving half was never built.
+- 29.8: Three ways of arriving, all the same thing: connecting, coming back
+  after a restart, and walking through a door. After a restart what there is to
+  say is silence, and it is said rather than left for somebody to work out from
+  the quiet.
+- 29.8: **Silence is a state and has to be sent.** The only thing that ever
+  stops a listener's audio is being told to, so somebody walking *out* of a room
+  carried the music with them. Now leaving says so.
+- 29.8: The approval queue is left out of all of this. It is answered to
+  whoever opened it and belongs to no room, so an arrival must not be handed
+  somebody else's moderation queue.

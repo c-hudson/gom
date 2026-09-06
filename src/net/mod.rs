@@ -361,6 +361,10 @@ impl Hub {
         }
         self.invalidate_view(session);
         self.push_views();
+        // The world that knew what was playing is gone, so this one says what
+        // it knows — which after a restart is silence, honestly said rather
+        // than left for somebody to work out from the quiet.
+        self.tell_sound_here(who);
     }
 
     /// A browser has arrived, with a cookie the gate has already checked.
@@ -381,6 +385,10 @@ impl Hub {
         // room it is sent.
         self.invalidate_view(session);
         self.push_views();
+        // And whatever this room is playing, because nothing else will tell
+        // them: playback is announced when somebody touches a control, and an
+        // arrival was not in the room when that happened.
+        self.tell_sound_here(who);
     }
 
     /// Tell a browser who it is, and what this build will accept.
@@ -908,6 +916,72 @@ impl Hub {
             }
             for session in self.presence.sessions_for(id) {
                 self.send_event(session.id, event.clone());
+            }
+        }
+    }
+
+    /// Tell somebody what is playing where they are now standing.
+    ///
+    /// The gap this closes was in the design from the start and never built.
+    /// Playback is announced when somebody *touches a control*, so everybody
+    /// already in the room hears it — and somebody who arrives afterwards was
+    /// never told anything, and stood in a room full of music in silence.
+    /// Arriving covers three things that are all the same thing: connecting,
+    /// coming back after a restart, and walking through a door.
+    ///
+    /// Silence is a state, and it has to be sent. Somebody walking *out* of a
+    /// room would otherwise carry the music with them, because the only thing
+    /// that ever stops their audio is being told to.
+    fn tell_sound_here(&mut self, who: Dbref) {
+        use crate::net::music;
+
+        let sessions: Vec<u64> = self
+            .presence
+            .sessions_for(who)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        if sessions.is_empty() {
+            return;
+        }
+        let now = music::now_ms();
+        let here = music::room_of(&self.world, who);
+        let playing: Vec<(Dbref, music::Playing)> = match here {
+            Some(room) => self
+                .playing
+                .iter()
+                .filter(|(player, _)| music::room_of(&self.world, **player) == Some(room))
+                // The approval queue is nobody's room music: it is answered to
+                // whoever opened it and belongs to no room at all.
+                .filter(|(player, _)| !music::is_queue(&self.world, **player))
+                .map(|(player, state)| (*player, *state))
+                .collect(),
+            None => Vec::new(),
+        };
+
+        if playing.is_empty() {
+            // Nothing here. Said rather than left unsaid, or a listener who has
+            // walked out of the room goes on hearing it.
+            let hush = serde_json::json!({
+                "type": "sound",
+                "dbref": Dbref::NOTHING.as_i64(),
+                "name": "",
+                "tracks": [],
+                "track": serde_json::Value::Null,
+                "playing": false,
+                "at": 0.0,
+                "review": false,
+                "now": now,
+            });
+            for session in sessions {
+                self.send_event(session, hush.clone());
+            }
+            return;
+        }
+        for (player, state) in playing {
+            let event = music::event(&self.world, player, Some(&state), now);
+            for session in &sessions {
+                self.send_event(*session, event.clone());
             }
         }
     }
@@ -1885,6 +1959,9 @@ impl Hub {
             let _ = exit;
             self.announce_event(from, who, &[who], "leave", &[Value::Object(who)]);
             self.announce_event(to, who, &[who], "arrive", &[Value::Object(who)]);
+            // What is playing *here* — which is silence, said out loud, when
+            // they have walked away from it.
+            self.tell_sound_here(who);
         } else if spoke {
             self.announce_event(from, who, &[who], "say_heard", &[Value::Object(who)]);
         }
@@ -6603,6 +6680,91 @@ mod tests {
                 at: 0.0,
                 track: None,
             },
+        );
+    }
+
+    #[test]
+    fn somebody_who_connects_into_music_is_told_about_it() {
+        // The gap this closes: playback is announced when a control is
+        // touched, so everybody already in the room hears it — and somebody
+        // who arrives afterwards was never told anything and stood in a room
+        // full of music in silence.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        let _ = drain_events(&mut rx);
+
+        // Ada arrives now, and has asked for nothing.
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let events = drain_events(&mut rx);
+        let told = events
+            .iter()
+            .find(|e| e["type"] == "sound")
+            .expect("an arrival was told nothing about the music");
+        assert_eq!(told["playing"], true);
+        assert_eq!(told["dbref"], player.as_i64());
+        // And far enough in to be worth catching up to.
+        assert!(told["at"].as_f64().unwrap_or(-1.0) >= 0.0);
+    }
+
+    #[test]
+    fn walking_out_of_the_room_stops_the_music() {
+        // Silence is a state and has to be sent. The only thing that ever
+        // stops a listener's audio is being told to, so somebody who walked
+        // away would otherwise carry the music with them.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        let _ = god;
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        control(&mut h, 2, player, "play");
+        let _ = drain_events(&mut rx);
+
+        // Somewhere else entirely.
+        h.world.move_to(ada, Dbref::MASTER).unwrap();
+        h.tell_sound_here(ada);
+        let events = drain_events(&mut rx);
+        let told = events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "sound")
+            .expect("nothing was said on the way out");
+        assert_eq!(told["playing"], false, "the music followed them: {told:?}");
+        assert!(told["track"].is_null(), "{told:?}");
+    }
+
+    #[test]
+    fn the_approval_queue_is_not_a_rooms_music() {
+        // It is answered to whoever opened it and belongs to no room, so an
+        // arrival must not be handed somebody else's moderation queue.
+        let (mut h, mut rx) = wired();
+        let queue = h
+            .world
+            .iter()
+            .find(|o| o.attr_value("_TOOL").unwrap_or_default() == "sound-approval")
+            .expect("no queue")
+            .id;
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        h.playing.insert(
+            queue,
+            crate::net::music::Playing {
+                track: 0,
+                since: crate::net::music::now_ms(),
+                offset: 0.0,
+                paused: false,
+            },
+        );
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let events = drain_events(&mut rx);
+        let sounds: Vec<&serde_json::Value> =
+            events.iter().filter(|e| e["type"] == "sound").collect();
+        // Told silence, not told about the queue.
+        assert!(
+            sounds.iter().all(|e| e["playing"] == false),
+            "an arrival was handed the approval queue: {sounds:?}"
         );
     }
 
