@@ -2507,3 +2507,62 @@ html, body {
   z-index: -1;
   overflow: hidden;
 }
+
+/* ---- One attribute, in a window of its own ----
+ *
+ * Opened by right-clicking a field in a settings table. The same editor for
+ * every kind, because what differs between a line and a paragraph and a number
+ * is the shape of the box, and the registry already says which shape that is.
+ *
+ * Save and Cancel rather than saving as you type: a window somebody opened on
+ * purpose is one they mean to finish, and a paragraph half rewritten is not a
+ * paragraph anybody wanted saved. */
+.detail-editor-value { width: min(460px, 92vw); }
+
+.value-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem;
+  cursor: default;
+}
+
+.value-about {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-dim);
+}
+
+.value-field {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.value-keys {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.value-key {
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.25rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+.value-key:hover { background: var(--surface-hover); color: var(--ink); }
+.value-go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.value-go:hover { background: var(--accent-soft); }
+
+/* A field in a settings table has something to offer on a right-click, so it
+   says so the way anything else that can be acted on does. */
+.detail-attrs dd[data-editable] { cursor: context-menu; }

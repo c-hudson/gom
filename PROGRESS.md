@@ -3462,3 +3462,27 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   about and claims the next window that comes back for it. A panel never goes
   through that path, so a script's panel cannot be claimed by construction
   rather than by a list of exclusions.
+- 29.2: Right-click a field in a settings table and it offers to edit it. One
+  gesture for every attribute, and which window opens is a question about the
+  attribute rather than about the object: a script wants colour and line
+  numbers, a picture wants a zoom and a crosshair, and everything else — a
+  paragraph, a number, a choice, a line — wants a box the right shape, which
+  the registry already says.
+- 29.2: A new `value` editor for that last group, built by the same function the
+  settings table uses. A value edited in a window and a value edited in a row
+  are edited by the same code and validated by the same rules.
+- 29.2: It saves when told to rather than as you type. A row in a table saves as
+  you leave it, which is right for a row; a whole window was opened on purpose
+  and is meant to be finished, and a paragraph half rewritten is not one anybody
+  wanted saved.
+- 29.2: The three buttons that did versions of this job are gone — "Edit with
+  colour", "Adjust zoom and centring", and the portrait-as-button.
+- 29.2: Removing them turned up a real hole. `PICTURE`, `ICON`, `ZOOM` and both
+  focus numbers are all set by dragging rather than typing, so the settings
+  table deliberately does not list them — which meant that with the buttons gone
+  there was no row to right-click and **no way to reach the picture editor at
+  all**. The portrait answers the same right-click instead. A test that looked
+  like a stale assertion was the thing that caught it.
+- 29.2: And a keyboard route, because the buttons this replaced could be tabbed
+  to. Taking them away without one would have taken the editors away from
+  anybody not using a pointer.

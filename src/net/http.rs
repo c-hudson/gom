@@ -2144,6 +2144,67 @@ mod tests {
     }
 
     #[test]
+    fn every_attribute_offers_an_editor_and_no_attribute_has_a_button() {
+        // Three buttons did three versions of one job — "Edit with colour" on
+        // SCRIPT, "Adjust zoom and centring" under the portrait, and the
+        // portrait itself. One right-click answers for every attribute, and
+        // which window it opens is a question about the attribute.
+        let js = asset("app.js");
+        assert!(
+            !js.contains("editor-open"),
+            "an old editor button is still in the settings window"
+        );
+        assert!(
+            !js.contains("Adjust zoom and centring") && !js.contains("Edit with colour"),
+            "an old editor button is still in the settings window"
+        );
+
+        let menu = body_of(&js, "function attributeMenu(field)");
+        assert!(menu.contains("field.dataset.editable"), "{menu}");
+        assert!(menu.contains("editorKindFor(name)"), "{menu}");
+        let which = body_of(&js, "function editorKindFor(name)");
+        assert!(which.contains("\"script\""), "{which}");
+        assert!(which.contains("\"picture\""), "{which}");
+        assert!(which.contains("\"value\""), "one-liners get no editor:\n{which}");
+    }
+
+    #[test]
+    fn the_edit_menu_is_reachable_without_a_mouse() {
+        // The buttons this replaced could be tabbed to. Taking them away
+        // without this would have taken the editors away from anybody not
+        // using a pointer.
+        let js = asset("app.js");
+        assert!(
+            js.contains("event.key === \"ContextMenu\""),
+            "there is no keyboard way to the edit menu"
+        );
+        assert!(js.contains("event.key === \"F10\""), "and no second one");
+    }
+
+    #[test]
+    fn a_field_in_a_window_of_its_own_saves_when_it_is_told_to() {
+        // A row in a settings table saves as you leave it, which is right for a
+        // row. A whole window does not: it was opened on purpose and is meant
+        // to be finished, and a paragraph half rewritten is not one anybody
+        // wanted saved.
+        let js = asset("app.js");
+        let editor = body_of(&js, "function valueEditor(view, close)");
+        assert!(editor.contains("field.save()"), "Save does not save:\n{editor}");
+        assert!(editor.contains("Cancel"), "there is no way out:\n{editor}");
+        // Read-only when the server says so, rather than a Save that refuses.
+        assert!(editor.contains("attribute.editable"), "{editor}");
+
+        // And it is the *same* field the table builds, so a value edited in
+        // either place is validated by the same rules.
+        assert!(editor.contains("editorFor(view.dbref, attribute"), "{editor}");
+        let built = body_of(&js, "function editorFor(dbref, attribute, how)");
+        assert!(
+            built.contains("if (how && how.quiet) return field;"),
+            "the window's field still saves behind its own Save button:\n{built}"
+        );
+    }
+
+    #[test]
     fn a_space_typed_on_a_focused_icon_does_not_shut_the_window() {
         // What "it closes when you click the icons" turned out to mean. An icon
         // keeps focus after being clicked, so a space typed on the way to the
@@ -3401,10 +3462,31 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("const heading").next())
             .expect("describe no longer builds the window");
-        assert!(header.contains("Adjust zoom and centring"), "{header:.400}");
-        assert!(header.contains("kind: \"picture\""), "{header:.400}");
+
+        // The three numbers are still not boxes to type in. What changed is the
+        // way through: the portrait answers the same right-click every
+        // attribute does, instead of being a button with a second button under
+        // it saying what pressing it did.
+        assert!(
+            header.contains("shown.dataset.attribute = \"PICTURE\""),
+            "the portrait offers no way to the picture editor:\n{header:.600}"
+        );
         // Offered only when it is theirs to change.
         assert!(header.contains("view.mine"), "{header:.400}");
+        assert!(header.contains("shown.dataset.editable"), "{header:.600}");
+
+        // And this route has to exist, because the settings table below cannot
+        // provide one: every attribute the picture editor sets is filtered out
+        // of it as something set by dragging rather than typing.
+        let filtered = std::fs::read_to_string("src/db/attr.rs").expect("the registry");
+        for hidden in ["\"PICTURE\"", "\"ICON\"", "\"ZOOM\"", "\"FOCUS_X\"", "\"FOCUS_Y\""] {
+            let list = filtered
+                .split("pub const SET_BY_TOOL")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .expect("no SET_BY_TOOL");
+            assert!(list.contains(hidden), "{hidden} is no longer set by a tool: {list}");
+        }
     }
 
     #[test]

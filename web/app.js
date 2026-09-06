@@ -1806,6 +1806,20 @@ function makeApp(ctx, saved) {
       return;
     }
 
+    // A field in a settings table. Checked before the bail-out below, the
+    // same way the icon check is: the browser's menu is right for most of a
+    // window, and this is the one place inside one with something better to
+    // offer.
+    const field = event.target.closest("[data-attribute]");
+    if (field) {
+      const menu = attributeMenu(field);
+      if (menu.length) {
+        event.preventDefault();
+        showMenu(event.clientX, event.clientY, menu);
+        return;
+      }
+    }
+
     // Inside a window or the text log, the browser's own menu is the right
     // one: that is where copy and paste live.
     if (event.target.closest(".detail, #textwindow, #inputbar, #map")) return;
@@ -1821,6 +1835,60 @@ function makeApp(ctx, saved) {
   bind(window, "keydown", function (event) {
     if (event.key === "Escape") closeMenu();
   });
+
+  // The same menu, from a keyboard. A right-click is not a gesture everybody
+  // has — and the buttons this replaced *were* reachable by tabbing to them, so
+  // taking them away without this would have taken the editors away from
+  // anybody not using a mouse.
+  bind(document, "keydown", function (event) {
+    const wanted = event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+    if (!wanted) return;
+    const field = event.target.closest && event.target.closest("[data-attribute]");
+    if (!field) return;
+    const menu = attributeMenu(field);
+    if (!menu.length) return;
+    event.preventDefault();
+    // Beside the field rather than under the pointer, because there is no
+    // pointer.
+    const box = field.getBoundingClientRect();
+    showMenu(box.left, box.bottom, menu);
+  });
+
+  /**
+   * What to offer on an attribute in a settings table.
+   *
+   * One item, and only for something the viewer may change — the server has
+   * already decided that per attribute, so this is reading an answer rather
+   * than making one.
+   *
+   * Which editor is a question about the attribute, not about the object: a
+   * script wants colour and line numbers, a picture wants a zoom and a
+   * crosshair, and everything else — a paragraph, a number, a choice, a line —
+   * wants a box the right shape, which the value editor builds from what the
+   * registry says the attribute is.
+   */
+  function attributeMenu(field) {
+    const name = field.dataset.attribute;
+    const dbref = Number(field.dataset.dbref);
+    if (!name || !field.dataset.editable) return [];
+    return [
+      {
+        label: "Edit " + name,
+        run: function () {
+          send({ type: "edit", dbref: dbref, kind: editorKindFor(name), what: name });
+        },
+      },
+    ];
+  }
+
+  /** Attributes the picture editor is the right window for. */
+  const PICTURE_ATTRS = ["PICTURE", "ICON", "BACKGROUND", "ZOOM", "FOCUS_X", "FOCUS_Y"];
+
+  function editorKindFor(name) {
+    if (name === "SCRIPT") return "script";
+    if (PICTURE_ATTRS.indexOf(name) !== -1) return "picture";
+    return "value";
+  }
 
   /** Double-clicking an object opens it, as on a desktop. */
   bind(icons, "dblclick", function (event) {
@@ -2598,6 +2666,9 @@ function makeApp(ctx, saved) {
         break;
       case "script":
         made.body.appendChild(scriptEditor(view));
+        break;
+      case "value":
+        made.body.appendChild(valueEditor(view, made.close));
         break;
       default:
         // A kind this page has not learned yet. Say so rather than opening an
@@ -4302,6 +4373,69 @@ function makeApp(ctx, saved) {
     if (heard && heard.playing) drawSound();
   });
 
+  /**
+   * One attribute, in a window of its own.
+   *
+   * The same editor for every kind — a line, a paragraph, a number, a choice —
+   * because what differs between them is the shape of the box, and the registry
+   * already says which shape that is. `editorFor` builds it, so a value edited
+   * here and a value edited in the settings table are edited by the same code
+   * and validated by the same rules.
+   *
+   * Save and Cancel rather than saving as you type. A window somebody opened on
+   * purpose is a window they mean to finish, and a paragraph half rewritten is
+   * not a paragraph anybody wanted saved.
+   */
+  function valueEditor(view, close) {
+    const wrap = document.createElement("div");
+    wrap.className = "value-editor";
+    const attribute = view.attribute || {};
+
+    const about = document.createElement("p");
+    about.className = "value-about";
+    about.textContent = attribute.about || "An attribute this world does not describe.";
+    wrap.appendChild(about);
+
+    // Built by the same function the settings table uses, then taken off its
+    // own leash: this window saves when it is told to, not on every change.
+    const field = editorFor(view.dbref, attribute, { quiet: true });
+    field.classList.add("value-field");
+    if (field.tagName === "TEXTAREA") field.rows = 12;
+    if (!attribute.editable) field.disabled = true;
+    wrap.appendChild(field);
+
+    const keys = document.createElement("div");
+    keys.className = "value-keys";
+
+    if (attribute.editable) {
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "value-key value-go";
+      save.textContent = "Save";
+      save.addEventListener("click", function () {
+        field.save();
+        close();
+      });
+      const drop = document.createElement("button");
+      drop.type = "button";
+      drop.className = "value-key";
+      drop.textContent = "Cancel";
+      drop.addEventListener("click", close);
+      keys.append(drop, save);
+    } else {
+      const note = document.createElement("span");
+      note.className = "value-about";
+      note.textContent = "You cannot change this.";
+      keys.appendChild(note);
+    }
+    wrap.appendChild(keys);
+
+    after(0, function () {
+      field.focus();
+    });
+    return wrap;
+  }
+
   function openPanel(view) {
     const chosen = new Set();
 
@@ -4433,41 +4567,31 @@ function makeApp(ctx, saved) {
     const header = document.createElement("div");
     header.className = art ? "detail-header has-art" : "detail-header";
     if (art) {
-      // A button when it is yours to frame, a plain box when it is not. The
-      // picture is the obvious thing to click on to adjust the picture, and
-      // making it a button rather than a div is what gets that for a keyboard
-      // as well as a pointer.
-      const shown = document.createElement(view.mine ? "button" : "div");
+      // A picture, and nothing else — it used to be a button with a second
+      // button under it saying what pressing it did, which was two controls for
+      // one job.
+      //
+      // It answers the same right-click every attribute does, and it has to:
+      // PICTURE, ICON, ZOOM and the two focus numbers are all set by dragging
+      // rather than typing, so the settings table below deliberately does not
+      // list them. Without this there would be no row to right-click and no way
+      // to reach the picture editor at all.
+      const shown = document.createElement("div");
       shown.className = "detail-portrait";
+      shown.setAttribute("role", "img");
+      shown.setAttribute("aria-label", view.name);
+      shown.dataset.attribute = "PICTURE";
+      shown.dataset.dbref = view.dbref;
       if (view.mine) {
-        shown.type = "button";
-        shown.title = "Adjust the zoom and centring";
-        shown.setAttribute("aria-label", "Adjust " + view.name + "'s picture");
-        shown.addEventListener("click", function () {
-          send({ type: "edit", dbref: view.dbref, kind: "picture" });
-        });
-      } else {
-        shown.setAttribute("role", "img");
-        shown.setAttribute("aria-label", view.name);
+        shown.dataset.editable = "1";
+        shown.tabIndex = 0;
+        shown.title = "Right-click to adjust the zoom and centring";
       }
       paint(shown, art, view);
 
-      // The picture and, under it, a link saying what clicking it does. The
-      // picture is the obvious thing to click; the link is the thing that
-      // tells you so, and it is where the three framing numbers used to be.
       const column = document.createElement("div");
       column.className = "detail-portrait-column";
       column.appendChild(shown);
-      if (view.mine) {
-        const adjust = document.createElement("button");
-        adjust.type = "button";
-        adjust.className = "editor-open";
-        adjust.textContent = "Adjust zoom and centring";
-        adjust.addEventListener("click", function () {
-          send({ type: "edit", dbref: view.dbref, kind: "picture" });
-        });
-        column.appendChild(adjust);
-      }
       header.appendChild(column);
     }
     const words = document.createElement("div");
@@ -4530,21 +4654,19 @@ function makeApp(ctx, saved) {
         if (attribute.about) name.title = attribute.about;
 
         const value = document.createElement("dd");
+        // What a right-click needs to know, on the row rather than in a
+        // closure: which attribute, on what, and whether this person may
+        // change it — which the server has already decided.
+        value.dataset.attribute = attribute.name;
+        value.dataset.dbref = view.dbref;
         if (attribute.editable) {
+          value.dataset.editable = "1";
           value.appendChild(editorFor(view.dbref, attribute));
-          // A script is the one attribute nobody wants to write in a two-line
-          // box. The box stays — it is still the plainest way to see what is
-          // there — with a way through to somewhere it can be read.
-          if (attribute.name === "SCRIPT") {
-            const open = document.createElement("button");
-            open.type = "button";
-            open.className = "editor-open";
-            open.textContent = "Edit with colour";
-            open.addEventListener("click", function () {
-              send({ type: "edit", dbref: view.dbref, kind: "script" });
-            });
-            value.appendChild(open);
-          }
+          // No button. A script wants colour and line numbers, a picture wants
+          // a zoom and a crosshair, and a paragraph wants more than two lines —
+          // and all three used to be a button of their own beside the box.
+          // Right-click the field instead: one gesture, every attribute, and
+          // the window is chosen from what the attribute *is*.
         } else {
           value.textContent = attribute.value || "—";
           value.classList.add("detail-fixed");
@@ -4701,7 +4823,7 @@ function makeApp(ctx, saved) {
   }
 
   /** The right control for one attribute, from what the registry said it is. */
-  function editorFor(dbref, attribute) {
+  function editorFor(dbref, attribute, how) {
     let field;
     switch (attribute.editor) {
       case "text":
@@ -4750,6 +4872,13 @@ function makeApp(ctx, saved) {
         send({ type: "open", dbref: dbref });
       });
     };
+
+    // A field in the settings table saves as soon as you leave it, which is
+    // right for a row in a list. A field that is a whole window does not: it
+    // has a Save button, and it hands the same function over for that button
+    // to call, so both save the same way and one of them cannot drift.
+    field.save = save;
+    if (how && how.quiet) return field;
 
     field.addEventListener("change", save);
     field.addEventListener("keydown", function (event) {

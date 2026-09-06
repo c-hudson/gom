@@ -494,7 +494,7 @@ impl Hub {
                     (None, None) => Some(who),
                 };
                 let found = target.and_then(|target| {
-                    crate::net::view::editor_event(&self.world, who, target, &kind)
+                    crate::net::view::editor_event(&self.world, who, target, &kind, &named)
                 });
                 Some(found.unwrap_or_else(|| {
                     serde_json::json!({
@@ -2079,7 +2079,10 @@ impl Hub {
         // person looking.
         for editor in opened {
             let Some(event) =
-                view::editor_event(&self.world, editor.viewer, editor.target, &editor.kind)
+                // A script names a kind and an object, and has no way to name
+                // an attribute — so `edit "value" of x` finds nothing and is
+                // refused, which is the honest answer to an incomplete request.
+                view::editor_event(&self.world, editor.viewer, editor.target, &editor.kind, "")
             else {
                 self.send_text(
                     editor.viewer,

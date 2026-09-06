@@ -713,7 +713,48 @@ pub fn object_event(
 /// implement one, because it gets ten statements per tick and a drag fires
 /// sixty events a second — so what crosses is the *name* of an editor the page
 /// knows how to draw, and adding one later is a name here and a case there.
-pub const EDITORS: &[&str] = &["picture", "pictures", "script"];
+pub const EDITORS: &[&str] = &["picture", "pictures", "script", "value"];
+
+/// Whether an attribute is one the properties window would show at all.
+///
+/// The same three questions the listing asks, in one place so the editor and
+/// the listing cannot disagree about what exists: not server-maintained, not
+/// set by dragging something onto the object, and not left over from a spec
+/// that has since been said to apply to another kind of thing.
+fn worth_showing(object: &crate::db::object::Object, name: &str) -> bool {
+    let held = object.attrs.get(name);
+    if held.is_some_and(|attr| attr.flags.is_internal()) || attr::is_internal(name) {
+        return false;
+    }
+    if attr::set_by_tool(name) {
+        return false;
+    }
+    attr::spec(name).is_none_or(|spec| spec.applies(object.otype))
+}
+
+/// One attribute as a window would show it.
+fn attribute_view(
+    object: &crate::db::object::Object,
+    name: &str,
+    mine: bool,
+) -> Option<AttributeView> {
+    if !worth_showing(object, name) {
+        return None;
+    }
+    let held = object.attrs.get(name)?;
+    let spec = attr::spec(name);
+    let (editor, least, most, choices) = describe_kind(spec.map(|s| s.kind));
+    Some(AttributeView {
+        name: name.to_string(),
+        value: held.value.clone(),
+        about: spec.map_or("", |s| s.doc),
+        editable: mine,
+        editor,
+        least,
+        most,
+        choices,
+    })
+}
 
 /// The most pictures a chooser lists.
 ///
@@ -738,6 +779,7 @@ pub fn editor_event(
     viewer: Dbref,
     target: Dbref,
     kind: &str,
+    what: &str,
 ) -> Option<serde_json::Value> {
     if !EDITORS.contains(&kind) {
         return None;
@@ -812,6 +854,17 @@ pub fn editor_event(
             event["zoom"] = frame.zoom.into();
             event["focus_x"] = frame.focus_x.into();
             event["focus_y"] = frame.focus_y.into();
+        }
+        // One attribute, in a window of its own.
+        //
+        // The right-click on a field in the settings table opens this, and it
+        // is the same editor for every kind — a line, a paragraph, a number, a
+        // choice — because what differs between them is the shape of the box
+        // and the registry already says which shape that is.
+        "value" => {
+            let wanted = what.trim().to_uppercase();
+            let attribute = attribute_view(object, &wanted, mine)?;
+            event["attribute"] = serde_json::to_value(&attribute).ok()?;
         }
         _ => {
             event["source"] = object.attr_value("SCRIPT").unwrap_or_default().into();
@@ -1476,14 +1529,14 @@ mod tests {
         w.set_attr(alice, "ZOOM", "180", alice).unwrap();
         w.set_attr_internal(alice, "PICTURE", "/picture/9").unwrap();
 
-        let picture = editor_event(&w, alice, alice, "picture").expect("a picture editor");
+        let picture = editor_event(&w, alice, alice, "picture", "").expect("a picture editor");
         assert_eq!(picture["type"], "editor");
         assert_eq!(picture["kind"], "picture");
         assert_eq!(picture["zoom"], 180);
         assert!(picture["picture"].as_str().unwrap().starts_with("/picture/9"));
         assert!(picture["source"].is_null(), "a picture editor carries a script");
 
-        let script = editor_event(&w, alice, alice, "script").expect("a script editor");
+        let script = editor_event(&w, alice, alice, "script", "").expect("a script editor");
         assert!(script["source"].is_string());
         assert!(script["zoom"].is_null(), "a script editor carries a frame");
     }
@@ -1539,7 +1592,7 @@ mod tests {
         let theirs = w.create(ObjType::Thing, "Statue", Dbref::GOD).unwrap();
         w.set_attr_internal(theirs, "PICTURE", "/picture/8").unwrap();
 
-        let listed = editor_event(&w, alice, alice, "pictures").unwrap();
+        let listed = editor_event(&w, alice, alice, "pictures", "").unwrap();
         let names: Vec<&str> = listed["pictures"]
             .as_array()
             .unwrap()
@@ -1559,11 +1612,11 @@ mod tests {
         let (w, p, alice) = scene();
         let _ = &p;
         assert_eq!(
-            editor_event(&w, alice, alice, "pictures").unwrap()["may_choose_owner"],
+            editor_event(&w, alice, alice, "pictures", "").unwrap()["may_choose_owner"],
             false
         );
         assert_eq!(
-            editor_event(&w, Dbref::GOD, Dbref::GOD, "pictures").unwrap()["may_choose_owner"],
+            editor_event(&w, Dbref::GOD, Dbref::GOD, "pictures", "").unwrap()["may_choose_owner"],
             true
         );
     }
@@ -1579,7 +1632,7 @@ mod tests {
         let theirs = w.create(ObjType::Thing, "Statue", alice).unwrap();
         w.set_attr_internal(theirs, "PICTURE", "/picture/8").unwrap();
 
-        let listed = editor_event(&w, Dbref::GOD, alice, "pictures").unwrap();
+        let listed = editor_event(&w, Dbref::GOD, alice, "pictures", "").unwrap();
         let statue = listed["pictures"]
             .as_array()
             .unwrap()
@@ -1599,9 +1652,9 @@ mod tests {
         let mine = w.create(ObjType::Thing, "Mine", alice).unwrap();
         let theirs = w.create(ObjType::Thing, "Theirs", Dbref::GOD).unwrap();
 
-        assert_eq!(editor_event(&w, alice, mine, "picture").unwrap()["mine"], true);
+        assert_eq!(editor_event(&w, alice, mine, "picture", "").unwrap()["mine"], true);
         assert_eq!(
-            editor_event(&w, alice, theirs, "picture").unwrap()["mine"],
+            editor_event(&w, alice, theirs, "picture", "").unwrap()["mine"],
             false
         );
     }
@@ -1611,12 +1664,21 @@ mod tests {
         // A closed list, because the name is the whole contract: the page
         // draws the widget, and one it does not know would open an empty
         // window that looked like a bug.
-        let (w, p, alice) = scene();
+        let (mut w, p, alice) = scene();
         let _ = &p;
-        assert!(editor_event(&w, alice, alice, "spreadsheet").is_none());
+        w.set_attr(alice, "DESC", "a person", alice).unwrap();
+        assert!(editor_event(&w, alice, alice, "spreadsheet", "DESC").is_none());
         for kind in EDITORS {
-            assert!(editor_event(&w, alice, alice, kind).is_some(), "{kind}");
+            // The attribute name is only read by the `value` editor; the rest
+            // ignore it, which is why one call covers them all.
+            assert!(editor_event(&w, alice, alice, kind, "DESC").is_some(), "{kind}");
         }
+        // And `value` needs one. A script can name a kind and an object but has
+        // no way to name an attribute, so it is refused rather than guessed at.
+        assert!(editor_event(&w, alice, alice, "value", "").is_none());
+        assert!(editor_event(&w, alice, alice, "value", "NOSUCHTHING").is_none());
+        // Never a server-maintained one, however it is asked for.
+        assert!(editor_event(&w, alice, alice, "value", "_PASSWORD").is_none());
     }
 
     #[test]
@@ -1626,7 +1688,7 @@ mod tests {
         let (mut w, p, alice) = scene();
         let _ = &p;
         w.set_attr_internal(alice, "ICON", "/picture/4").unwrap();
-        let editor = editor_event(&w, alice, alice, "picture").unwrap();
+        let editor = editor_event(&w, alice, alice, "picture", "").unwrap();
         assert!(editor["picture"].as_str().unwrap().starts_with("/picture/4"));
     }
 
