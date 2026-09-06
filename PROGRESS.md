@@ -3516,3 +3516,19 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 29.3: An apply is refused for anybody but God, and the window is still told
   the truth afterwards, so a refusal leaves it showing what is really there
   rather than what was asked for.
+- 29.4: The profile editor's window. Profiles down the left, three tabs, and a
+  footer that says what is waiting. What is held is a difference from what the
+  server last said, kept per profile, and Cancel throws it away by asking again
+  rather than by trying to undo anything.
+- 29.4: OK applies every profile that was touched, not only the one on screen —
+  ticking something, switching to another profile and pressing OK should not
+  quietly lose the first.
+- 29.4: Read-only is the same window with the boxes refusing to move rather
+  than a stripped-down one. Hiding what is *not* granted would leave somebody
+  unable to tell a narrow profile from a missing one.
+- 29.4: Unticking a command on a profile that grants everything turns it into a
+  list of everything-but-that, which is the only honest thing it can become —
+  and the window says so before you do it rather than after.
+- 29.4: The names the window cannot show — aliases, and commands since removed
+  — are named at the bottom of the list and said to be kept as written, because
+  a count that does not add up deserves an explanation.

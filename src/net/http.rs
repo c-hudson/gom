@@ -2144,6 +2144,68 @@ mod tests {
     }
 
     #[test]
+    fn nothing_in_the_profile_editor_reaches_the_world_until_ok() {
+        // The whole reason it is safe to tick twenty boxes. What is held is a
+        // difference from what the server last said, and Cancel throws it away
+        // by asking again rather than by trying to undo anything.
+        let js = asset("app.js");
+        let touch = body_of(&js, "function touchProfile(box)");
+        assert!(
+            !touch.contains("action: \"apply\""),
+            "a tick reaches the world on its own:\n{touch}"
+        );
+        let apply = body_of(&js, "function applyProfiles()");
+        assert!(apply.contains("action: \"apply\""), "OK does nothing:\n{apply}");
+        assert!(
+            apply.contains("profileEdits = {}"),
+            "the held changes are kept after they are sent:\n{apply}"
+        );
+        // Every profile that was touched, not only the one on screen.
+        assert!(apply.contains("Object.keys(profileEdits)"), "{apply}");
+    }
+
+    #[test]
+    fn a_profile_editor_that_may_not_write_still_shows_everything() {
+        // Read-only is the same window with the boxes refusing to move. Hiding
+        // what is *not* granted would leave somebody unable to tell a narrow
+        // profile from a missing one.
+        let js = asset("app.js");
+        let draw = body_of(&js, "function drawProfiles()");
+        assert!(draw.contains("const locked = !view.mine"), "{draw}");
+        assert!(draw.contains("parts.ok.disabled = locked"), "OK still writes:\n{draw}");
+        // The boxes are drawn either way, disabled rather than absent.
+        let box_ = body_of(&js, "function profileBox(on, locked, mark, value)");
+        assert!(box_.contains("box.disabled = !!locked"), "{box_}");
+        assert!(box_.contains("box.checked = !!on"), "{box_}");
+        // And a tick from somewhere it should not have come from changes
+        // nothing, because the page is not the thing deciding.
+        let touch = body_of(&js, "function touchProfile(box)");
+        assert!(touch.contains("if (!view || !view.mine) return;"), "{touch}");
+    }
+
+    #[test]
+    fn show_only_applied_starts_on_and_covers_both_lists() {
+        // A profile grants a dozen of eighty commands, and eighty rows to find
+        // twelve is not a list anybody reads.
+        let js = asset("app.js");
+        assert!(js.contains("let profileOnly = true;"), "it does not start on");
+        let commands = body_of(&js, "function drawProfileCommands(parts, view, draft, locked)");
+        assert!(commands.contains("!profileOnly ||"), "{commands}");
+        let people = body_of(&js, "function drawProfilePeople(parts, view, draft, locked)");
+        assert!(people.contains("!profileOnly ||"), "{people}");
+    }
+
+    #[test]
+    fn a_name_the_editor_never_shows_is_said_rather_than_hidden() {
+        // Aliases and commands since removed. They are kept on save, so a
+        // count that does not add up deserves an explanation.
+        let js = asset("app.js");
+        let commands = body_of(&js, "function drawProfileCommands(parts, view, draft, locked)");
+        assert!(commands.contains("view.stale"), "{commands}");
+        assert!(commands.contains("Kept as written"), "{commands}");
+    }
+
+    #[test]
     fn every_attribute_offers_an_editor_and_no_attribute_has_a_button() {
         // Three buttons did three versions of one job — "Edit with colour" on
         // SCRIPT, "Adjust zoom and centring" under the portrait, and the

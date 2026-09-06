@@ -962,6 +962,9 @@ function makeApp(ctx, saved) {
       case "sound":
         hearSound(message);
         break;
+      case "profiles":
+        showProfiles(message);
+        break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
         break;
@@ -3833,6 +3836,501 @@ function makeApp(ctx, saved) {
       if (event.key === "Enter") send({ type: "open", dbref: one.dbref });
     });
     return row;
+  }
+
+  // ---- The profile editor ----
+  //
+  // Every profile, what each one grants, and who holds it. Nothing reaches the
+  // world until OK — which is the whole reason it is safe to tick twenty boxes
+  // — so what is held here is a *difference from what the server last said*,
+  // kept per profile, and applied one profile at a time when the button is
+  // pressed.
+  //
+  // Read-only is not a stripped-down version of the same window. It is the same
+  // window with the boxes refusing to move: what a profile grants is the thing
+  // worth reading, and hiding what is *not* granted would leave somebody unable
+  // to tell a narrow profile from a missing one.
+
+  const PROFILES = "profiles";
+
+  /** The last thing the server said, and what has been changed since. */
+  let profileView = null;
+  let profileEdits = {};
+  let profileTab = "perms";
+  let profileOnly = true;
+
+  function showProfiles(view) {
+    profileView = view;
+    const made = windows.get(PROFILES) || buildProfiles();
+    if (!made) return;
+    drawProfiles();
+    raise(windows.get(PROFILES));
+  }
+
+  /** Ask for one, keeping whatever has been changed and not yet applied. */
+  function askProfiles(name) {
+    send({ type: "profiles", action: "open", name: name || "" });
+  }
+
+  function buildProfiles() {
+    const made = makeWindow({ key: PROFILES, title: "Profiles", className: "detail-profiles" });
+    opening.set(made.key, { type: "profiles", action: "open" });
+
+    const body = document.createElement("div");
+    body.className = "profiles";
+
+    const list = document.createElement("div");
+    list.className = "profiles-list";
+    list.setAttribute("role", "tablist");
+    body.appendChild(list);
+
+    const right = document.createElement("div");
+    right.className = "profiles-detail";
+
+    const tabs = document.createElement("div");
+    tabs.className = "profiles-tabs";
+    for (const [key, label] of [
+      ["perms", "Permissions"],
+      ["people", "People"],
+      ["settings", "Settings"],
+    ]) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "profiles-tab";
+      tab.dataset.tab = key;
+      tab.textContent = label;
+      tab.addEventListener("click", function () {
+        profileTab = key;
+        drawProfiles();
+      });
+      tabs.appendChild(tab);
+    }
+    right.appendChild(tabs);
+
+    const filter = document.createElement("div");
+    filter.className = "profiles-filter";
+    const only = document.createElement("label");
+    only.className = "profiles-tick";
+    const onlyBox = document.createElement("input");
+    onlyBox.type = "checkbox";
+    onlyBox.checked = true;
+    const onlyMark = document.createElement("span");
+    onlyMark.className = "profiles-mark";
+    const onlyWords = document.createElement("span");
+    only.append(onlyBox, onlyMark, onlyWords);
+    onlyBox.addEventListener("change", function () {
+      profileOnly = onlyBox.checked;
+      drawProfiles();
+    });
+    const count = document.createElement("span");
+    count.className = "profiles-count";
+    filter.append(only, count);
+    right.appendChild(filter);
+
+    const rows = document.createElement("div");
+    rows.className = "profiles-rows";
+    right.appendChild(rows);
+    body.appendChild(right);
+    made.body.appendChild(body);
+
+    const foot = document.createElement("div");
+    foot.className = "profiles-foot";
+    const pending = document.createElement("span");
+    pending.className = "profiles-pending";
+    const keys = document.createElement("span");
+    keys.className = "profiles-keys";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "profiles-key";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", function () {
+      profileEdits = {};
+      askProfiles(profileView && profileView.chosen);
+    });
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "profiles-key profiles-go";
+    ok.textContent = "OK";
+    ok.addEventListener("click", applyProfiles);
+    keys.append(cancel, ok);
+    foot.append(pending, keys);
+    made.body.appendChild(foot);
+
+    made.panel.profiles = {
+      list: list,
+      tabs: tabs,
+      filter: filter,
+      only: onlyBox,
+      onlyWords: onlyWords,
+      count: count,
+      rows: rows,
+      pending: pending,
+      ok: ok,
+    };
+    // The rows are rebuilt constantly, so the listener lives on what holds
+    // them rather than on each one.
+    rows.addEventListener("change", function (event) {
+      touchProfile(event.target);
+    });
+    return made;
+  }
+
+  /**
+   * What this profile should look like: what the server said, plus what has
+   * been changed and not yet applied.
+   */
+  function draftOf(name) {
+    if (!profileEdits[name]) {
+      const view = profileView || {};
+      profileEdits[name] = {
+        all: !!view.all,
+        commands: new Set(
+          (view.commands || []).filter(function (c) { return c.granted; })
+            .map(function (c) { return c.name; })
+        ),
+        holders: new Set(
+          (view.people || []).filter(function (w) { return w.holds; })
+            .map(function (w) { return w.dbref; })
+        ),
+        settings: Object.assign({}, view.settings || {}),
+      };
+    }
+    return profileEdits[name];
+  }
+
+  /** How many ticks are waiting for OK. */
+  function profileChanges() {
+    const view = profileView;
+    if (!view) return 0;
+    let n = 0;
+    for (const name of Object.keys(profileEdits)) {
+      // Only the one on screen can be compared against what the server said;
+      // the rest were compared when they were changed and are counted whole.
+      if (name !== view.chosen) {
+        n += 1;
+        continue;
+      }
+      const draft = profileEdits[name];
+      if (draft.all !== !!view.all) n += 1;
+      for (const command of view.commands || []) {
+        if (draft.commands.has(command.name) !== !!command.granted) n += 1;
+      }
+      for (const who of view.people || []) {
+        if (draft.holders.has(who.dbref) !== !!who.holds) n += 1;
+      }
+      for (const key of Object.keys(view.settings || {})) {
+        if (String(draft.settings[key]) !== String(view.settings[key])) n += 1;
+      }
+    }
+    return n;
+  }
+
+  function touchProfile(box) {
+    const view = profileView;
+    if (!view || !view.mine) return;
+    const draft = draftOf(view.chosen);
+    if (box.dataset.command) {
+      // Unticking one of an "everything" profile turns it into a list, which
+      // is the only honest thing it can become.
+      if (draft.all) {
+        draft.all = false;
+        draft.commands = new Set(
+          (view.commands || []).map(function (c) { return c.name; })
+        );
+      }
+      if (box.checked) {
+        draft.commands.add(box.dataset.command);
+      } else {
+        draft.commands.delete(box.dataset.command);
+      }
+    } else if (box.dataset.who) {
+      const dbref = Number(box.dataset.who);
+      if (box.checked) {
+        draft.holders.add(dbref);
+      } else {
+        draft.holders.delete(dbref);
+      }
+    } else if (box.dataset.setting) {
+      draft.settings[box.dataset.setting] =
+        box.type === "checkbox" ? box.checked : box.value;
+    }
+    drawProfiles();
+  }
+
+  function applyProfiles() {
+    const view = profileView;
+    if (!view || !view.mine) return;
+    const names = Object.keys(profileEdits);
+    if (!names.length) {
+      write("Nothing to change.", "system");
+      return;
+    }
+    for (const name of names) {
+      const draft = profileEdits[name];
+      const settings = draft.settings || {};
+      send({
+        type: "profiles",
+        action: "apply",
+        name: name,
+        change: {
+          all: !!draft.all,
+          commands: Array.from(draft.commands),
+          holders: Array.from(draft.holders),
+          read: settings.read || "",
+          write: settings.write || "",
+          delete: settings["delete"] || "",
+          priority: Number(settings.priority) || 5,
+          hosts: settings.hosts || "",
+          allow: settings.allow || "",
+          deny: settings.deny || "",
+          make_characters: !!settings.make_characters,
+          description: settings.description || "",
+        },
+      });
+    }
+    profileEdits = {};
+  }
+
+  /** A checkbox, ticked or not, movable or not. */
+  function profileBox(on, locked, mark, value) {
+    const wrap = document.createElement("label");
+    wrap.className = locked ? "profiles-tick profiles-locked" : "profiles-tick";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !!on;
+    box.disabled = !!locked;
+    box.dataset[mark] = value;
+    const tick = document.createElement("span");
+    tick.className = "profiles-mark";
+    wrap.append(box, tick);
+    return wrap;
+  }
+
+  function drawProfiles() {
+    const panel = windows.get(PROFILES);
+    const view = profileView;
+    if (!panel || !panel.profiles || !view) return;
+    const parts = panel.profiles;
+    const locked = !view.mine;
+    const draft = draftOf(view.chosen);
+
+    parts.list.textContent = "";
+    for (const one of view.profiles || []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "profiles-name";
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(one.name === view.chosen));
+      const who = document.createElement("span");
+      who.textContent = one.name;
+      const held = document.createElement("span");
+      held.className = "profiles-held";
+      held.textContent = locked ? (one.held ? "yours" : "") : String(one.held);
+      button.append(who, held);
+      button.addEventListener("click", function () {
+        askProfiles(one.name);
+      });
+      parts.list.appendChild(button);
+    }
+
+    for (const tab of parts.tabs.querySelectorAll(".profiles-tab")) {
+      tab.setAttribute("aria-selected", String(tab.dataset.tab === profileTab));
+    }
+    parts.filter.hidden = profileTab === "settings";
+    parts.only.checked = profileOnly;
+    parts.onlyWords.textContent =
+      profileTab === "perms" ? "Show only applied" : "Show only those in it";
+    parts.rows.textContent = "";
+
+    if (profileTab === "perms") drawProfileCommands(parts, view, draft, locked);
+    else if (profileTab === "people") drawProfilePeople(parts, view, draft, locked);
+    else drawProfileSettings(parts, view, draft, locked);
+
+    const waiting = profileChanges();
+    parts.pending.textContent = locked
+      ? "Read-only. Only God may change a profile."
+      : waiting
+        ? waiting + " change" + (waiting === 1 ? "" : "s") + " waiting for OK."
+        : "No changes.";
+    parts.ok.disabled = locked;
+  }
+
+  function drawProfileCommands(parts, view, draft, locked) {
+    if (draft.all) {
+      const said = document.createElement("p");
+      said.className = "profiles-none";
+      said.textContent =
+        "This profile grants every command, including ones added later. " +
+        "Untick one to make it a list instead.";
+      parts.rows.appendChild(said);
+      // Something to untick, or "untick one" is advice nobody can take.
+      const list = (view.commands || []).slice(0, 1);
+      for (const command of list) parts.rows.appendChild(commandRow(command, draft, locked));
+      parts.count.textContent = "every command";
+      return;
+    }
+    const shown = (view.commands || []).filter(function (command) {
+      return !profileOnly || draft.commands.has(command.name);
+    });
+    parts.count.textContent =
+      draft.commands.size + " of " + (view.commands || []).length + " granted";
+    if (!shown.length) {
+      parts.rows.appendChild(
+        profileNote("Nothing granted yet. Untick “Show only applied” to add something.")
+      );
+      return;
+    }
+    for (const command of shown) {
+      parts.rows.appendChild(commandRow(command, draft, locked));
+    }
+    // Names in the set that this window never shows — an alias, or a command
+    // since removed. Said rather than hidden, because they are kept on save
+    // and somebody looking at a count that does not add up deserves to know
+    // why.
+    if ((view.stale || []).length) {
+      parts.rows.appendChild(
+        profileNote(
+          "Also grants " + view.stale.join(", ") +
+            ", which this server no longer has a command for. Kept as written."
+        )
+      );
+    }
+  }
+
+  function commandRow(command, draft, locked) {
+    const on = draft.commands.has(command.name);
+    const row = document.createElement("div");
+    row.className = on !== !!command.granted ? "profiles-row profiles-touched" : "profiles-row";
+    const name = document.createElement("span");
+    name.className = "profiles-verb";
+    name.textContent = command.name;
+    const about = document.createElement("span");
+    about.className = "profiles-about";
+    about.textContent = command.help || "";
+    row.append(profileBox(on, locked, "command", command.name), name, about);
+    return row;
+  }
+
+  function drawProfilePeople(parts, view, draft, locked) {
+    const people = view.people || [];
+    const shown = people.filter(function (who) {
+      return !profileOnly || draft.holders.has(who.dbref);
+    });
+    parts.count.textContent = locked
+      ? draft.holders.size
+        ? "you hold it"
+        : "you do not hold it"
+      : draft.holders.size + " of " + people.length + " hold it";
+    if (!shown.length) {
+      parts.rows.appendChild(
+        profileNote(
+          locked
+            ? "You do not hold this profile."
+            : "Nobody holds this. Untick “Show only those in it” to give it to somebody."
+        )
+      );
+      return;
+    }
+    for (const who of shown) {
+      const on = draft.holders.has(who.dbref);
+      const row = document.createElement("div");
+      row.className = on !== !!who.holds ? "profiles-row profiles-touched" : "profiles-row";
+      const name = document.createElement("span");
+      name.className = "profiles-verb";
+      name.textContent = who.name;
+      const ref = document.createElement("span");
+      ref.className = "profiles-about";
+      ref.textContent = "#" + who.dbref;
+      row.append(profileBox(on, locked, "who", who.dbref), name, ref);
+      parts.rows.appendChild(row);
+    }
+  }
+
+  const PROFILE_SCOPES = [
+    ["nothing", "nothing"],
+    ["own", "their own things"],
+    ["not_gods", "everything but God’s"],
+    ["everything", "everything"],
+  ];
+
+  function drawProfileSettings(parts, view, draft, locked) {
+    const wrap = document.createElement("div");
+    wrap.className = "profiles-settings";
+    const settings = draft.settings || {};
+
+    const line = function (label, field) {
+      const row = document.createElement("div");
+      row.className = "profiles-set";
+      const words = document.createElement("label");
+      words.textContent = label;
+      row.append(words, field);
+      wrap.appendChild(row);
+      return field;
+    };
+    const note = function (text) {
+      const said = document.createElement("p");
+      said.className = "profiles-hint";
+      said.textContent = text;
+      wrap.appendChild(said);
+    };
+
+    for (const [key, label] of [
+      ["read", "May look at"],
+      ["write", "May change"],
+      ["delete", "May destroy"],
+    ]) {
+      const pick = document.createElement("select");
+      pick.disabled = locked;
+      pick.dataset.setting = key;
+      for (const [value, words] of PROFILE_SCOPES) {
+        const choice = document.createElement("option");
+        choice.value = value;
+        choice.textContent = words;
+        choice.selected = settings[key] === value;
+        pick.appendChild(choice);
+      }
+      line(label, pick);
+    }
+
+    const priority = document.createElement("input");
+    priority.type = "number";
+    priority.min = "1";
+    priority.max = "10";
+    priority.value = settings.priority === undefined ? 5 : settings.priority;
+    priority.disabled = locked;
+    priority.dataset.setting = "priority";
+    line("Script priority", priority);
+    note("1 is fastest, 10 slowest. A character gets the best of the profiles they hold.");
+
+    for (const [key, label, hint] of [
+      ["hosts", "Scripts may reach", "Host patterns, space separated. * is anywhere."],
+      ["allow", "May connect from", "Empty means anywhere not denied."],
+      ["deny", "May not connect from", "A deny always wins."],
+    ]) {
+      const field = document.createElement("input");
+      field.type = "text";
+      field.value = settings[key] || "";
+      field.placeholder = key === "hosts" ? "nowhere" : "anywhere";
+      field.disabled = locked;
+      field.dataset.setting = key;
+      line(label, field);
+      note(hint);
+    }
+
+    const make = profileBox(settings.make_characters, locked, "setting", "make_characters");
+    line("May make characters", make);
+
+    if (view.settings && view.settings.built_in) {
+      note("A built-in profile. It cannot be renamed or deleted; what it grants can still be changed.");
+    }
+    parts.rows.appendChild(wrap);
+  }
+
+  function profileNote(text) {
+    const said = document.createElement("p");
+    said.className = "profiles-none";
+    said.textContent = text;
+    return said;
   }
 
   // ---- The jukebox ----
