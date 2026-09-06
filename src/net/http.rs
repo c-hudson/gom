@@ -2215,6 +2215,44 @@ mod tests {
     }
 
     #[test]
+    fn ok_and_cancel_both_put_the_window_away() {
+        // Reported: both buttons did their work and left the window sitting
+        // there. Cancel needs nothing put back — nothing was written, which is
+        // the point of holding the changes — so dropping what was held *is*
+        // the revert.
+        let js = asset("app.js");
+        let shut = body_of(&js, "function shutProfiles(close)");
+        assert!(shut.contains("close()"), "{shut}");
+        assert!(shut.contains("profileEdits = {}"), "held changes outlive it:\n{shut}");
+        assert!(shut.contains("profileWanted = false"), "{shut}");
+
+        let build = body_of(&js, "function buildProfiles()");
+        assert!(
+            build.matches("shutProfiles(made.close)").count() == 2,
+            "one of the two buttons still leaves the window open:\n{build}"
+        );
+        // And the corner cross means the same thing, or changes would sit
+        // waiting for a window that is not there.
+        assert!(build.contains("onClose"), "{build}");
+    }
+
+    #[test]
+    fn an_answer_cannot_conjure_back_a_window_that_was_just_closed() {
+        // The trap in closing on OK: every apply is answered, and the answers
+        // arrive after the window has gone. Without this it would shut and
+        // reappear, once per profile that was changed.
+        let js = asset("app.js");
+        let show = body_of(&js, "function showProfiles(view)");
+        assert!(
+            show.contains("if (!profileWanted && !windows.has(PROFILES)) return;"),
+            "an answer rebuilds a closed window:\n{show}"
+        );
+        // And asking is what makes one wanted again.
+        let ask = body_of(&js, "function askProfiles(name)");
+        assert!(ask.contains("profileWanted = true"), "{ask}");
+    }
+
+    #[test]
     fn a_profile_editor_that_may_not_write_still_shows_everything() {
         // Read-only is the same window with the boxes refusing to move. Hiding
         // what is *not* granted would leave somebody unable to tell a narrow

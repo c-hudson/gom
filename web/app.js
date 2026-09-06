@@ -3869,8 +3869,16 @@ function makeApp(ctx, saved) {
   let profileTab = "perms";
   let profileOnly = true;
 
+  /** Set while a window is wanted, so an answer cannot conjure one back. */
+  let profileWanted = false;
+
   function showProfiles(view) {
     profileView = view;
+    // Every apply is answered, and OK closes the window before the answers
+    // arrive — so without this the window would shut and then reappear, once
+    // per profile that was changed. An answer to something nobody is looking
+    // at any more is worth keeping and not worth showing.
+    if (!profileWanted && !windows.has(PROFILES)) return;
     const made = windows.get(PROFILES) || buildProfiles();
     if (!made) return;
     drawProfiles();
@@ -3879,11 +3887,36 @@ function makeApp(ctx, saved) {
 
   /** Ask for one, keeping whatever has been changed and not yet applied. */
   function askProfiles(name) {
+    profileWanted = true;
     send({ type: "profiles", action: "open", name: name || "" });
   }
 
+  /**
+   * Put it away, whichever way it was put away.
+   *
+   * Held changes go with it. Nothing was written — that is the whole point of
+   * holding them — so there is nothing to undo, and leaving them behind would
+   * mean a window opened later started out disagreeing with the world for
+   * reasons nobody could see.
+   */
+  function shutProfiles(close) {
+    profileWanted = false;
+    profileEdits = {};
+    close();
+  }
+
   function buildProfiles() {
-    const made = makeWindow({ key: PROFILES, title: "Profiles", className: "detail-profiles" });
+    const made = makeWindow({
+      key: PROFILES,
+      title: "Profiles",
+      className: "detail-profiles",
+      // The cross means what Cancel means. A window closed with changes still
+      // held would leave them waiting for a window that is not there.
+      onClose: function () {
+        profileWanted = false;
+        profileEdits = {};
+      },
+    });
     opening.set(made.key, { type: "profiles", action: "open" });
 
     const body = document.createElement("div");
@@ -3953,15 +3986,19 @@ function makeApp(ctx, saved) {
     cancel.type = "button";
     cancel.className = "profiles-key";
     cancel.textContent = "Cancel";
+    // Nothing was written, so there is nothing to put back: dropping what was
+    // held *is* the revert.
     cancel.addEventListener("click", function () {
-      profileEdits = {};
-      askProfiles(profileView && profileView.chosen);
+      shutProfiles(made.close);
     });
     const ok = document.createElement("button");
     ok.type = "button";
     ok.className = "profiles-key profiles-go";
     ok.textContent = "OK";
-    ok.addEventListener("click", applyProfiles);
+    ok.addEventListener("click", function () {
+      applyProfiles();
+      shutProfiles(made.close);
+    });
     keys.append(cancel, ok);
     foot.append(pending, keys);
     made.body.appendChild(foot);
@@ -4071,10 +4108,7 @@ function makeApp(ctx, saved) {
     const view = profileView;
     if (!view || !view.mine) return;
     const names = Object.keys(profileEdits);
-    if (!names.length) {
-      write("Nothing to change.", "system");
-      return;
-    }
+    if (!names.length) return;
     for (const name of names) {
       const draft = profileEdits[name];
       const settings = draft.settings || {};

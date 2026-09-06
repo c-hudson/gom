@@ -3566,3 +3566,15 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   wins, so the `note` that writes a line to the log was shadowed by the `note`
   that builds a paragraph inside a window — and "The desktop was updated" had
   been building an orphan paragraph and throwing it away ever since.
+- 29.7: OK and Cancel put the window away. Both did their work and then left it
+  sitting there, which is not what either word means.
+- 29.7: Cancel needs nothing put back. Nothing was written — that is the whole
+  point of holding the changes — so dropping what was held *is* the revert, and
+  the corner cross means the same thing. Held changes go with the window either
+  way: leaving them behind would mean a window opened later started out
+  disagreeing with the world for reasons nobody could see.
+- 29.7: The trap in closing on OK: every apply is answered, and the answers
+  arrive after the window has gone. Without a flag saying one is wanted, the
+  editor would shut and then reappear, once per profile that had been changed.
+  An answer to something nobody is looking at any more is worth keeping and not
+  worth showing.
