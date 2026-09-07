@@ -838,14 +838,27 @@ html, body {
      Dressed like the title bar above it instead: no ground of its own, and a
      single mark in `--edge` — which is the only thing the title bar draws
      either. Both spellings are needed, because they are two standards and a
-     browser implements one of them. */
-  scrollbar-width: thin;
+     browser implements one of them.
+
+     `auto` rather than `thin`, and this is a compromise rather than a choice.
+     Firefox takes only `auto`, `thin` or `none` — there is no number, and it
+     has had no scrollbar pseudo-elements for years — so `thin` was as narrow
+     as it goes and left Firefox visibly thinner than everywhere else. `auto`
+     is the wider of the two, and the width below is set to meet it rather
+     than the other way round, because the one that cannot be adjusted has to
+     be the one the other matches.
+
+     Close, not identical: `auto` is the platform's own width and differs
+     between them. Pixel-for-pixel would mean drawing the scrollbar ourselves. */
+  scrollbar-width: auto;
   scrollbar-color: var(--edge) transparent;
 }
 
 /* Nothing behind it: whatever the room is showing through the window shows
-   through this too. */
-#output::-webkit-scrollbar { width: 10px; }
+   through this too.
+   Fifteen to sit alongside what Firefox calls `auto`, less an inset of four,
+   so the mark itself is seven and the gutter around it is empty. */
+#output::-webkit-scrollbar { width: 15px; }
 #output::-webkit-scrollbar-track,
 #output::-webkit-scrollbar-corner { background: transparent; }
 
@@ -854,8 +867,8 @@ html, body {
 #output::-webkit-scrollbar-thumb {
   background: var(--edge);
   background-clip: content-box;
-  border: 3px solid transparent;
-  border-radius: 5px;
+  border: 4px solid transparent;
+  border-radius: 8px;
 }
 
 #output::-webkit-scrollbar-thumb:hover {

@@ -2691,7 +2691,21 @@ mod tests {
         // Both spellings, because they are two standards and a browser
         // implements one of them.
         assert!(output.contains("scrollbar-color: var(--edge) transparent"), "{output}");
-        assert!(output.contains("scrollbar-width: thin"), "{output}");
+        // `auto`, not `thin`. Firefox takes only a keyword — there is no number
+        // and no pseudo-element — so `thin` was as narrow as it goes and left
+        // Firefox visibly thinner than everywhere else. The width that cannot
+        // be adjusted is the one the other has to match.
+        assert!(output.contains("scrollbar-width: auto"), "{output}");
+
+        // And the one that can be adjusted is set to meet it, rather than
+        // being left where it was.
+        let width = css
+            .split("#output::-webkit-scrollbar { width: ")
+            .nth(1)
+            .and_then(|rest| rest.split("px").next())
+            .and_then(|n| n.trim().parse::<u32>().ok())
+            .expect("no width for the gutter");
+        assert!(width >= 14, "the gutter is narrower than Firefox's own: {width}px");
 
         let track = css
             .split("#output::-webkit-scrollbar-track,")

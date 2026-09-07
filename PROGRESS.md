@@ -3606,3 +3606,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 29.9: The test also asserts the *title bar* still has no background, since
   "like the title bar" would otherwise be a claim about something that had
   quietly changed underneath it.
+- 29.10: The scrollbar was noticeably thinner on Firefox than on Chrome, and the
+  reason is a limitation rather than an oversight: `scrollbar-width` takes only
+  `auto`, `thin` or `none` — no number — and Firefox has had no scrollbar
+  pseudo-elements for years. `thin` was as narrow as it goes.
+- 29.10: So the widths swapped roles. `auto` is the wider of the two keywords,
+  and the gutter that *can* be set is now set to meet it: fifteen, less a
+  four-pixel inset, so the mark is seven and the space around it is empty. The
+  one that cannot be adjusted has to be the one the other matches.
+- 29.10: Close rather than identical, and worth saying plainly: `auto` is the
+  platform's own width and differs between platforms, so Firefox on Windows and
+  Firefox on Linux will not agree with each other either. Pixel-for-pixel across
+  every browser would mean hiding the native scrollbar and drawing one, which is
+  a real widget with drag, wheel, keyboard and resize behaviour to get right.
