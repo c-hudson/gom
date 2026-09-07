@@ -2162,15 +2162,24 @@ mod tests {
             );
         }
 
-        // And the shortcut bar does *not*, which is the point of naming it
-        // here. A shortcut takes one click, so toggling there made a single
-        // click open a folder and the next single click shut it again.
-        let shortcut = body_of(&js, "bind(shortcutBar, \"click\", function (event) {");
+        // And the shortcut bar too, on the same gesture. These are the same
+        // objects the icon column holds — what lives in the master room is
+        // drawn on every desktop — so opening one must not be a different
+        // gesture depending on which side of the screen it is on.
+        let shortcut = body_of(&js, "bind(shortcutBar, \"dblclick\", function (event) {");
         assert!(
-            !shortcut.contains("openOrClose("),
-            "one click on a shortcut toggles a window shut again:\n{shortcut}"
+            shortcut.contains("openOrClose("),
+            "a shortcut does not toggle the way an icon does:\n{shortcut}"
         );
-        assert!(shortcut.contains("type: \"open\""), "{shortcut}");
+        // A single click does nothing at all. A `<button>` fires on click by
+        // default, so it has to be stopped or the old behaviour stays
+        // underneath the new one.
+        let once = body_of(&js, "bind(shortcutBar, \"click\", function (event) {");
+        assert!(once.contains("preventDefault()"), "{once}");
+        assert!(!once.contains("type: \"open\""), "one click still opens:\n{once}");
+        // Reachable by keyboard, and closeable that way too.
+        let keys = body_of(&js, "bind(shortcutBar, \"keydown\", function (event) {");
+        assert!(keys.contains("openOrClose("), "{keys}");
     }
 
     #[test]

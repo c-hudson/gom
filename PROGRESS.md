@@ -3619,3 +3619,20 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   Firefox on Linux will not agree with each other either. Pixel-for-pixel across
   every browser would mean hiding the native scrollbar and drawing one, which is
   a real widget with drag, wheel, keyboard and resize behaviour to get right.
+- 29.11: The shortcut bar opens on a double-click now, like an icon. These are
+  the same objects the icon column holds — what lives in the master room is
+  drawn on every desktop — so opening one should not be a different gesture
+  depending on which side of the screen it happens to be on. The Applications
+  folder is a master-room object, which is why this was the surface the report
+  landed on.
+- 29.11: It was a single click, which had two consequences. The second half of
+  a double-click landed as a second press, so a window that was already open
+  was torn down and rebuilt in front of somebody who had asked for it once —
+  which looks exactly like closing and reopening. And there was no way to put
+  one away with the gesture that opened it.
+- 29.11: One click now does nothing, and that had to be said out loud rather
+  than by omission: a `<button>` fires on click by default, so leaving the old
+  handler off was not enough — it has to be stopped, or the previous behaviour
+  stays underneath the new one. Enter on a focused shortcut does what the
+  double-click does, or the bar would be openable from a keyboard and not
+  closeable.

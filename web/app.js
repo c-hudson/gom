@@ -3203,17 +3203,41 @@ function makeApp(ctx, saved) {
     }
   }
 
-  // One click, not two: a shortcut is a button on a bar rather than an icon on
-  // a desktop, and buttons are pressed once.
-  bind(shortcutBar, "click", function (event) {
+  // Two clicks, like an icon.
+  //
+  // These are the same objects the icon column holds — what lives in the
+  // master room is drawn on every desktop — so opening one should not be a
+  // different gesture depending on which side of the screen it is on. It was a
+  // single click, which meant the second half of a double-click landed as a
+  // second press, and a window that was already open was torn down and rebuilt
+  // in front of somebody who had asked for it once.
+  //
+  // A double-click opens, and a second double-click puts it away, which is
+  // what it does for an icon. Nothing at all happens on one click, because a
+  // click that half-worked is worse than a click that did not.
+  bind(shortcutBar, "dblclick", function (event) {
     const button = event.target.closest(".shortcut");
     if (!button) return;
-    // Opens, and only opens. The toggle belongs to the double-click, and a
-    // shortcut takes one click — so toggling here made a single click open a
-    // folder and the next single click shut it again, which is not a thing
-    // anybody asked a shortcut bar to do. Opening what is already open brings
-    // it to the front, which is what pressing a shortcut has always meant.
-    send({ type: "open", dbref: Number(button.dataset.dbref) });
+    openOrClose(Number(button.dataset.dbref));
+  });
+
+  // A shortcut is a real button, so it is reachable by tab — and Enter on a
+  // focused button has to mean what a double-click means, or the bar would be
+  // openable by keyboard and not closeable.
+  bind(shortcutBar, "keydown", function (event) {
+    if (event.key !== "Enter") return;
+    const button = event.target.closest(".shortcut");
+    if (!button) return;
+    event.preventDefault();
+    openOrClose(Number(button.dataset.dbref));
+  });
+
+  // And a single click does nothing, said out loud rather than by omission:
+  // a `<button>` fires on click by default and on Enter *and Space*, so both
+  // have to be stopped or the bar keeps its old behaviour underneath the new
+  // one.
+  bind(shortcutBar, "click", function (event) {
+    if (event.target.closest(".shortcut")) event.preventDefault();
   });
 
   // ---- Detail windows ----
