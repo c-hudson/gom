@@ -2678,6 +2678,49 @@ mod tests {
     }
 
     #[test]
+    fn the_world_windows_scrollbar_is_dressed_like_its_title_bar() {
+        // The browser's own is an opaque strip down the side of a window that
+        // is otherwise translucent, so it reads as furniture standing on the
+        // room rather than as part of the window.
+        let css = asset("desktop.css");
+        let output = css
+            .split("#output {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the world window has no log");
+        // Both spellings, because they are two standards and a browser
+        // implements one of them.
+        assert!(output.contains("scrollbar-color: var(--edge) transparent"), "{output}");
+        assert!(output.contains("scrollbar-width: thin"), "{output}");
+
+        let track = css
+            .split("#output::-webkit-scrollbar-track,")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the track is not styled");
+        assert!(track.contains("background: transparent"), "{track}");
+
+        let thumb = css
+            .split("#output::-webkit-scrollbar-thumb {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the thumb is not styled");
+        // The same one mark the title bar draws, and nothing else.
+        assert!(thumb.contains("background: var(--edge)"), "{thumb}");
+        assert!(thumb.contains("background-clip: content-box"), "{thumb}");
+
+        // And it really is the title bar's only colour, or "like the title
+        // bar" would be a claim about something that had since changed.
+        let bar = css
+            .split("#textwindow-bar {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no title bar");
+        assert!(bar.contains("border-bottom: 1px solid var(--edge)"), "{bar}");
+        assert!(!bar.contains("background:"), "the title bar has a ground now: {bar}");
+    }
+
+    #[test]
     fn the_controls_sit_together_at_the_end_of_the_title_bar() {
         // `space-between` with a title and two controls spreads all three
         // across the bar, and the pin ended up marooned in the middle instead

@@ -831,6 +831,36 @@ html, body {
   font-size: 13.5px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+
+  /* The browser's own scrollbar is an opaque strip down the side of a window
+     that is otherwise translucent, so it reads as furniture standing on the
+     room rather than as part of the window.
+     Dressed like the title bar above it instead: no ground of its own, and a
+     single mark in `--edge` — which is the only thing the title bar draws
+     either. Both spellings are needed, because they are two standards and a
+     browser implements one of them. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+
+/* Nothing behind it: whatever the room is showing through the window shows
+   through this too. */
+#output::-webkit-scrollbar { width: 10px; }
+#output::-webkit-scrollbar-track,
+#output::-webkit-scrollbar-corner { background: transparent; }
+
+/* Inset by a transparent border rather than made narrow, so the mark sits away
+   from the window's own edge the way the title bar's rule stops short of it. */
+#output::-webkit-scrollbar-thumb {
+  background: var(--edge);
+  background-clip: content-box;
+  border: 3px solid transparent;
+  border-radius: 5px;
+}
+
+#output::-webkit-scrollbar-thumb:hover {
+  background: var(--surface-strong);
+  background-clip: content-box;
 }
 
 /* Minimized: the bar alone remains. The row collapses to fit it, giving the

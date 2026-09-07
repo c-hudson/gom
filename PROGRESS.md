@@ -3593,3 +3593,16 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - 29.8: The approval queue is left out of all of this. It is answered to
   whoever opened it and belongs to no room, so an arrival must not be handed
   somebody else's moderation queue.
+- 29.9: The world window's scrollbar is dressed like its title bar. The
+  browser's own is an opaque strip down the side of a window that is otherwise
+  translucent, so it read as furniture standing on the room rather than as part
+  of the window.
+- 29.9: The title bar draws exactly one thing — a rule in `--edge`, with no
+  ground of its own — so the scrollbar draws the same: a transparent track and a
+  mark in the same colour, inset by a transparent border rather than made
+  narrow, so it stops short of the window's edge the way the bar's rule does.
+- 29.9: Both spellings, `scrollbar-color` and the `::-webkit-scrollbar` family,
+  because they are two standards and a browser implements one of them.
+- 29.9: The test also asserts the *title bar* still has no background, since
+  "like the title bar" would otherwise be a claim about something that had
+  quietly changed underneath it.
