@@ -5106,6 +5106,7 @@ function makeApp(ctx, saved) {
   const screenBox = document.getElementById("jukebox-screen");
   /** Our own player, for anything a browser will play for us. */
   const videoBox = document.getElementById("jukebox-video");
+  const vimeoBox = document.getElementById("jukebox-vimeo");
   /** Their player object, once it exists. */
   let tubePlayer = null;
   let tubeReady = false;
@@ -5209,6 +5210,168 @@ function makeApp(ctx, saved) {
   // `placeScreen` is, and why it is called from everything that can move a
   // window.
 
+  // ---- Live streams ----
+  //
+  // A `.m3u8` is a playlist of short pieces rather than a file, which is how
+  // anything actually live is served. Safari plays one straight from `src`;
+  // everywhere else needs a library, and it is fetched the first time somebody
+  // plays one and never before — the same bargain YouTube's player makes, and
+  // for the same reason.
+
+  /** Their library, once it exists, and the attachment it is driving. */
+  let hlsLib = null;
+  let hlsPlaying = null;
+  let hlsFor = "";
+
+  function isHls(url) {
+    if (typeof url !== "string") return false;
+    return /\.m3u8(\?|#|$)/i.test(url.split("#")[0]);
+  }
+
+  /** Whether this browser needs help with one. */
+  function needsHls() {
+    return !videoBox.canPlayType("application/vnd.apple.mpegurl");
+  }
+
+  function loadHls() {
+    if (hlsLib || document.getElementById("hls-api")) return;
+    const script = document.createElement("script");
+    script.id = "hls-api";
+    // Pinned, and from the one CDN this page is willing to ask.
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js";
+    script.addEventListener("load", function () {
+      hlsLib = window.Hls && window.Hls.isSupported() ? window.Hls : null;
+      followSound();
+    });
+    document.head.appendChild(script);
+  }
+
+  /** Point the video element at a live stream, however this browser takes one. */
+  function followHls(url) {
+    // Whatever was attached before, if it was a different stream. Done here
+    // rather than by the caller so both ways of taking one — the browser's own
+    // and the library's — let go of the last.
+    if (hlsFor && hlsFor !== url) stopHls();
+    if (!needsHls()) {
+      if (videoBox.src !== url) videoBox.src = url;
+      hlsFor = url;
+      return true;
+    }
+    if (!hlsLib) {
+      loadHls();
+      return false;
+    }
+    if (hlsFor !== url) {
+      hlsPlaying = new hlsLib();
+      hlsPlaying.loadSource(url);
+      hlsPlaying.attachMedia(videoBox);
+      hlsFor = url;
+    }
+    return true;
+  }
+
+  function stopHls() {
+    if (hlsPlaying) {
+      hlsPlaying.destroy();
+      hlsPlaying = null;
+    }
+    hlsFor = "";
+  }
+
+  // ---- Vimeo ----
+  //
+  // The same arrangement as YouTube and for the same reason — their media
+  // cannot be played by anything we write — with one difference that runs
+  // through all of it: their player answers in promises, so where the track is
+  // has to be *kept* as it is reported rather than asked for when it is wanted.
+
+  let vimeoPlayer = null;
+  let vimeoReady = false;
+  let vimeoFor = "";
+  /** Where their player last said it was, because asking returns a promise. */
+  let vimeoAt = 0;
+
+  function vimeoId(url) {
+    if (typeof url !== "string") return "";
+    const found =
+      url.match(/player\.vimeo\.com\/video\/(\d+)/i) ||
+      url.match(/vimeo\.com\/(?:channels\/[\w-]+\/)?(\d+)/i);
+    return found ? found[1] : "";
+  }
+
+  function loadVimeo() {
+    if (vimeoPlayer || document.getElementById("vimeo-api")) return;
+    const script = document.createElement("script");
+    script.id = "vimeo-api";
+    script.src = "https://player.vimeo.com/api/player.js";
+    script.addEventListener("load", function () {
+      followSound();
+    });
+    document.head.appendChild(script);
+  }
+
+  function followVimeo(id, should) {
+    if (!window.Vimeo || !window.Vimeo.Player) {
+      loadVimeo();
+      return;
+    }
+    if (vimeoFor !== id) {
+      // Taken down rather than paused: their player is built around one video,
+      // and a second one in the same slot would leave the first playing behind
+      // it.
+      endVimeo();
+      const slot = document.getElementById("jukebox-vimeo-slot");
+      if (!slot) return;
+      vimeoReady = false;
+      vimeoFor = id;
+      vimeoPlayer = new window.Vimeo.Player(slot, {
+        id: id,
+        // Theirs off, ours on, for the same reason as YouTube's.
+        controls: false,
+        playsinline: true,
+      });
+      vimeoPlayer.on("timeupdate", function (at) {
+        vimeoAt = (at && at.seconds) || 0;
+      });
+      vimeoPlayer.on("ended", function () {
+        if (!heard) return;
+        send({ type: "sound", dbref: heard.dbref, action: "ended", track: heard.track });
+      });
+      vimeoPlayer.ready().then(function () {
+        vimeoReady = true;
+        vimeoPlayer.setCurrentTime(Math.max(0, soundShouldBe())).catch(function () {});
+        vimeoPlayer.play().catch(function () {
+          needsAClick = true;
+          drawSound();
+        });
+      });
+      return;
+    }
+    if (!vimeoReady) return;
+    if (Math.abs(vimeoAt - should) > 1.5) {
+      vimeoPlayer.setCurrentTime(Math.max(0, should)).catch(function () {});
+    }
+    vimeoPlayer.play().catch(function () {
+      needsAClick = true;
+      drawSound();
+    });
+  }
+
+  function stopVimeo() {
+    if (!vimeoPlayer) return;
+    // Taken down rather than paused when the track changes: their player is
+    // built around one video and swapping the id is not a thing it does.
+    if (vimeoPlayer.pause) vimeoPlayer.pause().catch(function () {});
+  }
+
+  function endVimeo() {
+    if (vimeoPlayer && vimeoPlayer.destroy) vimeoPlayer.destroy().catch(function () {});
+    vimeoPlayer = null;
+    vimeoReady = false;
+    vimeoFor = "";
+    vimeoAt = 0;
+  }
+
   /** Whether what is playing is something to look at. */
   function watchable(track) {
     if (!track) return false;
@@ -5216,7 +5379,13 @@ function makeApp(ctx, saved) {
     // the address ends in something only a picture ends in. The server has
     // nothing to go on for a written URL but the text of it, so that half is
     // worked out here.
-    return !!track.video || !!youtubeId(track.src) || looksWatchable(track.src);
+    return (
+      !!track.video ||
+      !!youtubeId(track.src) ||
+      !!vimeoId(track.src) ||
+      isHls(track.src) ||
+      looksWatchable(track.src)
+    );
   }
 
   /** Whether a written address looks like something with a picture in it. */
@@ -5334,9 +5503,17 @@ function makeApp(ctx, saved) {
   /** Play something with a picture in our own element. */
   function followVideo(track, should) {
     const want = new URL(track.src, location.href).href;
-    if (videoBox.src !== want) {
-      videoBox.src = want;
-      videoBox.currentTime = 0;
+    // A live stream is a playlist of pieces rather than a file, and how it is
+    // handed to the element depends on the browser — so that path says whether
+    // it is ready rather than assuming it.
+    if (isHls(want)) {
+      if (!followHls(want)) return;
+    } else {
+      stopHls();
+      if (videoBox.src !== want) {
+        videoBox.src = want;
+        videoBox.currentTime = 0;
+      }
     }
     if (Math.abs(videoBox.currentTime - should) > 0.5) {
       try {
@@ -5359,6 +5536,8 @@ function makeApp(ctx, saved) {
   function stopVideo() {
     if (videoBox && !videoBox.paused) videoBox.pause();
   }
+
+
 
   /** Put their player where the room says the track should be. */
   function followTube(id, should) {
@@ -5451,6 +5630,8 @@ function makeApp(ctx, saved) {
     const length = tubeNow() && tubePlayer && tubeReady && tubePlayer.getDuration
       ? tubePlayer.getDuration()
       : ours && ours.duration;
+    // A live stream has no length: it is going on now and will go on after.
+    // Reported as none, which is what leaves the handle alone.
     return isFinite(length) && length > 0 ? length : 0;
   }
 
@@ -5460,6 +5641,7 @@ function makeApp(ctx, saved) {
     if (!track || !heard.playing) {
       if (!jukebox.paused) jukebox.pause();
       stopVideo();
+      stopVimeo();
       stopTube();
       placeScreen();
       return;
@@ -5467,14 +5649,24 @@ function makeApp(ctx, saved) {
     // Something with a picture that a browser will play for us: our own
     // element, which plays the sound along with it. Before the YouTube check
     // because it is a different kind of source, not a different provider.
-    if (!youtubeId(track.src) && watchable(track)) {
+    if (!youtubeId(track.src) && !vimeoId(track.src) && watchable(track)) {
       if (!jukebox.paused) jukebox.pause();
       stopTube();
+      stopVimeo();
       followVideo(track, soundShouldBe());
       placeScreen();
       return;
     }
     stopVideo();
+    const onVimeo = vimeoId(track.src);
+    if (onVimeo) {
+      if (!jukebox.paused) jukebox.pause();
+      stopTube();
+      followVimeo(onVimeo, soundShouldBe());
+      placeScreen();
+      return;
+    }
+    stopVimeo();
     // One at a time, whichever it is. Two players both believing they are the
     // one playing is two songs at once.
     const video = youtubeId(track.src);
@@ -5530,6 +5722,17 @@ function makeApp(ctx, saved) {
    */
   function keepInStep() {
     if (!heard || !heard.playing) return;
+    // Their player answers in promises, so where it is has to be kept as it is
+    // reported rather than asked for when it is wanted. Corrected by seeking,
+    // like YouTube and for the same reason.
+    const track = playingTrack();
+    if (track && vimeoId(track.src)) {
+      if (!vimeoPlayer || !vimeoReady) return;
+      if (Math.abs(vimeoAt - soundShouldBe()) > 1.5) {
+        vimeoPlayer.setCurrentTime(Math.max(0, soundShouldBe())).catch(function () {});
+      }
+      return;
+    }
     if (tubeNow()) {
       // Their player takes a rate, but not reliably and not quietly, so a
       // YouTube track is only ever corrected by seeking — and only when it has
@@ -5563,7 +5766,7 @@ function makeApp(ctx, saved) {
    */
   function ourPlayer() {
     const track = playingTrack();
-    if (!track || youtubeId(track.src)) return null;
+    if (!track || youtubeId(track.src) || vimeoId(track.src)) return null;
     return watchable(track) ? videoBox : jukebox;
   }
 

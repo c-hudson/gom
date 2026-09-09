@@ -1818,6 +1818,57 @@ mod tests {
     }
 
     #[test]
+    fn nothing_outside_is_fetched_until_something_needs_it() {
+        // The bargain YouTube's player already made, kept for the two that
+        // joined it: a desktop that plays none of them asks none of them for
+        // anything. Everything else this page loads it serves itself.
+        let html = asset("index.html");
+        for host in ["youtube", "vimeo", "cdnjs", "hls"] {
+            assert!(
+                !html.contains(&format!("src=\"https://{host}")),
+                "{host} is fetched by the page itself"
+            );
+        }
+        let js = asset("app.js");
+        for (loader, wanted) in [
+            ("function loadHls()", "hls.min.js"),
+            ("function loadVimeo()", "player.vimeo.com/api/player.js"),
+        ] {
+            let body = body_of(&js, &format!("{loader} {{"));
+            assert!(body.contains(wanted), "{loader} fetches nothing");
+            assert!(
+                body.contains("appendChild"),
+                "{loader} never puts the script anywhere"
+            );
+            assert!(
+                body.contains("getElementById"),
+                "{loader} would fetch it twice"
+            );
+        }
+        // Asked for only where a track actually needs one.
+        assert!(body_of(&js, "function followHls(url) {").contains("loadHls()"));
+        assert!(body_of(&js, "function followVimeo(id, should) {").contains("loadVimeo()"));
+        // Pinned, so a CDN cannot decide what version this page runs.
+        assert!(js.contains("hls.js/1.5.17/"), "the library is not pinned");
+    }
+
+    #[test]
+    fn a_live_stream_is_taken_however_the_browser_takes_one() {
+        // Safari plays a `.m3u8` from `src`; everywhere else needs the
+        // library. Asking the element rather than the user agent, because the
+        // question is what it can play and that is the question it answers.
+        let js = asset("app.js");
+        let needs = body_of(&js, "function needsHls() {");
+        assert!(
+            needs.contains("canPlayType"),
+            "the browser is being guessed at rather than asked"
+        );
+        let follow = body_of(&js, "function followHls(url) {");
+        assert!(follow.contains("attachMedia"), "the library is never attached");
+        assert!(follow.contains("stopHls()"), "a stream is never let go of");
+    }
+
+    #[test]
     fn a_picture_in_a_window_is_sized_the_way_a_picture_window_is() {
         // The same rule, and deliberately the same constant: a share of the
         // screen at most, and never enlarged. A video that filled the screen
@@ -1855,13 +1906,13 @@ mod tests {
     }
 
     #[test]
-    fn there_is_one_thing_playing_and_three_ways_to_play_it() {
+    fn there_is_one_thing_playing_and_four_ways_to_play_it() {
         // The rule that mattered when there were two: whichever is carrying the
         // track, the other two are stopped. Two players both believing they are
         // the one playing is two songs at once.
         let js = asset("app.js");
         let follow = body_of(&js, "function followSound() {");
-        for stop in ["stopVideo();", "stopTube();", "jukebox.pause()"] {
+        for stop in ["stopVideo();", "stopVimeo();", "stopTube();", "jukebox.pause()"] {
             assert!(follow.contains(stop), "{stop} is never reached");
         }
         // And the picture is put over the window, or put away, on every path

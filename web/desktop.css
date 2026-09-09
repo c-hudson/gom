@@ -2875,13 +2875,26 @@ html, body {
 /* Filling whatever the screen has been given, which is a shape worked out from
    the picture's own — see `sizeToVideo`. */
 #jukebox-tube,
+#jukebox-vimeo,
 #jukebox-video {
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
 }
-#jukebox-tube iframe { width: 100%; height: 100%; border: 0; }
+#jukebox-tube iframe,
+#jukebox-vimeo iframe { width: 100%; height: 100%; border: 0; }
+
+/* Only one of the three is ever carrying the track — `followSound` sees to
+   that — so the other two are taken out of the way rather than left stacked
+   under it. Not `display: none`: see the note on the screen above. */
+#jukebox-screen > .idle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
 
 /* The hole in the window. Black rather than empty, so the shape is the same
    before the first frame arrives as after it — a stage that appeared out of
