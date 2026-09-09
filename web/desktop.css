@@ -2347,6 +2347,26 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Where somebody is connecting from, for whoever may be told.
+ *
+ * A column of its own, and only when there is one: the row is a grid, so an
+ * address squeezed into the name column would push the name about for
+ * everybody who can see one and for nobody who cannot. Monospaced and dimmed —
+ * it is a reference, read when it is looked for and ignored otherwise. */
+.explorer-hosts .explorer-row {
+  grid-template-columns: 3.6rem 1fr auto auto;
+}
+
+.explorer-host {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 12rem;
+}
+
 .explorer-state { font-size: 0.74rem; color: var(--ink-dim); white-space: nowrap; }
 .explorer-up { color: var(--tok-text); }
 .explorer-up::before {

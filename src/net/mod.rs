@@ -906,6 +906,9 @@ impl Hub {
                     "kind": one.kind,
                     "where": one.where_,
                     "connected": one.connected,
+                    // Absent for everybody who may not be told, because it was
+                    // never gathered for them — see `Found::host`.
+                    "host": one.host,
                 })
             })
             .collect();
@@ -920,6 +923,9 @@ impl Hub {
             // checkmark on it, and a profile can be changed under somebody
             // while they are connected.
             "may_see_all": crate::net::explore::may_see_everything(&self.world, who),
+            // So the window knows whether to make room for the column at all,
+            // rather than drawing an empty one for everybody else.
+            "may_see_hosts": crate::perm::may_see_hosts(&self.world, who),
             "asked": {
                 "people": ask.people,
                 "objects": ask.objects,
@@ -2120,6 +2126,12 @@ impl Hub {
             .get(target)
             .map_or_else(|| target.to_string(), |o| o.name.clone());
         let full = reach == Reach::Everything;
+        // Narrower than `full`, and separately asked. Controlling somebody is
+        // what lets you read what they said; being told what part of the world
+        // they sit in is a different question, and `@hosts` is the one place
+        // it is answered — for this, for the object explorer, and for the
+        // command itself. Your own address is always your own.
+        let addresses = viewer == target || perm::may_see_hosts(&self.world, viewer);
 
         // What was asked for, narrowed by what may be answered. Connections
         // are the only thing a stranger gets, and they get them without the
@@ -2148,7 +2160,7 @@ impl Hub {
                 // The address is dropped here rather than at the edge, and
                 // dropped by rebuilding the line: a viewer who may not have it
                 // is never handed a payload it was ever in.
-                let text = if full || !matches!(entry.kind, crate::history::Kind::Connect) {
+                let text = if addresses || !matches!(entry.kind, crate::history::Kind::Connect) {
                     entry.describe()
                 } else {
                     format!("{} connected", entry.name)

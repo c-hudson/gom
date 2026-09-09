@@ -79,6 +79,15 @@ pub struct Found {
     /// that cannot be connected, which is how the page knows not to draw a
     /// state for it at all.
     pub connected: Option<bool>,
+    /// Where they connected from, for somebody allowed to be told.
+    ///
+    /// `None` covers three different things on purpose — not a person, never
+    /// connected, and none of the asker's business — because the page has no
+    /// use for the difference and the last of the three is the reason this is
+    /// gathered rather than filtered. Somebody who may not see an address
+    /// never has one assembled, so there is nothing further out for a mistake
+    /// to leak.
+    pub host: Option<String>,
 }
 
 /// How far a search got, and whether that was all of it.
@@ -208,9 +217,11 @@ pub fn ask(
     request: &Ask,
     from: Option<Scan>,
 ) -> Answer {
+    // Asked once, here, rather than per row: it is a fact about the asker.
+    let hosts = crate::perm::may_see_hosts(world, who);
     let everything = request.all && may_see_everything(world, who);
     if everything {
-        return walk(world, presence, request, from.unwrap_or(Scan { next: 0 }));
+        return walk(world, presence, request, hosts, from.unwrap_or(Scan { next: 0 }));
     }
 
     // Everything below is a lookup. None of it touches an object that was not
@@ -232,7 +243,7 @@ pub fn ask(
         };
         for id in candidates {
             looked += 1;
-            if !keep(world, presence, id, request, &mut found) {
+            if !keep(world, presence, id, request, hosts, &mut found) {
                 continue;
             }
             if found.len() >= MOST_RESULTS {
@@ -251,7 +262,7 @@ pub fn ask(
             if world.get(*id).is_some_and(|o| o.otype == ObjType::Player) {
                 continue;
             }
-            if !keep(world, presence, *id, request, &mut found) {
+            if !keep(world, presence, *id, request, hosts, &mut found) {
                 continue;
             }
             if found.len() >= MOST_RESULTS {
@@ -271,7 +282,7 @@ pub fn ask(
 }
 
 /// One slice of a walk of the whole store.
-fn walk(world: &World, presence: &Presence, request: &Ask, from: Scan) -> Answer {
+fn walk(world: &World, presence: &Presence, request: &Ask, hosts: bool, from: Scan) -> Answer {
     let mut found = Vec::new();
     let mut looked = 0usize;
     let mut capped = false;
@@ -285,7 +296,7 @@ fn walk(world: &World, presence: &Presence, request: &Ask, from: Scan) -> Answer
         if world.get(id).is_none() {
             continue;
         }
-        if !keep(world, presence, id, request, &mut found) {
+        if !keep(world, presence, id, request, hosts, &mut found) {
             continue;
         }
         if found.len() >= MOST_RESULTS {
@@ -317,6 +328,7 @@ fn keep(
     presence: &Presence,
     id: Dbref,
     request: &Ask,
+    hosts: bool,
     into: &mut Vec<Found>,
 ) -> bool {
     let Some(object) = world.get(id) else {
@@ -355,6 +367,22 @@ fn keep(
             .map_or_else(String::new, |place| place.name.clone()),
     };
 
+    // Live if they are on a socket, remembered if they are not. Not looked up
+    // at all unless the asker may be told, which is what keeps an address out
+    // of a payload rather than merely out of a page.
+    let host = if person && hosts {
+        presence
+            .sessions_for(id)
+            .first()
+            .map(|session| session.host.clone())
+            .or_else(|| {
+                Some(world.attr_value(id, "_LAST_HOST").unwrap_or_default().to_string())
+            })
+            .filter(|host| !host.is_empty())
+    } else {
+        None
+    };
+
     into.push(Found {
         dbref: id,
         name: object.name.clone(),
@@ -366,6 +394,7 @@ fn keep(
         },
         where_,
         connected: on,
+        host,
     });
     true
 }
@@ -406,6 +435,59 @@ mod tests {
             connected,
             all,
         }
+    }
+
+    #[test]
+    fn an_address_is_gathered_only_for_somebody_who_may_be_told() {
+        // Gathered rather than filtered: somebody who may not see an address
+        // never has one assembled, so there is nothing further out for a
+        // mistake to leak. `None` covers "not allowed" and "not a person"
+        // alike, because the page has no use for the difference.
+        let (mut world, mut presence, god) = world_with(2, 0);
+        let ada = world
+            .create(ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        world.move_to(ada, Dbref::LIMBO).unwrap();
+        presence.connect(ada, "203.0.113.9");
+
+        let looking = Ask {
+            pattern: Pattern::parse("Ada"),
+            people: true,
+            objects: false,
+            connected: false,
+            all: true,
+        };
+
+        let told = ask(&world, &presence, god, &looking, None);
+        let hers = told.found.iter().find(|f| f.dbref == ada).expect("not found");
+        assert_eq!(
+            hers.host.as_deref(),
+            Some("203.0.113.9"),
+            "God was not told where somebody connected from"
+        );
+
+        // And an ordinary player is not.
+        let hidden = ask(&world, &presence, ada, &looking, None);
+        assert!(
+            hidden.found.iter().all(|f| f.host.is_none()),
+            "an address reached somebody who may not run @hosts: {:?}",
+            hidden.found
+        );
+    }
+
+    #[test]
+    fn a_thing_has_no_address_however_is_asking() {
+        let (world, presence, god) = world_with(0, 0);
+        let looking = Ask {
+            pattern: Pattern::parse(""),
+            people: false,
+            objects: true,
+            connected: false,
+            all: true,
+        };
+        let found = ask(&world, &presence, god, &looking, None);
+        assert!(!found.found.is_empty(), "nothing was found at all");
+        assert!(found.found.iter().all(|f| f.host.is_none()));
     }
 
     #[test]

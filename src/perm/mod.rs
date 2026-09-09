@@ -133,6 +133,22 @@ pub fn may_moderate(world: &World, who: Dbref) -> bool {
     may_run(world, who, "@approve")
 }
 
+/// May this person be shown where somebody connected from?
+///
+/// The same bargain [`may_moderate`] makes, for the same reason: an address is
+/// a permission, and the profile system exists so that who-may-do-what is
+/// configuration rather than code. Hung on `@hosts`, so God can grant it to a
+/// profile and every place that shows an address follows — the object
+/// explorer, the audit, and the command itself — without any of them keeping a
+/// rule of their own.
+///
+/// Deliberately **not** "whoever controls them". A wizard may edit somebody's
+/// description without being told what part of the world they sit in; those
+/// are different questions and this is the narrower one.
+pub fn may_see_hosts(world: &World, who: Dbref) -> bool {
+    may_run(world, who, "@hosts")
+}
+
 pub fn priority(world: &World, actor: Dbref) -> u8 {
     if actor == Dbref::GOD {
         return 1;
@@ -355,6 +371,41 @@ mod tests {
         assert!(!may_run(&s.world, who(&s, "player"), "@dig"));
         // But both may make things of their own.
         assert!(may_run(&s.world, who(&s, "player"), "@create"));
+    }
+
+    #[test]
+    fn an_address_is_for_god_and_admins_and_nobody_else() {
+        // The whole reason this is a command rather than a field: the profile
+        // system decides it, so God can hand `@hosts` to a profile and every
+        // place that shows an address follows. Neither the wizard nor the
+        // builder profile lists it, which is what makes it admins-only today
+        // without anything saying "admin" in code.
+        let s = scene();
+        assert!(may_see_hosts(&s.world, Dbref::GOD));
+        assert!(may_see_hosts(&s.world, who(&s, "admin")));
+        assert!(!may_see_hosts(&s.world, who(&s, "wizard")));
+        assert!(!may_see_hosts(&s.world, who(&s, "builder")));
+        assert!(!may_see_hosts(&s.world, who(&s, "player")));
+        assert!(!may_see_hosts(&s.world, who(&s, "guest")));
+    }
+
+    #[test]
+    fn controlling_somebody_is_not_being_told_where_they_are() {
+        // Deliberately narrower than `can(.., Write)`. A wizard may edit
+        // somebody's description without being told what part of the world
+        // they sit in; those are different questions.
+        let mut s = scene();
+        let wizard = who(&s, "wizard");
+        // A character who owns themselves, as one made by logging in does. The
+        // cast are God's, and a wizard may not touch God's.
+        let ada = s.world.create(ObjType::Player, "Ada", Dbref::NOTHING).unwrap();
+        s.world.set_owner(ada, ada).unwrap();
+
+        assert!(
+            can(&s.world, wizard, ada, Access::Write),
+            "a wizard cannot write to an ordinary character, so this proves nothing"
+        );
+        assert!(!may_see_hosts(&s.world, wizard));
     }
 
     #[test]

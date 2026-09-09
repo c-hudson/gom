@@ -80,6 +80,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_boot,
     },
     Command {
+        name: "@hosts",
+        aliases: &[],
+        help: "@hosts <player> — where somebody has connected from.",
+        handler: cmd_hosts,
+    },
+    Command {
         name: "@wall",
         aliases: &["@announce"],
         help: "@wall <text> — say something to everybody connected.",
@@ -543,6 +549,56 @@ fn cmd_boot(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // is not in the database — so without this line nothing anywhere says that
     // somebody was turned out rather than leaving.
     ctx.remember(crate::history::Kind::Boot, Some(name), "");
+    Ok(())
+}
+
+/// Where somebody has connected from.
+///
+/// This command is also the *permission*. `perm::may_see_hosts` asks whether
+/// somebody may run it, which is how an address becomes configuration rather
+/// than code: God can grant `@hosts` to a profile and every place that shows
+/// one follows, and neither the object explorer nor the audit needs a rule of
+/// its own. The same bargain `@approve` makes for moderation.
+///
+/// An address is a fact about a *person*, not about a character — it says
+/// roughly where they live and what else they might be logged in as. Neither
+/// the wizard nor the builder profile lists this, so it is God and admins
+/// until somebody decides otherwise.
+fn cmd_hosts(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let whom = args.trim();
+    if whom.is_empty() {
+        return Err(CmdError::NeedsArgument("@hosts <player>"));
+    }
+    let who = ctx
+        .world
+        .player_by_name(whom)
+        .or_else(|| look::resolve(ctx.world, ctx.actor, whom))
+        .filter(|t| ctx.world.is_type(*t, ObjType::Player))
+        .ok_or_else(|| fail(format!("There is no player called \"{whom}\".")))?;
+
+    let name = ctx.world.expect(who)?.name.clone();
+    let last = ctx
+        .world
+        .attr_value(who, "_LAST_HOST")
+        .unwrap_or_default()
+        .to_string();
+    let history = ctx
+        .world
+        .attr_value(who, "_LOGIN_HISTORY")
+        .unwrap_or_default()
+        .to_string();
+
+    if last.is_empty() {
+        ctx.reply(format!("{name} has never connected."));
+        return Ok(());
+    }
+    ctx.reply(format!("{name} last connected from {last}."));
+    // Newest last, which is the order it is written in, and the last few
+    // rather than all twenty: this is a question asked at a prompt.
+    let lines: Vec<&str> = history.lines().filter(|l| !l.trim().is_empty()).collect();
+    for line in lines.iter().rev().take(5).rev() {
+        ctx.reply(format!("  {line}"));
+    }
     Ok(())
 }
 

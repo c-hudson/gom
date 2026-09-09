@@ -4399,6 +4399,9 @@ function makeApp(ctx, saved) {
     // has to be explained.
     const all = parts.boxes.all.closest(".explorer-tick");
     if (all) all.hidden = !view.may_see_all;
+    // A column for addresses only where there are addresses to put in it. The
+    // rows are laid out by the list, so the list is what is told.
+    parts.list.classList.toggle("explorer-hosts", !!view.may_see_hosts);
     // It narrows people and says nothing about objects, so it stops offering
     // to when there are no people in the question.
     const only = parts.boxes.connected.closest(".explorer-tick");
@@ -4454,6 +4457,16 @@ function makeApp(ctx, saved) {
     }
 
     row.append(ref, who);
+    // Where they are connecting from, for somebody the world was willing to
+    // tell. Absent for everybody else — not blanked here, but never sent, so
+    // there is nothing in the page to be read out of it.
+    if (one.host) {
+      const from = document.createElement("span");
+      from.className = "explorer-host";
+      from.textContent = one.host;
+      from.title = "Connecting from " + one.host;
+      row.appendChild(from);
+    }
     // A chair is not asleep, it is a chair — so a thing is given no state
     // rather than one that would read as being away.
     if (one.connected !== null && one.connected !== undefined) {
