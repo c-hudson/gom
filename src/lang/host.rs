@@ -68,6 +68,8 @@ pub struct WorldHost<'a> {
     drafts: Option<&'a mut std::collections::HashMap<Dbref, Draft>>,
     /// Panels finished this tick, waiting for the hub to name and deliver them.
     shown: Vec<Shown>,
+    /// Plain messages a script has asked to put in front of somebody.
+    alerted: Vec<Alerted>,
     /// Events one script has asked another object to answer.
     ///
     /// Collected rather than fired on the spot: starting a script needs the
@@ -120,6 +122,19 @@ pub struct Explored {
     pub preset: String,
 }
 
+/// A message a script has asked to be put in front of somebody.
+///
+/// A panel with nothing in it but words and an OK, which is the shape most of
+/// what a script wants to say actually is — a refusal, a warning, a "that
+/// worked". Building one out of `new panel` / `add` / `show panel` was three
+/// statements and a list with one row in it.
+#[derive(Debug, Clone)]
+pub struct Alerted {
+    pub viewer: Dbref,
+    pub title: String,
+    pub text: String,
+}
+
 /// A panel a script has asked to be put in front of somebody.
 #[derive(Debug, Clone)]
 pub struct Shown {
@@ -142,6 +157,7 @@ impl<'a> WorldHost<'a> {
             spoken: None,
             drafts: None,
             shown: Vec::new(),
+            alerted: Vec::new(),
             sent: Vec::new(),
             opened: Vec::new(),
             explored: Vec::new(),
@@ -380,6 +396,41 @@ impl<'a> WorldHost<'a> {
         })
     }
 
+    /// Put a plain message in front of somebody.
+    ///
+    /// The same rule as a panel, and asked through the same function: a script
+    /// may reach whoever set it off, or its own owner, and God's objects are
+    /// unrestricted. A dialogue nobody asked for is somewhere between a
+    /// nuisance and an attack whether it has buttons in it or not.
+    fn alert(&mut self, viewer: Dbref, title: String, text: String) -> Result<(), String> {
+        self.may_show_to(viewer)?;
+        self.alerted.push(Alerted {
+            viewer,
+            title,
+            text,
+        });
+        Ok(())
+    }
+
+    /// Whether this script may open something on this person at all.
+    fn may_show_to(&self, viewer: Dbref) -> Result<(), String> {
+        if !self.world.is_type(viewer, ObjType::Player) {
+            return Err("only a person can be shown a window".into());
+        }
+        if viewer == self.actor || viewer == self.owner || self.owner == Dbref::GOD {
+            return Ok(());
+        }
+        let name = self
+            .world
+            .get(viewer)
+            .map(|o| o.name.clone())
+            .unwrap_or_else(|| viewer.to_string());
+        Err(format!(
+            "this script may not open a window on {name}. A script may show \
+             a panel to whoever set it off, or to its own owner."
+        ))
+    }
+
     /// Put the finished panel in front of somebody.
     ///
     /// Not just anybody: a script may open a window on whoever set off the
@@ -388,23 +439,7 @@ impl<'a> WorldHost<'a> {
     /// is somewhere between a nuisance and an attack. God's own objects are
     /// unrestricted, as they are for reaching outside.
     fn show_panel(&mut self, viewer: Dbref) -> Result<(), String> {
-        if !self.world.is_type(viewer, ObjType::Player) {
-            return Err("only a person can be shown a window".into());
-        }
-        let allowed =
-            viewer == self.actor || viewer == self.owner || self.owner == Dbref::GOD;
-        if !allowed {
-            let name = self
-                .world
-                .get(viewer)
-                .map(|o| o.name.clone())
-                .unwrap_or_else(|| viewer.to_string());
-            return Err(format!(
-                "this script may not open a window on {name}. A script may show \
-                 a panel to whoever set it off, or to its own owner."
-            ));
-        }
-
+        self.may_show_to(viewer)?;
         let me = self.me;
         let draft = self
             .drafts
@@ -512,7 +547,7 @@ impl Host for WorldHost<'_> {
         let args = &Self::meaningful(args)[..];
         if matches!(
             verb,
-            "say" | "pose" | "emote" | "tell" | "page" | "emit" | "announce"
+            "say" | "pose" | "emote" | "tell" | "page" | "emit" | "announce" | "alert"
         ) {
             let me = self.me;
             if let Some(tally) = self.spoken.as_deref_mut() {
@@ -550,6 +585,27 @@ impl Host for WorldHost<'_> {
                     .and_then(|v| self.resolve(v))
                     .ok_or_else(|| format!("I cannot find \"{}\"", Self::text_of(args, 0)))?;
                 self.out.to(who, Self::text_of(args, 1));
+                Ok(Value::Nothing)
+            }
+            // `alert <who> <what>`, which reads like `tell` because it is
+            // `tell` for something that should not scroll away: a refusal, a
+            // warning, anything somebody has to have seen. A third argument
+            // titles the window.
+            //
+            // At a terminal it *is* `tell` — there is nowhere to put a window
+            // — so a script written with this works in both places rather than
+            // going quiet in one of them.
+            "alert" => {
+                let who = args
+                    .first()
+                    .and_then(|v| self.resolve(v))
+                    .ok_or_else(|| format!("I cannot find \"{}\"", Self::text_of(args, 0)))?;
+                let text = Self::text_of(args, 1);
+                let title = match args.len() {
+                    0..=2 => String::new(),
+                    _ => Self::text_of(args, 2),
+                };
+                self.alert(who, title, text)?;
                 Ok(Value::Nothing)
             }
 
@@ -1102,6 +1158,7 @@ pub type Parts = (
     Vec<Dbref>,
     Vec<Opened>,
     Vec<Explored>,
+    Vec<Alerted>,
 );
 
 pub fn into_parts(host: WorldHost<'_>) -> Parts {
@@ -1112,6 +1169,7 @@ pub fn into_parts(host: WorldHost<'_>) -> Parts {
         host.booted,
         host.opened,
         host.explored,
+        host.alerted,
     )
 }
 
@@ -1138,7 +1196,7 @@ pub const WORDS: &[&str] = &["me", "actor", "here", "owner", "it"];
 
 /// The verbs a script may use, for `help`.
 pub const VERBS: &[&str] = &[
-    "say", "pose", "emote", "tell", "page", "emit", "announce", "wait", "move", "http",
+    "say", "pose", "emote", "tell", "alert", "page", "emit", "announce", "wait", "move", "http",
     "https", "fetch", "post", "telnet", "connect",
 ];
 
@@ -1374,6 +1432,86 @@ mod tests {
                 Outcome::Failed(e) => return Err(e.message),
             }
         }
+    }
+
+    /// Like `run`, but keeps the messages a script asked to show.
+    fn run_for_alerts(scene: &mut Scene, source: &str) -> Result<Vec<Alerted>, String> {
+        let program = Arc::new(build(source).expect("should compile"));
+        let mut vm = Vm::start(
+            program,
+            HandlerKind::On,
+            "",
+            &[],
+            Scheduler::limits_for(1),
+        )
+        .expect("nameless handler");
+
+        let (lamp, alice) = (scene.lamp, scene.alice);
+        let mut host = WorldHost::new(&mut scene.world, &scene.presence);
+        host.enter(lamp, alice, alice);
+
+        loop {
+            match vm.run(&mut host) {
+                Outcome::Finished(_) => return Ok(into_parts(host).6),
+                Outcome::Paused | Outcome::Waiting(_) => continue,
+                Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
+                Outcome::Failed(e) => return Err(e.message),
+            }
+        }
+    }
+
+    #[test]
+    fn a_script_can_put_one_message_in_front_of_somebody() {
+        // The shape most of what a script has to say actually is. Building it
+        // out of `new panel` / `add` / `show panel` was three statements and a
+        // list with one row in it.
+        let mut s = scene();
+        let shown =
+            run_for_alerts(&mut s, r#"alert the actor "The door is locked.""#).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].viewer, s.alice);
+        assert_eq!(shown[0].text, "The door is locked.");
+        assert_eq!(shown[0].title, "", "no title was asked for");
+    }
+
+    #[test]
+    fn a_message_can_be_given_a_title() {
+        let mut s = scene();
+        let shown = run_for_alerts(
+            &mut s,
+            r#"alert the actor "The door is locked." "The Cellar""#,
+        )
+        .unwrap();
+        assert_eq!(shown[0].title, "The Cellar");
+        assert_eq!(shown[0].text, "The door is locked.");
+    }
+
+    #[test]
+    fn a_message_may_not_be_thrown_at_a_stranger() {
+        // The same rule a panel follows, and asked through the same function.
+        // A dialogue nobody asked for is somewhere between a nuisance and an
+        // attack whether it has buttons in it or not.
+        let mut s = scene();
+        let stranger = s
+            .world
+            .create(ObjType::Player, "Mallory", Dbref::GOD)
+            .unwrap();
+        s.world.move_to(stranger, Dbref::LIMBO).unwrap();
+        let err = run_for_alerts(&mut s, r#"alert #{} "Buy gold""#.replace("{}", &stranger.as_i64().to_string()).as_str())
+            .unwrap_err();
+        assert!(err.contains("may not open a window"), "{err}");
+    }
+
+    #[test]
+    fn a_message_is_only_for_people() {
+        let mut s = scene();
+        let lamp = s.lamp;
+        let err = run_for_alerts(
+            &mut s,
+            &format!(r#"alert #{} "hello""#, lamp.as_i64()),
+        )
+        .unwrap_err();
+        assert!(err.contains("only a person"), "{err}");
     }
 
     /// Like `run`, but keeps the panels a script asked to open, and the drafts

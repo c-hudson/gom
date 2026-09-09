@@ -1172,12 +1172,35 @@ impl Hub {
     ) {
         use crate::net::profiles;
 
-        if !profiles::may_see(&self.world, who) {
+        // Everybody may read the profiles they hold, so this refuses only
+        // somebody with nothing to read: no profile of their own and no
+        // business seeing anybody else's. It used to refuse everybody who
+        // could not run `@profile`, which meant an ordinary player opening
+        // their own profile from their own window was told they were not
+        // allowed to look at it.
+        let visible = profiles::visible_to(&self.world, who);
+        if visible.is_empty() {
             self.send_event(
                 session,
                 serde_json::json!({
                     "type": "error",
                     "text": "You are not allowed to look at profiles.",
+                }),
+            );
+            return;
+        }
+        // Asked for one they may not see. Named rather than hidden, because
+        // which profiles exist is not the secret — what is in them is.
+        if !name.is_empty()
+            && !visible
+                .iter()
+                .any(|p| p.name == crate::perm::profile::canon(name))
+        {
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "error",
+                    "text": format!("You do not hold a profile called \"{name}\"."),
                 }),
             );
             return;
@@ -1484,6 +1507,24 @@ impl Hub {
     }
 
     /// Send structured state to one connection. Telnet connections drop it.
+    /// Put one message in front of somebody, in a window if they have one.
+    ///
+    /// Every connection they hold, because a message worth a window is worth
+    /// seeing wherever they are looking. A terminal has nowhere to put a
+    /// window and drops the event, so it is told in words as well — which is
+    /// what keeps one script working in both places rather than going quiet in
+    /// one of them.
+    pub fn show_dialog(&mut self, who: Dbref, title: &str, text: &str) {
+        let event = dialog(title, text);
+        for session in self.presence.sessions_for(who) {
+            self.to_gate(ToGate::Send {
+                session: session.id,
+                wire: Wire::Event(event.clone()),
+            });
+        }
+        self.send_text(who, text);
+    }
+
     pub fn send_event(&self, session_id: u64, event: serde_json::Value) {
         if self.live.contains(&session_id) {
             self.to_gate(ToGate::Send {
@@ -2237,7 +2278,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, wanted_profiles, remembered, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, remembered, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2253,15 +2294,33 @@ impl Hub {
             // Only the confirmation, and only to them: a refusal still reaches
             // whoever asked, and whatever the command said to the room still
             // reaches the room.
-            if quiet && !ctx.failed {
+            //
+            // A refusal now goes in a window rather than into the log. `quiet`
+            // is set by the page for a line *it* sent — dragging a picture,
+            // editing a field — and somebody who did not type anything is not
+            // watching the text window for the answer to something they did
+            // with the mouse.
+            let refused: Vec<String> = if quiet && ctx.failed {
+                let said = out
+                    .lines_for(who)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
                 out.hush(who);
-            }
+                said
+            } else {
+                if quiet {
+                    out.hush(who);
+                }
+                Vec::new()
+            };
             (
                 out,
                 moved,
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
                 ctx.leaving,
+                refused,
                 ctx.show_profiles.clone(),
                 std::mem::take(&mut ctx.remembered),
                 outcome,
@@ -2294,6 +2353,16 @@ impl Hub {
         // sessions are gone reaches nobody. `@boot`'s "You have been
         // disconnected." and `quit`'s "Goodbye." were both going nowhere.
         self.deliver_from(&out, who, origin);
+        // What the page asked for on somebody's behalf, and was refused. To
+        // the connection that asked and no other: their other windows did not
+        // do this and have no answer coming.
+        for text in refused {
+            match origin {
+                Some(session) => self.send_event(session, dialog("", &text)),
+                // No connection to name, so nowhere for a window: say it.
+                None => self.send_text(who, &text),
+            }
+        }
         if let Some(booted) = kill.1 {
             // Completely: closing the socket while the cookie is still good
             // puts a browser straight back where it was, since a page whose
@@ -2626,9 +2695,12 @@ impl Hub {
             }
             crate::lang::host::into_parts(host)
         };
-        let (out, shown, sent, booted, opened, explored) = out;
+        let (out, shown, sent, booted, opened, explored, alerted) = out;
         for panel in shown {
             self.open_panel(panel);
+        }
+        for note in alerted {
+            self.show_dialog(note.viewer, &note.title, &note.text);
         }
         // Editors a script asked for. Built here rather than in the host,
         // because the payload depends on who may read what — a permission
@@ -3196,6 +3268,19 @@ pub async fn serve_listener(
             }
         });
     }
+}
+
+/// One message for a window of its own.
+///
+/// The title may be empty, and usually is: most of these are a refusal, and a
+/// refusal that has to be titled before it can be shown is a refusal nobody
+/// will bother to write. The page picks a default.
+pub fn dialog(title: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "dialog",
+        "title": title,
+        "text": text,
+    })
 }
 
 /// Which parts of an audit a window is asking for.
@@ -3930,6 +4015,293 @@ mod tests {
         let refused = h.put_in(ada, lamp, Dbref::LIMBO).unwrap();
         assert_eq!(refused["type"], "error");
         assert_eq!(h.world.get(lamp).unwrap().location, bob);
+    }
+
+    /// A hub with a browser on it, wired to a pretend gate.
+    ///
+    /// A browser rather than a terminal because `message` is what a browser
+    /// sends, and it is answered only on a connection somebody is playing on.
+    fn with_a_browser(
+        h: &mut Hub,
+        who: Dbref,
+        session: u64,
+    ) -> mpsc::UnboundedReceiver<ToGate> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.browser_opened(session, who, "10.0.0.1", &Config::default());
+        rx
+    }
+
+    /// Every event, and every line of text, sent on one session.
+    fn heard_on(rx: &mut mpsc::UnboundedReceiver<ToGate>, want: u64)
+        -> (Vec<serde_json::Value>, Vec<String>) {
+        let (mut events, mut text) = (Vec::new(), Vec::new());
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { session, wire } = frame
+                && session == want
+            {
+                match wire {
+                    Wire::Event(event) => events.push(event),
+                    Wire::Text(line) => text.push(line),
+                }
+            }
+        }
+        (events, text)
+    }
+
+    #[test]
+    fn something_refused_from_the_desktop_is_put_in_a_window() {
+        // Somebody who did something with the mouse is not watching the log
+        // for the answer. Every one of these used to go into the text window
+        // and scroll away.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = 60;
+        let mut rx = with_a_browser(&mut h, ada, session);
+        let _ = heard_on(&mut rx, session);
+
+        // A drag the world will refuse: somebody else's thing.
+        let bob = a_player(&mut h, "Bob");
+        let lamp = h.world.create(ObjType::Thing, "Lamp", bob).unwrap();
+        h.world.move_to(lamp, bob).unwrap();
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::PutIn {
+                dbref: lamp.as_i64(),
+                into: ada.as_i64(),
+            },
+        );
+
+        let (events, _) = heard_on(&mut rx, session);
+        assert!(
+            events.iter().any(|e| e["type"] == "error"),
+            "a refused drag said nothing at all: {events:?}"
+        );
+    }
+
+    #[test]
+    fn something_typed_is_answered_where_it_was_typed() {
+        // The other half of the rule, and the half that must not have moved.
+        // A line typed into the input box or at a terminal is answered in
+        // words, on the same channel it went out on — a window in front of
+        // somebody's own typing would be an interruption, not an answer.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = 61;
+        let mut rx = with_a_browser(&mut h, ada, session);
+        let _ = heard_on(&mut rx, session);
+
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::Cmd {
+                line: "take nothing at all".to_string(),
+                quiet: false,
+            },
+        );
+
+        let (events, text) = heard_on(&mut rx, session);
+        assert!(
+            text.iter().any(|line| line.contains("no ")),
+            "a typed command was not answered in words: {text:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e["type"] == "dialog" || e["type"] == "error"),
+            "a typed command threw a window at somebody: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_of_something_the_page_sent_for_you_is_a_window() {
+        // `quiet` is the page acting on somebody's behalf — dragging a
+        // picture, editing a field — and it is exactly the case where nobody
+        // typed anything and nobody is watching the log.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = 62;
+        let mut rx = with_a_browser(&mut h, ada, session);
+        let _ = heard_on(&mut rx, session);
+
+        h.message(
+            session,
+            crate::net::ws::ClientMessage::Cmd {
+                line: "@describe #0 = mine now".to_string(),
+                quiet: true,
+            },
+        );
+
+        let (events, text) = heard_on(&mut rx, session);
+        assert!(
+            events.iter().any(|e| e["type"] == "dialog"),
+            "a refusal the page asked for went nowhere anybody would look: \
+             events {events:?}, text {text:?}"
+        );
+        assert!(
+            text.is_empty(),
+            "it was said twice, once in each place: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_from_a_script_reaches_a_terminal_too() {
+        // A terminal has nowhere to put a window and drops the event, so it is
+        // told in words as well. One script, written once, works in both
+        // places rather than going quiet in one of them.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.attach(session);
+        let _ = lines(&mut rx);
+
+        h.show_dialog(ada, "", "The door is locked.");
+
+        let (events, text) = heard_on(&mut rx, session);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "dialog" && e["text"] == "The door is locked."),
+            "no window: {events:?}"
+        );
+        assert!(
+            text.iter().any(|line| line == "The door is locked."),
+            "nothing a terminal could read: {text:?}"
+        );
+    }
+
+    #[test]
+    fn anybody_may_read_the_profile_they_hold() {
+        // "You are not allowed to look at profiles." was the answer to
+        // somebody opening their own, from their own window. What a profile
+        // grants you is a fact about what you may do; refusing to tell you is
+        // keeping a secret from the one person it is about.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.attach(session);
+        let _ = lines(&mut rx);
+
+        h.profiles(session, ada, "open", "player", None);
+
+        let mut answered = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { wire: Wire::Event(event), .. } = frame
+                && event["type"] == "profiles"
+            {
+                answered = Some(event);
+            }
+        }
+        let event = answered.expect("no profile came back at all");
+        assert_eq!(event["chosen"], "player");
+        // Read-only, and the page draws it that way.
+        assert_eq!(event["mine"], false);
+        // Their own, and nobody else's.
+        let listed: Vec<&str> = event["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, vec!["player"], "they were shown somebody else's");
+        // And who holds it is one name: their own.
+        let people = event["people"].as_array().unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0]["dbref"], ada.as_i64());
+    }
+
+    #[test]
+    fn a_profile_somebody_does_not_hold_is_not_theirs_to_read() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.attach(session);
+        let _ = lines(&mut rx);
+
+        h.profiles(session, ada, "open", "wizard", None);
+
+        let mut said = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { wire: Wire::Event(event), .. } = frame {
+                said.push(event);
+            }
+        }
+        assert!(
+            said.iter().any(|e| e["type"] == "error"),
+            "somebody was shown a profile they do not hold: {said:?}"
+        );
+        assert!(
+            !said.iter().any(|e| e["type"] == "profiles"),
+            "the refusal still sent the profile: {said:?}"
+        );
+    }
+
+    #[test]
+    fn an_administrator_still_sees_every_profile() {
+        // The wide view is a command permission and stays one.
+        let mut h = hub();
+        let session = h.log_in(Dbref::GOD, "console");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.attach(session);
+        let _ = lines(&mut rx);
+
+        h.profiles(session, Dbref::GOD, "open", "wizard", None);
+
+        let mut answered = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { wire: Wire::Event(event), .. } = frame
+                && event["type"] == "profiles"
+            {
+                answered = Some(event);
+            }
+        }
+        let event = answered.expect("God was refused their own editor");
+        assert_eq!(event["mine"], true);
+        assert!(
+            event["profiles"].as_array().unwrap().len() > 1,
+            "God was shown one profile"
+        );
+    }
+
+    #[test]
+    fn reading_a_profile_is_not_permission_to_change_it() {
+        // The whole point of the narrowing: seeing what you may do, and
+        // deciding what you may do, are different questions with different
+        // answers. Only God writes.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "10.0.0.1");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        h.attach(session);
+        let _ = lines(&mut rx);
+
+        let change = crate::net::profiles::Change {
+            all: true,
+            ..Default::default()
+        };
+        h.profiles(session, ada, "apply", "player", Some(&change));
+
+        let mut said = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { wire: Wire::Event(event), .. } = frame {
+                said.push(event);
+            }
+        }
+        assert!(
+            said.iter().any(|e| e["type"] == "error"),
+            "an ordinary player rewrote a profile: {said:?}"
+        );
+        // And nothing was written.
+        let after = crate::perm::profile::get(&h.world, "player").unwrap();
+        assert!(
+            !matches!(after.commands, crate::perm::profile::Commands::All),
+            "the player profile now grants everything"
+        );
     }
 
     #[test]
@@ -8174,12 +8546,37 @@ mod tests {
         assert_eq!(seen.len(), 1, "the editor was broadcast: {seen:?}");
         assert_eq!(seen[0]["mine"], false, "an admin was offered the pencil");
 
-        // An ordinary player may not look at all.
+        // An ordinary player may look at their own, and only their own. This
+        // used to refuse them outright, which meant somebody opening their own
+        // profile from their own window was told they were not allowed to look
+        // at it.
         h.message(
             2,
             crate::net::ws::ClientMessage::Profiles {
                 action: "open".to_string(),
                 name: String::new(),
+                change: None,
+            },
+        );
+        let events = drain_events(&mut rx);
+        let theirs: Vec<&serde_json::Value> =
+            events.iter().filter(|e| e["type"] == "profiles").collect();
+        assert_eq!(theirs.len(), 1, "an ordinary player was refused: {events:?}");
+        assert_eq!(theirs[0]["mine"], false, "they were offered the pencil");
+        let listed: Vec<&str> = theirs[0]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, vec!["player"], "they were shown somebody else's");
+
+        // And somebody else's is still not theirs to read.
+        h.message(
+            2,
+            crate::net::ws::ClientMessage::Profiles {
+                action: "open".to_string(),
+                name: "admin".to_string(),
                 change: None,
             },
         );

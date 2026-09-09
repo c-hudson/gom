@@ -1755,6 +1755,57 @@ mod tests {
     }
 
     #[test]
+    fn what_the_desktop_refuses_is_shown_in_a_window() {
+        // Errors used to be written into the text window, where somebody who
+        // had just done something with the mouse was not looking, and where
+        // the next line of chat scrolled them away.
+        let js = asset("app.js");
+        let receiving = body_of(&js, "function receive(message) {");
+        assert!(
+            receiving.contains("showDialog({ text: message.text })"),
+            "a refusal from the desktop still goes into the log"
+        );
+        assert!(
+            !receiving.contains("write(message.text, \"error\")"),
+            "it is still being written into the text window as well"
+        );
+    }
+
+    #[test]
+    fn there_is_one_message_window_and_it_cannot_stack() {
+        // One key, so a second message replaces the first rather than piling
+        // up. A window that stacked would let a script in a loop paper over
+        // the whole desktop.
+        let js = asset("app.js");
+        let dialog = body_of(&js, "function showDialog(message) {");
+        assert!(dialog.contains("key: DIALOG"), "each message gets its own window");
+        assert!(dialog.contains("dialog-ok"), "there is no OK to press");
+        assert!(
+            dialog.contains("ok.addEventListener(\"click\", made.close)"),
+            "OK does not close it"
+        );
+        assert!(
+            dialog.contains("alertdialog"),
+            "a screen reader is left to notice the window by itself"
+        );
+        // The X on the title bar comes free with every window; this is the
+        // check that it is a real window and not something hand-drawn.
+        assert!(dialog.contains("makeWindow({"), "it is not a window at all");
+        // And it survives a desktop swap, because an unread message is exactly
+        // the thing that should.
+        assert!(dialog.contains("opening.set("), "an unread message is lost on a swap");
+    }
+
+    #[test]
+    fn an_empty_message_opens_nothing() {
+        // A window with no words in it is worse than no window: there is
+        // nothing to read and something to dismiss.
+        let js = asset("app.js");
+        let dialog = body_of(&js, "function showDialog(message) {");
+        assert!(dialog.contains("if (!text) return;"), "an empty message opens a window");
+    }
+
+    #[test]
     fn a_promise_to_reconnect_is_answered_one_way_or_the_other() {
         // "Reconnecting…" used to be written and then never spoken to again.
         // It now ends in one of two places: back on the socket, or on the

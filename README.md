@@ -513,7 +513,28 @@ the world underneath you.
 
 ## Windows a script can open
 
-A script can put a window in front of somebody and ask them a question:
+When all a script has to do is *say* one thing, `alert` says it in a window
+with an OK, rather than into the log where the next line of chat scrolls it
+away:
+
+```
+on double_click
+  alert the actor "The bell is cracked." "The Bell"
+end double_click
+```
+
+The title is optional, and usually left out — most of these are refusals. A
+terminal has nowhere to put a window, so it is told in words instead: one
+script, written once, works in both places.
+
+The same window is what the desktop uses for everything it refuses. A line
+*typed* into the input box is answered in the log, where the answer belongs
+beside the question; anything done with the mouse is answered in a window,
+because nobody who has just dragged something is watching the log for the
+result.
+
+When there is a question to ask rather than something to say, a panel holds a
+list and some buttons:
 
 ```
 on double_click

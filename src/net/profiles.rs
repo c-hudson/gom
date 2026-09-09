@@ -30,9 +30,29 @@ use crate::db::world::World;
 use crate::perm;
 use crate::perm::profile::{self, Commands, Profile, Scope};
 
-/// Whether this person may open the editor at all.
+/// Whether this person may look at **every** profile there is.
 pub fn may_see(world: &World, who: Dbref) -> bool {
     perm::may_run(world, who, "@profile")
+}
+
+/// The profiles this person may look at.
+///
+/// Everybody may read the ones they hold. What a profile grants you is a fact
+/// about what *you* are allowed to do, and a server that refused to tell
+/// somebody why they cannot use a command is keeping a secret from the one
+/// person it is about — which is how "You are not allowed to look at profiles"
+/// came to be the answer to somebody opening their own.
+///
+/// Seeing everybody else's is a different question, and stays where it was:
+/// whoever may run `@profile`. Changing one is God's, and is asked in
+/// [`apply`].
+pub fn visible_to(world: &World, who: Dbref) -> Vec<Profile> {
+    let every = profile::all(world);
+    if may_see(world, who) {
+        return every;
+    }
+    let held = profile::assigned_names(world, who);
+    every.into_iter().filter(|p| held.contains(&p.name)).collect()
 }
 
 /// Whether this person may change anything in it.
@@ -123,7 +143,10 @@ pub fn holders(world: &World) -> HashMap<String, Vec<Dbref>> {
 pub fn event(world: &World, who: Dbref, chosen: &str) -> serde_json::Value {
     let editing = may_edit(who);
     let held = holders(world);
-    let every = profile::all(world);
+    // Only what this person may look at. A reader who is not an administrator
+    // sees the profiles they hold and no others — not a filtered list with the
+    // rest greyed out, but a list the rest were never in.
+    let every = visible_to(world, who);
 
     let picked = profile::canon(chosen);
     let profile = every

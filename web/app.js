@@ -924,7 +924,15 @@ function makeApp(ctx, saved) {
         write(message.text);
         break;
       case "error":
-        write(message.text, "error");
+        // Every one of these came from the desktop rather than from the input
+        // box: a typed command's refusal comes back as text, on the same
+        // channel the command itself went out on. Somebody who did something
+        // with the mouse is not watching the log for the answer, so the answer
+        // goes where they are looking.
+        showDialog({ text: message.text });
+        break;
+      case "dialog":
+        showDialog(message);
         break;
       case "goodbye":
         // The close that follows is a logout, not a connection to be retried.
@@ -4143,6 +4151,64 @@ function makeApp(ctx, saved) {
     const time = at.slice(11, 16);
     if (!day || !time) return at;
     return day + " " + time;
+  }
+
+  // ---- Saying one thing ----
+  //
+  // The generic message window: a title bar with its close control, some
+  // words, and an OK. Everything the desktop refuses goes through here, and so
+  // does `alert` in GOMTalk, so there is one of these rather than one per
+  // caller — and one *at a time*, because a window that could stack would let
+  // a script in a loop paper over the whole screen.
+
+  const DIALOG = "dialog";
+
+  /**
+   * Put one message in front of somebody.
+   *
+   * `title` is optional and usually absent: most of these are refusals, and a
+   * refusal that had to be titled before it could be shown is a refusal
+   * nobody would bother to write.
+   */
+  function showDialog(message) {
+    const text = (message && message.text) || "";
+    if (!text) return;
+    const made = makeWindow({
+      key: DIALOG,
+      title: (message && message.title) || "GOM",
+      className: "detail-dialog",
+    });
+    // So a desktop replacing this one puts it back up: a message somebody has
+    // not read yet is exactly the thing that should survive a swap.
+    opening.set(made.key, { type: "dialog", title: message.title, text: text });
+
+    const said = document.createElement("p");
+    said.className = "dialog-text";
+    said.textContent = text;
+    made.body.appendChild(said);
+
+    const row = document.createElement("div");
+    row.className = "dialog-buttons";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "dialog-ok";
+    ok.textContent = "OK";
+    ok.addEventListener("click", made.close);
+    row.appendChild(ok);
+    made.body.appendChild(row);
+
+    // Announced rather than merely drawn, so a screen reader says it instead
+    // of leaving somebody to notice a window has appeared.
+    made.panel.setAttribute("role", "alertdialog");
+    made.panel.setAttribute("aria-label", text);
+
+    raise(made.panel);
+    // Focused, so Enter and Space dismiss it and Escape is not the only way
+    // out. Late enough that the window is in the document to be focused.
+    after(0, function () {
+      ok.focus();
+    });
+    return made;
   }
 
   /** Contents as icons, or as bigger pictures for a gallery. */
