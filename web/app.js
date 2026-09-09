@@ -1504,11 +1504,26 @@ function makeApp(ctx, saved) {
       // gone is filled before the arrangement grows.
       let slot = 0;
       let at = slotAt(slot);
-      while (slot < most && boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
+      // Bounded by how many slots there are *plus* how many are being placed,
+      // rather than by the slot count alone. Stopping at the count left every
+      // icon past it holding the same position — which is stacking, the very
+      // thing this loop exists to avoid — where carrying on gives each one a
+      // place of its own, off the side of a full desktop.
+      const limit = most + entries.length;
+      while (slot < limit && boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
         slot++;
         at = slotAt(slot);
       }
       boxes.push(iconBox(at, size));
+      // Put there *now*, not when the room says so.
+      //
+      // Placed icons are positioned and unplaced ones are laid out by the icon
+      // column, and the two know nothing about each other — so an icon waiting
+      // for its position to come back from the server sits in the column,
+      // underneath whatever is already placed over that corner of the screen.
+      // A round trip is not long, but arriving is exactly when it happens: your
+      // own icon is new to every room you walk into.
+      entry.at = { x: at.x, y: at.y };
       fresh.push({ dbref: entry.dbref, x: at.x, y: at.y });
     }
     // Told to the room, which sends it back and draws it. One extra turn, and
@@ -1521,9 +1536,44 @@ function makeApp(ctx, saved) {
     lastContents = contents;
     const order = arranged(contents);
     placeNewcomers(order);
+    spreadOut(order);
     icons.replaceChildren();
     for (const entry of order) {
       icons.appendChild(makeIcon(entry));
+    }
+  }
+
+  /**
+   * Move apart any placed icons that would be drawn on top of one another.
+   *
+   * A position belongs to the room and is the same on every screen in it, but
+   * `onScreen` pulls one onto the screen it is being drawn on — and two icons
+   * a comfortable distance apart on a wide screen clamp to the *same* place on
+   * a narrow one, where they sit exactly on top of each other and stay there.
+   *
+   * Fixed for this screen and this screen only: nothing here is reported. The
+   * room's record is what somebody arranged, and letting whoever happens to
+   * have the narrowest window rewrite it for everybody would be a worse bug
+   * than the one being fixed.
+   */
+  function spreadOut(entries) {
+    const boxes = [];
+    const most = slotCount() + entries.length;
+    for (const entry of entries) {
+      if (!entry.at) continue;
+      const size = entry.size || 64;
+      let at = onScreen(entry.at, size);
+      if (boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
+        let slot = 0;
+        let free = slotAt(slot);
+        while (slot < most && boxes.some((box) => boxesOverlap(iconBox(free, size), box))) {
+          slot++;
+          free = slotAt(slot);
+        }
+        at = free;
+        entry.at = { x: at.x, y: at.y };
+      }
+      boxes.push(iconBox(at, size));
     }
   }
 

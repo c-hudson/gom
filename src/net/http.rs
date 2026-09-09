@@ -3702,8 +3702,46 @@ mod tests {
         );
         // Bounded, because a covered desktop must not be searched for ever.
         assert!(
-            placing.contains("slot < most"),
+            placing.contains("slot < limit"),
             "the search for a free space cannot fail:\n{placing}"
+        );
+        // And the bound leaves room past the last slot. Stopping at the slot
+        // count handed every icon beyond it the same position, which is
+        // stacking — the one thing this whole search exists to avoid.
+        assert!(
+            placing.contains("most + entries.length"),
+            "a full desktop stacks everything past the last slot:\n{placing}"
+        );
+        // Put there now rather than when the room says so: an icon waiting for
+        // its position sits in the column, under whatever is already placed
+        // over that corner — and arriving is exactly when that happens.
+        assert!(
+            placing.contains("entry.at = { x: at.x, y: at.y };"),
+            "a newcomer is drawn before it has anywhere to be:\n{placing}"
+        );
+    }
+
+    #[test]
+    fn two_icons_are_never_drawn_on_top_of_one_another() {
+        // A position belongs to the room and is the same on every screen in
+        // it, but `onScreen` pulls one onto the screen being drawn on — so two
+        // icons a comfortable distance apart on a wide screen clamp to the
+        // *same* place on a narrow one and stay there.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawIcons(contents) {");
+        assert!(
+            drawing.contains("spreadOut(order)"),
+            "nothing checks that what is drawn does not overlap"
+        );
+        let spread = body_of(&js, "function spreadOut(entries) {");
+        assert!(spread.contains("onScreen("), "it deconflicts the wrong positions");
+        assert!(spread.contains("boxesOverlap"), "nothing tests for overlap");
+        // For this screen only. Letting whoever has the narrowest window
+        // rewrite the room's arrangement for everybody would be a worse bug
+        // than the one being fixed.
+        assert!(
+            !spread.contains("reportPlaces"),
+            "one narrow screen would rewrite the room's layout:\n{spread}"
         );
     }
 
