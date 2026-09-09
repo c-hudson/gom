@@ -1818,6 +1818,61 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_in_a_window_is_sized_the_way_a_picture_window_is() {
+        // The same rule, and deliberately the same constant: a share of the
+        // screen at most, and never enlarged. A video that filled the screen
+        // would bury everything it was opened from, and this one has the
+        // controls that stop it sitting underneath.
+        let js = asset("app.js");
+        let sizing = body_of(&js, "function sizeToStage(stage, w, h) {");
+        assert!(sizing.contains("PICTURE_SHARE"), "video is sized by its own rule");
+        assert!(
+            sizing.contains("Math.min(\n      1,"),
+            "a small picture would be blown up to fill the share"
+        );
+        assert!(
+            sizing.contains("style.width") && sizing.contains("style.height"),
+            "the hole is never given a shape"
+        );
+    }
+
+    #[test]
+    fn the_screen_takes_no_clicks_of_its_own() {
+        // Our controls drive the *room*. A second set that moved only this
+        // listener would put everybody out of step, so the provider's are
+        // turned off and the screen is untouchable — which also keeps it from
+        // swallowing the drag that moves the window under it.
+        let js = asset("app.js");
+        let made = body_of(&js, "function makeTube() {");
+        assert!(made.contains("controls: 0"), "their controls are on: {made}");
+        let css = asset("desktop.css");
+        let rule = css
+            .split("#jukebox-screen {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no screen rule");
+        assert!(rule.contains("pointer-events: none"), "{rule}");
+    }
+
+    #[test]
+    fn there_is_one_thing_playing_and_three_ways_to_play_it() {
+        // The rule that mattered when there were two: whichever is carrying the
+        // track, the other two are stopped. Two players both believing they are
+        // the one playing is two songs at once.
+        let js = asset("app.js");
+        let follow = body_of(&js, "function followSound() {");
+        for stop in ["stopVideo();", "stopTube();", "jukebox.pause()"] {
+            assert!(follow.contains(stop), "{stop} is never reached");
+        }
+        // And the picture is put over the window, or put away, on every path
+        // through it — a screen left behind is a black square over nothing.
+        assert!(
+            follow.matches("placeScreen();").count() >= 4,
+            "some way through this leaves the screen where it was: {follow}"
+        );
+    }
+
+    #[test]
     fn a_lost_socket_dims_the_page_rather_than_writing_a_line() {
         // It used to write "Connection lost. Reconnecting…" into the text
         // window, which is where the *world* speaks — so the next thing
@@ -1953,12 +2008,12 @@ mod tests {
     /// The elements the page itself provides, which a desktop borrows and must
     /// give back. Everything else it puts on screen it also removes, because it
     /// made the node and the node goes with it.
-    const LASTING: [&str; 13] = [
+    const LASTING: [&str; 15] = [
         "document", "window", "output", "form", "input", "desktop", "textwindow",
         "minimize", "grip", "bar", "icons", "mapPanel",
-        // Outside the desktop entirely, so that a swap cannot stop the music —
-        // which makes it the one element most in need of this rule.
-        "jukebox",
+        // Outside the desktop entirely, so that a swap cannot stop what is
+        // playing — which makes these the elements most in need of this rule.
+        "jukebox", "videoBox", "screenBox",
     ];
 
     #[test]
@@ -2887,35 +2942,71 @@ mod tests {
     }
 
     #[test]
-    fn the_youtube_frame_is_out_of_sight_but_still_rendered() {
+    fn a_parked_screen_is_still_rendered() {
         // Reported as "it only plays for one person". A frame that is not being
         // rendered is one several browsers refuse to play, so hiding it the
         // obvious way — `hidden`, or `display: none` — hides it in the one way
-        // that also silences it.
+        // that also silences it. Still true now that the screen is sometimes
+        // shown: what changed is where it goes when it is *not*.
         let html = asset("index.html");
-        let frame = html
-            .split("<div id=\"jukebox-tube\"")
-            .nth(1)
-            .and_then(|rest| rest.split('>').next())
-            .expect("there is no frame");
-        assert!(
-            !frame.contains("hidden"),
-            "the frame is hidden in the way that stops it playing: {frame}"
-        );
+        for tag in ["<div id=\"jukebox-screen\"", "<div id=\"jukebox-tube\""] {
+            let frame = html
+                .split(tag)
+                .nth(1)
+                .and_then(|rest| rest.split('>').next())
+                .unwrap_or_else(|| panic!("there is no {tag}"));
+            assert!(
+                !frame.contains("hidden"),
+                "hidden in the way that stops it playing: {frame}"
+            );
+        }
 
         let css = asset("desktop.css");
         let rule = css
-            .split("#jukebox-tube {")
+            .split("#jukebox-screen {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
-            .expect("the frame is not styled at all");
+            .expect("the screen is not styled at all");
         assert!(
             !rule.contains("display: none"),
-            "the frame is not rendered, so it will not play:\n{rule}"
+            "the screen is not rendered, so it will not play:\n{rule}"
         );
-        // Out of sight by being tiny, transparent and untouchable instead.
+        // Parked out of sight by being tiny and transparent instead.
         assert!(rule.contains("opacity: 0"), "{rule}");
+        // Untouchable in both states: our controls are in the window, and a
+        // screen that swallowed clicks would swallow the drag that moves the
+        // window it is sitting on.
         assert!(rule.contains("pointer-events: none"), "{rule}");
+    }
+
+    #[test]
+    fn the_screen_is_placed_over_the_window_rather_than_put_inside_it() {
+        // Re-parenting an iframe reloads it, so a picture moved into a window
+        // when one opened would start the track again — and every window is
+        // torn down on a desktop swap, which is the whole reason the screen
+        // lives outside the desktop in the first place.
+        let html = asset("index.html");
+        let desktop_at = html.find("<div id=\"desktop\"").expect("no desktop");
+        let screen_at = html.find("id=\"jukebox-screen\"").expect("no screen");
+        assert!(screen_at > desktop_at, "the screen is inside the desktop");
+        assert!(
+            html[desktop_at..screen_at].contains("\n</div>"),
+            "the screen is nested inside #desktop and would go with it"
+        );
+
+        let js = asset("app.js");
+        let placing = body_of(&js, "function placeScreen() {");
+        assert!(
+            placing.contains("getBoundingClientRect()"),
+            "the screen is not matched to anything"
+        );
+        assert!(placing.contains("parkScreen()"), "it is never put away again");
+        // Never moved. `appendChild` on the screen would be the bug this whole
+        // arrangement exists to avoid.
+        assert!(
+            !js.contains("appendChild(screenBox)") && !js.contains("appendChild(tube)"),
+            "the screen is being re-parented, which reloads it"
+        );
     }
 
     #[test]
@@ -2962,19 +3053,31 @@ mod tests {
         // by whichever desktop is running, the way the scrollback is.
         // Outside it, not before it: what matters is that it is a sibling of
         // `#desktop` rather than a child, so nothing that empties the desktop
-        // reaches it. The desktop is the last top-level element to close, so
-        // "not between its opening tag and its closing one" is the question.
+        // reaches it. Its own closing tag is the first one at the left margin —
+        // everything inside the desktop is indented — and it is found that way
+        // rather than by taking the last in the file, which stopped being the
+        // desktop's the moment anything else was added after it.
         let html = asset("index.html");
-        let audio = html.find("<audio id=\"jukebox\"").expect("there is no jukebox");
         let opens = html.find("<div id=\"desktop\"").expect("no desktop");
         let closes = html[opens..]
-            .rfind("\n</div>")
+            .find("\n</div>")
             .map(|at| opens + at)
             .expect("the desktop never closes");
-        assert!(
-            audio < opens || audio > closes,
-            "the jukebox is inside the desktop and would be torn down with it"
-        );
+        // The audio, and the screen with it: a picture torn down mid-track is
+        // the same bug as a song cut off mid-bar, and the screen is the harder
+        // of the two to put back, since re-parenting a frame reloads it.
+        for (what, tag) in [
+            ("the jukebox", "<audio id=\"jukebox\""),
+            ("the screen", "<div id=\"jukebox-screen\""),
+        ] {
+            let at = html
+                .find(tag)
+                .unwrap_or_else(|| panic!("there is no {what}"));
+            assert!(
+                at < opens || at > closes,
+                "{what} is inside the desktop and would be torn down with it"
+            );
+        }
         // And the desktop really is what gets emptied, or this proves nothing.
         assert!(
             asset("app.js").contains("windows.forEach(function (panel) {"),

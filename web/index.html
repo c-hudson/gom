@@ -124,8 +124,21 @@
      desktop is running, exactly the way the scrollback survives. -->
 <audio id="jukebox" preload="none"></audio>
 
-<!-- Where a YouTube track plays, and out here for the same reason as the
-     audio above: a desktop swap must not stop the music.
+<!-- The screen, and out here for the same reason as the audio above: a desktop
+     swap must not stop what is playing.
+
+     Which is also why it is not *inside* the window that shows it. Re-parenting
+     an iframe reloads it, so a picture that moved into a window when one opened
+     would start the track again — and a window is torn down on every deploy.
+     It stays here and is *positioned over* a hole in the window instead, which
+     is what `placeScreen` does.
+
+     Parked out of sight when there is nothing to look at, and deliberately not
+     `display: none`: a frame that is not being rendered is one several browsers
+     refuse to play, so hiding it the obvious way is hiding it in the one way
+     that also silences it.
+
+     Where a YouTube track plays.
 
      Empty, and it stays empty until somebody plays a YouTube link — the script
      and the iframe are fetched then and not before, so a desktop that never
@@ -133,7 +146,10 @@
      only way its audio can be played at all: the media itself is signed,
      IP-locked and served without CORS, so nothing we could write would be
      allowed to read it. -->
-<div id="jukebox-tube"><div id="jukebox-tube-slot"></div></div>
+<div id="jukebox-screen">
+  <div id="jukebox-tube"><div id="jukebox-tube-slot"></div></div>
+  <video id="jukebox-video" playsinline preload="none"></video>
+</div>
 
 <!-- The shell, not the desktop. It holds the socket and imports the desktop
      behind it, so a new front end can be brought in without dropping the

@@ -2842,17 +2842,24 @@ html, body {
 .sound-danger { color: var(--danger-ink); }
 .sound-danger:hover { background: var(--danger); color: var(--on-accent); }
 
-/* Where a YouTube track plays.
+/* The screen: where anything with a picture plays.
  *
- * Out of sight, and deliberately **not** `display: none`. A frame that is not
- * being rendered is one several browsers refuse to play — so hiding it the
- * obvious way is hiding it in the one way that also silences it. It is a
- * one-pixel square in a corner instead, transparent and untouchable: rendered,
- * so it plays, and invisible, so nobody has to look at it.
+ * Parked out of sight when there is nothing to look at, and deliberately
+ * **not** `display: none`. A frame that is not being rendered is one several
+ * browsers refuse to play — so hiding it the obvious way is hiding it in the
+ * one way that also silences it. A one-pixel square in a corner instead,
+ * transparent and untouchable: rendered, so it plays, and invisible, so nobody
+ * has to look at it.
  *
- * There is no video to see in any case. What is wanted from YouTube here is
- * the sound. */
-#jukebox-tube {
+ * When there *is* something to look at, `placeScreen` gives this a position and
+ * a size in pixels, matched to the hole in the media window, and those override
+ * everything here. It is never moved into the window: re-parenting an iframe
+ * reloads it, and the window is torn down on every deploy.
+ *
+ * Untouchable in both states. Our own controls are in the window, and a screen
+ * that swallowed clicks would swallow the drag that moves the window it is
+ * sitting on. */
+#jukebox-screen {
   position: fixed;
   left: 0;
   bottom: 0;
@@ -2861,6 +2868,29 @@ html, body {
   opacity: 0;
   pointer-events: none;
   z-index: -1;
+  overflow: hidden;
+  background: #000;
+}
+
+/* Filling whatever the screen has been given, which is a shape worked out from
+   the picture's own — see `sizeToVideo`. */
+#jukebox-tube,
+#jukebox-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+#jukebox-tube iframe { width: 100%; height: 100%; border: 0; }
+
+/* The hole in the window. Black rather than empty, so the shape is the same
+   before the first frame arrives as after it — a stage that appeared out of
+   nowhere when a picture loaded would shift everything under it. */
+.media-stage {
+  display: block;
+  width: 100%;
+  background: #000;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 

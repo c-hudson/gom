@@ -3421,6 +3421,11 @@ function makeApp(ctx, saved) {
       panel.style.height = height + "px";
       panel.style.left = left + "px";
       panel.style.top = top + "px";
+      // A window being resized is a window whose hole has moved, and nothing in
+      // CSS follows a fixed box. Straight away rather than on a timer: this
+      // already runs once a frame, and a queue of sixty deferred calls a second
+      // would be worse than the one measurement it saves.
+      placeScreen();
     };
     // Written when the drag ends rather than on every frame: a resize is
     // sixty positions a second and only the last one is where it was left.
@@ -3497,6 +3502,8 @@ function makeApp(ctx, saved) {
     dragBy(panel, panel, DRAG_SURFACES, function (at) {
       dragging = true;
       rememberWindow(key, at);
+      // The picture goes with the window it is sitting on.
+      placeScreen();
     }, function () {
       dragging = false;
       restoreTo.delete(key);
@@ -3587,6 +3594,9 @@ function makeApp(ctx, saved) {
     windows.forEach(function (other) {
       other.classList.toggle("window-active", other === panel);
     });
+    // The screen sits just above one window. Raising any window changes which
+    // of them that is, or whether the picture should be covered at all.
+    placeScreen();
   }
 
   /**
@@ -5092,6 +5102,10 @@ function makeApp(ctx, saved) {
   // nothing at all.
 
   const tube = document.getElementById("jukebox-tube");
+  /** The box both pictures live in, positioned over the window that shows it. */
+  const screenBox = document.getElementById("jukebox-screen");
+  /** Our own player, for anything a browser will play for us. */
+  const videoBox = document.getElementById("jukebox-video");
   /** Their player object, once it exists. */
   let tubePlayer = null;
   let tubeReady = false;
@@ -5136,8 +5150,13 @@ function makeApp(ctx, saved) {
   function makeTube() {
     if (tubePlayer || !window.YT || !window.YT.Player) return;
     tubePlayer = new window.YT.Player("jukebox-tube-slot", {
-      height: "0",
-      width: "0",
+      // Filling whatever the screen has been given, rather than the nothing it
+      // used to be told to fill: there is a picture to see now.
+      height: "100%",
+      width: "100%",
+      // Still no controls of their own. Ours drive the *room*, and a second set
+      // that moved only this listener would put everybody out of step — which
+      // is also why the screen takes no clicks at all.
       playerVars: { autoplay: 0, controls: 0, disablekb: 1, playsinline: 1 },
       events: {
         onReady: function () {
@@ -5176,6 +5195,169 @@ function makeApp(ctx, saved) {
 
   function stopTube() {
     if (tubePlayer && tubeReady && tubePlayer.pauseVideo) tubePlayer.pauseVideo();
+  }
+
+  // ---- The screen ----
+  //
+  // Anything with a picture plays in a box that lives outside the desktop and
+  // is *positioned over* a hole in the media window. Not inside it:
+  // re-parenting an iframe reloads it, so a picture that moved in when a window
+  // opened would start the track again — and every window is torn down on a
+  // desktop swap, which is the whole reason the audio lives out there too.
+  //
+  // The cost is that the two have to be kept in step by hand, which is what
+  // `placeScreen` is, and why it is called from everything that can move a
+  // window.
+
+  /** Whether what is playing is something to look at. */
+  function watchable(track) {
+    if (!track) return false;
+    // Either the server said so — it stored the file and knows its type — or
+    // the address ends in something only a picture ends in. The server has
+    // nothing to go on for a written URL but the text of it, so that half is
+    // worked out here.
+    return !!track.video || !!youtubeId(track.src) || looksWatchable(track.src);
+  }
+
+  /** Whether a written address looks like something with a picture in it. */
+  function looksWatchable(url) {
+    if (typeof url !== "string") return false;
+    const path = url.split("?")[0].split("#")[0].toLowerCase();
+    return /\.(mp4|webm|ogv|m4v|mov)$/.test(path);
+  }
+
+  /**
+   * Put the screen over the hole in the window, or put it away.
+   *
+   * Called from everything that can move a window, because a fixed box over a
+   * window has to be told when the window moves — there is no arrangement in
+   * CSS that would follow it.
+   */
+  function placeScreen() {
+    if (!screenBox) return;
+    const track = playingTrack();
+    if (!heard || !watchable(track)) {
+      parkScreen();
+      return;
+    }
+    const stage = document.querySelector(
+      '.detail[data-dbref="' + String(heard.dbref) + '"] .media-stage'
+    );
+    if (!stage) {
+      parkScreen();
+      return;
+    }
+    const box = stage.getBoundingClientRect();
+    // A window that is minimised, closing, or not laid out yet measures as
+    // nothing. Covering the corner of the screen with a black square would be
+    // worse than showing no picture.
+    if (box.width < 2 || box.height < 2) {
+      parkScreen();
+      return;
+    }
+    const panel = stage.closest(".detail");
+    screenBox.style.left = Math.round(box.left) + "px";
+    screenBox.style.top = Math.round(box.top) + "px";
+    screenBox.style.width = Math.round(box.width) + "px";
+    screenBox.style.height = Math.round(box.height) + "px";
+    screenBox.style.opacity = "1";
+    // Just above the window it is sitting on, so a window raised over that one
+    // covers the picture as it covers everything else. `topmost` is pushed past
+    // it so the *next* window raised clears it.
+    const under = Number(panel && panel.style.zIndex) || 0;
+    screenBox.style.zIndex = String(under + 1);
+    if (topmost <= under + 1) topmost = under + 1;
+  }
+
+  /**
+   * Give the hole a shape, by the same rules a picture window follows.
+   *
+   * `PICTURE_SHARE` of the screen at most and never enlarged, exactly as
+   * `sizeToPicture` does it — a window that filled the screen would bury
+   * everything it was opened from, and this one has controls under it that
+   * have to stay reachable.
+   *
+   * The shape comes from the picture where the picture will say: our own
+   * element reports `videoWidth` once it has read enough of the file. An embed
+   * says nothing, so it is taken as sixteen by nine, which is what it will be.
+   */
+  function sizeToStage(stage, w, h) {
+    const wide = w || 16;
+    const high = h || 9;
+    const scale = Math.min(
+      1,
+      (window.innerWidth * PICTURE_SHARE) / wide,
+      (window.innerHeight * PICTURE_SHARE) / high
+    );
+    stage.style.width = Math.round(wide * scale) + "px";
+    stage.style.height = Math.round(high * scale) + "px";
+  }
+
+  /**
+   * Show or hide the hole in one window, and shape it.
+   *
+   * The natural size is asked of the element rather than waited for: a video
+   * reports nothing until it has read its own header, so this is called again
+   * from `loadedmetadata` when the real shape arrives.
+   */
+  function fitStage(panel) {
+    const stage = panel.querySelector(".media-stage");
+    if (!stage) return;
+    const track = playingTrack();
+    const wanted = !!heard && String(heard.dbref) === panel.dataset.dbref && watchable(track);
+    stage.hidden = !wanted;
+    if (!wanted) return;
+    // Sixteen by nine unless our own element has read a real shape, which it
+    // only has for something it is playing itself.
+    const ours = videoBox && videoBox.videoWidth > 0 && !youtubeId(track.src);
+    sizeToStage(stage, ours ? videoBox.videoWidth : 16, ours ? videoBox.videoHeight : 9);
+  }
+
+  /** Every media window: shape its hole, then put the screen over it. */
+  function fitScreens() {
+    for (const panel of document.querySelectorAll(".detail-sound")) fitStage(panel);
+    placeScreen();
+  }
+
+  /** Back to the invisible corner. Still rendered — see index.html. */
+  function parkScreen() {
+    if (!screenBox) return;
+    screenBox.style.left = "0px";
+    screenBox.style.top = "auto";
+    screenBox.style.bottom = "0px";
+    screenBox.style.width = "1px";
+    screenBox.style.height = "1px";
+    screenBox.style.opacity = "0";
+    screenBox.style.zIndex = "-1";
+  }
+
+  /** Play something with a picture in our own element. */
+  function followVideo(track, should) {
+    const want = new URL(track.src, location.href).href;
+    if (videoBox.src !== want) {
+      videoBox.src = want;
+      videoBox.currentTime = 0;
+    }
+    if (Math.abs(videoBox.currentTime - should) > 0.5) {
+      try {
+        videoBox.currentTime = Math.max(0, should);
+      } catch (e) {
+        // Not seekable yet. The next tick of `keepInStep` will try again.
+      }
+    }
+    if (videoBox.paused) {
+      const started = videoBox.play();
+      if (started && started.catch) {
+        started.catch(function () {
+          needsAClick = true;
+          drawSound();
+        });
+      }
+    }
+  }
+
+  function stopVideo() {
+    if (videoBox && !videoBox.paused) videoBox.pause();
   }
 
   /** Put their player where the room says the track should be. */
@@ -5239,6 +5421,9 @@ function makeApp(ctx, saved) {
     heardAt = performance.now();
     followSound();
     drawSound();
+    // After drawing, so the hole is measured at the size it has just been
+    // given rather than the one it had a moment ago.
+    fitScreens();
   }
 
   /** Which entry is playing, if any. */
@@ -5262,9 +5447,10 @@ function makeApp(ctx, saved) {
 
   /** How long the track is, once whoever is playing it has found out. */
   function soundLength() {
+    const ours = ourPlayer();
     const length = tubeNow() && tubePlayer && tubeReady && tubePlayer.getDuration
       ? tubePlayer.getDuration()
-      : jukebox.duration;
+      : ours && ours.duration;
     return isFinite(length) && length > 0 ? length : 0;
   }
 
@@ -5273,18 +5459,34 @@ function makeApp(ctx, saved) {
     const track = playingTrack();
     if (!track || !heard.playing) {
       if (!jukebox.paused) jukebox.pause();
+      stopVideo();
       stopTube();
+      placeScreen();
       return;
     }
+    // Something with a picture that a browser will play for us: our own
+    // element, which plays the sound along with it. Before the YouTube check
+    // because it is a different kind of source, not a different provider.
+    if (!youtubeId(track.src) && watchable(track)) {
+      if (!jukebox.paused) jukebox.pause();
+      stopTube();
+      followVideo(track, soundShouldBe());
+      placeScreen();
+      return;
+    }
+    stopVideo();
     // One at a time, whichever it is. Two players both believing they are the
     // one playing is two songs at once.
     const video = youtubeId(track.src);
     if (video) {
       if (!jukebox.paused) jukebox.pause();
       followTube(video, soundShouldBe());
+      placeScreen();
       return;
     }
     stopTube();
+    // Nothing to look at, so nothing on screen.
+    placeScreen();
     // Compared as the browser resolves it, or a relative `/sound/5` would never
     // equal the absolute address the element reports back.
     const want = new URL(track.src, location.href).href;
@@ -5309,8 +5511,10 @@ function makeApp(ctx, saved) {
 
   /** Seek, and survive a browser that is not ready to be seeked yet. */
   function seekTo(seconds) {
+    const playing = ourPlayer();
+    if (!playing) return;
     try {
-      jukebox.currentTime = Math.max(0, seconds);
+      playing.currentTime = Math.max(0, seconds);
     } catch (e) {
       // Nothing loaded far enough to seek into. The next report will try again.
     }
@@ -5336,14 +5540,31 @@ function makeApp(ctx, saved) {
       }
       return;
     }
-    if (jukebox.paused) return;
-    const drift = jukebox.currentTime - soundShouldBe();
+    // Whichever of ours is carrying the track. A video plays its own sound, so
+    // it is kept in step exactly as the audio element is — the correction is
+    // about the clock, not about whether there is a picture.
+    const playing = ourPlayer();
+    if (!playing || playing.paused) return;
+    const drift = playing.currentTime - soundShouldBe();
     if (Math.abs(drift) > 0.5) {
       seekTo(soundShouldBe());
-      jukebox.playbackRate = 1;
+      playing.playbackRate = 1;
       return;
     }
-    jukebox.playbackRate = Math.abs(drift) > 0.1 ? (drift > 0 ? 0.99 : 1.01) : 1;
+    playing.playbackRate = Math.abs(drift) > 0.1 ? (drift > 0 ? 0.99 : 1.01) : 1;
+  }
+
+  /**
+   * Which of our two elements is carrying the track, if either.
+   *
+   * The audio element and the video element are the same thing as far as
+   * everything above is concerned — a position, a rate, a length — and picking
+   * between them here is what keeps the rest from having to ask twice.
+   */
+  function ourPlayer() {
+    const track = playingTrack();
+    if (!track || youtubeId(track.src)) return null;
+    return watchable(track) ? videoBox : jukebox;
   }
 
   every(4000, keepInStep);
@@ -5364,6 +5585,17 @@ function makeApp(ctx, saved) {
   /** Once the length is known the bar can be drawn against something. */
   bind(jukebox, "loadedmetadata", drawSound);
 
+  // Our own element only knows the shape of a picture once it has read enough
+  // of the file, so the hole is measured again when it does.
+  bind(videoBox, "loadedmetadata", function () {
+    drawSound();
+    fitScreens();
+  });
+  bind(videoBox, "ended", function () {
+    if (!heard) return;
+    send({ type: "sound", dbref: heard.dbref, action: "ended", track: heard.track });
+  });
+
   function tellJukebox(action, extra) {
     if (!heard) return;
     const message = { type: "sound", dbref: heard.dbref, action: action };
@@ -5379,6 +5611,15 @@ function makeApp(ctx, saved) {
     const wrap = document.createElement("div");
     wrap.className = "sound";
     wrap.dataset.dbref = dbref;
+
+    // The hole the picture is shown through. Always built, never always shown:
+    // a stage that appeared when a video started would shift everything under
+    // it, so it is here from the start and given a height only when there is
+    // something to look at.
+    const stage = document.createElement("div");
+    stage.className = "media-stage";
+    stage.hidden = true;
+    wrap.appendChild(stage);
 
     const now = document.createElement("p");
     now.className = "sound-now";
@@ -6416,6 +6657,12 @@ function makeApp(ctx, saved) {
     // A new desktop did not open these, so it does not get to close them by
     // double-click until it has opened one itself.
     openedByClick.clear();
+    // The window the picture was sitting on is about to be removed. The track
+    // goes on playing — that is the whole reason the screen lives outside the
+    // desktop — but it is put away rather than left hanging over nothing, and
+    // the desktop that comes next puts it back when the room tells it what is
+    // playing.
+    parkScreen();
     // Which pane each person's window was showing, and what its audit was
     // filtered to. Both are rebuilt from the windows that come back up, and a
     // map that outlived every window it described would only ever grow.
