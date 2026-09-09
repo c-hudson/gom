@@ -2041,7 +2041,64 @@ mod tests {
         // And a live stream has no first frame to sit on.
         assert!(still.contains("isHls(track.src)"), "{still}");
         let follow = body_of(&js, "function followSound() {");
-        assert!(follow.contains("showAStill(track)"), "nothing ever shows one");
+        assert!(follow.contains("showAStill(trackOnDeck())"), "nothing ever shows one");
+    }
+
+    #[test]
+    fn a_youtube_video_shows_its_own_picture_before_anybody_starts_it() {
+        // One image, from the address YouTube publishes for every video. A
+        // great deal less than their player, which is a script, a frame and an
+        // ongoing conversation with their servers for somebody who has done
+        // nothing but open a window — and lazy loading that player is a rule
+        // this page keeps.
+        let js = asset("app.js");
+        let dressing = body_of(&js, "function dressStage(panel, track) {");
+        assert!(
+            dressing.contains("https://img.youtube.com/vi/"),
+            "no picture is fetched: {dressing}"
+        );
+        assert!(
+            !dressing.contains("loadYouTube"),
+            "showing a still fetches their player, which is what this avoids"
+        );
+        // Taken away once there is something over it: bytes fetched for
+        // something nobody can see are bytes wasted.
+        assert!(dressing.contains("screenHasSomething(track)"), "{dressing}");
+        assert!(dressing.contains("removeAttribute(\"src\")"), "{dressing}");
+
+        // And the screen stays off the stage until an engine actually holds
+        // something, or an empty black box would cover the very picture that
+        // was fetched.
+        let placing = body_of(&js, "function placeScreen() {");
+        assert!(placing.contains("screenHasSomething(track)"), "{placing}");
+
+        // The window is about a track before one is playing, or there would be
+        // nothing to show a picture of.
+        let deck = body_of(&js, "function trackOnDeck() {");
+        assert!(deck.contains("playingTrack()"), "{deck}");
+        assert!(deck.contains("one.waiting"), "it would offer something unapproved");
+        assert!(deck.contains("heard.review"), "a queue is not a playlist");
+    }
+
+    #[test]
+    fn a_window_somebody_put_away_stays_away_until_the_track_changes() {
+        // `shushed` is what remembers that, and it was being emptied by
+        // `placeScreen` — which runs whenever anything moves — so the memory
+        // never survived long enough to be consulted and the window reopened
+        // on every report. It is emptied when a desktop is taken down, which
+        // is the only time it should be.
+        let js = asset("app.js");
+        let placing = body_of(&js, "function placeScreen() {");
+        assert!(
+            !placing.contains("shushed.clear()"),
+            "moving the picture forgets what somebody put away: {placing}"
+        );
+        // The desktop's own `detach`, not the thin export that calls it.
+        let detaching = body_of(&js, "function detach() {");
+        assert!(
+            detaching.contains("shushed.clear()"),
+            "a new desktop inherits what the last one was told to stop asking about"
+        );
     }
 
     #[test]

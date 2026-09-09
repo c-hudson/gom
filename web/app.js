@@ -3482,11 +3482,17 @@ function makeApp(ctx, saved) {
       panel.style.height = height + "px";
       panel.style.left = left + "px";
       panel.style.top = top + "px";
-      // A window being resized is a window whose hole has moved, and nothing in
-      // CSS follows a fixed box. Straight away rather than on a timer: this
-      // already runs once a frame, and a queue of sixty deferred calls a second
-      // would be worse than the one measurement it saves.
-      placeScreen();
+      // A window being resized is a window whose hole has changed shape, not
+      // merely moved — so the hole is measured again rather than only the
+      // picture being carried to it. Without that the width followed, because
+      // the stylesheet gives the hole the window's width, and the height sat
+      // at whatever pixel value it was last given: a window that grew sideways
+      // and not downwards.
+      //
+      // Straight away rather than on a timer: this already runs once a frame,
+      // and a queue of sixty deferred calls a second would be worse than the
+      // one measurement it saves.
+      fitScreens();
     };
     // Written when the drag ends rather than on every frame: a resize is
     // sixty positions a second and only the last one is where it was left.
@@ -5484,12 +5490,12 @@ function makeApp(ctx, saved) {
    */
   function placeScreen() {
     if (!screenBox) return;
-    const track = playingTrack();
-    if (!heard || !watchable(track)) {
+    const track = trackOnDeck();
+    // Nothing to look at, or nothing in the screen to look at it with: an
+    // engine that has never been asked for anything is an empty black box, and
+    // putting one over a poster would hide the very thing it was fetched for.
+    if (!heard || !watchable(track) || !screenHasSomething(track)) {
       parkScreen();
-    // A new desktop has not been told anything yet, so it has nothing to
-    // remember about what somebody put away.
-    shushed.clear();
       return;
     }
     // Not a window on its way out. `closeWindow` marks one and takes it off
@@ -5607,6 +5613,50 @@ function makeApp(ctx, saved) {
     // only has for something it is playing itself.
     const ours = videoBox && videoBox.videoWidth > 0 && !youtubeId(track.src);
     sizeToStage(stage, ours ? videoBox.videoWidth : 16, ours ? videoBox.videoHeight : 9);
+    dressStage(panel, track);
+  }
+
+  /**
+   * Put a still behind the hole for something nobody has started yet.
+   *
+   * YouTube publishes a picture of every video at a plain address, so one
+   * image is enough — and one image is a great deal less than their player,
+   * which is a script, a frame and an ongoing conversation with their servers
+   * for somebody who has done nothing but open a window. It is still a request
+   * to Google, and it still tells them which video is being looked at; that is
+   * the whole of what this costs and it is worth knowing.
+   *
+   * Vimeo has no such address — finding a thumbnail means asking their API —
+   * so it is left alone rather than given a worse version of this.
+   */
+  function dressStage(panel, track) {
+    const poster = panel.querySelector(".media-poster");
+    if (!poster) return;
+    const video = youtubeId(track.src);
+    // Only while there is nothing over it. Once the picture is playing the
+    // screen covers the stage, and a poster underneath is bytes fetched for
+    // something nobody can see.
+    const wanted = video && !screenHasSomething(track);
+    if (!wanted) {
+      poster.hidden = true;
+      poster.removeAttribute("src");
+      return;
+    }
+    const want = "https://img.youtube.com/vi/" + video + "/hqdefault.jpg";
+    if (poster.getAttribute("src") !== want) poster.src = want;
+    poster.hidden = false;
+  }
+
+  /**
+   * Whether the screen has anything in it worth covering the stage with.
+   *
+   * An engine that has never been asked for anything is an empty black box.
+   */
+  function screenHasSomething(track) {
+    if (!track) return false;
+    if (youtubeId(track.src)) return !!tubePlayer;
+    if (vimeoId(track.src)) return !!vimeoPlayer;
+    return !!(videoBox && videoBox.src);
   }
 
   /** Every media window: shape its hole, then put the screen over it. */
@@ -5817,6 +5867,24 @@ function makeApp(ctx, saved) {
     return (heard.tracks || [])[heard.track] || null;
   }
 
+  /**
+   * The track this window is about, whether or not anything has started.
+   *
+   * Whatever is playing, and failing that the first thing `play` would reach
+   * for — so a window opened on a playlist nobody has touched yet has
+   * something to show a picture of. An approval queue is left out: it is a
+   * list of things to judge one at a time, not a playlist with a next.
+   */
+  function trackOnDeck() {
+    const playing = playingTrack();
+    if (playing) return playing;
+    if (!heard || heard.review) return null;
+    for (const one of heard.tracks || []) {
+      if (!one.waiting) return one;
+    }
+    return null;
+  }
+
   /** Where the track should be by now, in seconds. */
   function soundShouldBe() {
     if (!heard) return 0;
@@ -5853,7 +5921,7 @@ function makeApp(ctx, saved) {
       // and one that has not been started yet is given enough of the file to
       // show its first — so a media window with something waiting in it looks
       // like what is waiting rather than like a black rectangle.
-      showAStill(track);
+      showAStill(trackOnDeck());
       placeScreen();
       return;
     }
@@ -6033,6 +6101,16 @@ function makeApp(ctx, saved) {
     const stage = document.createElement("div");
     stage.className = "media-stage";
     stage.hidden = true;
+    // What is behind the picture until there is a picture. An `img` rather
+    // than a background, because it is the content of the stage rather than a
+    // decoration of it — and because every background this page paints goes
+    // through one of two places, which is a rule worth not bending for a
+    // poster.
+    const poster = document.createElement("img");
+    poster.className = "media-poster";
+    poster.alt = "";
+    poster.hidden = true;
+    stage.appendChild(poster);
     wrap.appendChild(stage);
 
     const now = document.createElement("p");
@@ -7084,6 +7162,9 @@ function makeApp(ctx, saved) {
     // the desktop that comes next puts it back when the room tells it what is
     // playing.
     parkScreen();
+    // A new desktop has not been told anything yet, so it has nothing to
+    // remember about which media windows somebody had put away.
+    shushed.clear();
     // Which pane each person's window was showing, and what its audit was
     // filtered to. Both are rebuilt from the windows that come back up, and a
     // map that outlived every window it described would only ever grow.
