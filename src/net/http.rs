@@ -652,10 +652,11 @@ async fn version(State(state): State<AppState>) -> Response {
 
 /// What somebody is told when a restart has logged them out.
 ///
-/// One sentence, kept here rather than in the page, because the page is served
-/// as a file and this is the one thing about it the server decides.
-const LOST_THE_CONNECTION: &str =
-    "The connection to the server was lost, and it did not know you when it      came back. Please connect again.";
+/// Kept here rather than in the page, because the page is served as a file and
+/// this is the one thing about it the server decides. Short on purpose: it is
+/// read by somebody who came here to get back in, not by somebody who wants
+/// the reason explained, and the form underneath is the answer.
+const LOST_THE_CONNECTION: &str = "Connection lost. Reauthentication needed.";
 
 /// Whether the login page was reached by a desktop that lost its socket.
 ///

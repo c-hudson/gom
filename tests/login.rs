@@ -169,7 +169,7 @@ fn somebody_sent_back_by_a_lost_socket_is_told_why() {
     let told = get(server.port, "/?lost=1");
     assert!(status(&told).contains("200"), "{told}");
     assert!(
-        told.contains("connection to the server was lost"),
+        told.contains("Connection lost. Reauthentication needed."),
         "no explanation on the page:\n{told}"
     );
     // Still the real login page, not a stripped-down substitute: somebody who
@@ -179,7 +179,7 @@ fn somebody_sent_back_by_a_lost_socket_is_told_why() {
     // And an ordinary visit says nothing about it.
     let ordinary = get(server.port, "/");
     assert!(
-        !ordinary.contains("connection to the server was lost"),
+        !ordinary.contains("Reauthentication needed"),
         "everybody is being told the connection was lost:\n{ordinary}"
     );
 }
@@ -195,7 +195,7 @@ fn the_login_page_cannot_be_made_to_say_something_it_was_handed() {
     let crafted = get(server.port, "/?lost=Your+account+was+closed.+Email+me.");
     assert!(!crafted.contains("Email me"), "the page repeated a link's words:\n{crafted}");
     assert!(
-        !crafted.contains("connection to the server was lost"),
+        !crafted.contains("Reauthentication needed"),
         "anything at all in the parameter turned the notice on:\n{crafted}"
     );
 }
