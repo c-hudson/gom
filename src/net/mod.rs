@@ -1201,6 +1201,22 @@ impl Hub {
             _ => None,
         };
 
+        // Whether this is playback *beginning* rather than carrying on. The
+        // page opens a window on it: somebody in the room who did not touch
+        // anything gets the controls in front of them, so there is a way to
+        // stop what they can suddenly hear.
+        //
+        // Worked out here rather than on the page, because only the server
+        // knows what the room was doing a moment ago — a page that had just
+        // arrived would read every first report as a beginning.
+        let began = match (held, next) {
+            (None, Some(state)) => !state.paused,
+            (Some(was), Some(state)) => {
+                !state.paused && (was.paused || was.track != state.track)
+            }
+            _ => false,
+        };
+
         // The one it took over from, told it has stopped. Its window is open in
         // front of somebody, showing a handle that is no longer moving.
         if let (Some(was), Some(room)) = (stopped, here) {
@@ -1215,7 +1231,10 @@ impl Hub {
             .and_then(|room| self.playing.get(&room))
             .filter(|sounding| sounding.player == player)
             .map(|sounding| sounding.state);
-        let event = music::event(&self.world, player, state.as_ref(), now);
+        let mut event = music::event(&self.world, player, state.as_ref(), now);
+        if began {
+            event["began"] = serde_json::json!(true);
+        }
         match here {
             Some(room) => self.send_room_event(room, &event),
             // Nowhere to be heard, but whoever asked still gets an answer.
@@ -8263,6 +8282,51 @@ mod tests {
         };
         assert!(!said(first), "the first one is still playing");
         assert!(said(second), "the second one did not take over");
+    }
+
+    #[test]
+    fn starting_something_says_it_has_started() {
+        // So a page can put the controls in front of somebody who did not ask
+        // for the noise they can suddenly hear. Worked out here rather than on
+        // the page, because only the server knows what the room was doing a
+        // moment ago — a page that had just arrived would read its first
+        // report as a beginning.
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        let started = drain_events(&mut rx);
+        assert!(
+            started.iter().any(|e| e["type"] == "sound" && e["began"] == true),
+            "starting said nothing about starting: {started:?}"
+        );
+
+        // Asking what is playing is not a beginning, or every arrival would
+        // have a window thrown at it.
+        control(&mut h, 1, player, "ask");
+        let asked = drain_events(&mut rx);
+        assert!(
+            asked.iter().all(|e| e["began"] != true),
+            "asking read as starting: {asked:?}"
+        );
+
+        // Nor is coming back from a pause on the same track... which it is,
+        // because the noise starts again and somebody may have closed the
+        // window in between.
+        control(&mut h, 1, player, "pause");
+        let _ = drain_events(&mut rx);
+        control(&mut h, 1, player, "play");
+        let again = drain_events(&mut rx);
+        assert!(
+            again.iter().any(|e| e["began"] == true),
+            "unpausing said nothing: {again:?}"
+        );
+
+        // Stopping is not a beginning.
+        control(&mut h, 1, player, "stop");
+        let stopped = drain_events(&mut rx);
+        assert!(stopped.iter().all(|e| e["began"] != true), "{stopped:?}");
     }
 
     #[test]

@@ -85,6 +85,9 @@ pub const VIEWS: &[&str] = &[
     "gallery",
     "script",
     "sound",
+    // The same window. `sound` is what every jukebox in every world already
+    // says, and none of them should stop working because it plays films now.
+    "media",
     "profiles",
     "profilefolder",
 ];

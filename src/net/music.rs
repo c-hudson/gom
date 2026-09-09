@@ -125,11 +125,12 @@ pub fn within_reach(world: &World, who: Dbref, player: Dbref) -> bool {
 /// build rather than one blessed object: set the view and the thing is a
 /// player, whatever it is otherwise called or however it got there.
 pub fn is_player(world: &World, id: Dbref) -> bool {
-    world
-        .attr_value(id, "VIEW")
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("sound")
+    let asked = world.attr_value(id, "VIEW").unwrap_or_default();
+    let asked = asked.trim();
+    // Two words for one window. `media` is what it is called now; `sound` is
+    // what every jukebox in every world already says, and none of them should
+    // stop working because the thing plays films as well.
+    asked.eq_ignore_ascii_case("media") || asked.eq_ignore_ascii_case("sound")
 }
 
 /// Everything this player would play, in order.

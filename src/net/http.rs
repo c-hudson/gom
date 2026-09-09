@@ -1869,6 +1869,37 @@ mod tests {
     }
 
     #[test]
+    fn something_starting_puts_the_controls_in_front_of_the_room() {
+        // A noise with no visible way to stop it is worse than no noise. The
+        // window is opened for everybody who can hear it, not only for whoever
+        // pressed play.
+        let js = asset("app.js");
+        let hearing = body_of(&js, "function hearSound(view) {");
+        assert!(
+            hearing.contains("if (view.began) offerTheControls(view, before);"),
+            "nothing opens on a track starting"
+        );
+
+        let offer = body_of(&js, "function offerTheControls(view, before) {");
+        // Not at somebody already looking at it: raising a window somebody is
+        // using takes the focus off whatever they were doing in it.
+        assert!(offer.contains("windows.has(key)"), "it reopens over itself");
+        // And not at somebody who has put it away, until the track changes.
+        assert!(offer.contains("shushed.get(view.dbref) === view.track"), "{offer}");
+        assert!(
+            offer.contains("type: \"open\""),
+            "it opens the wrong window: {offer}"
+        );
+
+        // Closing it is what says so, and it is remembered against the track.
+        let closing = body_of(&js, "function closeWindow(key) {");
+        assert!(
+            closing.contains("shushed.set(heard.dbref, heard.track)"),
+            "closing the window is not taken as an answer"
+        );
+    }
+
+    #[test]
     fn a_picture_in_a_window_is_sized_the_way_a_picture_window_is() {
         // The same rule, and deliberately the same constant: a share of the
         // screen at most, and never enlarged. A video that filled the screen

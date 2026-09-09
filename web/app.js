@@ -3556,6 +3556,13 @@ function makeApp(ctx, saved) {
   }
 
   function closeWindow(key) {
+    // Closing a media window is an answer, and it is remembered until the
+    // track changes: somebody who has seen what is playing and put the window
+    // away should not have it opened again by the same thing.
+    if (key.startsWith("object:sound:") && heard) {
+      const about = key.slice("object:sound:".length);
+      if (String(heard.dbref) === about) shushed.set(heard.dbref, heard.track);
+    }
     const panel = windows.get(key);
     if (panel) {
       // Taken out of the record at once and off the screen a moment later, so
@@ -3608,7 +3615,11 @@ function makeApp(ctx, saved) {
    * settings table — rather than inventing a second way to draw it.
    */
   function openWindow(view) {
-    const kind = view.view || "properties";
+    // One window under two names. `media` is what it is called now and `sound`
+    // is what every jukebox already says; they are folded together here rather
+    // than in nine places further down, so the key, the class and the CSS all
+    // stay as they are and no window anybody has sized moves.
+    const kind = view.view === "media" ? "sound" : view.view || "properties";
     // Not a window of its own: the profile editor is one window however it was
     // reached, so this asks for it rather than building a second, empty frame
     // around it.
@@ -5407,6 +5418,9 @@ function makeApp(ctx, saved) {
     const track = playingTrack();
     if (!heard || !watchable(track)) {
       parkScreen();
+    // A new desktop has not been told anything yet, so it has nothing to
+    // remember about what somebody put away.
+    shushed.clear();
       return;
     }
     const stage = document.querySelector(
@@ -5596,13 +5610,42 @@ function makeApp(ctx, saved) {
   let scrubbing = false;
 
   function hearSound(view) {
+    const before = heard;
     heard = view;
     heardAt = performance.now();
+    // Something started in this room. Whoever is standing here did not
+    // necessarily ask for it, and a noise with no visible way to stop it is
+    // worse than no noise — so the controls are put in front of them.
+    if (view.began) offerTheControls(view, before);
     followSound();
     drawSound();
     // After drawing, so the hole is measured at the size it has just been
     // given rather than the one it had a moment ago.
     fitScreens();
+  }
+
+  /**
+   * Which players somebody has closed the window on, and on which track.
+   *
+   * Closing it is an answer, and it is remembered until the track changes:
+   * somebody who has seen what is playing and put the window away should not
+   * have it opened again by the same thing. The next track is a new question.
+   */
+  const shushed = new Map();
+
+  function offerTheControls(view, before) {
+    const key = "object:sound:" + view.dbref;
+    // Already looking at it. Raising a window somebody is using would take the
+    // focus off whatever they were doing in it.
+    if (windows.has(key)) return;
+    // A different track from the one they dismissed, so ask again.
+    if (shushed.get(view.dbref) === view.track) return;
+    shushed.delete(view.dbref);
+    const _ = before;
+    // `open`, not `properties`: this wants the media window, and a player is a
+    // player because of its `VIEW`, so a double-click reaches it without
+    // running any script on the way.
+    send({ type: "open", dbref: view.dbref });
   }
 
   /** Which entry is playing, if any. */

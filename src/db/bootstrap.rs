@@ -312,12 +312,12 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
     match existing(world, "sound-player") {
         Some(id) => {
             if refresh(world, id, write_sound_player) {
-                tracing::info!("the Sound Player has been brought up to date");
+                tracing::info!("the Media Player has been brought up to date");
             }
         }
         None => {
             if world.exists(Dbref::LIMBO)
-                && let Ok(id) = world.create(ObjType::Thing, "Sound Player", god)
+                && let Ok(id) = world.create(ObjType::Thing, "Media Player", god)
             {
                 added += 1;
                 world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
@@ -334,11 +334,11 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
     match existing(world, "sound-approval") {
         Some(id) => {
             if refresh(world, id, write_sound_approval) {
-                tracing::info!("the Sound Approval has been brought up to date");
+                tracing::info!("the Media Approval has been brought up to date");
             }
         }
         None => {
-            if let Ok(id) = world.create(ObjType::Thing, "Sound Approval", god) {
+            if let Ok(id) = world.create(ObjType::Thing, "Media Approval", god) {
                 added += 1;
                 world.move_to(id, admin).expect("the Admin object exists");
                 let _ = world.set_attr_internal(id, TOOL_ATTR, "sound-approval");
@@ -616,7 +616,22 @@ end double_click
 /// Its `TEXT` is the playlist, and its playlist starts out explaining itself.
 /// Lines that are not web addresses are skipped, so the instructions can live
 /// in the thing they are instructions for and cost nothing.
+/// Rename a seeded tool, if this server is what named it.
+///
+/// Only the name. `_TOOL` is how the seeder finds what it wrote, so changing
+/// that would make it fail to recognise its own work and seed a second of
+/// everything on the next boot. And only where the name is one this server
+/// chose: anything renamed by hand is somebody's, and an upgrade that quietly
+/// took that away would be worse than one that never ran.
+fn rename_tool(world: &mut World, id: Dbref, was: &str, now: &str) {
+    if world.get(id).map(|o| o.name.as_str()) != Some(was) {
+        return;
+    }
+    let _ = world.set_name(id, now);
+}
+
 fn write_sound_player(world: &mut World, id: Dbref) {
+    rename_tool(world, id, "Sound Player", "Media Player");
     let _ = world.set_attr_internal(
         id,
         "DESC",
@@ -675,6 +690,7 @@ fn write_sound_player(world: &mut World, id: Dbref) {
 /// approved is ever heard — and nothing about it is broadcast to the room,
 /// because judging a sound is not something a room does together.
 fn write_sound_approval(world: &mut World, id: Dbref) {
+    rename_tool(world, id, "Sound Approval", "Media Approval");
     let _ = world.set_attr_internal(
         id,
         "DESC",
@@ -691,7 +707,7 @@ fn write_sound_approval(world: &mut World, id: Dbref) {
 
 /// The profile editor, as an object.
 ///
-/// A view and nothing else, like the Sound Player: the window is opened by what
+/// A view and nothing else, like the Media Player: the window is opened by what
 /// the object says it is, so a script would only get in the way of the
 /// double-click that opens it.
 ///
@@ -1241,8 +1257,8 @@ mod tests {
         assert_eq!(
             seeded, 12,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
-             Approval Gallery, Sound Approval, Profiles, All Profiles, Connect \
-             Four and the Sound Player"
+             Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
+             Four and the Media Player"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1636,6 +1652,59 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_this_server_named_is_renamed_and_one_somebody_else_named_is_not() {
+        // Only the name changes, and only where the name is one this server
+        // chose. `_TOOL` is how the seeder finds what it wrote — change that
+        // and it stops recognising its own work and seeds a second of
+        // everything on the next boot.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        seed_admin_tools(&mut w);
+        let player = w
+            .iter()
+            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == "sound-player")
+            .expect("no player")
+            .id;
+
+        // As an older world has it.
+        w.set_name(player, "Sound Player").unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.get(player).unwrap().name, "Media Player");
+        assert_eq!(
+            w.attr_value(player, TOOL_ATTR),
+            Some("sound-player"),
+            "the marker moved, so the next boot would seed a second one"
+        );
+
+        // Somebody's own name is somebody's own.
+        w.set_name(player, "The Wurlitzer").unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.get(player).unwrap().name, "The Wurlitzer");
+
+        // And seeding again makes nothing new, whichever name it is wearing.
+        let before = w.iter().count();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.iter().count(), before, "a second set of tools appeared");
+    }
+
+    #[test]
+    fn a_jukebox_answers_to_either_word_for_what_it_is() {
+        // `media` is what it is called now; `sound` is what every jukebox in
+        // every world already says, and none of them should stop working
+        // because the thing plays films as well.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let thing = w.create(ObjType::Thing, "Wurlitzer", Dbref::GOD).unwrap();
+
+        w.set_attr(thing, "VIEW", "sound", Dbref::GOD).unwrap();
+        assert!(crate::net::music::is_player(&w, thing));
+        w.set_attr(thing, "VIEW", "media", Dbref::GOD).unwrap();
+        assert!(crate::net::music::is_player(&w, thing));
+        w.set_attr(thing, "VIEW", "folder", Dbref::GOD).unwrap();
+        assert!(!crate::net::music::is_player(&w, thing));
+    }
+
+    #[test]
     fn a_playlist_somebody_has_written_survives_a_restart() {
         // `seed_admin_tools` runs on every start, and the playlist is exactly
         // the part somebody is expected to change. A starting point that came
@@ -1768,7 +1837,7 @@ mod tests {
             tools.len(),
             12,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
-             Sound Approval, Profiles, All Profiles, Connect Four and the \
+             Media Approval, Profiles, All Profiles, Connect Four and the \
              Sound Player"
         );
         for id in tools {
@@ -1786,8 +1855,8 @@ mod tests {
             "Object Explorer",
             "Approval Gallery",
             "Connect Four",
-            "Sound Player",
-            "Sound Approval",
+            "Media Player",
+            "Media Approval",
             "Profiles",
             "All Profiles",
         ] {
