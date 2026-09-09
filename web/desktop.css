@@ -2685,6 +2685,11 @@ html, body {
  * Built from the same tokens as everything else, and given no colour of its
  * own: the one thing worth picking out is the track actually playing. */
 .detail-sound { width: min(400px, 92vw); }
+/* Wider while there is something to look at. A handle and five buttons want a
+   narrow window; a picture does not, and one crushed into the width of a
+   playlist is barely a picture. Kept here rather than worked out in the script,
+   so there is one place that decides how wide this window is. */
+.detail-sound.showing-video { width: min(620px, 94vw); }
 
 .sound {
   display: flex;

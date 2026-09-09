@@ -1900,22 +1900,30 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_in_a_window_is_sized_the_way_a_picture_window_is() {
-        // The same rule, and deliberately the same constant: a share of the
-        // screen at most, and never enlarged. A video that filled the screen
-        // would bury everything it was opened from, and this one has the
-        // controls that stop it sitting underneath.
+    fn a_shape_is_not_a_size() {
+        // This shipped. An embed reports no size, so it is taken as sixteen by
+        // nine — and sixteen by nine went through the picture rule, which says
+        // "never larger than its own size". `Math.min(1, …)` duly answered 1,
+        // and the video played in a box sixteen pixels wide with YouTube's
+        // player crushed into it.
+        //
+        // The window has a width of its own, so the width is the window's to
+        // decide and only the height is worked out here. There is no
+        // arithmetic left that could take a ratio for a measurement.
         let js = asset("app.js");
         let sizing = body_of(&js, "function sizeToStage(stage, w, h) {");
-        assert!(sizing.contains("PICTURE_SHARE"), "video is sized by its own rule");
         assert!(
-            sizing.contains("Math.min(\n      1,"),
-            "a small picture would be blown up to fill the share"
+            !sizing.contains("style.width"),
+            "the hole is still setting a width, which is the stylesheet's: {sizing}"
         );
         assert!(
-            sizing.contains("style.width") && sizing.contains("style.height"),
-            "the hole is never given a shape"
+            sizing.contains("clientWidth"),
+            "the width is worked out rather than measured, which is how a ratio              got used as one: {sizing}"
         );
+        assert!(sizing.contains("style.height"), "the hole is never given a shape");
+        // Still held to the share a picture window is held to, so a tall video
+        // cannot push the controls off the bottom of the window.
+        assert!(sizing.contains("PICTURE_SHARE"), "nothing bounds how tall it gets");
     }
 
     #[test]

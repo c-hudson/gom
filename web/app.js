@@ -5515,15 +5515,20 @@ function makeApp(ctx, saved) {
    * says nothing, so it is taken as sixteen by nine, which is what it will be.
    */
   function sizeToStage(stage, w, h) {
-    const wide = w || 16;
-    const high = h || 9;
-    const scale = Math.min(
-      1,
-      (window.innerWidth * PICTURE_SHARE) / wide,
-      (window.innerHeight * PICTURE_SHARE) / high
-    );
-    stage.style.width = Math.round(wide * scale) + "px";
-    stage.style.height = Math.round(high * scale) + "px";
+    // The shape, not the size. An embed reports no size at all and is taken as
+    // sixteen by nine — which is a *ratio*, and putting one through a rule that
+    // says "never larger than its own size" gave a picture sixteen pixels wide
+    // with a video player crushed into it.
+    const ratio = (w || 16) / (h || 9);
+    // As wide as the window lets it be: a media window has a width of its own,
+    // so there is nothing here to work out and nothing to disagree with the
+    // stylesheet about. Only the height follows, from the shape.
+    const wide = stage.clientWidth || (stage.parentElement || {}).clientWidth || 0;
+    if (wide < 2) return;
+    // Held to the same share of the screen a picture window is, so a tall
+    // video cannot push the controls off the bottom.
+    const high = Math.min(wide / ratio, window.innerHeight * PICTURE_SHARE);
+    stage.style.height = Math.round(high) + "px";
   }
 
   /**
@@ -5539,6 +5544,10 @@ function makeApp(ctx, saved) {
     const track = playingTrack();
     const wanted = !!heard && String(heard.dbref) === panel.dataset.dbref && watchable(track);
     stage.hidden = !wanted;
+    // A window with a picture in it wants more room than one with a handle and
+    // five buttons. Said with a class so the stylesheet keeps both widths,
+    // rather than a number worked out here that would drift from it.
+    panel.classList.toggle("showing-video", wanted);
     if (!wanted) return;
     // Sixteen by nine unless our own element has read a real shape, which it
     // only has for something it is playing itself.
