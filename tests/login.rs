@@ -169,8 +169,8 @@ fn somebody_sent_back_by_a_lost_socket_is_told_why() {
     let told = get(server.port, "/?lost=1");
     assert!(status(&told).contains("200"), "{told}");
     assert!(
-        told.contains("Connection lost. Reauthentication needed."),
-        "no explanation on the page:\n{told}"
+        told.contains("Connection lost.<br>Reauthentication needed."),
+        "no explanation on the page, or it is not on two lines:\n{told}"
     );
     // Still the real login page, not a stripped-down substitute: somebody who
     // has just been logged out wants to log back in.

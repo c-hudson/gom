@@ -672,7 +672,7 @@ async fn version(State(state): State<AppState>) -> Response {
 /// this is the one thing about it the server decides. Short on purpose: it is
 /// read by somebody who came here to get back in, not by somebody who wants
 /// the reason explained, and the form underneath is the answer.
-const LOST_THE_CONNECTION: &str = "Connection lost. Reauthentication needed.";
+const LOST_THE_CONNECTION: &str = "Connection lost.\nReauthentication needed.";
 
 /// Whether the login page was reached by a desktop that lost its socket.
 ///
@@ -791,7 +791,19 @@ pub fn content_type(path: &str) -> &'static str {
 /// A minimal splash page carrying an error, used when the real one cannot be
 /// read from disk or when a login is refused.
 fn login_page_with_error(config: &Config, message: &str) -> String {
-    let notice = format!("<p class=\"error\">{}</p>", html_escape(message));
+    // Line by line, each escaped on its own and joined with the one piece of
+    // markup this builds. Escaping the whole thing and then looking for a
+    // newline in the result would mean searching text that has already been
+    // made safe for something to turn back into markup, which is the shape
+    // every escaping bug has.
+    let notice = format!(
+        "<p class=\"error\">{}</p>",
+        message
+            .split('\n')
+            .map(html_escape)
+            .collect::<Vec<String>>()
+            .join("<br>")
+    );
     // The page itself, with the message dropped into it — rather than a second
     // copy of the form written out in Rust. There used to be one, and every
     // control added to the login page had to be added to it twice or the two
@@ -1842,6 +1854,22 @@ mod tests {
         assert!(
             !lost_the_connection(&"/?lost=Call+this+number".parse::<Uri>().unwrap())
         );
+    }
+
+    #[test]
+    fn a_notice_can_take_more_than_one_line_and_is_still_escaped() {
+        // The break is the one piece of markup this builds. Everything that
+        // came from the message is escaped either side of it — otherwise
+        // giving a refusal a second line would have quietly opened the page
+        // that refusals are shown on.
+        let config = Config::default();
+        let page = login_page_with_error(&config, "First line.\nSecond line.");
+        assert!(page.contains("First line.<br>Second line."), "{page}");
+
+        let nasty = login_page_with_error(&config, "<b>one</b>\n<script>two</script>");
+        assert!(!nasty.contains("<b>"), "markup survived the first line: {nasty}");
+        assert!(!nasty.contains("<script>"), "markup survived the second: {nasty}");
+        assert!(nasty.contains("&lt;b&gt;one&lt;/b&gt;<br>&lt;script&gt;"), "{nasty}");
     }
 
     #[test]
