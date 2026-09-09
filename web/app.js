@@ -5514,6 +5514,17 @@ function makeApp(ctx, saved) {
    * element reports `videoWidth` once it has read enough of the file. An embed
    * says nothing, so it is taken as sixteen by nine, which is what it will be.
    */
+  /**
+   * The most of the screen a window may take, as the stylesheet has it.
+   *
+   * `.detail { max-height: 85vh }` — kept here as well because the stage has to
+   * be sized to leave room for the controls *under* it, and a stage that made
+   * the window taller than this would simply have the controls clipped away by
+   * that rule, out of sight and out of reach. There is a test that the two
+   * numbers still agree.
+   */
+  const WINDOW_SHARE = 0.85;
+
   function sizeToStage(stage, w, h) {
     // The shape, not the size. An embed reports no size at all and is taken as
     // sixteen by nine — which is a *ratio*, and putting one through a rule that
@@ -5525,9 +5536,24 @@ function makeApp(ctx, saved) {
     // stylesheet about. Only the height follows, from the shape.
     const wide = stage.clientWidth || (stage.parentElement || {}).clientWidth || 0;
     if (wide < 2) return;
-    // Held to the same share of the screen a picture window is, so a tall
-    // video cannot push the controls off the bottom.
-    const high = Math.min(wide / ratio, window.innerHeight * PICTURE_SHARE);
+
+    // How much height there is left once everything else in the window has
+    // had what it needs. Measured with the stage flattened rather than
+    // guessed at: a title bar, a name, a handle, five buttons and a playlist
+    // are not a number anybody should be writing down here.
+    //
+    // Without this the stage took a share of the *screen*, the window grew
+    // past its own `max-height`, and the controls under it were clipped away
+    // — present, unreachable, and with the video drawn over where they should
+    // have been, because the screen is a fixed box and nothing clips it.
+    const panel = stage.closest(".detail");
+    stage.style.height = "0px";
+    const rest = panel ? panel.getBoundingClientRect().height : 0;
+    const room = window.innerHeight * WINDOW_SHARE - rest - 8;
+
+    // Never taller than its own shape, never taller than the room left, and
+    // never so short it is not worth showing.
+    const high = Math.max(90, Math.min(wide / ratio, room));
     stage.style.height = Math.round(high) + "px";
   }
 
@@ -5603,6 +5629,35 @@ function makeApp(ctx, saved) {
           drawSound();
         });
       }
+    }
+  }
+
+  /**
+   * Start whatever is playing, now, while a click is being handled.
+   *
+   * A browser will not start a video except inside the gesture that asked for
+   * it, and a report from the server arrives long after that gesture is over.
+   * So the door is opened here and the room is told separately; whichever
+   * arrives second finds the other has already happened, which is harmless —
+   * `followSound` is written to be run over and over.
+   */
+  function startWhereWeStand() {
+    const track = playingTrack();
+    if (!track) return;
+    if (youtubeId(track.src)) {
+      if (tubePlayer && tubeReady && tubePlayer.playVideo) tubePlayer.playVideo();
+      return;
+    }
+    if (vimeoId(track.src)) {
+      if (vimeoPlayer && vimeoReady && vimeoPlayer.play) {
+        vimeoPlayer.play().catch(function () {});
+      }
+      return;
+    }
+    const ours = ourPlayer();
+    if (ours && ours.paused && ours.src) {
+      const started = ours.play();
+      if (started && started.catch) started.catch(function () {});
     }
   }
 
@@ -5963,6 +6018,13 @@ function makeApp(ctx, saved) {
         // The one gesture that also counts as being asked: a browser that
         // refused to play unprompted will play after this.
         needsAClick = false;
+        // Started *here*, inside the click, and not only when the room reports
+        // back. A browser will not start a video except while it is handling
+        // something somebody did, and a round trip to the server is long past
+        // that — so pressing play told the room, the room told everybody, and
+        // the picture sat there. Telling the room is still what decides where
+        // the track is; this only opens the door while it is being held.
+        if (action === "play") startWhereWeStand();
         tellJukebox(action);
       });
       controls.appendChild(button);

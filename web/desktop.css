@@ -2690,6 +2690,10 @@ html, body {
    playlist is barely a picture. Kept here rather than worked out in the script,
    so there is one place that decides how wide this window is. */
 .detail-sound.showing-video { width: min(620px, 94vw); }
+/* And a shorter list while it is. The window has to hold a picture, a handle
+   and five buttons inside the height a window is allowed, and the playlist is
+   the part that can give. */
+.detail-sound.showing-video .sound-list { max-height: 16vh; }
 
 .sound {
   display: flex;

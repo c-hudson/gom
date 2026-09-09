@@ -1921,9 +1921,61 @@ mod tests {
             "the width is worked out rather than measured, which is how a ratio              got used as one: {sizing}"
         );
         assert!(sizing.contains("style.height"), "the hole is never given a shape");
-        // Still held to the share a picture window is held to, so a tall video
-        // cannot push the controls off the bottom of the window.
-        assert!(sizing.contains("PICTURE_SHARE"), "nothing bounds how tall it gets");
+        // And bounded by the room the window actually has left, measured
+        // rather than guessed at — a stage that made the window taller than a
+        // window may be had its own controls clipped away by that rule, out of
+        // sight and out of reach.
+        assert!(
+            sizing.contains("WINDOW_SHARE") && sizing.contains("rest"),
+            "nothing leaves room for the controls under it: {sizing}"
+        );
+    }
+
+    #[test]
+    fn the_page_and_the_stylesheet_agree_on_how_tall_a_window_may_be() {
+        // Two copies of one number: the stylesheet clips a window at it, and
+        // the stage is sized to leave room inside it. Drift and the controls
+        // go back to being clipped away.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let share: f64 = js
+            .split("const WINDOW_SHARE = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|n| n.trim().parse().ok())
+            .expect("the page has no window share");
+        let sheet = css
+            .split("max-height: ")
+            .nth(1)
+            .and_then(|rest| rest.split("vh").next())
+            .and_then(|n| n.trim().parse::<f64>().ok())
+            .expect("the stylesheet does not cap a window's height");
+        assert!(
+            (share * 100.0 - sheet).abs() < 0.01,
+            "the page thinks a window may be {}vh and the stylesheet says {sheet}vh",
+            share * 100.0
+        );
+    }
+
+    #[test]
+    fn play_starts_the_video_while_the_click_is_still_being_handled() {
+        // A browser will not start a video except inside the gesture that
+        // asked for it, and a report from the server arrives long after that
+        // gesture is over — so pressing play told the room, the room told
+        // everybody, and the picture sat there.
+        let js = asset("app.js");
+        let panel = body_of(&js, "function soundPanel(dbref) {");
+        assert!(
+            panel.contains("if (action === \"play\") startWhereWeStand();"),
+            "play is only asked for, never started: {panel}"
+        );
+        let start = body_of(&js, "function startWhereWeStand() {");
+        for engine in ["playVideo()", "vimeoPlayer.play()", "ours.play()"] {
+            assert!(start.contains(engine), "{engine} is never reached");
+        }
+        // And the room is still told, or one listener would run ahead of
+        // everybody else.
+        assert!(panel.contains("tellJukebox(action)"), "{panel}");
     }
 
     #[test]
