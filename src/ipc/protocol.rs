@@ -295,6 +295,15 @@ pub enum ToGate {
     /// left the cookie valid would put somebody straight back on the desktop
     /// they had just left.
     ForgetLogins { who: Dbref },
+    /// Forget the cookie that opened this one connection.
+    ///
+    /// What somebody leaving under their own steam needs, as against being
+    /// turned out: `ForgetLogins` ends every way that character has of getting
+    /// back in, which is right for `@boot` and much too much for `quit`. A
+    /// browser closing its own socket asks for a new one at once, so the one
+    /// cookie behind it has to go — and only that one, or quitting in one tab
+    /// would log out every other.
+    ForgetLogin { session: u64 },
     /// Re-read the TLS certificate.
     ///
     /// The certificate lives in the gate, because the gate is the half that

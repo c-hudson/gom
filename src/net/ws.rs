@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::db::object::Dbref;
 use crate::ipc::protocol::{Client, SessionEvent};
-use crate::net::http::{AppState, requester};
+use crate::net::http::{AppState, requester_token};
 use crate::net::Wire;
 
 /// One thing, and where on the desktop it was put.
@@ -201,12 +201,16 @@ pub async fn handler(
 ) -> Response {
     // The cookie is checked before the upgrade, so an unauthenticated socket is
     // never opened at all rather than being opened and then policed.
-    let Some(who) = requester(&state, &headers) else {
+    // The token as well as the character. A browser that says goodbye should
+    // give up the cookie *this* window was opened with and no other, so the
+    // gate has to be told which one that was — and the gate is the only half
+    // that ever sees a cookie.
+    let Some((who, token)) = requester_token(&state, &headers) else {
         return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
     };
     let host = crate::net::http::client_host(&headers, &state.peer);
     upgrade.on_upgrade(move |socket| {
-        run(socket, state.link, state.gate, state.config, who, host)
+        run(socket, state.link, state.gate, state.config, who, host, token)
     })
 }
 
@@ -238,6 +242,7 @@ async fn run(
     config: std::sync::Arc<crate::config::Config>,
     who: Dbref,
     host: String,
+    token: String,
 ) {
     let _ = config;
     let (mut sink, mut stream) = socket.split();
@@ -269,13 +274,14 @@ async fn run(
     // out session ids meant a browser and a terminal could be given the same
     // one, and then each was sent the other's room.
     let session_id = gate.next_session();
-    gate.attach(
+    gate.attach_with_token(
         session_id,
         tx.clone(),
         Some(closer),
         Client::Browser,
         &host,
         Some(who),
+        Some(token),
     );
     link.session(
         session_id,

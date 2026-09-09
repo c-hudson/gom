@@ -223,7 +223,22 @@ pub struct Ctx<'a> {
     /// Recorded rather than done, for the same reason as `kill_script`:
     /// connections belong to the session layer, and a command that closed one
     /// would be reaching around the world lock.
+    ///
+    /// **Every** connection they have, and every cookie: this is `@boot`, which
+    /// is turning somebody out of the world. Somebody leaving under their own
+    /// steam sets `leaving` instead.
     pub boot: Option<Dbref>,
+    /// The actor is leaving, on the connection they typed it on.
+    ///
+    /// Deliberately not `boot`. `quit` used to set that, which turned one
+    /// person saying goodbye at a terminal into every window they had open
+    /// being closed and every cookie they held being thrown away — a command
+    /// with no arguments doing what `@boot <name>` does.
+    ///
+    /// Recorded rather than done, like the rest of these: which connection this
+    /// was typed on is something only the session layer knows, and a command
+    /// does not have one to close.
+    pub leaving: bool,
     /// Whether the command reported a failure.
     ///
     /// `Outcome::Ran` has never distinguished a command that worked from one
@@ -293,6 +308,7 @@ impl<'a> Ctx<'a> {
             scripts,
             kill_script: None,
             boot: None,
+            leaving: false,
             restart: false,
             reload_certificates: false,
             failed: false,

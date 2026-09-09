@@ -1785,6 +1785,38 @@ impl Hub {
         self.disconnect_everyone(who)
     }
 
+    /// Close the one connection somebody said goodbye on.
+    ///
+    /// The narrow half of `log_out_completely`, and the difference matters: the
+    /// wide one ends every session and every cookie, which is what turning
+    /// somebody out of the world means. `quit` used to call it, so a person
+    /// typing goodbye at a terminal had every browser window they had open
+    /// closed under them and every cookie they held thrown away.
+    ///
+    /// With no connection to name — a script, or a test — there is nothing to
+    /// close, and closing everything instead would be exactly the old bug
+    /// wearing a different hat.
+    fn leave_one(&mut self, who: Dbref, origin: Option<u64>) {
+        let Some(session) = origin else {
+            return;
+        };
+        // Only the cookie behind *this* window. A browser whose socket closes
+        // asks for another one at once, so without this the page would be
+        // handed straight back to the desktop it had just left — but a person
+        // with two tabs open has only closed one of them.
+        self.to_gate(ToGate::ForgetLogin { session });
+        // Told before the socket goes, or it arrives nowhere: the page cannot
+        // otherwise tell being finished with from the server going away, and
+        // its reconnection loop would sit there retrying.
+        self.send_event(session, serde_json::json!({ "type": "goodbye" }));
+        // Asked of the gate rather than closed here. The rest — the room being
+        // told, the journal, `who` being right — follows from the socket
+        // closing, exactly as it does when a window is shut.
+        self.to_gate(ToGate::Close { session });
+        self.live.remove(&session);
+        let _ = who;
+    }
+
     /// Close every connection a character has.
     ///
     /// Each connection is *asked* to close and then does the ordinary leaving,
@@ -2205,7 +2237,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, wanted_profiles, remembered, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, wanted_profiles, remembered, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2229,6 +2261,7 @@ impl Hub {
                 moved,
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
+                ctx.leaving,
                 ctx.show_profiles.clone(),
                 std::mem::take(&mut ctx.remembered),
                 outcome,
@@ -2266,6 +2299,13 @@ impl Hub {
             // puts a browser straight back where it was, since a page whose
             // socket closes asks for another one.
             self.log_out_completely(booted);
+        }
+        // Leaving, rather than being turned out. One connection — the one this
+        // was typed on — and not the person: somebody with a terminal open and
+        // a browser tab has two ways in, and finishing with one of them is not
+        // finishing with the world.
+        if leaving {
+            self.leave_one(who, origin);
         }
         if kill.2 {
             self.begin_restart(who);
@@ -7184,9 +7224,132 @@ mod tests {
     }
 
     #[test]
+    fn quitting_at_a_terminal_leaves_a_browser_alone() {
+        // This shipped. `quit` set `ctx.boot`, which is what `@boot <name>`
+        // sets — so one person saying goodbye at a terminal closed every
+        // browser window the same character had open and threw away every
+        // cookie they held. A command with no arguments doing what `@boot`
+        // does to somebody else.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        let terminal = 20;
+        let browser = 21;
+        h.log_in_as(alice, "10.0.0.1", terminal);
+        h.log_in_as(alice, "10.0.0.2", browser);
+        h.attach(terminal);
+        h.attach(browser);
+        let _ = lines(&mut rx);
+
+        h.run_command_from(alice, "quit", terminal);
+
+        let mut closed = Vec::new();
+        let mut forgot_everything = false;
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::Close { session } => closed.push(session),
+                ToGate::ForgetLogins { .. } => forgot_everything = true,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            closed,
+            vec![terminal],
+            "quitting on one connection closed another"
+        );
+        assert!(
+            !forgot_everything,
+            "quitting on one connection threw away every cookie they held"
+        );
+        // And they are still here, because they still have a window open.
+        assert!(h.presence.is_connected(alice), "they were turned out of the world");
+    }
+
+    #[test]
+    fn quitting_in_a_browser_gives_up_that_windows_cookie_and_no_other() {
+        // The other half. A page whose socket closes asks for another one at
+        // once, so the cookie behind *this* window has to go — and only that
+        // one, or quitting in one tab would log out every other.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 30);
+        h.log_in_as(alice, "10.0.0.2", 31);
+        h.attach(30);
+        h.attach(31);
+        let _ = lines(&mut rx);
+
+        h.run_command_from(alice, "quit", 30);
+
+        let mut forgot = Vec::new();
+        let mut said_goodbye = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::ForgetLogin { session } => forgot.push(session),
+                ToGate::Send { session, wire: Wire::Event(event) }
+                    if event["type"] == "goodbye" =>
+                {
+                    said_goodbye.push(session);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(forgot, vec![30], "the wrong cookies were given up");
+        assert_eq!(said_goodbye, vec![30], "the wrong window was told to go");
+    }
+
+    #[test]
+    fn quitting_with_nothing_else_open_still_leaves() {
+        // The ordinary case, and the one that must not have been broken in
+        // narrowing the others.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in_as(alice, "10.0.0.1", 40);
+        h.attach(40);
+        let _ = lines(&mut rx);
+
+        h.run_command_from(alice, "quit", 40);
+
+        let mut closed = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Close { session } = frame {
+                closed.push(session);
+            }
+        }
+        assert_eq!(closed, vec![40], "saying goodbye did not close anything");
+    }
+
+    #[test]
+    fn booting_somebody_still_takes_every_way_they_have_of_getting_back() {
+        // The wide behaviour is right for `@boot` and had to stay: turning
+        // somebody out while leaving a cookie valid would put them back on the
+        // desktop before the room had finished hearing they had gone.
+        let (mut h, mut rx) = wired();
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.log_in(Dbref::GOD, "console");
+        h.attach(1);
+        h.log_in_as(alice, "10.0.0.1", 50);
+        h.log_in_as(alice, "10.0.0.2", 51);
+        let _ = lines(&mut rx);
+
+        h.run_command(Dbref::GOD, "@boot Alice");
+
+        let mut closed = Vec::new();
+        let mut forgot_everything = false;
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::Close { session } => closed.push(session),
+                ToGate::ForgetLogins { who } if who == alice => forgot_everything = true,
+                _ => {}
+            }
+        }
+        closed.sort();
+        assert_eq!(closed, vec![50, 51], "a booted player kept a connection");
+        assert!(forgot_everything, "a booted player kept a valid cookie");
+    }
+
+    #[test]
     fn being_booted_says_they_have_gone_not_that_they_have_half_gone() {
-        // `@boot` and `quit` close every connection at once, so the last of
-        // them is always the one being announced.
+        // `@boot` closes every connection at once, so the last of them is
+        // always the one being announced.
         let (mut h, mut rx) = wired();
         let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         h.log_in(Dbref::GOD, "console");

@@ -41,6 +41,13 @@ struct Connection {
     /// — except that after a restart it is the only thing that *can* say who
     /// was on which socket. The new world has never seen any of them.
     who: Option<Dbref>,
+    /// The cookie a browser opened this socket with, for browsers.
+    ///
+    /// So that somebody quitting in one window logs out that window and not
+    /// every window they have. Only the gate can know this — the world never
+    /// sees a cookie — and only for a browser: a terminal has no such thing,
+    /// which is why it is an `Option` rather than an empty string.
+    token: Option<String>,
     /// How to ask it to close.
     ///
     /// Dropping the output channel ends the writing half but leaves the reading
@@ -194,6 +201,24 @@ impl Gate {
         host: &str,
         who: Option<Dbref>,
     ) {
+        self.attach_with_token(session, out, closer, client, host, who, None);
+    }
+
+    /// Attach a browser, remembering which cookie got it here.
+    ///
+    /// Split from `attach` rather than adding an argument to it, because every
+    /// other caller is a terminal and would have nothing to pass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_with_token(
+        &self,
+        session: u64,
+        out: mpsc::UnboundedSender<Wire>,
+        closer: Option<oneshot::Sender<()>>,
+        client: Client,
+        host: &str,
+        who: Option<Dbref>,
+        token: Option<String>,
+    ) {
         if let Ok(mut connections) = self.connections.lock() {
             connections.insert(
                 session,
@@ -203,6 +228,7 @@ impl Gate {
                     client,
                     host: host.to_string(),
                     who,
+                    token,
                 },
             );
         }
@@ -309,6 +335,17 @@ impl Gate {
                     None => "There is no certificate to re-read.".to_string(),
                 };
                 self.say_to(&connections, who, &said);
+            }
+            ToGate::ForgetLogin { session } => {
+                // One cookie, belonging to one window. The socket is closed by
+                // the `Close` that comes with this; without the cookie going
+                // too, the page would ask for another socket at once and be
+                // handed straight back to the desktop it had just left.
+                let token = connections.get(&session).and_then(|c| c.token.clone());
+                if let Some(token) = token {
+                    self.logins().remove(&token);
+                    tracing::info!(session, "one web session ended");
+                }
             }
             ToGate::ForgetLogins { who } => {
                 // The world has turned somebody out. Closing their sockets is

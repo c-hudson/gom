@@ -74,15 +74,21 @@ pub static COMMANDS: &[Command] = &[
     },
 ];
 
-/// Leave the world.
+/// Leave the world, on the connection this was typed on.
 ///
 /// A command rather than something the telnet loop spots, so that a browser
 /// can do it too — there is one command table, and a word that worked in a
 /// terminal and not in a browser would be exactly the drift this server is
-/// built to avoid. `ctx.boot` is the hub's cue, the same one `@boot` uses.
+/// built to avoid.
+///
+/// One connection, not the person. This used to set `boot`, which is what
+/// `@boot <name>` sets — so saying goodbye at a terminal closed every browser
+/// window the same character had open and threw away every cookie they held.
+/// A person with a terminal and a tab has two ways in, and finishing with one
+/// of them is not finishing with the world.
 fn cmd_quit(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
     ctx.reply("Goodbye.");
-    ctx.boot = Some(ctx.actor);
+    ctx.leaving = true;
     Ok(())
 }
 

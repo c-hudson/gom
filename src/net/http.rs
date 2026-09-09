@@ -236,6 +236,16 @@ pub fn cookie_values<'h>(
 /// not left lying about either — the world says `ForgetLogins` when it turns
 /// somebody out, and the WebSocket, which does ask the world, refuses them.
 pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
+    requester_token(state, headers).map(|(who, _)| who)
+}
+
+/// Who this browser is, and the cookie that says so.
+///
+/// The token as well as the character, so that a browser closing its own
+/// window can have that one cookie forgotten and not every cookie the person
+/// holds. Only the socket handler wants it; everything else asks `requester`,
+/// which is the same question without the part it has no use for.
+pub fn requester_token(state: &AppState, headers: &HeaderMap) -> Option<(Dbref, String)> {
     let ttl = Duration::seconds(state.config.web.session_ttl_secs as i64);
     // Both names, and every value under each. Both, because a session made
     // over one scheme is a perfectly good session and there is no reason to
@@ -246,7 +256,13 @@ pub fn requester(state: &AppState, headers: &HeaderMap) -> Option<Dbref> {
     [COOKIE, COOKIE_PLAIN]
         .into_iter()
         .flat_map(|name| cookie_values(headers, name))
-        .find_map(|token| state.gate.logins().lookup(&token, ttl))
+        .find_map(|token| {
+            state
+                .gate
+                .logins()
+                .lookup(&token, ttl)
+                .map(|who| (who, token))
+        })
 }
 
 /// Build the `Set-Cookie` value for a session.
