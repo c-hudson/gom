@@ -996,11 +996,29 @@ pub fn view_of(world: &World, id: Dbref) -> &'static str {
     let Some(object) = world.get(id) else {
         return "properties";
     };
-    let asked = object.attr_value("VIEW").unwrap_or_default().trim();
-    if let Some(named) = attr::VIEWS
-        .iter()
-        .find(|v| v.eq_ignore_ascii_case(asked))
-        .copied()
+
+    // A person is a person, and that is not negotiable by attribute.
+    //
+    // Two things used to talk them out of it. `PICTURE` applies to anything
+    // tangible, so a character who had given themselves a portrait — which is
+    // most of them, since the properties window offers the control — opened as
+    // a bare picture instead of as themselves. A portrait belongs *in* somebody's
+    // window, where `describe` already shows it, not instead of it.
+    //
+    // And a stale `VIEW`, which was the worse of the two: the registry says
+    // `VIEW` is a thing's attribute, the settings table drops any attribute the
+    // registry says does not apply, and `view_of` obeyed it regardless. So a
+    // character carrying one was stuck with whatever it said and had no control
+    // anywhere that could clear it.
+    if object.otype == ObjType::Player {
+        // A person is not a box with a name on it either. What they are
+        // carrying is worth showing — that is what the shelf used to do — but
+        // so are the profiles they hold and what they have been doing, and
+        // neither fits anywhere in a folder.
+        return "player";
+    }
+
+    if let Some(named) = asked_view(object)
         && named != "auto"
     {
         return named;
@@ -1008,18 +1026,29 @@ pub fn view_of(world: &World, id: Dbref) -> &'static str {
 
     if is_picture(object) {
         "picture"
-    } else if object.otype == ObjType::Player {
-        // A person is not a box with a name on it. What they are carrying is
-        // worth showing — that is what the shelf used to do — but so are the
-        // profiles they hold and what they have been doing, and none of those
-        // fit anywhere in a folder. Below `PICTURE`, because somebody who has
-        // made their character a portrait asked for that.
-        "player"
     } else if !object.contents.is_empty() {
         "folder"
     } else {
         "properties"
     }
+}
+
+/// The view this object asked for, if it is one this object may ask for.
+///
+/// Two questions, and both have to be asked. Whether the word names a view at
+/// all, and whether the registry says this *kind* of object has a `VIEW` —
+/// because changing what a spec applies to leaves the old values behind on
+/// everything that already had them, and an attribute the settings table
+/// filters out is one nothing can reach to correct.
+fn asked_view(object: &crate::db::object::Object) -> Option<&'static str> {
+    if !attr::spec("VIEW").is_none_or(|spec| spec.applies(object.otype)) {
+        return None;
+    }
+    let asked = object.attr_value("VIEW").unwrap_or_default().trim();
+    attr::VIEWS
+        .iter()
+        .find(|v| v.eq_ignore_ascii_case(asked))
+        .copied()
 }
 
 /// Should a double-click be answered by the object's own script?
@@ -1032,8 +1061,13 @@ pub fn wants_script(world: &World, id: Dbref) -> bool {
     let Some(object) = world.get(id) else {
         return false;
     };
-    let asked = object.attr_value("VIEW").unwrap_or_default().trim();
-    asked.is_empty() || asked.eq_ignore_ascii_case("auto") || asked.eq_ignore_ascii_case("script")
+    // Through the same gate `view_of` reads it through, so the two cannot
+    // disagree about what an object asked for. A stale `VIEW` that no longer
+    // chooses the window must not go on choosing whether there is one.
+    match asked_view(object) {
+        None | Some("auto") | Some("script") => true,
+        Some(_) => false,
+    }
 }
 
 /// Is this object a picture, which is shown instead of its stats?
@@ -2668,6 +2702,55 @@ mod tests {
         // Written however somebody felt like writing it.
         w.set_attr(portrait, "VIEW", "  Note ", Dbref::GOD).unwrap();
         assert_eq!(view_of(&w, portrait), "note");
+    }
+
+    #[test]
+    fn a_portrait_does_not_turn_somebody_into_a_picture() {
+        // This shipped. `PICTURE` applies to anything tangible and the
+        // properties window offers the control, so most characters have one —
+        // and every one of them opened as a bare picture instead of as
+        // themselves. Their portrait is shown *in* their window; it is not the
+        // whole of what somebody is.
+        let (mut w, _, _) = scene();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::NOTHING).unwrap();
+        w.set_owner(ada, ada).unwrap();
+        w.set_attr(ada, "PICTURE", "/assets/ada.jpg", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, ada), "player");
+    }
+
+    #[test]
+    fn a_view_left_on_a_character_does_not_decide_what_they_are() {
+        // This shipped too, and was the worse of the two, because there was no
+        // way out of it. The registry says `VIEW` is a thing's attribute — "a
+        // player is a person and opening one shows who they are" — so the
+        // settings table drops it from a character's window, and the control
+        // that would have cleared it was never offered. `view_of` obeyed it
+        // anyway, so a character carrying one was stuck.
+        let (mut w, _, _) = scene();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::NOTHING).unwrap();
+        w.set_owner(ada, ada).unwrap();
+        // Set the way a real one got there: past the settings table, which
+        // would not have offered it.
+        w.set_attr_internal(ada, "VIEW", "picture").unwrap();
+
+        assert_eq!(
+            view_of(&w, ada),
+            "player",
+            "a stale VIEW is still deciding a character's window"
+        );
+        // And it does not get to decide whether a script answers the click
+        // either, or the two would disagree about what was asked for.
+        assert!(wants_script(&w, ada));
+    }
+
+    #[test]
+    fn a_thing_still_gets_the_view_it_asked_for() {
+        // The gate is about which *kind* of object may ask, and a thing may.
+        // Narrowing it must not quietly stop `VIEW` working where it belongs.
+        let (mut w, _, _) = scene();
+        let box_ = w.create(ObjType::Thing, "Box", Dbref::GOD).unwrap();
+        w.set_attr(box_, "VIEW", "note", Dbref::GOD).unwrap();
+        assert_eq!(view_of(&w, box_), "note");
     }
 
     #[test]
