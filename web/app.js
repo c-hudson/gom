@@ -3713,12 +3713,16 @@ function makeApp(ctx, saved) {
   // what they are holding, what they are allowed to do, and what they have
   // been doing.
   //
-  // The row is not a tab strip pretending to be icons. Pressing the icon that
-  // is already lit puts the contents back, which is what makes the contents
-  // the window's resting state rather than a fourth tab nobody would think to
-  // press.
+  // What they are carrying is the window's resting state, and it has an icon
+  // of its own saying so. It used to be reached by pressing whichever icon was
+  // already lit — which worked, and which nobody would ever have discovered.
+  // A way back that has to be explained is not a way back.
+  //
+  // Inventory first, because it is where the window opens: the row reads left
+  // to right in the order somebody meets it.
 
   const PERSON_PANES = [
+    { key: "contents", label: "Inventory" },
     { key: "properties", label: "Properties" },
     { key: "profiles", label: "Profiles" },
     { key: "history", label: "History" },
@@ -3768,7 +3772,7 @@ function makeApp(ctx, saved) {
     toolbar.setAttribute("role", "tablist");
     toolbar.setAttribute("aria-label", "What to show about " + view.name);
 
-    const showing = personPane.get(dbref) || "";
+    const showing = personPane.get(dbref) || "contents";
     for (const pane of PERSON_PANES) {
       toolbar.appendChild(personButton(made, view, pane, showing === pane.key));
     }
@@ -3807,15 +3811,13 @@ function makeApp(ctx, saved) {
     cell.append(art, label);
 
     cell.addEventListener("click", function () {
-      // Pressing the lit one puts the contents back. A window whose only way
-      // home was a fourth icon labelled "Contents" would have four icons and
-      // one of them would always be lit.
-      const now = personPane.get(view.dbref) === pane.key ? "" : pane.key;
-      if (now) {
-        personPane.set(view.dbref, now);
-      } else {
-        personPane.delete(view.dbref);
-      }
+      // Plainly: the one pressed is the one shown. Pressing the lit one used
+      // to go back to the contents, which was the only way there — now that
+      // Inventory has an icon of its own, a control that did something
+      // different depending on whether it was already lit would be a control
+      // that surprises you for no gain.
+      const now = pane.key;
+      personPane.set(view.dbref, now);
       for (const other of made.panel.querySelectorAll(".person-tab")) {
         other.setAttribute("aria-selected", other.dataset.pane === now ? "true" : "false");
       }
@@ -3833,6 +3835,7 @@ function makeApp(ctx, saved) {
     pane.replaceChildren();
     pane.dataset.pane = showing || "contents";
 
+
     if (showing === "properties") {
       pane.appendChild(describe(view));
       return;
@@ -3846,7 +3849,8 @@ function makeApp(ctx, saved) {
       askPersonHistory(view.dbref);
       return;
     }
-    // The resting state: what they are carrying, drawn as the room draws it.
+    // The resting state, and the default: what they are carrying, drawn the
+    // way the room draws it.
     pane.appendChild(shelf(view, "folder"));
   }
 

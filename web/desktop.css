@@ -2432,9 +2432,20 @@ html, body {
 .person-art-properties { border-radius: 50%; border-color: var(--accent-faint); }
 .person-tab-art.has-image { border-color: transparent; }
 
-/* Two glyphs, drawn rather than fetched: a page for what somebody may do, and
-   a clock face for what they have done. Gradients because they cost nothing
-   and cannot fail to load. */
+/* Three glyphs, drawn rather than fetched: an open box for what somebody is
+   carrying, a page for what they may do, and a clock face for what they have
+   done. Gradients because they cost nothing and cannot fail to load. */
+
+/* A box with its lid open — the same idea as the folder the contents used to
+   be shown in, which is where somebody will be looking for it. */
+.person-art-contents {
+  background-image: linear-gradient(var(--accent-faint), var(--accent-faint)),
+    linear-gradient(var(--accent-faint), var(--accent-faint));
+  background-size: 16px 2px, 12px 2px;
+  background-position: 50% 38%, 50% 62%;
+  background-repeat: no-repeat;
+}
+
 .person-art-profiles {
   background-image: linear-gradient(
       var(--accent-faint) 2px, transparent 2px

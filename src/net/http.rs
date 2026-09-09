@@ -5103,10 +5103,11 @@ mod tests {
     }
 
     #[test]
-    fn the_row_of_icons_offers_exactly_three_things() {
-        // Properties, Profiles and History, and the contents underneath. A
-        // fourth icon labelled "Contents" is what pressing the lit one exists
-        // to avoid.
+    fn the_row_of_icons_opens_on_what_somebody_is_carrying() {
+        // Inventory first, because it is where the window opens and the row
+        // reads in the order somebody meets it. It used to be reached by
+        // pressing whichever icon was lit — which worked, and which nobody
+        // would ever have found.
         let js = asset("app.js");
         // The array literal alone. `body_of` runs to the next thing declared
         // at the top level, which here would swallow the comment underneath.
@@ -5118,10 +5119,30 @@ mod tests {
             .next()
             .unwrap_or_default()
             .to_string();
-        for wanted in ["properties", "profiles", "history"] {
-            assert!(panes.contains(wanted), "the row has no {wanted}");
+        let order: Vec<&str> = ["contents", "properties", "profiles", "history"]
+            .into_iter()
+            .filter(|wanted| panes.contains(*wanted))
+            .collect();
+        assert_eq!(
+            order,
+            vec!["contents", "properties", "profiles", "history"],
+            "the row is missing something, or is not in the order it is met in"
+        );
+        let first = panes.find("contents").expect("the row has no inventory");
+        for later in ["properties", "profiles", "history"] {
+            assert!(
+                first < panes.find(later).unwrap(),
+                "{later} comes before the inventory"
+            );
         }
-        assert!(!panes.contains("contents"), "the contents became a fourth icon");
+        assert!(panes.contains("Inventory"), "the first icon is not labelled");
+
+        // And it is a plain row of tabs now: the one pressed is the one shown.
+        let button = body_of(&js, "function personButton(made, view, pane, lit) {");
+        assert!(
+            button.contains("const now = pane.key;"),
+            "an icon still does something different when it is already lit"
+        );
     }
 
     #[test]
