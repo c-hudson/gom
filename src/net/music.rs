@@ -48,6 +48,23 @@ pub struct Playing {
     pub paused: bool,
 }
 
+/// What a room is playing: which player object, and where in it.
+///
+/// The player is carried alongside the position because the state is now kept
+/// per **room** rather than per object — a room plays one thing at a time, so
+/// starting something is replacing whatever the room had, and the entry has to
+/// say what that was.
+///
+/// Keyed by object, two jukeboxes in one room both played, both broadcast, and
+/// `tell_sound_here` sent one event per player in whatever order the map
+/// happened to be in. There was no rule to enforce loosely; there was no rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sounding {
+    /// The object whose playlist this is.
+    pub player: Dbref,
+    pub state: Playing,
+}
+
 impl Playing {
     /// Where in the track this is, now.
     pub fn at(&self, now: i64) -> f64 {

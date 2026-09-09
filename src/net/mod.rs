@@ -162,14 +162,27 @@ pub struct Hub {
     /// socket becomes a relay and nothing about a connection lives in the half
     /// that gets replaced.
     stages: HashMap<u64, Stage>,
-    /// What each sound player is playing, and since when.
+    /// What each **room** is playing, and since when.
+    ///
+    /// Keyed by the room rather than by the player object, which is the whole
+    /// of "one thing at a time in here": starting something looks up the room
+    /// and replaces whatever was there, so the last person to press play is the
+    /// one who gets heard. Keyed by object, two jukeboxes in one room both
+    /// played and both broadcast.
     ///
     /// Deliberately not written down. Its whole content is "where in this song
     /// are we now" — a position journalled on every drag of a handle would be a
     /// change record per frame, and a world that came back up mid-song would be
     /// claiming to know something it does not. It dies with this process, and
     /// the room falls silent, which is honest.
-    playing: HashMap<Dbref, crate::net::music::Playing>,
+    playing: HashMap<Dbref, crate::net::music::Sounding>,
+    /// What each approval queue is playing, keyed by the queue object.
+    ///
+    /// Its own map, because a queue is not a room's music: it is answered to
+    /// whoever opened it and belongs to no room at all. Left in the map above
+    /// it would fight with whatever the room was actually playing, and one of
+    /// the two would win by accident.
+    reviewing: HashMap<Dbref, crate::net::music::Playing>,
     /// Searches part way through a walk of the whole store, by session.
     ///
     /// Only ever one per connection: typing another letter into the search box
@@ -279,6 +292,7 @@ impl Hub {
             stages: HashMap::new(),
             hosts: HashMap::new(),
             playing: HashMap::new(),
+            reviewing: HashMap::new(),
             searches: HashMap::new(),
             restart_wanted: None,
             live: std::collections::HashSet::new(),
@@ -933,19 +947,41 @@ impl Hub {
     /// fixes one: somebody who walks in a moment later did not hear what
     /// happened before they arrived, and is told the state as part of arriving.
     pub fn send_room_event(&self, room: Dbref, event: &serde_json::Value) {
-        let Some(here) = self.world.get(room) else {
+        if self.world.get(room).is_none() {
             return;
-        };
+        }
+        // Everybody the room reaches, including anybody standing inside
+        // something in it.
+        //
+        // This used to walk the room's immediate contents, which left the
+        // server disagreeing with itself: `room_of` climbs *up* through
+        // containers, so somebody sitting in a box in this room may work the
+        // controls — and was never told what was playing, because they were not
+        // in `room.contents`. One idea of "in this room", asked the same way in
+        // both directions.
+        //
         // Players only. A room holds things and exits as well, and neither of
         // those is on the end of a socket.
-        for id in here.contents.iter().copied() {
-            if self.world.get(id).map(|o| o.otype) != Some(ObjType::Player) {
-                continue;
-            }
+        for id in self.here_and_within(room) {
             for session in self.presence.sessions_for(id) {
                 self.send_event(session.id, event.clone());
             }
         }
+    }
+
+    /// Every person this room reaches, however deeply they are nested in it.
+    ///
+    /// The counterpart of [`crate::net::music::room_of`], which answers the
+    /// same question from the other end. Asked of everybody who is connected
+    /// rather than by walking the contents tree: presence is a short list, the
+    /// nesting is not bounded by anything but the 32 hops `room_of` allows, and
+    /// a person nobody is connected as has nowhere for an event to go anyway.
+    fn here_and_within(&self, room: Dbref) -> Vec<Dbref> {
+        self.presence
+            .connected()
+            .into_iter()
+            .filter(|who| crate::net::music::room_of(&self.world, *who) == Some(room))
+            .collect()
     }
 
     /// Tell somebody what is playing where they are now standing.
@@ -974,20 +1010,14 @@ impl Hub {
         }
         let now = music::now_ms();
         let here = music::room_of(&self.world, who);
-        let playing: Vec<(Dbref, music::Playing)> = match here {
-            Some(room) => self
-                .playing
-                .iter()
-                .filter(|(player, _)| music::room_of(&self.world, **player) == Some(room))
-                // The approval queue is nobody's room music: it is answered to
-                // whoever opened it and belongs to no room at all.
-                .filter(|(player, _)| !music::is_queue(&self.world, **player))
-                .map(|(player, state)| (*player, *state))
-                .collect(),
-            None => Vec::new(),
-        };
+        // One entry, because a room plays one thing. This used to be a scan of
+        // every player in the world filtered down to the ones standing here,
+        // which could answer with several events in whatever order the map
+        // happened to be in. The approval queue needs no filtering out either:
+        // it lives in a map of its own and was never in here.
+        let playing = here.and_then(|room| self.playing.get(&room)).copied();
 
-        if playing.is_empty() {
+        let Some(sounding) = playing else {
             // Nothing here. Said rather than left unsaid, or a listener who has
             // walked out of the room goes on hearing it.
             let hush = serde_json::json!({
@@ -1005,12 +1035,10 @@ impl Hub {
                 self.send_event(session, hush.clone());
             }
             return;
-        }
-        for (player, state) in playing {
-            let event = music::event(&self.world, player, Some(&state), now);
-            for session in &sessions {
-                self.send_event(*session, event.clone());
-            }
+        };
+        let event = music::event(&self.world, sounding.player, Some(&sounding.state), now);
+        for session in sessions {
+            self.send_event(session, event.clone());
         }
     }
 
@@ -1072,7 +1100,17 @@ impl Hub {
 
         let list = music::playlist(&self.world, player);
         let now = music::now_ms();
-        let held = self.playing.get(&player).copied();
+        // Where this is heard, and therefore where the state lives. A player
+        // with no room is one nobody can hear; it still answers whoever asked,
+        // and keeps nothing.
+        let here = music::room_of(&self.world, player);
+        // What this *room* is playing, and only if it is this player's. Another
+        // object's music is not this window's to carry on from — asking about a
+        // jukebox while a different one plays must not show it as playing.
+        let held = here
+            .and_then(|room| self.playing.get(&room))
+            .filter(|sounding| sounding.player == player)
+            .map(|sounding| sounding.state);
 
         let next = match action {
             // Just tell me. This is what a window asks when it opens, what a
@@ -1137,20 +1175,42 @@ impl Hub {
             _ => held,
         };
 
-        match next {
-            Some(state) => {
-                self.playing.insert(player, state);
+        // Whatever the room was playing, it is playing this now. Taking over
+        // is the whole of the rule and needs no code of its own: the room is
+        // the key, so a second jukebox started in here replaces the first
+        // rather than joining it.
+        let stopped = match (here, next) {
+            (Some(room), Some(state)) => self
+                .playing
+                .insert(room, music::Sounding { player, state })
+                .map(|was| was.player)
+                .filter(|was| *was != player),
+            // Only this player's music is this player's to stop. `stop` on a
+            // window for something that is not playing must not silence the
+            // room.
+            (Some(room), None) if held.is_some() => {
+                self.playing.remove(&room);
+                None
             }
-            None => {
-                self.playing.remove(&player);
-            }
+            _ => None,
+        };
+
+        // The one it took over from, told it has stopped. Its window is open in
+        // front of somebody, showing a handle that is no longer moving.
+        if let (Some(was), Some(room)) = (stopped, here) {
+            let quiet = music::event(&self.world, was, None, now);
+            self.send_room_event(room, &quiet);
         }
+
         // The borrow of `playing` is finished before this, which is not an
         // accident: `send_room_event` takes `&self`, so anything still holding
         // a field mutably would not compile.
-        let state = self.playing.get(&player).copied();
+        let state = here
+            .and_then(|room| self.playing.get(&room))
+            .filter(|sounding| sounding.player == player)
+            .map(|sounding| sounding.state);
         let event = music::event(&self.world, player, state.as_ref(), now);
-        match music::room_of(&self.world, player) {
+        match here {
             Some(room) => self.send_room_event(room, &event),
             // Nowhere to be heard, but whoever asked still gets an answer.
             None => self.send_event(session, event),
@@ -1287,12 +1347,12 @@ impl Hub {
                     }
                 };
                 // Whatever was playing was very likely the thing just judged.
-                self.playing.remove(&player);
+                self.reviewing.remove(&player);
                 self.send_text(who, &said);
                 self.push_views();
             }
             "stop" | "pause" => {
-                self.playing.remove(&player);
+                self.reviewing.remove(&player);
             }
             "play" => {
                 let wanted = track.unwrap_or(0);
@@ -1306,7 +1366,7 @@ impl Hub {
                     );
                     return;
                 }
-                self.playing.insert(
+                self.reviewing.insert(
                     player,
                     music::Playing {
                         track: wanted,
@@ -1323,7 +1383,7 @@ impl Hub {
         }
 
         let now = music::now_ms();
-        let state = self.playing.get(&player).copied();
+        let state = self.reviewing.get(&player).copied();
         let event = music::event(&self.world, player, state.as_ref(), now);
         self.send_event(session, event);
     }
@@ -8156,6 +8216,108 @@ mod tests {
     }
 
     #[test]
+    fn a_room_plays_one_thing_at_a_time() {
+        // It played as many as it had jukeboxes. The state was keyed by the
+        // player object, so two in one room both played and both broadcast,
+        // and there was no rule being enforced loosely — there was no rule.
+        let (mut h, mut rx, first, ada, god) = a_jukebox();
+        let second = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Gramophone", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(second, Dbref::LIMBO).unwrap();
+        h.world.set_attr(second, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(second, "TEXT", "https://example.org/three.mp3", Dbref::GOD)
+            .unwrap();
+        let _ = ada;
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+
+        control(&mut h, 1, first, "play");
+        control(&mut h, 1, second, "play");
+        let _ = drain_events(&mut rx);
+
+        // Ask each of them what it is doing. Only the second should say it is.
+        control(&mut h, 1, first, "ask");
+        control(&mut h, 1, second, "ask");
+        let answers = drain_events(&mut rx);
+        let said = |about: Dbref| -> bool {
+            answers
+                .iter()
+                .rev()
+                .find(|e| e["type"] == "sound" && e["dbref"] == about.as_i64())
+                .map(|e| e["playing"] == true)
+                .unwrap_or(false)
+        };
+        assert!(!said(first), "the first one is still playing");
+        assert!(said(second), "the second one did not take over");
+    }
+
+    #[test]
+    fn taking_over_tells_the_room_the_other_one_stopped() {
+        // Its window is open in front of somebody, showing a handle that is no
+        // longer moving. Being replaced is not a thing a window can work out
+        // for itself.
+        let (mut h, mut rx, first, _ada, god) = a_jukebox();
+        let second = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Gramophone", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(second, Dbref::LIMBO).unwrap();
+        h.world.set_attr(second, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(second, "TEXT", "https://example.org/three.mp3", Dbref::GOD)
+            .unwrap();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, first, "play");
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, second, "play");
+
+        let events = drain_events(&mut rx);
+        let hush = events
+            .iter()
+            .find(|e| e["type"] == "sound" && e["dbref"] == first.as_i64());
+        assert!(
+            hush.is_some_and(|e| e["playing"] == false),
+            "the one that was taken over from was never told: {events:?}"
+        );
+    }
+
+    #[test]
+    fn somebody_inside_something_in_the_room_still_hears_it() {
+        // The server used to disagree with itself. `room_of` climbs *up*
+        // through containers, so somebody sitting in a box in this room may
+        // work the controls — and was told nothing, because the broadcast
+        // walked the room's immediate contents and they were not in it.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        let box_ = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Crate", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(box_, Dbref::LIMBO).unwrap();
+        h.world.move_to(ada, box_).unwrap();
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+
+        let mut heard = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { session, wire: Wire::Event(event) } = frame
+                && event["type"] == "sound"
+            {
+                heard.push(session);
+            }
+        }
+        assert!(
+            heard.contains(&2),
+            "somebody in a crate in the room was not told: {heard:?}"
+        );
+    }
+
+    #[test]
     fn walking_out_of_the_room_stops_the_music() {
         // Silence is a state and has to be sent. The only thing that ever
         // stops a listener's audio is being told to, so somebody who walked
@@ -8191,7 +8353,10 @@ mod tests {
             .expect("no queue")
             .id;
         h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
-        h.playing.insert(
+        // A map of its own now. Left in the room's, it would have fought with
+        // whatever the room was actually playing, and one of the two would
+        // have won by accident.
+        h.reviewing.insert(
             queue,
             crate::net::music::Playing {
                 track: 0,
