@@ -45,6 +45,7 @@ let swapping = false;
 const waiting = [];
 
 const loading = document.getElementById("loading");
+const reconnecting = document.getElementById("reconnecting");
 const loadingBar = document.getElementById("loading-bar");
 const loadingStep = document.getElementById("loading-step");
 const desktop = document.getElementById("desktop");
@@ -121,6 +122,10 @@ function connect() {
 
   socket.addEventListener("open", function () {
     retryIn = 500;
+    // Whatever was wrong is over. Taken down here rather than in the desktop,
+    // because the desktop can be replaced while this is up and the thing on
+    // screen must not go with it.
+    away(false);
     if (app) app.opened();
   });
 
@@ -155,12 +160,30 @@ function connect() {
       return;
     }
     if (app) app.closed();
+    // Said by dimming the page rather than by a line in the log: the text
+    // window is where the *world* speaks, and a line there is pushed out of
+    // sight by the next thing anybody says — leaving a desktop that looks
+    // live and answers nothing.
+    away(true);
     askWhetherToBother();
   });
 
   // An error is always followed by a close, which is where reconnection is
   // handled; nothing to do here but stay quiet.
   socket.addEventListener("error", function () {});
+}
+
+/**
+ * Show or hide the "away from the server" screen.
+ *
+ * Kept in the shell for the same reason the socket is: a desktop can be
+ * replaced while this is on screen, and what is telling somebody the server is
+ * gone must not itself go with it. The element lives outside `#desktop` for
+ * the same reason.
+ */
+function away(gone) {
+  if (!reconnecting) return;
+  reconnecting.classList.toggle("showing", gone);
 }
 
 /**

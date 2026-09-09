@@ -1818,25 +1818,62 @@ mod tests {
     }
 
     #[test]
-    fn a_promise_to_reconnect_is_answered_one_way_or_the_other() {
-        // "Reconnecting…" used to be written and then never spoken to again.
-        // It now ends in one of two places: back on the socket, or on the
-        // login page. Both are worth a test, because a message that resolves
-        // silently is barely better than one that never resolves.
+    fn a_lost_socket_dims_the_page_rather_than_writing_a_line() {
+        // It used to write "Connection lost. Reconnecting…" into the text
+        // window, which is where the *world* speaks — so the next thing
+        // anybody said pushed it out of sight, leaving a desktop that looked
+        // live and answered nothing.
         let js = asset("app.js");
         let closed = body_of(&js, "function closed() {");
-        assert!(closed.contains("Connection lost"), "nothing is said at all");
-        assert!(closed.contains("wasCut = true"), "coming back would say nothing");
+        assert!(
+            !closed.contains("write("),
+            "a lost socket still writes into the text window"
+        );
+        assert!(
+            closed.contains("input.disabled = true"),
+            "the input box goes on taking what nobody can deliver"
+        );
 
-        let opened = body_of(&js, "function opened() {");
+        // Put up and taken down by the shell, not the desktop: a desktop can
+        // be replaced while this is on screen, and what is telling somebody
+        // the server is gone must not go with it.
+        let shell = asset("shell.js");
+        let connect = top_body_of(&shell, "function connect()");
+        assert!(connect.contains("away(true)"), "nothing says the socket has gone");
+        assert!(connect.contains("away(false)"), "nothing takes it away again");
+    }
+
+    #[test]
+    fn the_reconnect_screen_is_outside_everything_it_covers() {
+        // Windows are children of `body`, so there is no one element holding
+        // all of them to be blurred — and a `filter` on an ancestor would make
+        // it the containing block for everything fixed inside it and move
+        // every window on screen. So the blur is of what is *behind* the
+        // overlay, and the overlay sits outside the desktop.
+        let page = asset("index.html");
+        let desktop_at = page.find("<div id=\"desktop\"").expect("no desktop");
+        let overlay_at = page.find("id=\"reconnecting\"").expect("no reconnect screen");
+        assert!(overlay_at > desktop_at, "the screen is inside the desktop");
         assert!(
-            opened.contains("Reconnected."),
-            "a socket that came back leaves the last word as \"Reconnecting…\""
+            page[desktop_at..overlay_at].contains("\n</div>"),
+            "the reconnect screen is nested inside #desktop"
         );
+
+        let css = asset("desktop.css");
         assert!(
-            opened.contains("if (wasCut)"),
-            "a first connection would open by saying it had reconnected"
+            css.contains("backdrop-filter: blur("),
+            "nothing is blurred, so the desktop looks live behind the message"
         );
+        // A tint as well, so that where a backdrop filter is not honoured this
+        // is still a dimmed screen rather than a card floating over a desktop
+        // that looks usable.
+        let block = css
+            .split("#reconnecting {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no #reconnecting rule");
+        assert!(block.contains("background:"), "no fallback tint: {block}");
+        assert!(block.contains("position: fixed"), "it does not cover the page");
     }
 
     #[test]

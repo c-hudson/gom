@@ -99,6 +99,23 @@
 
 </div>
 
+<!-- Shown while the socket is away. Outside `#desktop` because the windows
+     are: they are children of `body`, so anything that blurred the desktop
+     would leave every open window sitting sharp on top of it. This blurs what
+     is *behind* it instead — `backdrop-filter` — which reaches the whole page
+     without any element having to be given a filter of its own, and without
+     the containing block that a filter would make of one.
+
+     Empty of style here, unlike the loading box above: that one has to be on
+     screen before the stylesheet has arrived, and this one cannot be needed
+     until the desktop has been running for a while. -->
+<div id="reconnecting" role="status" aria-live="polite" aria-label="Reconnecting">
+  <div id="reconnecting-card">
+    <div id="reconnecting-spinner" aria-hidden="true"></div>
+    <p id="reconnecting-text">Reconnecting…</p>
+  </div>
+</div>
+
 <!-- The jukebox, and it is outside the desktop on purpose.
      Everything inside `#desktop` is torn down and rebuilt when a new front end
      is brought in, and a deploy is a routine event — so an audio element that

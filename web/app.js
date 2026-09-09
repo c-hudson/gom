@@ -839,33 +839,21 @@ function makeApp(ctx, saved) {
   }
 
   /** The socket is open: the world is reachable and typing is worth doing. */
-  /** Whether the last thing that happened to the socket was losing it. */
-  let wasCut = false;
-
   function opened() {
     input.disabled = false;
     input.focus();
-    // Only when there is something to answer. On a first connection nobody has
-    // been told anything is wrong, and "Reconnected." would be the first thing
-    // they ever read.
-    if (wasCut) {
-      wasCut = false;
-      write("Reconnected.", "system");
-    }
     progress("Entering the world…", 0.5);
   }
 
-  /** The socket has gone. The shell decides whether to reconnect; this only
-      says so, because saying so is a thing on screen and the screen is here.
+  /** The socket has gone.
 
-      "Reconnecting…" is a promise, and it is one the shell keeps or breaks
-      out loud: it comes back to `opened` if the socket returns, and it takes
-      the page to the login screen if the server comes back not knowing us.
-      What it must never do again is sit here unanswered for ever. */
+      Only the input box, which stops taking what nobody could deliver. What
+      has happened is said by the shell, which dims the page — a line here
+      would be a line in the window the *world* speaks through, and the next
+      thing anybody said would push it out of sight and leave a desktop that
+      looked live and answered nothing. */
   function closed() {
     input.disabled = true;
-    wasCut = true;
-    write("Connection lost. Reconnecting…", "system");
   }
 
   /** Something worth one line and no interruption — a desktop swapped out

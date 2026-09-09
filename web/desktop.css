@@ -634,6 +634,18 @@ html, body {
     transition: background-image 0.2s ease-in-out;
   }
 
+  /* The one thing on this page that moves because it is *waiting* rather than
+     because something happened. Without it the reconnect screen is a still
+     picture, and a still picture of a server that is coming back looks
+     exactly like one that is not. */
+  #reconnecting-spinner {
+    animation: reconnecting-turn 0.8s linear infinite;
+  }
+
+  @keyframes reconnecting-turn {
+    to { transform: rotate(360deg); }
+  }
+
 }
 
 /* Where a dragged window would land if it were let go here.
@@ -2361,6 +2373,74 @@ html, body {
   color: var(--ink-dim);
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- Away from the server ----
+ *
+ * What a lost socket looks like. It used to be a line in the text window,
+ * which is where somebody looks for what the *world* said — and which the next
+ * thing anybody says pushes out of sight, leaving a desktop that appears to
+ * work and answers nothing.
+ *
+ * The blur is `backdrop-filter` rather than a filter on the page. Windows are
+ * children of `body`, so there is no one element that has all of them in it to
+ * be blurred; and a `filter` on an ancestor makes it the containing block for
+ * everything fixed inside it, which would move every window on screen. This
+ * blurs whatever happens to be behind it and moves nothing.
+ *
+ * The card is inside the overlay, so it is not blurred: a backdrop filter
+ * reaches what is behind an element, never its own contents. */
+#reconnecting {
+  display: none;
+  position: fixed;
+  inset: 0;
+  place-content: center;
+  justify-items: center;
+  /* Above every window, below nothing. Windows count up from 20. */
+  z-index: 2147482000;
+  /* The tint is the fallback as much as the effect: where a backdrop filter is
+     not honoured this is still a dimmed screen with a legible card on it,
+     rather than a card floating over a desktop that looks live. */
+  background: rgba(10, 12, 16, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  /* Nothing behind this can be reached, and nothing typed at it would arrive.
+     Saying so with the pointer is honest; the blur says it to the eye. */
+  cursor: progress;
+}
+#reconnecting.showing { display: grid; }
+
+#reconnecting-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.85rem 1.25rem;
+  border: 1px solid var(--window-border);
+  border-radius: var(--window-radius);
+  background: var(--window-bg);
+  box-shadow: var(--shadow-active);
+  color: var(--ink);
+}
+
+#reconnecting-text {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+/* A ring with one quarter in the accent. Drawn rather than fetched: the one
+   moment this is wanted is the one moment nothing can be fetched.
+
+   Still, here. It is *given* its turn further down, under the guard that
+   every other animation on this page sits under — so somebody who has asked
+   for less motion gets a ring and the words beside it, which say the same
+   thing without moving. */
+#reconnecting-spinner {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--edge);
+  border-top-color: var(--accent);
 }
 
 /* ---- Saying one thing ----
