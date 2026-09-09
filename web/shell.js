@@ -155,15 +155,60 @@ function connect() {
       return;
     }
     if (app) app.closed();
-    // Backing off keeps a server that is down from being hammered by every tab
-    // someone left open.
-    setTimeout(connect, retryIn);
-    retryIn = Math.min(retryIn * 2, RETRY_CEILING);
+    askWhetherToBother();
   });
 
   // An error is always followed by a close, which is where reconnection is
   // handled; nothing to do here but stay quiet.
   socket.addEventListener("error", function () {});
+}
+
+/**
+ * Find out which kind of silence this is, and act on it.
+ *
+ * A socket that will not open tells you nothing about why. The WebSocket API
+ * does not expose the handshake's status code — deliberately, and it is not
+ * going to start — so "the server is down" and "the server is up and does not
+ * know you" arrive here as exactly the same event. This page used to retry
+ * against both for ever, which meant that after a restart every tab anybody
+ * had left open sat saying "Reconnecting…" until it was closed by hand.
+ *
+ * So it asks. `/whoami` is answered by the gate, which is the half holding the
+ * sessions, and it says one of three things:
+ *
+ *   nothing at all  the server is down. Keep trying — this is the case where
+ *                   reconnecting is exactly the right thing to promise.
+ *   401             the server is up and will not have us. Nothing here can
+ *                   mend that; the login page can, and it says why.
+ *   200             the server is up and we are still known. Something
+ *                   transient took the socket. Keep trying.
+ *
+ * A restart is the second of those, because the session table lives in memory
+ * and a process that has died has forgotten every cookie it ever issued.
+ */
+function askWhetherToBother() {
+  fetch("/whoami", { cache: "no-store" })
+    .then(function (answer) {
+      if (answer.status === 401) {
+        // Told, rather than dropped at a login form with no explanation. The
+        // flag is a flag: the page picks the sentence, so a link cannot put
+        // words in its mouth.
+        location.href = "/?lost=1";
+        return;
+      }
+      soon();
+    })
+    // No answer, or none that arrived. The server is down, which is the one
+    // case where waiting is the whole of the right answer.
+    .catch(soon);
+}
+
+/** Try again, later each time. */
+function soon() {
+  // Backing off keeps a server that is down from being hammered by every tab
+  // someone left open.
+  setTimeout(connect, retryIn);
+  retryIn = Math.min(retryIn * 2, RETRY_CEILING);
 }
 
 // ---- Bringing a desktop in ----

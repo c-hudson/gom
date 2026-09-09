@@ -171,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         // Served by the gate alone, so that it still answers during the one
         // moment a page most wants to ask: while the world is being replaced.
         .route("/version", get(version))
+        .route("/whoami", get(whoami))
         .route("/logout", post(logout))
         .route("/ws", get(crate::net::ws::handler))
         // Maintenance on a running server. Looking and changing are two
@@ -285,12 +286,32 @@ fn cleared_cookie(secure: bool) -> String {
 /// So the page that says "you are not logged in" also says "and this is not a
 /// session", and a browser that was stuck un-sticks itself the next time it
 /// asks for anything.
-async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn index(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     if requester(&state, &headers).is_some() {
         return serve_from_root(&state.config, "index.html", &headers).await;
     }
 
-    let mut response = serve_from_root(&state.config, "login.html", &headers).await;
+    // Sent here by a desktop whose socket closed against a server that would
+    // not have it back — a restart, or a session that ran out while the tab
+    // was open. Without a word here, somebody who has been logged out by a
+    // restart arrives at a login form for no reason they can see.
+    //
+    // A flag, and a message chosen here from it. The parameter is never shown:
+    // the whole of what a page may say about itself is which of these
+    // sentences to print, so nothing a link can carry reaches the page.
+    let mut response = if lost_the_connection(&uri) {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, NO_STORE),
+            ],
+            login_page_with_error(&state.config, LOST_THE_CONNECTION),
+        )
+            .into_response()
+    } else {
+        serve_from_root(&state.config, "login.html", &headers).await
+    };
     // Only when one was offered. A visitor with no cookie at all does not need
     // to be told about a cookie.
     if cookie_values(&headers, cookie_name(state.secure)).next().is_some()
@@ -625,6 +646,60 @@ async fn version(State(state): State<AppState>) -> Response {
             (header::CACHE_CONTROL, NO_STORE),
         ],
         format!("{{{}}}", parts.join(",")),
+    )
+        .into_response()
+}
+
+/// What somebody is told when a restart has logged them out.
+///
+/// One sentence, kept here rather than in the page, because the page is served
+/// as a file and this is the one thing about it the server decides.
+const LOST_THE_CONNECTION: &str =
+    "The connection to the server was lost, and it did not know you when it      came back. Please connect again.";
+
+/// Whether the login page was reached by a desktop that lost its socket.
+///
+/// One flag, read as a flag: present and `1`, or not. Deliberately not a
+/// message carried in the URL — a page that printed what a link told it to
+/// print is a page anybody can put words in the mouth of.
+fn lost_the_connection(uri: &Uri) -> bool {
+    uri.query()
+        .unwrap_or_default()
+        .split('&')
+        .any(|pair| pair == "lost=1")
+}
+
+/// Is this browser still logged in?
+///
+/// The one question a lost socket cannot answer for itself. A WebSocket that
+/// fails to open reports nothing but "closed" — the handshake's status code is
+/// not exposed to script, by design — so a page cannot tell a server that is
+/// down from a server that is up and will not have it. Both look identical,
+/// and it used to retry against both for ever.
+///
+/// Answered by the gate alone, like `/version` and for the same reason: the
+/// session table is the gate's, and this is asked at exactly the moments the
+/// world may be away. A `@restart` must not turn into everybody being sent
+/// back to the login page.
+///
+/// `no-store`: a cached answer to "am I still logged in" is a wrong answer.
+async fn whoami(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (status, body) = match requester(&state, &headers) {
+        Some(who) => (StatusCode::OK, format!("{{\"who\":{}}}", who.as_i64())),
+        // The status is what the page reads. The body is for whoever is
+        // looking at this with a terminal open.
+        None => (
+            StatusCode::UNAUTHORIZED,
+            "{\"who\":null}".to_string(),
+        ),
+    };
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, NO_STORE),
+        ],
+        body,
     )
         .into_response()
 }
@@ -1605,6 +1680,99 @@ mod tests {
         assert_eq!(
             content_type(&safe_path(path.path()).unwrap()),
             "application/javascript; charset=utf-8"
+        );
+    }
+
+    #[test]
+    fn a_lost_socket_asks_why_before_promising_to_come_back() {
+        // The close handler used to schedule a retry outright, which is a
+        // promise the page cannot keep after a restart: the sessions live in
+        // the gate's memory and the gate has died. It asks first now.
+        let shell = asset("shell.js");
+        let connect = top_body_of(&shell, "function connect()");
+        assert!(
+            connect.contains("askWhetherToBother()"),
+            "the close handler decides for itself whether reconnecting is possible"
+        );
+        assert!(
+            !connect.contains("setTimeout(connect"),
+            "it still schedules a retry without asking"
+        );
+
+        let asking = top_body_of(&shell, "function askWhetherToBother()");
+        assert!(asking.contains("fetch(\"/whoami\""), "it asks nothing");
+        assert!(
+            asking.contains("401") && asking.contains("/?lost=1"),
+            "a server that will not have us does not send anybody to the login page"
+        );
+        // The two cases that are *not* a lost session both keep trying: no
+        // answer at all is a server that is down, and a 200 is something
+        // transient. Reconnecting is the right answer to both.
+        assert!(
+            asking.contains(".catch(soon)") && asking.contains("soon();"),
+            "a server that is merely down is given up on"
+        );
+    }
+
+    #[test]
+    fn asking_whether_you_are_known_never_waits_on_the_world() {
+        // A `@restart` takes the world away for a moment, and that moment is
+        // exactly when a page asks. A route that needed the world would answer
+        // nothing, the page would read that as a lost session, and a restart
+        // would send everybody back to the login screen — the very thing this
+        // is here to prevent.
+        let source = std::fs::read_to_string("src/net/http.rs").expect("src/net/http.rs");
+        let handler = source
+            .split("async fn whoami(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("no whoami handler");
+        assert!(
+            !handler.contains("state.link"),
+            "whoami asks the world, which is away at the moment it is asked"
+        );
+        assert!(
+            handler.contains("requester("),
+            "whoami does not read the session table"
+        );
+    }
+
+    #[test]
+    fn a_promise_to_reconnect_is_answered_one_way_or_the_other() {
+        // "Reconnecting…" used to be written and then never spoken to again.
+        // It now ends in one of two places: back on the socket, or on the
+        // login page. Both are worth a test, because a message that resolves
+        // silently is barely better than one that never resolves.
+        let js = asset("app.js");
+        let closed = body_of(&js, "function closed() {");
+        assert!(closed.contains("Connection lost"), "nothing is said at all");
+        assert!(closed.contains("wasCut = true"), "coming back would say nothing");
+
+        let opened = body_of(&js, "function opened() {");
+        assert!(
+            opened.contains("Reconnected."),
+            "a socket that came back leaves the last word as \"Reconnecting…\""
+        );
+        assert!(
+            opened.contains("if (wasCut)"),
+            "a first connection would open by saying it had reconnected"
+        );
+    }
+
+    #[test]
+    fn the_login_notice_is_chosen_here_and_never_taken_from_the_url() {
+        // The page is shown to somebody who has just been logged out, which is
+        // the moment they are least likely to question what it says.
+        assert!(lost_the_connection(&"/?lost=1".parse::<Uri>().unwrap()));
+        assert!(lost_the_connection(&"/?a=b&lost=1".parse::<Uri>().unwrap()));
+        assert!(!lost_the_connection(&"/".parse::<Uri>().unwrap()));
+        assert!(!lost_the_connection(&"/?lost=0".parse::<Uri>().unwrap()));
+        // Anything but the flag itself, including something that merely looks
+        // like it and anything carrying words of its own.
+        assert!(!lost_the_connection(&"/?lost=11".parse::<Uri>().unwrap()));
+        assert!(!lost_the_connection(&"/?lost=1x".parse::<Uri>().unwrap()));
+        assert!(
+            !lost_the_connection(&"/?lost=Call+this+number".parse::<Uri>().unwrap())
         );
     }
 

@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use harness::{GOD_PASSWORD, Server};
+use harness::{GOD_PASSWORD, Options, Server};
 
 /// One HTTP request, and everything that comes back.
 fn request(port: u16, request: &str) -> String {
@@ -87,6 +87,117 @@ fn cookie(reply: &str) -> Option<String> {
         .lines()
         .find(|line| line.to_lowercase().starts_with("set-cookie:"))
         .map(|line| line.split_once(':').unwrap().1.trim().to_string())
+}
+
+// ---- Coming back after the server has gone -----------------------------------
+//
+// A socket that will not open says nothing about why. The WebSocket API does
+// not hand the handshake's status code to script, so "the server is down" and
+// "the server is up and does not know you" reach the page as the same event.
+// It used to retry against both for ever, which meant that after a restart
+// every tab anybody had left open sat saying "Reconnecting…" until it was
+// closed by hand.
+//
+// These run against real processes because the thing being tested is what
+// survives one dying: a session lives in the gate's memory, and a gate that
+// has died has forgotten every cookie it ever issued.
+
+#[test]
+fn a_cookie_is_good_until_the_server_that_issued_it_goes_away() {
+    let scratch = harness::Scratch::new("lost-session");
+
+    let cookie = {
+        let first = Server::start_with(
+            "lost-session",
+            Options {
+                data_dir: Some(scratch.path.clone()),
+                ..Options::default()
+            },
+        );
+        let cookie = web_login(&first, "God", GOD_PASSWORD);
+
+        // While it is up, the page can ask whether it is still known and be
+        // told yes. This is what makes a transient drop different from a
+        // restart, and it is the whole of what the reconnect loop needs.
+        let asked = request(
+            first.port,
+            &format!(
+                "GET /whoami HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+                 Cookie: {cookie}\r\n\r\n"
+            ),
+        );
+        assert!(status(&asked).contains("200"), "a live session was refused:\n{asked}");
+
+        // And somebody with no cookie is told no, rather than being left to
+        // guess from a socket that merely closed.
+        let stranger = get(first.port, "/whoami");
+        assert!(
+            status(&stranger).contains("401"),
+            "a stranger was not turned away:\n{stranger}"
+        );
+        cookie
+    };
+
+    // The same data, a new process. Everything about the world came back;
+    // the sessions did not, because they were never anywhere but memory.
+    let second = Server::start_with(
+        "lost-session",
+        Options {
+            data_dir: Some(scratch.path.clone()),
+            ..Options::default()
+        },
+    );
+    let after = request(
+        second.port,
+        &format!(
+            "GET /whoami HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Cookie: {cookie}\r\n\r\n"
+        ),
+    );
+    assert!(
+        status(&after).contains("401"),
+        "a cookie from before the restart was still accepted:\n{after}"
+    );
+}
+
+#[test]
+fn somebody_sent_back_by_a_lost_socket_is_told_why() {
+    // Without this they arrive at a login form for no reason they can see,
+    // having done nothing but leave a tab open.
+    let server = Server::start("lost-notice");
+
+    let told = get(server.port, "/?lost=1");
+    assert!(status(&told).contains("200"), "{told}");
+    assert!(
+        told.contains("connection to the server was lost"),
+        "no explanation on the page:\n{told}"
+    );
+    // Still the real login page, not a stripped-down substitute: somebody who
+    // has just been logged out wants to log back in.
+    assert!(told.contains("action=\"/login\""), "{told}");
+
+    // And an ordinary visit says nothing about it.
+    let ordinary = get(server.port, "/");
+    assert!(
+        !ordinary.contains("connection to the server was lost"),
+        "everybody is being told the connection was lost:\n{ordinary}"
+    );
+}
+
+#[test]
+fn the_login_page_cannot_be_made_to_say_something_it_was_handed() {
+    // The parameter is a flag, and the sentence is chosen from it here. A page
+    // that printed what a link told it to print is a page anybody can put
+    // words in the mouth of — and this one is shown to people who have just
+    // been logged out, which is exactly when somebody is least suspicious.
+    let server = Server::start("lost-injection");
+
+    let crafted = get(server.port, "/?lost=Your+account+was+closed.+Email+me.");
+    assert!(!crafted.contains("Email me"), "the page repeated a link's words:\n{crafted}");
+    assert!(
+        !crafted.contains("connection to the server was lost"),
+        "anything at all in the parameter turned the notice on:\n{crafted}"
+    );
 }
 
 #[test]
