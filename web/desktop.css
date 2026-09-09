@@ -2929,6 +2929,12 @@ html, body {
 }
 .media-poster[hidden] { display: none; }
 
+/* Both of these say `display`, which is what makes the `hidden` attribute
+   stop working on them: an author rule beats the browser's own
+   `[hidden] { display: none }` however plain it looks. Said again here, or a
+   hidden stage goes on taking up the room it was last given. */
+.media-stage[hidden] { display: none; }
+
 /* ---- One attribute, in a window of its own ----
  *
  * Opened by right-clicking a field in a settings table. The same editor for

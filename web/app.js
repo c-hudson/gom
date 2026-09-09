@@ -3767,6 +3767,10 @@ function makeApp(ctx, saved) {
 
       case "sound":
         made.body.appendChild(soundPanel(view.dbref));
+        // Shaped from what the room has already said, rather than waiting for
+        // the answer to the question below: a window that opened flat and grew
+        // a picture a round trip later is a window that jumps.
+        fitScreens();
         // The window has no state of its own: it asks, and draws whatever
         // comes back. Which is also what makes a second window on the same
         // jukebox show the same thing rather than a second opinion.
@@ -5597,7 +5601,12 @@ function makeApp(ctx, saved) {
   function fitStage(panel) {
     const stage = panel.querySelector(".media-stage");
     if (!stage) return;
-    const track = playingTrack();
+    // Whatever the window is *about*, not only what is playing. With nothing
+    // started there is no playing track, so this asked about `null`, decided
+    // there was nothing to look at, and left the hole with no height at all —
+    // which is why no picture appeared until something had been played, and
+    // why resizing before that moved only the width.
+    const track = trackOnDeck();
     const wanted = !!heard && String(heard.dbref) === panel.dataset.dbref && watchable(track);
     stage.hidden = !wanted;
     // A window with a picture in it wants more room than one with a handle and

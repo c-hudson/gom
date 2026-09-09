@@ -2045,6 +2045,54 @@ mod tests {
     }
 
     #[test]
+    fn the_hole_is_shaped_by_what_the_window_is_about_not_by_what_is_playing() {
+        // With nothing started there is no playing track, so asking about that
+        // decided there was nothing to look at and left the hole with no
+        // height — no picture until something had been played, and a resize
+        // that moved only the width because the height was never worked out.
+        let js = asset("app.js");
+        let fitting = body_of(&js, "function fitStage(panel) {");
+        assert!(
+            fitting.contains("const track = trackOnDeck();"),
+            "the hole is shaped from what is playing rather than what is there: {fitting}"
+        );
+        assert!(
+            !fitting.contains("playingTrack()"),
+            "it still asks what is playing: {fitting}"
+        );
+        // And shaped as the window is built, not a round trip later.
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(
+            opening.contains("fitScreens();"),
+            "a media window opens flat and grows a picture later"
+        );
+    }
+
+    #[test]
+    fn anything_hidden_by_the_attribute_says_so_in_the_stylesheet() {
+        // A trap worth a test of its own. The browser hides `[hidden]` with a
+        // rule of its own, and *any* author rule saying `display` beats it —
+        // however plain that rule looks. So an element given a `display` here
+        // and hidden by the attribute in the script is one that never hides,
+        // and the symptom is a box still taking up the room it was last given.
+        let css = asset("desktop.css");
+        for class_ in [".media-stage", ".media-poster"] {
+            let rule = css
+                .split(&format!("{class_} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("{class_} is not styled at all"));
+            if !rule.contains("display:") {
+                continue;
+            }
+            assert!(
+                css.contains(&format!("{class_}[hidden]")),
+                "{class_} sets display, so the hidden attribute does nothing to it"
+            );
+        }
+    }
+
+    #[test]
     fn a_youtube_video_shows_its_own_picture_before_anybody_starts_it() {
         // One image, from the address YouTube publishes for every video. A
         // great deal less than their player, which is a script, a frame and an
