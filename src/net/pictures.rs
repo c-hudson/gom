@@ -102,7 +102,13 @@ pub fn audio_type(bytes: &[u8]) -> Option<&'static str> {
         return Some("audio/mpeg");
     }
     if bytes.starts_with(b"OggS") {
-        return Some("audio/ogg");
+        // Ogg is a container and says nothing by itself: the same four bytes
+        // begin a song and a film. What is in it is named in the first page's
+        // payload, so that is where the answer is.
+        return match ogg_codec(bytes) {
+            Some("video") => None,
+            _ => Some("audio/ogg"),
+        };
     }
     if bytes.starts_with(b"fLaC") {
         return Some("audio/flac");
@@ -115,6 +121,51 @@ pub fn audio_type(bytes: &[u8]) -> Option<&'static str> {
     // `D8 & E0` is not `E0`.
     if bytes.len() > 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
         return Some("audio/mpeg");
+    }
+    None
+}
+
+/// What kind of thing an Ogg stream carries, from its first page.
+///
+/// The page header is 27 bytes and then a table of segment lengths, `bytes[26]`
+/// of them; the payload begins after that, and starts with the codec's own
+/// identifier. Theora is the only video codec worth recognising here; anything
+/// else, including anything unreadable, is taken as audio, which is what this
+/// server did before it could tell the difference.
+fn ogg_codec(bytes: &[u8]) -> Option<&'static str> {
+    let segments = *bytes.get(26)? as usize;
+    let at = 27usize.checked_add(segments)?;
+    let payload = bytes.get(at..)?;
+    if payload.starts_with(b"\x80theora") {
+        return Some("video");
+    }
+    Some("audio")
+}
+
+/// What kind of video this is, from its first bytes.
+///
+/// The same bargain [`audio_type`] makes, and for the same reason: video is
+/// stored exactly as it arrived — there is no re-encoding step the way there is
+/// for a picture — so the file itself is the only thing that gets to say what
+/// it is. A `Content-Type` is a claim by whoever is uploading.
+pub fn video_type(bytes: &[u8]) -> Option<&'static str> {
+    // ISO base media: a box length, then `ftyp`, then the brand. The brand is
+    // what separates a film from an audio-only `.m4a`, which is the same
+    // container with nothing to look at.
+    if bytes.len() > 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand.starts_with(b"M4A") || brand.starts_with(b"M4B") {
+            return None;
+        }
+        return Some("video/mp4");
+    }
+    // Matroska, and WebM with it. An audio-only WebM is served as video too and
+    // plays perfectly well: what is missing is a picture, not a codec.
+    if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Some("video/webm");
+    }
+    if bytes.starts_with(b"OggS") && ogg_codec(bytes) == Some("video") {
+        return Some("video/ogg");
     }
     None
 }
@@ -188,7 +239,7 @@ pub fn answer_upload(
     // Decided from the bytes, before anything else looks at them. A sound and a
     // picture go different ways from here, and only the file itself gets to say
     // which — a `Content-Type` is a claim by whoever is uploading.
-    if let Some(content_type) = audio_type(&bytes) {
+    if let Some(content_type) = audio_type(&bytes).or_else(|| video_type(&bytes)) {
         return answer_sound_upload(hub, config, who, target, name, content_type, bytes);
     }
     let which = As::parse(which);
@@ -287,12 +338,19 @@ fn answer_sound_upload(
     content_type: &'static str,
     bytes: Vec<u8>,
 ) -> Reply {
-    // Its own limit. A song is not a photograph: three minutes of ordinary MP3
-    // is four or five megabytes, where two is generous for a picture.
-    let most = config.web.max_upload_audio_bytes;
+    // Its own limit, and video's own again. A song is not a photograph — three
+    // minutes of ordinary MP3 is four or five megabytes, where two is generous
+    // for a picture — and a minute of video is several times a song.
+    let video = content_type.starts_with("video/");
+    let most = if video {
+        config.web.max_upload_video_bytes
+    } else {
+        config.web.max_upload_audio_bytes
+    };
     if bytes.len() > most {
         return refused(format!(
-            "That sound is {}, and {} is the most this server takes.",
+            "That {} is {}, and {} is the most this server takes.",
+            if video { "video" } else { "sound" },
             media::bytes_in_words(bytes.len()),
             media::bytes_in_words(most)
         ));
@@ -838,7 +896,8 @@ pub fn body_limit(config: &Arc<crate::config::Config>) -> axum::extract::Default
     let most = config
         .web
         .max_upload_bytes
-        .max(config.web.max_upload_audio_bytes);
+        .max(config.web.max_upload_audio_bytes)
+        .max(config.web.max_upload_video_bytes);
     axum::extract::DefaultBodyLimit::max(most + 64 * 1024)
 }
 
@@ -1000,6 +1059,56 @@ mod tests {
         assert_eq!(audio_type(b"GIF89a"), None);
         assert_eq!(audio_type(b""), None);
         assert_eq!(audio_type(b"RIFF____AVI "), None);
+    }
+
+    #[test]
+    fn what_a_film_is_comes_from_the_file_too() {
+        // The same bargain the sounds make: video is stored exactly as it
+        // arrived, so the file itself is the only thing that gets to say what
+        // it is. A `Content-Type` is a claim by whoever is uploading.
+        let mut mp4 = vec![0, 0, 0, 0x18];
+        mp4.extend_from_slice(b"ftypisom");
+        mp4.extend_from_slice(b"\0\0\x02\0");
+        assert_eq!(video_type(&mp4), Some("video/mp4"));
+
+        let webm = b"\x1a\x45\xdf\xa3\x01\x00\x00\x00";
+        assert_eq!(video_type(webm), Some("video/webm"));
+
+        // Not a film. An `.m4a` is the same container with nothing to look at,
+        // and sending it to a video element would show a black rectangle.
+        let mut m4a = vec![0, 0, 0, 0x18];
+        m4a.extend_from_slice(b"ftypM4A ");
+        m4a.extend_from_slice(b"\0\0\x02\0");
+        assert_eq!(video_type(&m4a), None);
+
+        assert_eq!(video_type(b"ID3\x03\x00\x00\x00"), None);
+        assert_eq!(video_type(b"\xff\xd8\xff\xe0 a jpeg"), None);
+        assert_eq!(video_type(b""), None);
+    }
+
+    #[test]
+    fn ogg_is_a_container_and_is_asked_what_is_in_it() {
+        // The same four bytes begin a song and a film. Before this, every Ogg
+        // was taken for audio and a video one would have played as a black
+        // rectangle with sound.
+        let ogg = |codec: &[u8]| {
+            let mut page = vec![0u8; 27];
+            page[0..4].copy_from_slice(b"OggS");
+            // One segment in the table, so the payload starts at 28.
+            page[26] = 1;
+            page.push(30);
+            page.extend_from_slice(codec);
+            page
+        };
+        assert_eq!(video_type(&ogg(b"\x80theora")), Some("video/ogg"));
+        assert_eq!(audio_type(&ogg(b"\x80theora")), None, "a film was taken for a song");
+
+        assert_eq!(audio_type(&ogg(b"\x01vorbis")), Some("audio/ogg"));
+        assert_eq!(video_type(&ogg(b"\x01vorbis")), None);
+
+        // Anything unreadable is taken as audio, which is what this server did
+        // before it could tell the difference at all.
+        assert_eq!(audio_type(b"OggS"), Some("audio/ogg"));
     }
 
     #[test]

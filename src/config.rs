@@ -219,6 +219,14 @@ pub struct Web {
     /// decompressed to anything the server has to hold — it is stored as it
     /// arrives and streamed straight out again.
     pub max_upload_audio_bytes: usize,
+    /// The most a single uploaded video may weigh.
+    ///
+    /// Its own limit rather than the sound one, because the two are not the
+    /// same size of thing: a song is a few megabytes and a minute of video is
+    /// several times that. Like the sound limit and unlike the picture one,
+    /// there is no second measure behind it — video is stored exactly as it
+    /// arrived, so bytes are the only thing there is to count.
+    pub max_upload_video_bytes: usize,
 }
 
 impl Default for Web {
@@ -229,6 +237,7 @@ impl Default for Web {
             max_upload_bytes: 2 * 1024 * 1024,
             max_upload_pixels: 24_000_000,
             max_upload_audio_bytes: 12 * 1024 * 1024,
+            max_upload_video_bytes: 64 * 1024 * 1024,
         }
     }
 }

@@ -34,6 +34,13 @@ pub struct Track {
     /// the list, and it is greyed out, and it will not play — saying nothing at
     /// all about it would look like the upload had failed.
     pub waiting: bool,
+    /// Whether this is something to look at as well as hear.
+    ///
+    /// Only ever set for a track this server is storing, where it comes from
+    /// the type the server itself chose. A written URL is left `false` and the
+    /// page works it out: only the page knows what a browser can play, and the
+    /// server has nothing to go on but the text of an address.
+    pub video: bool,
 }
 
 /// What is playing on one object, and since when.
@@ -152,6 +159,7 @@ pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
             src: line.to_string(),
             dbref: None,
             waiting: false,
+            video: false,
         });
     }
 
@@ -175,6 +183,9 @@ pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
             },
             dbref: Some(id),
             waiting: state == "pending",
+            video: crate::net::sounds::is_video(
+                thing.attr_value("_SND_TYPE").unwrap_or_default(),
+            ),
         });
     }
     list
@@ -213,6 +224,9 @@ pub fn pending_list(world: &World) -> Vec<Track> {
                 // Every one of them is. The window uses this to know it is
                 // looking at a queue rather than at music.
                 waiting: true,
+                video: crate::net::sounds::is_video(
+                    thing.attr_value("_SND_TYPE").unwrap_or_default(),
+                ),
             })
         })
         .collect()
@@ -261,6 +275,7 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
                 "name": track.name,
                 "dbref": track.dbref.map(|d| d.as_i64()),
                 "waiting": track.waiting,
+                "video": track.video,
             })
         })
         .collect();

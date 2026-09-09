@@ -33,8 +33,21 @@ fn content_type_of(named: &str) -> &'static str {
         "audio/ogg" => "audio/ogg",
         "audio/wav" => "audio/wav",
         "audio/flac" => "audio/flac",
+        "video/mp4" => "video/mp4",
+        "video/webm" => "video/webm",
+        "video/ogg" => "video/ogg",
         _ => "audio/mpeg",
     }
+}
+
+/// Whether what is stored here is something to look at as well as hear.
+///
+/// Read from the type this server chose, not from the name of the file or
+/// anything a browser was told — the same closed list, asked a second
+/// question. The page uses it to decide which element to play a track with,
+/// and a wrong answer is a black rectangle rather than a security problem.
+pub fn is_video(named: &str) -> bool {
+    content_type_of(named).starts_with("video/")
 }
 
 /// Which sound this viewer gets, if any.
@@ -150,6 +163,37 @@ mod tests {
     }
 
     #[test]
+    fn a_film_is_served_as_one_and_an_unapproved_one_is_not_served_at_all() {
+        // The rule that made sound different from pictures holds for video and
+        // for the same reason, only more so: a few seconds of a bad film says
+        // more than a filename, not less. There is no blur to fall back on.
+        let (mut world, track, ada) = scene("pending");
+        world.set_attr_internal(track, "_SND_TYPE", "video/mp4").unwrap();
+        assert!(served_to(&world, ada, track, false).is_none());
+        assert!(served_to(&world, Dbref::GOD, track, false).is_none());
+        // And to a moderator who says that is what they are doing.
+        let (hash, kind) = served_to(&world, Dbref::GOD, track, true).expect("refused a review");
+        let _ = hash;
+        assert_eq!(kind, "video/mp4");
+
+        world.set_attr_internal(track, "_SND_STATE", "approved").unwrap();
+        assert_eq!(served_to(&world, ada, track, false).map(|(_, k)| k), Some("video/mp4"));
+    }
+
+    #[test]
+    fn whether_there_is_anything_to_look_at_comes_from_the_type() {
+        assert!(is_video("video/mp4"));
+        assert!(is_video("video/webm"));
+        assert!(is_video("video/ogg"));
+        assert!(!is_video("audio/mpeg"));
+        assert!(!is_video("audio/ogg"));
+        // Asked of the closed list, not of the string, so a type this server
+        // never chose cannot answer yes.
+        assert!(!is_video("video/quicktime"));
+        assert!(!is_video(""));
+    }
+
+    #[test]
     fn a_type_the_server_did_not_choose_is_not_repeated_back() {
         // The bytes are whatever was uploaded — audio has no re-encoding step
         // the way pictures do — so the one thing that must not happen is this
@@ -158,5 +202,9 @@ mod tests {
         assert_eq!(content_type_of("text/html"), "audio/mpeg");
         assert_eq!(content_type_of("image/svg+xml"), "audio/mpeg");
         assert_eq!(content_type_of(""), "audio/mpeg");
+        // Widening the list for video did not open it: a type this server
+        // never chose still falls back rather than being repeated.
+        assert_eq!(content_type_of("video/mp4"), "video/mp4");
+        assert_eq!(content_type_of("video/x-msvideo"), "audio/mpeg");
     }
 }
