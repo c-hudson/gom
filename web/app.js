@@ -808,6 +808,10 @@ function makeApp(ctx, saved) {
     }
     fitOnScreen();
     applyGeometry();
+    // The hole is worked out from the room the window has, so a window that
+    // changed size gives a different answer — and the picture over it has to
+    // be told either way.
+    fitScreens();
   });
 
   loadGeometry();
@@ -3455,8 +3459,15 @@ function makeApp(ctx, saved) {
     if (remembered) {
       panel.style.left = remembered.x + "px";
       panel.style.top = remembered.y + "px";
-      if (remembered.w) panel.style.width = remembered.w + "px";
-      if (remembered.h) panel.style.height = remembered.h + "px";
+      // Where it was left, but not how big it was made — for a window whose
+      // size is not its own to keep. A media window is the shape of whatever
+      // is playing in it, and a size remembered from the last thing is a size
+      // that fits nothing in particular: too small and the picture is clipped,
+      // too large and it is a black border. The position is still theirs.
+      if (!options.fitsContent) {
+        if (remembered.w) panel.style.width = remembered.w + "px";
+        if (remembered.h) panel.style.height = remembered.h + "px";
+      }
     } else {
       const offset = (windows.size % 6) * 18;
       panel.style.top = 60 + offset + "px";
@@ -3637,6 +3648,11 @@ function makeApp(ctx, saved) {
       }
     });
     if (front) raise(front);
+    // The window the picture was sitting on may be the one that just went.
+    // `raise` covers the case where another window was left to come forward;
+    // this covers the case where none was, and it is the one that left a video
+    // playing over an empty desktop.
+    placeScreen();
   }
 
   /**
@@ -3696,6 +3712,9 @@ function makeApp(ctx, saved) {
       key: "object:" + kind + ":" + view.dbref,
       title: view.name,
       className: kind === "picture" ? "detail-picture" : "detail-" + kind,
+      // A media window takes its size from whatever is playing in it, so a
+      // size remembered from the last thing is not worth bringing back.
+      fitsContent: kind === "sound",
       // Only for something you control. On anything else the window is a
       // read-only Details table, and a control that opened it would promise an
       // edit the server would then refuse — worse than not offering it.
@@ -5473,8 +5492,13 @@ function makeApp(ctx, saved) {
     shushed.clear();
       return;
     }
+    // Not a window on its way out. `closeWindow` marks one and takes it off
+    // the screen a moment later, and for that moment it is still in the
+    // document with its hole in it — so the picture went on being drawn over a
+    // window somebody had just closed, and stayed there, because nothing came
+    // along afterwards to move it.
     const stage = document.querySelector(
-      '.detail[data-dbref="' + String(heard.dbref) + '"] .media-stage'
+      '.detail[data-dbref="' + String(heard.dbref) + '"]:not(.closing) .media-stage'
     );
     if (!stage) {
       parkScreen();
@@ -5574,6 +5598,10 @@ function makeApp(ctx, saved) {
     // five buttons. Said with a class so the stylesheet keeps both widths,
     // rather than a number worked out here that would drift from it.
     panel.classList.toggle("showing-video", wanted);
+    // Whatever height a resize left on it is not the height of this picture.
+    // Cleared so the window shrink-wraps what is in it, which is the whole of
+    // "the window is the size of the media".
+    panel.style.height = "";
     if (!wanted) return;
     // Sixteen by nine unless our own element has read a real shape, which it
     // only has for something it is playing itself.
@@ -5659,6 +5687,27 @@ function makeApp(ctx, saved) {
       const started = ours.play();
       if (started && started.catch) started.catch(function () {});
     }
+  }
+
+  /**
+   * Put a frame on the screen for something that is not playing.
+   *
+   * Only for what this server is serving, and only as far as pointing the
+   * element at it: `preload="metadata"` is what draws the first frame, and it
+   * fetches a header rather than a film.
+   *
+   * Nothing is asked of YouTube or Vimeo here. Their thumbnails come from
+   * their own player, and loading it would mean fetching their script for
+   * somebody who has merely opened a window — which is exactly the bargain
+   * those players are lazy for. One that has been playing already has its
+   * player, and pausing leaves the frame where it is.
+   */
+  function showAStill(track) {
+    if (!track || !videoBox) return;
+    if (youtubeId(track.src) || vimeoId(track.src)) return;
+    if (!watchable(track) || isHls(track.src)) return;
+    const want = new URL(track.src, location.href).href;
+    if (videoBox.src !== want) videoBox.src = want;
   }
 
   function stopVideo() {
@@ -5800,6 +5849,11 @@ function makeApp(ctx, saved) {
       stopVideo();
       stopVimeo();
       stopTube();
+      // Stopped, not blanked. A picture that has been paused keeps its frame,
+      // and one that has not been started yet is given enough of the file to
+      // show its first — so a media window with something waiting in it looks
+      // like what is waiting rather than like a black rectangle.
+      showAStill(track);
       placeScreen();
       return;
     }

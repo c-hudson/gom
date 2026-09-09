@@ -1932,6 +1932,119 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_window_takes_the_picture_with_it() {
+        // It did not. `closeWindow` marks a window and takes it off the screen
+        // a moment later, and for that moment it is still in the document with
+        // its hole in it — so the picture went on being drawn over a window
+        // somebody had just closed, and stayed there, because nothing came
+        // along afterwards to move it.
+        let js = asset("app.js");
+        let placing = body_of(&js, "function placeScreen() {");
+        assert!(
+            placing.contains(":not(.closing)"),
+            "a window on its way out is still somewhere to draw a picture: {placing}"
+        );
+        assert!(placing.contains("parkScreen()"), "and nothing puts it away");
+        // And closing is what asks the question again.
+        let closing = body_of(&js, "function closeWindow(key) {");
+        assert!(closing.contains("placeScreen();"), "{closing}");
+    }
+
+    #[test]
+    fn everything_that_can_move_a_window_moves_the_picture_with_it() {
+        // The screen is a fixed box over a hole in a window, and nothing in
+        // CSS follows a window about — so every place that can move one has to
+        // say so. Two of these were written and lost to an edit that failed
+        // silently, and the symptom was a video left playing over a desktop
+        // with no window under it. Named one by one here so the next one to go
+        // missing is a failing test rather than a bug report.
+        let js = asset("app.js");
+        for (what, holder, wanted) in [
+            ("resizing", "const sized = function (width, height, left, top) {", "placeScreen();"),
+            ("closing", "function closeWindow(key) {", "placeScreen();"),
+            ("raising", "function raise(panel) {", "placeScreen();"),
+            ("a report from the room", "function hearSound(view) {", "fitScreens();"),
+            ("the picture learning its shape", "function fitScreens() {", "placeScreen();"),
+        ] {
+            let body = body_of(&js, holder);
+            assert!(
+                body.contains(wanted),
+                "{what} does not move the picture with the window"
+            );
+        }
+        // Dragging and the viewport changing are inside larger bodies, so they
+        // are looked for where they are.
+        assert!(
+            js.contains("// The picture goes with the window it is sitting on.\n      placeScreen();"),
+            "dragging a window leaves the picture behind"
+        );
+        let resized = js
+            .split("bind(window, \"resize\", function () {")
+            .nth(1)
+            .and_then(|rest| rest.split("});").next())
+            .expect("nothing listens for the browser being resized");
+        assert!(
+            resized.contains("fitScreens();"),
+            "a browser resized leaves the picture at the old size: {resized}"
+        );
+    }
+
+    #[test]
+    fn a_media_window_is_the_size_of_what_is_playing_in_it() {
+        // A size remembered from the last thing is a size that fits nothing in
+        // particular — too small and the picture is clipped, too large and it
+        // is a black border. The *position* is still somebody's own.
+        let js = asset("app.js");
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(
+            opening.contains("fitsContent: kind === \"sound\""),
+            "the media window still brings back whatever size it was left at"
+        );
+        let made = body_of(&js, "function makeWindow(options) {");
+        assert!(
+            made.contains("if (!options.fitsContent) {"),
+            "nothing acts on it: {made}"
+        );
+        // The position is not thrown away with the size.
+        assert!(made.contains("panel.style.left = remembered.x"), "{made}");
+        // And a height left behind by a resize is let go of, or the window
+        // would keep it and clip the picture.
+        let fitting = body_of(&js, "function fitStage(panel) {");
+        assert!(
+            fitting.contains("panel.style.height = \"\";"),
+            "a resized window keeps a height that is not this picture's: {fitting}"
+        );
+    }
+
+    #[test]
+    fn something_waiting_to_be_played_shows_its_first_frame() {
+        // Rather than a black rectangle. `preload="metadata"` fetches a header
+        // and draws the first frame; `none` draws nothing until somebody
+        // presses play, and `auto` would fetch a whole film for something
+        // nobody may ever start.
+        let html = asset("index.html");
+        let tag = html
+            .split("<video id=\"jukebox-video\"")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .expect("there is no video element");
+        assert!(tag.contains("preload=\"metadata\""), "{tag}");
+
+        let js = asset("app.js");
+        let still = body_of(&js, "function showAStill(track) {");
+        // Nothing is asked of the two that would mean fetching a script for
+        // somebody who has merely opened a window.
+        assert!(
+            still.contains("youtubeId(track.src) || vimeoId(track.src)") && still.contains("return"),
+            "a still from an embed would fetch its player: {still}"
+        );
+        // And a live stream has no first frame to sit on.
+        assert!(still.contains("isHls(track.src)"), "{still}");
+        let follow = body_of(&js, "function followSound() {");
+        assert!(follow.contains("showAStill(track)"), "nothing ever shows one");
+    }
+
+    #[test]
     fn the_page_and_the_stylesheet_agree_on_how_tall_a_window_may_be() {
         // Two copies of one number: the stylesheet clips a window at it, and
         // the stage is sized to leave room inside it. Drift and the controls

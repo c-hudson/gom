@@ -149,7 +149,11 @@
 <div id="jukebox-screen">
   <div id="jukebox-tube"><div id="jukebox-tube-slot"></div></div>
   <div id="jukebox-vimeo"><div id="jukebox-vimeo-slot"></div></div>
-  <video id="jukebox-video" playsinline preload="none"></video>
+  <!-- `metadata`, not `none`: enough of the file to know its shape and show
+       its first frame, so a video that has not been started yet looks like
+       what it is rather than like a black rectangle. Not `auto` — that fetches
+       the whole thing for something nobody may ever press play on. -->
+  <video id="jukebox-video" playsinline preload="metadata"></video>
 </div>
 
 <!-- The shell, not the desktop. It holds the socket and imports the desktop
