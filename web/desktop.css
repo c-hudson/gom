@@ -2445,10 +2445,17 @@ html, body {
   background-repeat: no-repeat;
 }
 .person-art-history {
-  background-image: linear-gradient(var(--accent-faint), var(--accent-faint)),
+  /* A clock: a ring, then the two hands over it. */
+  background-image: radial-gradient(
+      circle,
+      transparent 0 38%,
+      var(--accent-faint) 38% 46%,
+      transparent 46%
+    ),
+    linear-gradient(var(--accent-faint), var(--accent-faint)),
     linear-gradient(var(--accent-faint), var(--accent-faint));
-  background-size: 2px 11px, 8px 2px;
-  background-position: 50% 26%, 50% 50%;
+  background-size: 100% 100%, 2px 8px, 7px 2px;
+  background-position: center, 50% 30%, 50% 50%;
   background-repeat: no-repeat;
 }
 

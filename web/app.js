@@ -6329,6 +6329,11 @@ function makeApp(ctx, saved) {
     // A new desktop did not open these, so it does not get to close them by
     // double-click until it has opened one itself.
     openedByClick.clear();
+    // Which pane each person's window was showing, and what its audit was
+    // filtered to. Both are rebuilt from the windows that come back up, and a
+    // map that outlived every window it described would only ever grow.
+    personPane.clear();
+    personAsk.clear();
     closeMenu();
     if (snapHint) snapHint.remove();
 
