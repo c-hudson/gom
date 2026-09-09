@@ -813,6 +813,9 @@ on challenge
   end repeat
   if found is 0 then
     tell the actor "There is nobody else here to play against."
+    if the BOARD of me is not "" then
+      send "draw" to me
+    end if
     exit challenge
   end if
   button "challenge" "Challenge"
@@ -1021,37 +1024,63 @@ on draw
   end repeat
   emit "    ---------------    -----------------------------------"
   emit "    1 2 3 4 5 6 7 8"
-  repeat with v = 1 to 2
+  -- The two playing, and then whoever set this off if they are neither: a
+  -- watcher who double-clicked the board, or somebody who went looking for an
+  -- opponent, found nobody, and should still get the last game back with its
+  -- buttons rather than one line of text and no way on.
+  repeat with v = 1 to 3
     put po into who
     if v is 2 then
       put px into who
     end if
-    put "Connect Four:" && the MSG of me into heading
-    if the STATE of me is "playing" and who is mover then
-      put "Connect Four: your turn" into heading
+    if v is 3 then
+      put the actor into who
     end if
-    new panel heading
-    arrange "thumbnails"
-    columns 8
-    choose "none"
-    repeat with r = 1 to 8
-      repeat with c = 1 to 8
-        put word((r - 1) * 8 + c, b) into ch
-        if ch is "." then
-          put "" into ch
+    -- One window each, however the three names line up. Nobody gets two.
+    put 1 into showit
+    if v is 2 then
+      if who is po then
+        put 0 into showit
+      end if
+    end if
+    if v is 3 then
+      put 0 into showit
+      if who is not po then
+        if who is not px then
+          put 1 into showit
         end if
-        add c ch
-      end repeat
-    end repeat
-    repeat with i = 1 to words(win)
-      highlight number(word(i, win))
-    end repeat
-    if the STATE of me is "playing" then
-      button "restart" "Restart"
-    else
-      button "again" "New game"
+      end if
     end if
-    show panel to who
+    if showit is 1 then
+      put "Connect Four:" && the MSG of me into heading
+      if the STATE of me is "playing" and who is mover then
+        put "Connect Four: your turn" into heading
+      end if
+      new panel heading
+      arrange "thumbnails"
+      columns 8
+      choose "none"
+      repeat with r = 1 to 8
+        repeat with c = 1 to 8
+          put word((r - 1) * 8 + c, b) into ch
+          if ch is "." then
+            put "" into ch
+          end if
+          add c ch
+        end repeat
+      end repeat
+      repeat with i = 1 to words(win)
+        highlight number(word(i, win))
+      end repeat
+      -- There is always a way to start another one. A finished board with no
+      -- button on it is a window somebody has to close and come back to.
+      if the STATE of me is "playing" then
+        button "restart" "Restart"
+      else
+        button "again" "New game"
+      end if
+      show panel to who
+    end if
   end repeat
 end draw
 
