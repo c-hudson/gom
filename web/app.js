@@ -968,6 +968,9 @@ function makeApp(ctx, saved) {
       case "profiles":
         showProfiles(message);
         break;
+      case "history":
+        drawPersonHistory(message);
+        break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
         break;
@@ -1554,10 +1557,14 @@ function makeApp(ctx, saved) {
     cell.append(art, label);
 
     if (!placeable) {
-      // Inside a window: it opens where it sits and goes nowhere.
+      // Inside a window. It opens where it sits, and — since a person's window
+      // shows what they are carrying — it can be dragged out of one and into
+      // another. What it cannot do is be *left* somewhere: a shelf is a list,
+      // and there is nowhere in a list to put something down.
       cell.addEventListener("dblclick", function () {
         send({ type: "open", dbref: entry.dbref });
       });
+      dragOffShelf(cell, entry.dbref);
       return cell;
     }
 
@@ -1641,6 +1648,74 @@ function makeApp(ctx, saved) {
       const box = cell.getBoundingClientRect();
       const at = onScreen({ x: box.left, y: box.top }, cell.dataset.size);
       reportPlaces([{ dbref: Number(dbref), x: at.x, y: at.y }]);
+    };
+    cell.addEventListener("pointerup", drop);
+    cell.addEventListener("pointercancel", drop);
+  }
+
+  /**
+   * Drag something out of a window it is sitting inside.
+   *
+   * The other half of dropping something into one. Dropped on another window,
+   * it goes in there; dropped on the desktop, it goes to the floor of the
+   * room, which is what "out" means for something somebody is carrying.
+   *
+   * Deliberately not `dragIcon`. That one moves an icon the room has placed
+   * and reports where it was left; this one has nowhere to be left, because a
+   * shelf lays its icons out itself and would put this one straight back.
+   */
+  function dragOffShelf(cell, dbref) {
+    let start = null;
+    let ghost = null;
+    cell.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      start = { x: event.clientX, y: event.clientY, moving: false };
+      cell.setPointerCapture(event.pointerId);
+    });
+    cell.addEventListener("pointermove", function (event) {
+      if (!start) return;
+      if (!start.moving) {
+        const travelled =
+          Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y);
+        if (travelled < DRAG_THRESHOLD) return;
+        start.moving = true;
+        // A copy follows the pointer. Moving the icon itself would mean moving
+        // a cell out of a grid that is about to lay itself out again.
+        ghost = cell.cloneNode(true);
+        ghost.classList.add("dragging", "placed");
+        document.body.appendChild(ghost);
+      }
+      event.preventDefault();
+      ghost.style.left = event.clientX - 30 + "px";
+      ghost.style.top = event.clientY - 30 + "px";
+      const folder = folderUnder(event.clientX, event.clientY, dbref);
+      clearFolderTargets();
+      if (folder) folder.classList.add("drop-into");
+    });
+    const drop = function (event) {
+      if (!start) return;
+      const moved = start.moving;
+      start = null;
+      if (ghost) {
+        ghost.remove();
+        ghost = null;
+      }
+      if (event.pointerId !== undefined && cell.hasPointerCapture(event.pointerId)) {
+        cell.releasePointerCapture(event.pointerId);
+      }
+      if (!moved) return;
+      const folder = folderUnder(event.clientX, event.clientY, dbref);
+      clearFolderTargets();
+      if (folder) {
+        send({ type: "put_in", dbref: dbref, into: Number(folder.dataset.dbref) });
+        return;
+      }
+      // Onto the desktop, which is the floor of the room. Refused by the world
+      // if this person may not — the same `put_in` and the same rule as every
+      // other way of moving something.
+      if (room && room.dbref !== undefined) {
+        send({ type: "put_in", dbref: dbref, into: room.dbref });
+      }
     };
     cell.addEventListener("pointerup", drop);
     cell.addEventListener("pointercancel", drop);
@@ -3519,6 +3594,12 @@ function makeApp(ctx, saved) {
       askProfiles("");
       return;
     }
+    // Likewise: one folder however it was reached, asked for rather than
+    // wrapped in a second empty frame.
+    if (kind === "profilefolder") {
+      send({ type: "profiles", action: "folder", name: "" });
+      return;
+    }
     const made = makeWindow({
       // The kind is part of the name, and it has to be. A window remembers how
       // big it was made under its key, and a jukebox and a settings table are
@@ -3548,7 +3629,12 @@ function makeApp(ctx, saved) {
     made.panel.dataset.name = view.name;
     // What it is and whether it is yours, so a drag looking for somewhere to
     // put something can tell without asking the server mid-gesture.
-    if (kind === "folder" || kind === "gallery") {
+    if (kind === "folder" || kind === "gallery" || kind === "player") {
+      // A person's window is a drop target for the same reason a folder's is:
+      // it shows what they are holding, and something dropped on it is being
+      // given to them. `put_in` already demands write on both ends, so the
+      // three people who may — themselves, God, and whoever controls them —
+      // fall out of the rule that was already there.
       made.panel.classList.add("detail-folder");
     }
     made.panel.dataset.mine = view.mine ? "1" : "0";
@@ -3584,6 +3670,10 @@ function makeApp(ctx, saved) {
         made.body.appendChild(shelf(view, kind));
         break;
 
+      case "player":
+        personWindow(made, view);
+        break;
+
       case "list":
         made.body.appendChild(nameList(view.contents || []));
         break;
@@ -3595,6 +3685,444 @@ function makeApp(ctx, saved) {
       default:
         made.body.appendChild(describe(view));
     }
+  }
+
+  // ---- A person's window ----
+  //
+  // Double-clicking somebody used to give whichever window the object happened
+  // to deserve: a folder if they were carrying anything, a settings table if
+  // they were not. Neither is what a person is. This is one window built for
+  // one — a row of icons over a pane, laid out the way a file manager lays out
+  // a folder, with the same three things anybody actually wants to know:
+  // what they are holding, what they are allowed to do, and what they have
+  // been doing.
+  //
+  // The row is not a tab strip pretending to be icons. Pressing the icon that
+  // is already lit puts the contents back, which is what makes the contents
+  // the window's resting state rather than a fourth tab nobody would think to
+  // press.
+
+  const PERSON_PANES = [
+    { key: "properties", label: "Properties" },
+    { key: "profiles", label: "Profiles" },
+    { key: "history", label: "History" },
+  ];
+
+  /**
+   * Which pane each person's window is showing, by dbref.
+   *
+   * Kept out here because the window is rebuilt from scratch every time the
+   * world sends the object again — which it does the moment a profile is
+   * dragged on — and a pane that jumped back to the contents on every change
+   * would make dragging a second profile impossible.
+   */
+  const personPane = new Map();
+
+  /** What each person's history is currently filtered to, by dbref. */
+  const personAsk = new Map();
+
+  /**
+   * What the history boxes start out ticked as.
+   *
+   * Connections and admin, and not speech. An audit that opened with a
+   * transcript would put the least interesting and most private thing first,
+   * and somebody looking for "did they get booted" would have to read past a
+   * week of chatter to find out.
+   */
+  function newPersonAsk() {
+    return {
+      speech: false,
+      connections: true,
+      admin: true,
+      objects: false,
+      search: "",
+    };
+  }
+
+  function personWindow(made, view) {
+    const dbref = view.dbref;
+    made.panel.person = { dbref: dbref, view: view };
+
+    // `toolbar` rather than `bar`: the page has a module-level `bar` — the
+    // text window's title bar — and a local of that name has shadowed it here
+    // before, which reads as nothing at all until something reaches for the
+    // wrong one.
+    const toolbar = document.createElement("div");
+    toolbar.className = "person-bar";
+    toolbar.setAttribute("role", "tablist");
+    toolbar.setAttribute("aria-label", "What to show about " + view.name);
+
+    const showing = personPane.get(dbref) || "";
+    for (const pane of PERSON_PANES) {
+      toolbar.appendChild(personButton(made, view, pane, showing === pane.key));
+    }
+    made.body.appendChild(toolbar);
+
+    const pane = document.createElement("div");
+    pane.className = "person-pane";
+    made.body.appendChild(pane);
+    made.panel.person.pane = pane;
+
+    fillPersonPane(made.panel, showing);
+  }
+
+  /** One icon in the row, drawn like a desktop icon rather than like a tab. */
+  function personButton(made, view, pane, lit) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "person-tab";
+    cell.dataset.pane = pane.key;
+    cell.setAttribute("role", "tab");
+    cell.setAttribute("aria-selected", lit ? "true" : "false");
+
+    const art = document.createElement("span");
+    art.className = "person-tab-art person-art-" + pane.key;
+    // The first is the person themselves, which is what makes the row read as
+    // "this is Ada, and these are things about Ada" rather than as three
+    // unrelated buttons.
+    if (pane.key === "properties" && view.icon) {
+      paint(art, view.icon, view);
+      art.classList.add("has-image");
+    }
+
+    const label = document.createElement("span");
+    label.className = "person-tab-label";
+    label.textContent = pane.label;
+    cell.append(art, label);
+
+    cell.addEventListener("click", function () {
+      // Pressing the lit one puts the contents back. A window whose only way
+      // home was a fourth icon labelled "Contents" would have four icons and
+      // one of them would always be lit.
+      const now = personPane.get(view.dbref) === pane.key ? "" : pane.key;
+      if (now) {
+        personPane.set(view.dbref, now);
+      } else {
+        personPane.delete(view.dbref);
+      }
+      for (const other of made.panel.querySelectorAll(".person-tab")) {
+        other.setAttribute("aria-selected", other.dataset.pane === now ? "true" : "false");
+      }
+      fillPersonPane(made.panel, now);
+    });
+    return cell;
+  }
+
+  /** Draw whichever pane is showing, from what the window already has. */
+  function fillPersonPane(panel, showing) {
+    const parts = panel.person;
+    if (!parts) return;
+    const view = parts.view;
+    const pane = parts.pane;
+    pane.replaceChildren();
+    pane.dataset.pane = showing || "contents";
+
+    if (showing === "properties") {
+      pane.appendChild(describe(view));
+      return;
+    }
+    if (showing === "profiles") {
+      pane.appendChild(personProfiles(view));
+      return;
+    }
+    if (showing === "history") {
+      pane.appendChild(personHistory(view));
+      askPersonHistory(view.dbref);
+      return;
+    }
+    // The resting state: what they are carrying, drawn as the room draws it.
+    pane.appendChild(shelf(view, "folder"));
+  }
+
+  /**
+   * The profiles somebody holds, as icons.
+   *
+   * Synthetic: a profile is a name in an attribute, not an object, so there is
+   * nothing here with a dbref. That is why they cannot travel by `put_in` and
+   * have a message of their own — and why nothing has to be kept in step as
+   * profiles are made and deleted.
+   */
+  function personProfiles(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "shelf person-profiles";
+    const held = view.profiles || [];
+    if (!held.length) {
+      const empty = document.createElement("p");
+      empty.className = "detail-what";
+      // Two different silences: nobody told us, and there is nothing to tell.
+      empty.textContent = view.mine
+        ? "No profiles."
+        : "You may not see this person's profiles.";
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    for (const name of held) {
+      wrap.appendChild(profileIcon(name, view.dbref, !!view.may_assign));
+    }
+    return wrap;
+  }
+
+  /**
+   * One profile, drawn as an icon and draggable off the window.
+   *
+   * Dragging it out is how a profile is taken away, which is the other half of
+   * dragging one in from the Profiles folder. Whether either is allowed is
+   * decided by the world; this only asks.
+   */
+  function profileIcon(name, from, draggable) {
+    const cell = document.createElement("div");
+    cell.className = "icon icon-profile";
+    cell.dataset.profile = name;
+    if (from !== undefined) cell.dataset.heldBy = from;
+    cell.tabIndex = 0;
+    cell.title = name;
+    if (!draggable) cell.classList.add("icon-fixed");
+
+    const art = document.createElement("div");
+    art.className = "icon-art person-art-profiles";
+
+    const label = document.createElement("span");
+    label.className = "icon-label";
+    label.textContent = name;
+    cell.append(art, label);
+
+    cell.addEventListener("dblclick", function () {
+      askProfiles(name);
+    });
+    // Only for somebody who may actually hand one out. A drag that is always
+    // refused is worse than no drag: it looks like the server is broken rather
+    // than like the rule it is.
+    if (draggable) dragProfile(cell, name, from);
+    return cell;
+  }
+
+  /**
+   * Let a profile be dragged onto somebody, or off them.
+   *
+   * The same shape as `dragIcon` and deliberately not the same function: that
+   * one carries a dbref, reports where an icon was left, and drops into any
+   * folder. A profile has no dbref, has nowhere on the desktop to be left, and
+   * belongs only on a person.
+   */
+  function dragProfile(cell, name, from) {
+    let start = null;
+    let ghost = null;
+    cell.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      start = { x: event.clientX, y: event.clientY, moving: false };
+      cell.setPointerCapture(event.pointerId);
+    });
+    cell.addEventListener("pointermove", function (event) {
+      if (!start) return;
+      if (!start.moving) {
+        const travelled =
+          Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y);
+        if (travelled < DRAG_THRESHOLD) return;
+        start.moving = true;
+        // A copy that follows the pointer, rather than the icon itself: the
+        // icon belongs to a list that is about to be redrawn under it.
+        ghost = cell.cloneNode(true);
+        ghost.classList.add("dragging", "placed");
+        document.body.appendChild(ghost);
+      }
+      event.preventDefault();
+      ghost.style.left = event.clientX - 24 + "px";
+      ghost.style.top = event.clientY - 18 + "px";
+      const onto = personUnder(event.clientX, event.clientY, from);
+      clearFolderTargets();
+      if (onto) onto.classList.add("drop-into");
+    });
+    const drop = function (event) {
+      if (!start) return;
+      const moved = start.moving;
+      start = null;
+      if (ghost) {
+        ghost.remove();
+        ghost = null;
+      }
+      if (event.pointerId !== undefined && cell.hasPointerCapture(event.pointerId)) {
+        cell.releasePointerCapture(event.pointerId);
+      }
+      if (!moved) return;
+      const onto = personUnder(event.clientX, event.clientY, from);
+      clearFolderTargets();
+      if (onto) {
+        send({ type: "assign", profile: name, who: Number(onto.dataset.dbref), holds: true });
+        return;
+      }
+      // Dropped nowhere in particular. From a person's window that means take
+      // it away; from the Profiles folder it means nothing at all, because a
+      // profile has no home on the desktop to be dropped onto.
+      if (from !== undefined) {
+        send({ type: "assign", profile: name, who: Number(from), holds: false });
+      }
+    };
+    cell.addEventListener("pointerup", drop);
+    cell.addEventListener("pointercancel", drop);
+  }
+
+  /** A person's window under this point, other than the one dragged from. */
+  function personUnder(x, y, from) {
+    for (const panel of document.querySelectorAll(".detail.detail-player")) {
+      if (String(panel.dataset.dbref) === String(from)) continue;
+      const box = panel.getBoundingClientRect();
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+        return panel;
+      }
+    }
+    return null;
+  }
+
+  // ---- The audit ----
+
+  const PERSON_BOXES = [
+    ["connections", "Connections"],
+    ["speech", "What was said"],
+    ["objects", "Objects"],
+    ["admin", "Admin"],
+  ];
+
+  /** The filter row and an empty list, which the answer fills in. */
+  function personHistory(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "person-history";
+
+    const ask = personAsk.get(view.dbref) || newPersonAsk();
+    personAsk.set(view.dbref, ask);
+
+    const find = document.createElement("div");
+    find.className = "explorer-find";
+
+    const box = document.createElement("label");
+    box.className = "explorer-box";
+    const field = document.createElement("input");
+    field.type = "search";
+    field.placeholder = "Search";
+    field.setAttribute("aria-label", "Search this history");
+    field.autocomplete = "off";
+    field.value = ask.search;
+    box.appendChild(field);
+    find.appendChild(box);
+
+    const ticks = document.createElement("div");
+    ticks.className = "explorer-ticks";
+    for (const [key, label] of PERSON_BOXES) {
+      const tick = document.createElement("label");
+      tick.className = "explorer-tick";
+      tick.dataset.tick = key;
+      // `check`, not `input`: the page's own input box is a module-level
+      // `input`, and a local of that name shadows it.
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = !!ask[key];
+      const mark = document.createElement("span");
+      mark.className = "explorer-mark";
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      tick.append(check, mark, caption);
+      ticks.appendChild(tick);
+      check.addEventListener("change", function () {
+        ask[key] = check.checked;
+        askPersonHistory(view.dbref);
+      });
+    }
+    find.appendChild(ticks);
+    wrap.appendChild(find);
+
+    const list = document.createElement("div");
+    list.className = "person-log";
+    wrap.appendChild(list);
+
+    const foot = document.createElement("div");
+    foot.className = "explorer-foot";
+    wrap.appendChild(foot);
+
+    // Debounced, for the same reason the explorer's is: a keystroke is not a
+    // question, it is somebody part way through asking one.
+    let soon = null;
+    field.addEventListener("input", function () {
+      if (soon) stop(soon);
+      soon = after(180, function () {
+        soon = null;
+        ask.search = field.value;
+        askPersonHistory(view.dbref);
+      });
+    });
+
+    list.textContent = "";
+    const waiting = document.createElement("p");
+    waiting.className = "detail-what";
+    waiting.textContent = "Looking…";
+    list.appendChild(waiting);
+    return wrap;
+  }
+
+  function askPersonHistory(dbref) {
+    const ask = personAsk.get(dbref) || newPersonAsk();
+    send({
+      type: "history",
+      dbref: dbref,
+      speech: ask.speech,
+      connections: ask.connections,
+      admin: ask.admin,
+      objects: ask.objects,
+      search: ask.search,
+    });
+  }
+
+  /** The answer. Drawn into whichever window asked, if it is still open. */
+  function drawPersonHistory(view) {
+    for (const panel of document.querySelectorAll(".detail.detail-player")) {
+      if (String(panel.dataset.dbref) !== String(view.dbref)) continue;
+      const list = panel.querySelector(".person-log");
+      const foot = panel.querySelector(".person-history .explorer-foot");
+      if (!list) continue;
+      list.replaceChildren();
+
+      const rows = view.entries || [];
+      if (!rows.length) {
+        const empty = document.createElement("p");
+        empty.className = "detail-what";
+        empty.textContent = "Nothing to show.";
+        list.appendChild(empty);
+      }
+      for (const row of rows) {
+        const line = document.createElement("div");
+        line.className = "person-line person-line-" + (row.group || "other");
+        const when = document.createElement("span");
+        when.className = "person-when";
+        when.textContent = shortWhen(row.at);
+        when.title = row.at;
+        const what = document.createElement("span");
+        what.className = "person-what";
+        what.textContent = row.text;
+        line.append(when, what);
+        list.appendChild(line);
+      }
+      if (foot) {
+        // Two halves with two different reaches, said plainly rather than left
+        // to look like an empty week: what was said is kept for a few days and
+        // then thrown away, and what was done to objects is in the change log
+        // and goes back to the beginning of the world.
+        foot.textContent = view.full
+          ? "Speech and connections are kept for " + view.kept_days + " days."
+          : "You may see when " + view.name + " was connected, and no more.";
+      }
+    }
+  }
+
+  /**
+   * A timestamp somebody can read at a glance.
+   *
+   * The whole of it is on the row's title, so the exact moment is one hover
+   * away — but a column of forty full RFC 3339 stamps is a column nobody reads.
+   */
+  function shortWhen(at) {
+    if (typeof at !== "string") return "";
+    const day = at.slice(5, 10).replace("-", "/");
+    const time = at.slice(11, 16);
+    if (!day || !time) return at;
+    return day + " " + time;
   }
 
   /** Contents as icons, or as bigger pictures for a gallery. */
@@ -3897,6 +4425,13 @@ function makeApp(ctx, saved) {
   let profileWanted = false;
 
   function showProfiles(view) {
+    // The folder is the same list drawn as icons, so it comes back on the same
+    // message and parts company here. It keeps none of the editor's state:
+    // nothing in it is held and applied, so there is nothing to hold.
+    if (view.as === "folder") {
+      drawProfileFolder(view);
+      return;
+    }
     profileView = view;
     // Every apply is answered, and OK closes the window before the answers
     // arrive — so without this the window would shut and then reappear, once
@@ -3907,6 +4442,43 @@ function makeApp(ctx, saved) {
     if (!made) return;
     drawProfiles();
     raise(windows.get(PROFILES));
+  }
+
+  const PROFILE_FOLDER = "profile-folder";
+
+  /**
+   * Every profile there is, as icons to drag onto people.
+   *
+   * A window of its own rather than a tab on the editor: one answers "what may
+   * a builder do", the other "who is a builder", and they are reached from
+   * different places and by different people.
+   */
+  function drawProfileFolder(view) {
+    const made = makeWindow({
+      key: PROFILE_FOLDER,
+      title: "All Profiles",
+      className: "detail-folder detail-profile-folder",
+    });
+    opening.set(made.key, { type: "profiles", action: "folder" });
+    // No dbref: this window is not an object, and nothing may be dropped into
+    // it. `folderUnder` skips it because `data-mine` is never set.
+    const wrap = document.createElement("div");
+    wrap.className = "shelf person-profiles";
+    for (const entry of view.profiles || []) {
+      const cell = profileIcon(entry.name, undefined, !!view.mine);
+      if (typeof entry.held === "number") {
+        cell.title = entry.name + " — held by " + entry.held;
+      }
+      wrap.appendChild(cell);
+    }
+    made.body.appendChild(wrap);
+
+    const foot = document.createElement("div");
+    foot.className = "explorer-foot";
+    foot.textContent = view.mine
+      ? "Drag a profile onto somebody's window to give it to them."
+      : "Only God may give a profile out.";
+    made.body.appendChild(foot);
   }
 
   /** Ask for one, keeping whatever has been changed and not yet applied. */

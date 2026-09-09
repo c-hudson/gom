@@ -103,15 +103,6 @@ impl Kind {
             Kind::Boot | Kind::Wall => Group::Admin,
         }
     }
-
-    /// Whether a viewer who does not control this person may see it at all.
-    ///
-    /// Connections only. Somebody who cannot control a character has no
-    /// business reading what they said or who they paged; when they were on
-    /// is public in every MUD there has ever been, because `who` shows it.
-    pub fn is_public(self) -> bool {
-        matches!(self, Kind::Connect | Kind::Disconnect)
-    }
 }
 
 /// One thing that happened.

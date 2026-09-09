@@ -363,6 +363,22 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    match existing(world, "profile-folder") {
+        Some(id) => {
+            if refresh(world, id, write_profile_folder) {
+                tracing::info!("the Profiles folder has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "All Profiles", god) {
+                added += 1;
+                world.move_to(id, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "profile-folder");
+                write_profile_folder(world, id);
+            }
+        }
+    }
+
     match existing(world, "gallery") {
         Some(id) => {
             // What this server wrote it may replace; a gallery somebody has
@@ -691,6 +707,28 @@ fn write_profiles(world: &mut World, id: Dbref) {
          is God's alone.",
     );
     let _ = world.set_attr_internal(id, "VIEW", "profiles");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@profile");
+    stamp_script(world, id, "");
+}
+
+/// The Profiles folder: every profile there is, as icons you can drag.
+///
+/// Beside the Profiles editor rather than instead of it, and named apart from
+/// it, because they answer different questions. The editor is where a profile
+/// is *changed* — a table of every command with a checkmark against each. This
+/// is where one is *handed out*: drag it onto somebody's window to give it to
+/// them, and drag it off theirs to take it back.
+///
+/// Both draw from the same list, so nothing has to be kept in step. Seen by
+/// whoever may run `@profile`; whether a drag is allowed is God's question and
+/// is asked where the drag is answered.
+fn write_profile_folder(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Every profile there is. Drag one onto somebody's window to give it to          them, and off their window to take it away. Double-click a profile to          open the editor on it. Giving and taking away is God's alone.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "profilefolder");
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@profile");
     stamp_script(world, id, "");
 }
@@ -1201,10 +1239,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 11,
+            seeded, 12,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
-             Approval Gallery, Sound Approval, Profiles, Connect Four and the \
-             Sound Player"
+             Approval Gallery, Sound Approval, Profiles, All Profiles, Connect \
+             Four and the Sound Player"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1728,16 +1766,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            11,
+            12,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
-             Sound Approval, Profiles, Connect Four and the Sound Player"
+             Sound Approval, Profiles, All Profiles, Connect Four and the \
+             Sound Player"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 11, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 12, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -1750,6 +1789,7 @@ mod tests {
             "Sound Player",
             "Sound Approval",
             "Profiles",
+            "All Profiles",
         ] {
             assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
         }

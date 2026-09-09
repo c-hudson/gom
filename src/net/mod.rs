@@ -530,6 +530,27 @@ impl Hub {
                 }
                 Err(why) => Some(serde_json::json!({ "type": "error", "text": why })),
             },
+            ClientMessage::History {
+                dbref,
+                speech,
+                connections,
+                admin,
+                objects,
+                search,
+            } => Some(self.history_event(
+                who,
+                Dbref::new(dbref),
+                &HistoryAsk {
+                    speech,
+                    connections,
+                    admin,
+                    objects,
+                    search,
+                },
+            )),
+            ClientMessage::Assign { profile, who: whom, holds } => {
+                self.assign_profile(who, Dbref::new(whom), &profile, holds)
+            }
             ClientMessage::Explore {
                 query,
                 people,
@@ -1183,7 +1204,13 @@ impl Hub {
 
         // Whatever happened, say where things now stand — so a refusal leaves
         // the window showing the truth rather than what was asked for.
-        let event = profiles::event(&self.world, who, name);
+        let mut event = profiles::event(&self.world, who, name);
+        // Which window asked. The folder and the editor are two views of one
+        // list, so they are answered by one payload and told apart here rather
+        // than by building the same list twice.
+        if action == "folder" {
+            event["as"] = serde_json::json!("folder");
+        }
         self.send_event(session, event);
     }
 
@@ -1870,6 +1897,213 @@ impl Hub {
         }
     }
 
+    /// A profile dragged onto somebody, or dragged off them.
+    ///
+    /// God's, and God's alone — the same rule the profile editor writes
+    /// under, and checked here rather than in the page, because a drag is a
+    /// message a browser sends and a browser can be made to send anything.
+    ///
+    /// The whole list is written back rather than the one name, because that
+    /// is the only shape [`crate::perm::profile::assign`] has: a profile that
+    /// no longer exists is refused there, so a name dragged from a stale
+    /// window cannot grant anything.
+    fn assign_profile(
+        &mut self,
+        who: Dbref,
+        target: Dbref,
+        profile: &str,
+        holds: bool,
+    ) -> Option<serde_json::Value> {
+        let refuse = |text: String| Some(serde_json::json!({ "type": "error", "text": text }));
+
+        if !crate::net::profiles::may_edit(who) {
+            // The same words the editor uses, and the same words whoever asks:
+            // which profiles exist and who holds them is not a wizard's
+            // business either.
+            return refuse("Only God may do that.".to_string());
+        }
+        if !self.world.is_type(target, ObjType::Player) {
+            return refuse("Profiles are held by people.".to_string());
+        }
+        let name = crate::perm::profile::canon(profile);
+        if name.is_empty() {
+            return refuse("Which profile?".to_string());
+        }
+
+        let mut held = crate::perm::profile::assigned_names(&self.world, target);
+        let already = held.contains(&name);
+        if already == holds {
+            // Dragging something onto a window it is already on. Not an error
+            // — nothing is wrong — but nothing to say either.
+            return None;
+        }
+        if holds {
+            held.push(name.clone());
+        } else {
+            held.retain(|n| *n != name);
+        }
+
+        self.world.set_actor(who);
+        if let Err(why) = crate::perm::profile::assign(&mut self.world, target, &held) {
+            return refuse(why);
+        }
+
+        // Their own window, and everybody else's view of them: a profile is
+        // what somebody may *do*, so the shortcut bar and the settings table
+        // both change with it.
+        self.push_views();
+        Some(crate::net::view::object_event(&self.world, &self.presence, who, target).unwrap_or_else(
+            || serde_json::json!({ "type": "error", "text": "That is no longer there." }),
+        ))
+    }
+
+    /// The most an audit will show at once.
+    ///
+    /// A number rather than paging, because the search box is the way to find
+    /// something in particular and a list nobody will read to the end of is
+    /// not made better by being longer.
+    const AUDIT_LIMIT: usize = 300;
+
+    /// Answer the History tab.
+    ///
+    /// Who may see what is decided here, in the world, by gathering less
+    /// rather than by gathering everything and hiding some of it: a viewer who
+    /// does not control this person never has the host, the speech or the
+    /// object activity assembled in the first place, so there is nothing for a
+    /// mistake further out to leak.
+    pub fn history_event(&self, viewer: Dbref, target: Dbref, ask: &HistoryAsk) -> serde_json::Value {
+        use crate::history::Group;
+        use crate::net::view::Reach;
+
+        let reach = crate::net::view::history_reach(&self.world, viewer, target);
+        if reach == Reach::Nothing {
+            return serde_json::json!({
+                "type": "error",
+                "text": format!("There is no history for {target}."),
+            });
+        }
+        let name = self
+            .world
+            .get(target)
+            .map_or_else(|| target.to_string(), |o| o.name.clone());
+        let full = reach == Reach::Everything;
+
+        // What was asked for, narrowed by what may be answered. Connections
+        // are the only thing a stranger gets, and they get them without the
+        // address.
+        let mut groups = Vec::new();
+        if ask.connections {
+            groups.push(Group::Connections);
+        }
+        if full && ask.speech {
+            groups.push(Group::Speech);
+        }
+        if full && ask.admin {
+            groups.push(Group::Admin);
+        }
+
+        let mut lines: Vec<serde_json::Value> = self
+            .recall(&crate::history::Query {
+                who: target,
+                groups,
+                search: ask.search.clone(),
+                limit: Self::AUDIT_LIMIT,
+            })
+            .into_iter()
+            .map(|entry| {
+                let group = entry.kind.group();
+                // The address is dropped here rather than at the edge, and
+                // dropped by rebuilding the line: a viewer who may not have it
+                // is never handed a payload it was ever in.
+                let text = if full || !matches!(entry.kind, crate::history::Kind::Connect) {
+                    entry.describe()
+                } else {
+                    format!("{} connected", entry.name)
+                };
+                serde_json::json!({
+                    "at": entry.at,
+                    "text": text,
+                    "group": group,
+                })
+            })
+            .collect();
+
+        if full && ask.objects {
+            lines.extend(self.object_deeds(target, &ask.search));
+        }
+
+        // One list, newest first. Both halves stamp RFC 3339 in UTC, which
+        // sorts as text — which is the reason the log keeps the time as a
+        // string rather than as a number.
+        lines.sort_by(|a, b| {
+            b["at"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(a["at"].as_str().unwrap_or_default())
+        });
+        lines.truncate(Self::AUDIT_LIMIT);
+
+        serde_json::json!({
+            "type": "history",
+            "dbref": target.as_i64(),
+            "name": name,
+            // So the page can say why the boxes it is not offering are not
+            // there, rather than showing three that quietly do nothing.
+            "full": full,
+            "kept_days": crate::history::KEEP_DAYS,
+            "entries": lines,
+        })
+    }
+
+    /// What this person has done to objects, from the change log.
+    ///
+    /// Two sources, because a change lives in memory until the journal is
+    /// flushed and that is every ten minutes: something made a moment ago must
+    /// not be missing from an audit for the rest of the interval.
+    fn object_deeds(&self, target: Dbref, search: &str) -> Vec<serde_json::Value> {
+        let name_of = |id: Dbref| self.world.get(id).map(|o| o.name.clone());
+        let needle = search.to_lowercase();
+
+        let mut deeds: Vec<serde_json::Value> = Vec::new();
+        for record in self.world.pending().iter().rev() {
+            if record.actor != target {
+                continue;
+            }
+            let Some(text) = crate::history::describe_change(record, &name_of) else {
+                continue;
+            };
+            if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
+                continue;
+            }
+            deeds.push(serde_json::json!({
+                "at": record.ts.format(&Rfc3339).unwrap_or_default(),
+                "text": text,
+                "group": crate::history::Group::Objects,
+            }));
+            if deeds.len() >= Self::AUDIT_LIMIT {
+                return deeds;
+            }
+        }
+
+        if let Some(dir) = self.journal.as_ref().map(|j| j.dir().to_path_buf()) {
+            let written = crate::history::object_deeds(
+                &dir,
+                target,
+                search,
+                Self::AUDIT_LIMIT - deeds.len(),
+                name_of,
+            );
+            deeds.extend(written.into_iter().map(|deed| {
+                serde_json::json!({
+                    "at": deed.at,
+                    "text": deed.text,
+                    "group": crate::history::Group::Objects,
+                })
+            }));
+        }
+        deeds
+    }
+
     /// Throw away history older than the retention period.
     ///
     /// Called on the same beat as the journal flush, which is often enough for
@@ -2147,6 +2381,45 @@ impl Hub {
         if !perm::can(&self.world, who, what, perm::Access::Write) {
             return complain(format!("You do not control {moving_name}."));
         }
+
+        // Putting down something you are carrying, in the room you are
+        // standing in. That is `drop`, and `drop` asks nothing of the room —
+        // it could not, or in every room but your own you would be able to
+        // pick things up and never able to put them down again. Reached by
+        // dragging something out of your own window onto the desktop, which is
+        // what "out" means for a thing somebody is holding.
+        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        if into == here && moving.location == who {
+            // STICKY furniture goes home rather than staying where it was let
+            // go of, exactly as the command does it.
+            let destination = if moving.has_flag("STICKY") {
+                self.world.home_or_limbo(what)
+            } else {
+                into
+            };
+            if let Err(e) = self.world.move_to(what, destination) {
+                return complain(e.to_string());
+            }
+            let name = self.world.get(who).map_or_else(String::new, |o| o.name.clone());
+            let (yours, theirs) = if destination == into {
+                (
+                    format!("You drop {moving_name}."),
+                    format!("{name} drops {moving_name}."),
+                )
+            } else {
+                (
+                    format!("You drop {moving_name}, and it goes home."),
+                    format!("{name} drops {moving_name}, and it vanishes."),
+                )
+            };
+            let mut out = Output::new();
+            out.to(who, yours);
+            out.to_room(&self.world, here, &[who], theirs);
+            self.deliver_from(&out, who, None);
+            self.push_views();
+            return None;
+        }
+
         if !perm::can(&self.world, who, into, perm::Access::Write) {
             return complain(format!("You do not control {place_name}."));
         }
@@ -2885,6 +3158,19 @@ pub async fn serve_listener(
     }
 }
 
+/// Which parts of an audit a window is asking for.
+///
+/// A request and not a permission. Every flag here is what the checkmarks say;
+/// what is actually answered is decided in [`Hub::history_event`].
+#[derive(Debug, Clone, Default)]
+pub struct HistoryAsk {
+    pub speech: bool,
+    pub connections: bool,
+    pub admin: bool,
+    pub objects: bool,
+    pub search: String,
+}
+
 /// What a connection is doing.
 ///
 /// Held by the world rather than by the socket, because the world is the half
@@ -3185,9 +3471,14 @@ mod tests {
         .collect()
     }
 
-    /// A character with a password, standing in limbo.
+    /// A character standing in limbo, made the way logging in makes one.
+    ///
+    /// Owning themselves, in particular: `create_character` does that, and a
+    /// character owned by God is a different thing as far as every permission
+    /// question is concerned.
     fn a_player(h: &mut Hub, name: &str) -> Dbref {
-        let who = h.world.create(ObjType::Player, name, Dbref::GOD).unwrap();
+        let who = h.world.create(ObjType::Player, name, Dbref::NOTHING).unwrap();
+        h.world.set_owner(who, who).unwrap();
         h.world.move_to(who, Dbref::LIMBO).unwrap();
         who
     }
@@ -3377,6 +3668,284 @@ mod tests {
 
         let said = lines_on(&mut rx, session);
         assert!(!said.contains("announces"), "an ordinary player walled: {said}");
+    }
+
+    /// Every ask ticked, which is what a test wants unless it says otherwise.
+    fn ask_everything() -> HistoryAsk {
+        HistoryAsk {
+            speech: true,
+            connections: true,
+            admin: true,
+            objects: true,
+            search: String::new(),
+        }
+    }
+
+    /// The lines an audit would show.
+    fn audit_lines(event: &serde_json::Value) -> Vec<String> {
+        event["entries"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| r["text"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_person_may_read_their_own_history() {
+        let (mut h, _dir) = hub_with_history("own");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say hello");
+
+        let event = h.history_event(ada, ada, &ask_everything());
+        assert_eq!(event["full"], true);
+        let lines = audit_lines(&event);
+        assert!(lines.contains(&"Ada: hello".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(&"Ada connected from 203.0.113.4".to_string()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_stranger_gets_the_times_and_not_the_address() {
+        // And not by hiding it in the page: the payload never contains it.
+        // Whether somebody was on is public — `who` has shown that since
+        // 1990 — and where they were sitting is not.
+        let (mut h, _dir) = hub_with_history("stranger");
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say something private");
+        h.run_command(ada, "page Bob=and this too");
+
+        let event = h.history_event(bob, ada, &ask_everything());
+        assert_eq!(event["full"], false);
+        let whole = event.to_string();
+        assert!(!whole.contains("203.0.113.4"), "the address was sent: {whole}");
+        assert!(!whole.contains("something private"), "speech was sent: {whole}");
+        assert!(!whole.contains("and this too"), "a page was sent: {whole}");
+        assert_eq!(audit_lines(&event), vec!["Ada connected".to_string()]);
+    }
+
+    #[test]
+    fn god_may_read_anybodys_history() {
+        let (mut h, _dir) = hub_with_history("god");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say hello");
+
+        let event = h.history_event(Dbref::GOD, ada, &ask_everything());
+        assert_eq!(event["full"], true);
+        assert!(audit_lines(&event).contains(&"Ada: hello".to_string()));
+    }
+
+    #[test]
+    fn whoever_controls_somebody_may_read_their_history() {
+        // The same idea of "controls" that decides whether the settings fields
+        // are editable, so there is one of it in this server rather than two.
+        let (mut h, _dir) = hub_with_history("controls");
+        let ada = a_player(&mut h, "Ada");
+        let wiz = a_player(&mut h, "Wiz");
+        crate::perm::profile::assign(&mut h.world, wiz, &["wizard".to_string()]).unwrap();
+        assert!(perm::can(&h.world, wiz, ada, perm::Access::Write), "the scene is wrong");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say hello");
+
+        assert_eq!(h.history_event(wiz, ada, &ask_everything())["full"], true);
+    }
+
+    #[test]
+    fn unticking_a_box_leaves_that_out() {
+        let (mut h, _dir) = hub_with_history("boxes");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say hello");
+
+        let mut ask = ask_everything();
+        ask.speech = false;
+        let lines = audit_lines(&h.history_event(ada, ada, &ask));
+        assert!(!lines.iter().any(|l| l.contains("hello")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("connected")), "{lines:?}");
+    }
+
+    #[test]
+    fn the_search_box_narrows_what_is_shown() {
+        let (mut h, _dir) = hub_with_history("search");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say a lamp");
+        h.run_command(ada, "say a hat");
+
+        let mut ask = ask_everything();
+        ask.search = "LAMP".into();
+        let lines = audit_lines(&h.history_event(ada, ada, &ask));
+        assert!(lines.iter().any(|l| l.contains("a lamp")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("a hat")), "{lines:?}");
+    }
+
+    #[test]
+    fn making_something_shows_up_before_the_journal_has_been_flushed() {
+        // Which is every ten minutes. An audit that could not see what
+        // somebody did in the last quarter of an hour would be answering a
+        // different question from the one asked.
+        let (mut h, _dir) = hub_with_history("deeds");
+        h.log_in(Dbref::GOD, "10.0.0.1");
+        h.run_command(Dbref::GOD, "@create Brass Lamp");
+
+        let lines = audit_lines(&h.history_event(Dbref::GOD, Dbref::GOD, &ask_everything()));
+        assert!(
+            lines.iter().any(|l| l.contains("made thing") && l.contains("Brass Lamp")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_worlds_own_bookkeeping_stays_out_of_the_audit() {
+        // `_IDLE_SINCE`, `_LAST_HOST`, `_LOGIN_HISTORY` and the rest are
+        // written as side effects of things already on the record. Listing
+        // them would make an audit four fifths noise.
+        let (mut h, _dir) = hub_with_history("noise");
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "203.0.113.4");
+        h.log_out(ada, session);
+
+        let lines = audit_lines(&h.history_event(ada, ada, &ask_everything()));
+        assert!(
+            !lines.iter().any(|l| l.contains('_')),
+            "an internal attribute reached the audit: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_thing_is_not_a_person_and_has_no_history() {
+        let (mut h, _dir) = hub_with_history("thing");
+        let lamp = h.world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        let event = h.history_event(Dbref::GOD, lamp, &ask_everything());
+        assert_eq!(event["type"], "error");
+    }
+
+    #[test]
+    fn a_person_opens_as_a_person_whether_or_not_they_are_carrying_anything() {
+        // Both used to be wrong in the same way: a player with something in
+        // their hands opened as a folder and one empty-handed as a settings
+        // table, so what you saw about somebody depended on whether they
+        // happened to be holding a lamp.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        assert_eq!(crate::net::view::view_of(&h.world, ada), "player");
+
+        let lamp = h.world.create(ObjType::Thing, "Lamp", ada).unwrap();
+        h.world.move_to(lamp, ada).unwrap();
+        assert_eq!(crate::net::view::view_of(&h.world, ada), "player");
+    }
+
+    #[test]
+    fn dragging_something_out_of_your_own_hands_puts_it_on_the_floor() {
+        // `put_in` asks for write on both ends, and nobody controls the room
+        // they are standing in — so without a branch for this, putting
+        // something down anywhere but your own house would be refused.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let lamp = h.world.create(ObjType::Thing, "Lamp", ada).unwrap();
+        h.world.move_to(lamp, ada).unwrap();
+
+        let refused = h.put_in(ada, lamp, Dbref::LIMBO);
+        assert!(refused.is_none(), "dropping it was refused: {refused:?}");
+        assert_eq!(h.world.get(lamp).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn something_sticky_dropped_goes_home_rather_than_to_the_floor() {
+        // The same rule `drop` follows, so a dragged thing and a typed one
+        // behave alike — which is what keeps a world's furniture where it
+        // belongs however somebody lets go of it.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        h.world.move_to(ada, hall).unwrap();
+        let chair = h.world.create(ObjType::Thing, "Chair", ada).unwrap();
+        h.world.set_home(chair, Dbref::LIMBO).unwrap();
+        h.world.move_to(chair, ada).unwrap();
+        let mut flags = h.world.get(chair).unwrap().flags;
+        flags.set("STICKY").unwrap();
+        h.world.set_flags(chair, flags).unwrap();
+
+        h.put_in(ada, chair, hall);
+        assert_eq!(h.world.get(chair).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn dropping_somebody_elses_thing_out_of_their_hands_is_still_refused() {
+        // The branch is for putting down what you are carrying, and only that.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        let lamp = h.world.create(ObjType::Thing, "Lamp", bob).unwrap();
+        h.world.move_to(lamp, bob).unwrap();
+
+        let refused = h.put_in(ada, lamp, Dbref::LIMBO).unwrap();
+        assert_eq!(refused["type"], "error");
+        assert_eq!(h.world.get(lamp).unwrap().location, bob);
+    }
+
+    #[test]
+    fn only_god_may_hand_out_a_profile() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let wiz = a_player(&mut h, "Wiz");
+        crate::perm::profile::assign(&mut h.world, wiz, &["wizard".to_string()]).unwrap();
+
+        // A wizard controls Ada — they may edit her settings — and still may
+        // not decide what she is allowed to do.
+        let before = crate::perm::profile::assigned_names(&h.world, ada);
+        let refused = h.assign_profile(wiz, ada, "builder", true).unwrap();
+        assert_eq!(refused["type"], "error");
+        assert_eq!(crate::perm::profile::assigned_names(&h.world, ada), before);
+    }
+
+    #[test]
+    fn god_may_drag_a_profile_on_and_off() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+
+        // A new character already holds `player`, which is what makes this
+        // worth checking: dragging one on must add to what is there rather
+        // than replace it, and dragging it off must take away only the one.
+        let before = crate::perm::profile::assigned_names(&h.world, ada);
+        assert!(!before.contains(&"builder".to_string()));
+
+        h.assign_profile(Dbref::GOD, ada, "builder", true);
+        let held = crate::perm::profile::assigned_names(&h.world, ada);
+        assert!(held.contains(&"builder".to_string()), "{held:?}");
+        assert!(before.iter().all(|n| held.contains(n)), "{held:?}");
+
+        h.assign_profile(Dbref::GOD, ada, "builder", false);
+        assert_eq!(crate::perm::profile::assigned_names(&h.world, ada), before);
+    }
+
+    #[test]
+    fn dragging_a_second_profile_on_keeps_the_first() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        h.assign_profile(Dbref::GOD, ada, "builder", true);
+        h.assign_profile(Dbref::GOD, ada, "wizard", true);
+        let held = crate::perm::profile::assigned_names(&h.world, ada);
+        assert!(held.contains(&"builder".to_string()), "{held:?}");
+        assert!(held.contains(&"wizard".to_string()), "{held:?}");
+    }
+
+    #[test]
+    fn a_profile_that_does_not_exist_is_refused() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let before = crate::perm::profile::assigned_names(&h.world, ada);
+        let refused = h.assign_profile(Dbref::GOD, ada, "archwizard", true).unwrap();
+        assert_eq!(refused["type"], "error");
+        assert_eq!(crate::perm::profile::assigned_names(&h.world, ada), before);
     }
 
     #[test]

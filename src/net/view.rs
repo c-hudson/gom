@@ -197,6 +197,12 @@ pub struct ObjectView {
     /// whoever may look at profiles at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<String>,
+    /// Whether this viewer may hand this person a profile, or take one back.
+    ///
+    /// Narrower than `mine`: a wizard may edit somebody's settings and still
+    /// may not decide what they are allowed to do. Sent so the page can leave
+    /// the gesture out rather than offering a drag that is always refused.
+    pub may_assign: bool,
     /// Whether this window should offer to change a password.
     ///
     /// Only ever true on your own window, and only when you are allowed to run
@@ -580,6 +586,8 @@ pub fn object_view(
         } else {
             Vec::new()
         },
+        may_assign: object.otype == ObjType::Player
+            && crate::net::profiles::may_edit(viewer),
         may_change_password: viewer == target
             && object.otype == ObjType::Player
             && perm::may_run(world, viewer, "@password"),

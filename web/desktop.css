@@ -2363,6 +2363,159 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- A person's window ----
+ *
+ * Laid out like a file manager's folder window with the side panel taken away:
+ * a row of large icons across the top, a rule under them, and everything else
+ * given to whatever is being shown. Built entirely out of tokens the themes
+ * already define, so a person's window arrives in all five of them without any
+ * of them being asked a new question.
+ *
+ * Wider than a settings table on purpose. This one holds a shelf of icons and
+ * a column of dated lines, and both read badly in a narrow box. */
+.detail-player { width: min(520px, 94vw); }
+.detail-player .detail-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  cursor: default;
+}
+
+.person-bar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--titlebar-edge);
+  overflow-x: auto;
+}
+
+.person-tab {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 74px;
+  padding: 6px 2px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.person-tab:hover { background: var(--surface); color: var(--ink); }
+.person-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Lit rather than underlined. These are icons in a toolbar, and a toolbar says
+   which one is pressed by keeping it pressed. */
+.person-tab[aria-selected="true"] {
+  background: var(--surface-strong);
+  border-color: var(--edge);
+  color: var(--ink);
+}
+
+.person-tab-art {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--panel);
+  background-size: cover;
+  background-position: center;
+}
+/* The person's own face, so the row reads as "this is Ada, and these are
+   things about Ada". Round, like every other person on the desktop. */
+.person-art-properties { border-radius: 50%; border-color: var(--accent-faint); }
+.person-tab-art.has-image { border-color: transparent; }
+
+/* Two glyphs, drawn rather than fetched: a page for what somebody may do, and
+   a clock face for what they have done. Gradients because they cost nothing
+   and cannot fail to load. */
+.person-art-profiles {
+  background-image: linear-gradient(
+      var(--accent-faint) 2px, transparent 2px
+    ),
+    linear-gradient(var(--accent-faint) 2px, transparent 2px);
+  background-size: 60% 9px, 40% 9px;
+  background-position: 20% 34%, 20% 64%;
+  background-repeat: no-repeat;
+}
+.person-art-history {
+  background-image: linear-gradient(var(--accent-faint), var(--accent-faint)),
+    linear-gradient(var(--accent-faint), var(--accent-faint));
+  background-size: 2px 11px, 8px 2px;
+  background-position: 50% 26%, 50% 50%;
+  background-repeat: no-repeat;
+}
+
+.person-pane {
+  flex: 1 1 auto;
+  min-height: 110px;
+  max-height: 52vh;
+  overflow: auto;
+  padding: 0.7rem 0.85rem;
+}
+/* The three that draw their own rows and rules run to the edges instead. */
+.person-pane[data-pane="history"] { padding: 0; }
+
+.person-profiles { align-content: start; }
+/* A profile is a rule rather than a thing, so it is drawn as a page rather
+   than as a face or a box. */
+.icon-profile .icon-art {
+  border-style: dashed;
+  cursor: grab;
+}
+.icon-profile { cursor: grab; width: auto; }
+
+.person-history {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.person-log {
+  flex: 1 1 auto;
+  min-height: 90px;
+  overflow: auto;
+  padding: 2px 0;
+}
+
+.person-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 10px;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.person-line:nth-child(odd) { background: var(--surface); }
+
+.person-when {
+  flex: 0 0 auto;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+}
+.person-what {
+  flex: 1 1 auto;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+/* Coming and going is the spine of an audit and everything else hangs off it,
+   so it is the one kind drawn in the accent. */
+.person-line-connections .person-what { color: var(--accent-soft); }
+.person-line-admin .person-what { color: var(--danger-ink); }
+.person-line-objects .person-what { color: var(--ink-dim); }
+
+/* A person's window says where a drop would land the same way a folder's
+   does. */
+.detail-player.drop-into { outline: 2px solid var(--accent); }
+
 /* ---- The jukebox ----
  *
  * A window onto what the room is playing, rather than a player of its own.

@@ -4904,6 +4904,117 @@ mod tests {
     }
 
     #[test]
+    fn a_person_opens_in_their_own_window_and_not_a_folder() {
+        // The window is chosen by `openWindow`, and the branch has to be in
+        // `openWindow` — a `case "player"` written into any other switch in
+        // this file would leave a person opening as the default settings
+        // table while every grep for it passed.
+        let js = asset("app.js");
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(
+            opening.contains("case \"player\":") && opening.contains("personWindow(made, view)"),
+            "openWindow does not build a person's window"
+        );
+    }
+
+    #[test]
+    fn a_persons_window_is_a_drop_target_like_a_folder() {
+        // What they are carrying is shown in it, so something dropped on it is
+        // being given to them. `folderUnder` looks for exactly this class and
+        // this attribute, so both have to be set here.
+        let js = asset("app.js");
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(
+            opening.contains("kind === \"player\"") && opening.contains("detail-folder"),
+            "a person's window is not marked as somewhere things can be dropped"
+        );
+        assert!(
+            opening.contains("dataset.mine"),
+            "a person's window does not say whether it is yours"
+        );
+    }
+
+    #[test]
+    fn the_row_of_icons_offers_exactly_three_things() {
+        // Properties, Profiles and History, and the contents underneath. A
+        // fourth icon labelled "Contents" is what pressing the lit one exists
+        // to avoid.
+        let js = asset("app.js");
+        // The array literal alone. `body_of` runs to the next thing declared
+        // at the top level, which here would swallow the comment underneath.
+        let panes = js
+            .split("const PERSON_PANES = [")
+            .nth(1)
+            .expect("app.js has no PERSON_PANES")
+            .split("];")
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        for wanted in ["properties", "profiles", "history"] {
+            assert!(panes.contains(wanted), "the row has no {wanted}");
+        }
+        assert!(!panes.contains("contents"), "the contents became a fourth icon");
+    }
+
+    #[test]
+    fn the_history_boxes_open_on_connections_and_not_on_speech() {
+        // An audit that opened with a week of chatter would bury what somebody
+        // came to look for, and would show the most private thing first.
+        let js = asset("app.js");
+        let start = body_of(&js, "function newPersonAsk() {");
+        assert!(start.contains("speech: false"), "speech is ticked to begin with");
+        assert!(start.contains("connections: true"), "connections is not ticked");
+        assert!(start.contains("admin: true"), "admin is not ticked");
+        assert!(start.contains("objects: false"), "object activity is ticked to begin with");
+    }
+
+    #[test]
+    fn a_profile_can_only_be_dragged_by_somebody_who_may_hand_it_out() {
+        // A drag that is always refused looks like a broken server rather than
+        // like the rule it is. The world sends `may_assign`; the page uses it
+        // to leave the gesture out.
+        let js = asset("app.js");
+        let icon = body_of(&js, "function profileIcon(name, from, draggable) {");
+        assert!(
+            icon.contains("if (draggable) dragProfile("),
+            "a profile icon is draggable whoever is looking at it"
+        );
+        let pane = body_of(&js, "function personProfiles(view) {");
+        assert!(
+            pane.contains("view.may_assign"),
+            "the profiles pane does not ask whether this person may assign one"
+        );
+    }
+
+    #[test]
+    fn a_profile_is_dragged_by_name_because_it_has_no_dbref() {
+        // The reason it cannot travel by `put_in`, and the reason it has a
+        // message of its own.
+        let js = asset("app.js");
+        let drag = body_of(&js, "function dragProfile(cell, name, from) {");
+        assert!(drag.contains("type: \"assign\""), "a profile drag sends no assignment");
+        assert!(
+            drag.contains("holds: true") && drag.contains("holds: false"),
+            "a profile can be given but not taken away, or the other way about"
+        );
+    }
+
+    #[test]
+    fn something_can_be_dragged_out_of_a_window_as_well_as_into_one() {
+        // Icons inside a window had no drag at all: `makeIcon` attached a
+        // double-click and returned. Half of "drag both ways" was missing.
+        let js = asset("app.js");
+        let icon = body_of(&js, "function makeIcon(entry, options) {");
+        assert!(
+            icon.contains("dragOffShelf(cell, entry.dbref)"),
+            "an icon inside a window cannot be dragged out of it"
+        );
+        let drag = body_of(&js, "function dragOffShelf(cell, dbref) {");
+        assert!(drag.contains("folderUnder("), "it cannot be dropped into another window");
+        assert!(drag.contains("room.dbref"), "it cannot be dropped on the floor");
+    }
+
+    #[test]
     fn every_theme_defines_every_token_the_sheet_asks_for() {
         // This is the test that stops a theme being half applied. A theme that
         // has forgotten a token does not look broken in an obvious way — it

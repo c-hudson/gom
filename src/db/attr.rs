@@ -86,6 +86,7 @@ pub const VIEWS: &[&str] = &[
     "script",
     "sound",
     "profiles",
+    "profilefolder",
 ];
 
 #[derive(Debug, Clone, Copy)]

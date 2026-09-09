@@ -156,6 +156,39 @@ pub enum ClientMessage {
         #[serde(default)]
         open: bool,
     },
+    /// The History tab on a player window: what has this person been doing?
+    ///
+    /// The checkmarks arrive as four flags rather than a list of kinds, so
+    /// what the page can ask for is fixed by this type. Which of them are
+    /// answered at all depends on who is asking, and that is decided where
+    /// this is answered — a page that ticks every box for somebody it does not
+    /// control still gets only the connection times.
+    History {
+        dbref: i64,
+        #[serde(default)]
+        speech: bool,
+        #[serde(default)]
+        connections: bool,
+        #[serde(default)]
+        admin: bool,
+        #[serde(default)]
+        objects: bool,
+        #[serde(default)]
+        search: String,
+    },
+    /// A profile dragged onto a player, or dragged off one.
+    ///
+    /// Profiles are not objects, so they cannot travel by `PutIn`: there is no
+    /// dbref to send. The name goes instead, and whether it names a profile
+    /// that exists — and whether this person may hand it out — is settled
+    /// where this is answered.
+    Assign {
+        profile: String,
+        who: i64,
+        /// True to give it, false to take it away.
+        #[serde(default)]
+        holds: bool,
+    },
     /// Keep-alive from the page.
     Ping,
 }
@@ -355,6 +388,32 @@ mod tests {
     #[test]
     fn a_ping_frame_is_understood() {
         assert!(matches!(parse(r#"{"type":"ping"}"#).unwrap(), ClientMessage::Ping));
+
+        // Every checkmark left out, which is what an older page would send.
+        // They default to off rather than on, so a page that has not learned
+        // to ask for speech does not accidentally ask for it.
+        let m = parse(r#"{"type":"history","dbref":7}"#).unwrap();
+        assert!(matches!(
+            m,
+            ClientMessage::History {
+                dbref: 7,
+                speech: false,
+                connections: false,
+                admin: false,
+                objects: false,
+                ..
+            }
+        ));
+
+        let m = parse(r#"{"type":"assign","profile":"builder","who":7,"holds":true}"#).unwrap();
+        assert!(matches!(
+            m,
+            ClientMessage::Assign { who: 7, holds: true, ref profile } if profile == "builder"
+        ));
+        // Left out means taking it away, so a malformed frame cannot grant
+        // anything by omission.
+        let m = parse(r#"{"type":"assign","profile":"builder","who":7}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Assign { holds: false, .. }));
     }
 
     #[test]
