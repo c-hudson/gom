@@ -941,6 +941,42 @@ fn describe_kind(
     }
 }
 
+/// How much of somebody's history a viewer may read.
+///
+/// Three answers rather than two, because "none" and "everything" leave out
+/// the useful middle: when a person was connected is public in every MUD there
+/// has ever been — `who` shows it, and has since 1990 — while *where they
+/// connected from* is an address belonging to a person, and what they said in
+/// private is theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Not a person, so there is no history to read.
+    Nothing,
+    /// Connection times, and no more. No host, no speech, no object activity.
+    Times,
+    /// All of it.
+    Everything,
+}
+
+/// Who may read whose history.
+///
+/// The person themselves, God, and whoever controls them — which is the same
+/// rule that decides whether the properties fields are editable, deliberately,
+/// so there is one idea of "controls" in this server rather than two that can
+/// drift apart. Everybody else gets [`Reach::Times`].
+pub fn history_reach(world: &World, viewer: Dbref, target: Dbref) -> Reach {
+    if !world.is_type(target, ObjType::Player) {
+        return Reach::Nothing;
+    }
+    if viewer == target
+        || viewer == Dbref::GOD
+        || perm::can(world, viewer, target, perm::Access::Write)
+    {
+        return Reach::Everything;
+    }
+    Reach::Times
+}
+
 /// What opening this object shows.
 ///
 /// `auto` is worked out from what the object has rather than from what anybody
@@ -964,6 +1000,13 @@ pub fn view_of(world: &World, id: Dbref) -> &'static str {
 
     if is_picture(object) {
         "picture"
+    } else if object.otype == ObjType::Player {
+        // A person is not a box with a name on it. What they are carrying is
+        // worth showing — that is what the shelf used to do — but so are the
+        // profiles they hold and what they have been doing, and none of those
+        // fit anywhere in a folder. Below `PICTURE`, because somebody who has
+        // made their character a portrait asked for that.
+        "player"
     } else if !object.contents.is_empty() {
         "folder"
     } else {

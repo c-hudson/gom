@@ -150,6 +150,13 @@ pub struct AppState {
     /// True when this connection arrived over TLS, which decides whether the
     /// cookie may be marked `Secure`.
     pub secure: bool,
+    /// The address at the other end of this socket.
+    ///
+    /// Known because GOM accepts its own connections rather than sitting
+    /// behind `axum::serve`, and worth carrying because without it every
+    /// browser login is recorded as having come from the word "web". A
+    /// reverse proxy still wins where it speaks — see [`client_host`].
+    pub peer: String,
 }
 
 /// Build the router for one connection.
@@ -306,7 +313,7 @@ async fn login(
     headers: HeaderMap,
     Form(form): Form<Credentials>,
 ) -> Response {
-    let host = client_host(&headers);
+    let host = client_host(&headers, &state.peer);
     let reply = state
         .link
         .ask(Call::Authenticate {
@@ -327,7 +334,7 @@ async fn create(
     headers: HeaderMap,
     Form(form): Form<Credentials>,
 ) -> Response {
-    let host = client_host(&headers);
+    let host = client_host(&headers, &state.peer);
     let reply = state
         .link
         .ask(Call::CreateCharacter {
@@ -341,7 +348,7 @@ async fn create(
 
 /// Look around without making a character.
 async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let host = client_host(&headers);
+    let host = client_host(&headers, &state.peer);
     let reply = state.link.ask(Call::GuestLogin { host: host.clone() }).await;
     admitted(&state, reply, &host, "a guest", "a guest connected")
 }
@@ -411,13 +418,31 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 /// Where the request came from, preferring what a reverse proxy reports.
-pub fn client_host(headers: &HeaderMap) -> String {
-    headers
+///
+/// The proxy header comes first because when there is a proxy the socket's own
+/// address is the proxy's and says nothing about the person. Behind it is the
+/// address this connection was actually accepted from, which is the truth for
+/// every direct connection — and which used to be dropped, leaving the literal
+/// string "web" in the login history of every browser session ever opened.
+///
+/// The header is not trusted for anything but this. It is whatever the client
+/// sent, and a client with no proxy in front of it can send anything at all;
+/// what it decides is a line in an audit, never a permission.
+pub fn client_host(headers: &HeaderMap, peer: &str) -> String {
+    if let Some(forwarded) = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_string())
-        .unwrap_or_else(|| "web".to_string())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return forwarded.to_string();
+    }
+    if peer.is_empty() {
+        // Only a world with no gate in front of it gets here.
+        return "web".to_string();
+    }
+    peer.to_string()
 }
 
 /// Serve anything else out of the web root.
@@ -1346,6 +1371,37 @@ pub fn html_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_login_records_an_address_and_not_the_word_web() {
+        // It recorded "web". Every browser session in every login history on
+        // every server ever run said "web", which made "where did they connect
+        // from" a question the audit could not answer for the majority of
+        // connections.
+        let headers = HeaderMap::new();
+        assert_eq!(client_host(&headers, "203.0.113.7"), "203.0.113.7");
+    }
+
+    #[test]
+    fn a_proxy_that_speaks_is_believed_over_the_socket() {
+        // Behind a proxy the socket's address is the proxy's and says nothing
+        // about the person, so the header wins where there is one.
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.2, 10.0.0.1"));
+        assert_eq!(client_host(&headers, "10.0.0.1"), "198.51.100.2");
+    }
+
+    #[test]
+    fn an_empty_proxy_header_falls_through_to_the_socket() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("  "));
+        assert_eq!(client_host(&headers, "203.0.113.7"), "203.0.113.7");
+    }
+
+    #[test]
+    fn with_no_address_at_all_the_old_word_is_still_the_answer() {
+        assert_eq!(client_host(&HeaderMap::new(), ""), "web");
+    }
 
     #[test]
     fn a_token_is_long_and_never_repeats() {

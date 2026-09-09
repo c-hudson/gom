@@ -166,6 +166,10 @@ pub fn set_attribute(hub: &mut Hub, who: Dbref, target: Dbref, name: &str, value
         };
     }
 
+    // So the change log says who did it. `set_attr` takes `who` to decide
+    // whether they *may*; the actor is a separate thing, and is what the
+    // journal records.
+    hub.world.set_actor(who);
     let result = if value.is_empty() {
         hub.world.clear_attr(target, &canon)
     } else {
@@ -214,6 +218,7 @@ pub fn program(hub: &mut Hub, who: Dbref, target: Dbref, source: &str) -> Reply 
         };
     }
 
+    hub.world.set_actor(who);
     if let Err(e) = hub.world.set_attr(target, script::ATTR, source, who) {
         return Reply::Refused {
             message: e.to_string(),

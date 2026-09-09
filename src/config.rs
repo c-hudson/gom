@@ -316,6 +316,16 @@ impl Config {
         self.db.dir.join("blobs")
     }
 
+    /// Directory holding the audit log, one file per day.
+    ///
+    /// Beside the journal rather than inside it, because it is a different
+    /// kind of thing: the journal is replayed to rebuild the world and is kept
+    /// forever, and this is read to answer a question and is thrown away after
+    /// a week. See [`crate::history`].
+    pub fn history_dir(&self) -> PathBuf {
+        self.db.dir.join("history")
+    }
+
     /// What the image pipeline is allowed to accept.
     pub fn media_limits(&self) -> crate::media::Limits {
         crate::media::Limits {

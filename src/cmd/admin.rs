@@ -80,6 +80,12 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_boot,
     },
     Command {
+        name: "@wall",
+        aliases: &["@announce"],
+        help: "@wall <text> — say something to everybody connected.",
+        handler: cmd_wall,
+    },
+    Command {
         name: "@find",
         aliases: &[],
         help: "@find [word] — everything you own, or those whose name has that in it.",
@@ -532,6 +538,39 @@ fn cmd_boot(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // session layer's to close, not a command's.
     ctx.boot = Some(who);
     ctx.reply(format!("{name} disconnected."));
+    // Which is the only trace it leaves. The connection closing looks exactly
+    // like the person quitting — the room hears the same thing, and presence
+    // is not in the database — so without this line nothing anywhere says that
+    // somebody was turned out rather than leaving.
+    ctx.remember(crate::history::Kind::Boot, Some(name), "");
+    Ok(())
+}
+
+/// Say something to everybody on the server.
+///
+/// Not `announce`, which reaches a room: this reaches every connection there
+/// is, which is why it is the one thing here that can interrupt a person no
+/// matter where they have gone to be alone. Nothing else in GOM can do that,
+/// so it is worth its own command rather than being a flag on `say` — and
+/// worth writing down, which is the other half of why it exists.
+///
+/// Who may is settled by the command table: the dispatcher checks `may_run`
+/// against the name before this is reached, and neither the wizard nor the
+/// builder profile lists it. God and admins, then, and nobody else.
+fn cmd_wall(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let text = args.trim();
+    if text.is_empty() {
+        return Err(CmdError::NeedsArgument("@wall <text>"));
+    }
+    let name = ctx.actor_name();
+    let line = format!("{name} announces: {text}");
+    // Everybody, the speaker included. Somebody who has just interrupted the
+    // whole server should see exactly what everybody else saw, rather than a
+    // confirmation that only resembles it.
+    for who in ctx.presence.connected() {
+        ctx.out.to(who, line.clone());
+    }
+    ctx.remember(crate::history::Kind::Wall, None, text);
     Ok(())
 }
 

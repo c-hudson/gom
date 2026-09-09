@@ -171,7 +171,7 @@ pub async fn handler(
     let Some(who) = requester(&state, &headers) else {
         return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
     };
-    let host = crate::net::http::client_host(&headers);
+    let host = crate::net::http::client_host(&headers, &state.peer);
     upgrade.on_upgrade(move |socket| {
         run(socket, state.link, state.gate, state.config, who, host)
     })

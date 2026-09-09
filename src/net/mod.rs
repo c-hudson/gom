@@ -130,6 +130,12 @@ pub struct Hub {
     map_radius: i32,
     /// Where changes are written, once one has been opened.
     journal: Option<Journal>,
+    /// Where what people *did* is written, once one has been opened.
+    ///
+    /// Separate from the journal on purpose — see [`crate::history`]. A world
+    /// with none, which is every world a test builds, simply records nothing;
+    /// nothing else changes, so no command has to know whether there is a log.
+    history: Option<crate::history::History>,
     /// Scripts waiting for their turn.
     pub scheduler: Scheduler,
     /// Compiled scripts, kept until their source changes.
@@ -264,6 +270,7 @@ impl Hub {
             presence: Presence::new(),
             map_radius,
             journal: None,
+            history: None,
             scheduler: Scheduler::default(),
             scripts: script::Scripts::new(),
             fetcher: None,
@@ -1642,6 +1649,12 @@ impl Hub {
     }
 
     fn settle_login(&mut self, who: Dbref, host: &str, session_id: u64) {
+        // Who to blame for what a login writes. Without this the actor is
+        // still whoever last ran a command — the field is sticky and nothing
+        // clears it — so one person's arrival was journalled against the last
+        // person to type anything. Every path that writes on somebody's behalf
+        // has to say so; the ones that write on nobody's say `NOTHING`.
+        self.world.set_actor(who);
         // The gate is told who is on the connection. It has no use for this
         // while the world is running — but after a restart it is the only
         // thing that can say who was on which socket, because the new world
@@ -1656,6 +1669,11 @@ impl Hub {
         let _ = self.world.set_attr_internal(who, "_LAST_ON", &stamp);
         let _ = self.world.set_attr_internal(who, "_FAILED_LOGINS", "0");
         self.append_login_history(who, &format!("{stamp} {host} connected"));
+        // Twice over, and deliberately: `_LOGIN_HISTORY` is the last twenty
+        // lines a person can read on their own sheet, and the audit log is the
+        // seven days an administrator can search. One is a courtesy, the other
+        // is a record.
+        self.remember(crate::history::Kind::Connect, who, None, host);
 
         // Somewhere to stand. A character whose room was destroyed while they
         // were away comes back home rather than nowhere.
@@ -1688,6 +1706,10 @@ impl Hub {
         let Some(who) = self.world.player_by_name(name) else {
             return;
         };
+        // Nobody: an attempt that failed proved nothing about who made it, and
+        // blaming the character being guessed at would read as though they had
+        // done it to themselves.
+        self.world.set_actor(Dbref::NOTHING);
         let failures = self
             .world
             .attr_value(who, "_FAILED_LOGINS")
@@ -1790,7 +1812,15 @@ impl Hub {
         self.live.remove(&session_id);
         self.forget_views(session_id);
         if !self.presence.is_connected(who) {
+            // Their own leaving, not the last commander's.
+            self.world.set_actor(who);
             let _ = self.world.set_attr_internal(who, "_IDLE_SINCE", now());
+        }
+        // Every connection ending, not only the last: without one line per
+        // connection there is no such thing as a session length, only a list
+        // of arrivals.
+        if was_there {
+            self.remember(crate::history::Kind::Disconnect, who, None, "");
         }
         was_there
     }
@@ -1798,6 +1828,66 @@ impl Hub {
     /// Start writing changes to disk.
     pub fn attach_journal(&mut self, journal: Journal) {
         self.journal = Some(journal);
+    }
+
+    pub fn attach_history(&mut self, history: crate::history::History) {
+        self.history = Some(history);
+    }
+
+    /// Write down something somebody did.
+    ///
+    /// Never fails a command. A person saying something to a room must not be
+    /// refused because a disk is full — an audit log that can stop the server
+    /// working is a denial of service with extra steps — so a write that
+    /// cannot happen is logged and let go.
+    pub fn remember(
+        &mut self,
+        kind: crate::history::Kind,
+        who: Dbref,
+        target: Option<String>,
+        text: impl Into<String>,
+    ) {
+        let Some(log) = self.history.as_mut() else {
+            return;
+        };
+        let (name, room) = match self.world.get(who) {
+            Some(o) => (o.name.clone(), Some(o.location.as_i64())),
+            // Somebody who has been destroyed since. Still worth writing down,
+            // and the dbref is the part that identifies them anyway.
+            None => (who.to_string(), None),
+        };
+        let entry = crate::history::Entry {
+            at: now(),
+            kind,
+            who: who.as_i64(),
+            name,
+            room,
+            target,
+            text: text.into(),
+        };
+        if let Err(e) = log.append(&entry) {
+            tracing::warn!(error = %e, "could not write to the history log");
+        }
+    }
+
+    /// Throw away history older than the retention period.
+    ///
+    /// Called on the same beat as the journal flush, which is often enough for
+    /// a promise measured in days and rare enough to cost nothing.
+    pub fn prune_history(&mut self) -> usize {
+        let Some(log) = self.history.as_mut() else {
+            return 0;
+        };
+        log.prune(OffsetDateTime::now_utc().date())
+    }
+
+    /// Read back what somebody did.
+    ///
+    /// Nothing here decides who may ask — see [`crate::net::view`], which is
+    /// where the question is answered and where the narrower query for a
+    /// viewer who does not control the person is built.
+    pub fn recall(&self, query: &crate::history::Query) -> Vec<crate::history::Entry> {
+        self.history.as_ref().map(|h| h.read(query)).unwrap_or_default()
     }
 
     /// Write out everything that has changed since the last flush.
@@ -1881,7 +1971,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, wanted_profiles, outcome) = {
+        let (mut out, moved, spoke, kill, wanted_profiles, remembered, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -1906,9 +1996,16 @@ impl Hub {
                 spoke,
                 (ctx.kill_script, ctx.boot, ctx.restart, ctx.reload_certificates),
                 ctx.show_profiles.clone(),
+                std::mem::take(&mut ctx.remembered),
                 outcome,
             )
         };
+        // Written down before anything else happens to the world, so that what
+        // somebody said is on the record even if the same line goes on to boot
+        // them or replace the server.
+        for note in remembered {
+            self.remember(note.kind, who, note.target, note.text);
+        }
         if let Some(pid) = kill.0 {
             self.scheduler.kill(pid);
         }
@@ -2860,7 +2957,8 @@ async fn serve(
             let rejoined = read_half
                 .reunite(writer)
                 .map_err(|e| anyhow::anyhow!("rejoining the socket: {e}"))?;
-            serve_http(mux::PeekStream::new(rejoined, peeked), link, gate, config, false).await
+            serve_http(mux::PeekStream::new(rejoined, peeked), link, gate, config, false, host)
+                .await
         }
         Protocol::Tls => {
             let Some(acceptor) = acceptor else {
@@ -2890,8 +2988,15 @@ async fn serve(
                     let rejoined = read_half.unsplit(writer);
                     // `secure` is true here, so the login cookie may be marked
                     // Secure — which is only correct over TLS.
-                    serve_http(mux::PeekStream::new(rejoined, peeked), link, gate, config, true)
-                        .await
+                    serve_http(
+                        mux::PeekStream::new(rejoined, peeked),
+                        link,
+                        gate,
+                        config,
+                        true,
+                        host,
+                    )
+                    .await
                 }
                 _ => serve_telnet(link, gate, reader, writer, host, config).await,
             }
@@ -2910,6 +3015,7 @@ async fn serve_http<S>(
     gate: Arc<gate::Gate>,
     config: Arc<Config>,
     secure: bool,
+    peer: String,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -2922,6 +3028,7 @@ where
         gate,
         config,
         secure,
+        peer,
     });
     let service = TowerToHyperService::new(app);
 
@@ -3046,6 +3153,243 @@ mod tests {
         bootstrap(&mut w, Some("opensesame")).unwrap();
         crate::perm::profile::seed(&mut w);
         Hub::new(w)
+    }
+
+    /// A hub with somewhere to write history, and the directory it writes to.
+    ///
+    /// The directory is left behind on purpose: a test that fails is easier to
+    /// read with the file still there, and it is under the system's temporary
+    /// directory where it will be swept up.
+    fn hub_with_history(label: &str) -> (Hub, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gom-hub-history-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut h = hub();
+        h.attach_history(crate::history::History::open(&dir, false).unwrap());
+        (h, dir)
+    }
+
+    /// Everything written to the audit log, whoever did it.
+    fn audit(h: &Hub, who: Dbref) -> Vec<String> {
+        h.recall(&crate::history::Query {
+            who,
+            groups: vec![
+                crate::history::Group::Speech,
+                crate::history::Group::Connections,
+                crate::history::Group::Admin,
+            ],
+            search: String::new(),
+            limit: 100,
+        })
+        .iter()
+        .map(|e| e.describe())
+        .collect()
+    }
+
+    /// A character with a password, standing in limbo.
+    fn a_player(h: &mut Hub, name: &str) -> Dbref {
+        let who = h.world.create(ObjType::Player, name, Dbref::GOD).unwrap();
+        h.world.move_to(who, Dbref::LIMBO).unwrap();
+        who
+    }
+
+    #[test]
+    fn a_login_is_journalled_against_the_person_logging_in() {
+        // It was not. `set_actor` is sticky and nothing clears it, and the
+        // login path never set it — so an arrival was recorded as having been
+        // made by whoever last typed anything. The live journal had `#11`
+        // against writes to `#1`.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.run_command(ada, "say hello");
+        let before = h.world.pending().len();
+
+        h.log_in(bob, "10.0.0.9");
+
+        let after: Vec<Dbref> = h.world.pending()[before..].iter().map(|r| r.actor).collect();
+        assert!(!after.is_empty(), "logging in wrote nothing at all");
+        assert!(
+            after.iter().all(|a| *a == bob),
+            "a login was blamed on somebody else: {after:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_login_is_blamed_on_nobody() {
+        // Not on the character being guessed at, which would read as though
+        // they had failed to log in as themselves.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        h.run_command(ada, "say hello");
+        let before = h.world.pending().len();
+
+        h.record_failed_login("Ada", "10.0.0.9");
+
+        let after: Vec<Dbref> = h.world.pending()[before..].iter().map(|r| r.actor).collect();
+        assert!(!after.is_empty(), "a failed attempt wrote nothing at all");
+        assert!(
+            after.iter().all(|a| *a == Dbref::NOTHING),
+            "a failed attempt was blamed on somebody: {after:?}"
+        );
+    }
+
+    #[test]
+    fn leaving_is_written_down_as_well_as_arriving() {
+        // Without a line for each ending there is no such thing as a session
+        // length, only a list of arrivals.
+        let (mut h, _dir) = hub_with_history("leaving");
+        let ada = a_player(&mut h, "Ada");
+        let session = h.log_in(ada, "10.0.0.9");
+        h.log_out(ada, session);
+
+        let lines = audit(&h, ada);
+        assert_eq!(lines, vec!["Ada disconnected", "Ada connected from 10.0.0.9"]);
+    }
+
+    #[test]
+    fn where_somebody_connected_from_is_written_down() {
+        let (mut h, _dir) = hub_with_history("from");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        assert_eq!(audit(&h, ada), vec!["Ada connected from 203.0.113.4"]);
+    }
+
+    #[test]
+    fn what_somebody_says_is_written_down() {
+        // None of this was recorded anywhere before: `say` reached a transient
+        // output buffer and was gone.
+        let (mut h, _dir) = hub_with_history("said");
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.log_in(ada, "10.0.0.1");
+        h.log_in(bob, "10.0.0.2");
+
+        h.run_command(ada, "say hello there");
+        h.run_command(ada, "pose waves");
+        h.run_command(ada, "page Bob=are you about?");
+
+        let lines = audit(&h, ada);
+        assert!(lines.contains(&"Ada: hello there".to_string()), "{lines:?}");
+        assert!(lines.contains(&"Ada: Ada waves".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(&"Ada paged Bob: are you about?".to_string()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn what_one_person_said_is_not_in_anothers_history() {
+        let (mut h, _dir) = hub_with_history("mine");
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.log_in(ada, "10.0.0.1");
+        h.log_in(bob, "10.0.0.2");
+        h.run_command(ada, "say mine");
+        h.run_command(bob, "say theirs");
+
+        assert!(audit(&h, ada).contains(&"Ada: mine".to_string()));
+        assert!(!audit(&h, ada).iter().any(|l| l.contains("theirs")));
+    }
+
+    #[test]
+    fn a_world_with_no_history_log_records_nothing_and_minds_nothing() {
+        // Which is every world a test builds, and the world on a server whose
+        // history directory cannot be opened. Speaking must not fail because
+        // there is nowhere to write it down.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "10.0.0.1");
+        h.run_command(ada, "say hello");
+        assert!(audit(&h, ada).is_empty());
+    }
+
+    /// Every line sent on one session, since the wire was last drained.
+    fn lines_on(rx: &mut mpsc::UnboundedReceiver<ToGate>, want: u64) -> String {
+        let mut lines = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                session,
+                wire: Wire::Text(text),
+            } = frame
+                && session == want
+            {
+                lines.push(text);
+            }
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn a_wall_reaches_everybody_wherever_they_are_and_is_written_down() {
+        let (mut h, _dir) = hub_with_history("wall");
+        let ada = a_player(&mut h, "Ada");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        let gods = h.log_in(Dbref::GOD, "10.0.0.1");
+        let adas = h.log_in(ada, "10.0.0.2");
+        h.attach(gods);
+        h.attach(adas);
+        // Two different rooms, so that reaching both is not an accident of
+        // their standing in the same one.
+        let elsewhere = h.world.create(ObjType::Room, "Elsewhere", Dbref::GOD).unwrap();
+        h.world.move_to(ada, elsewhere).unwrap();
+        let _ = lines_on(&mut rx, gods);
+
+        h.run_command(Dbref::GOD, "@wall the server is going down");
+
+        let mut said = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send {
+                session,
+                wire: Wire::Text(text),
+            } = frame
+            {
+                said.push((session, text));
+            }
+        }
+        let to = |want: u64| on_session(&said, want);
+        assert!(
+            to(gods).contains("God announces: the server is going down"),
+            "the speaker did not see it: {}",
+            to(gods)
+        );
+        assert!(
+            to(adas).contains("God announces: the server is going down"),
+            "somebody in another room did not hear it: {}",
+            to(adas)
+        );
+        assert!(
+            audit(&h, Dbref::GOD).contains(&"God announced: the server is going down".to_string())
+        );
+    }
+
+    #[test]
+    fn only_god_and_admins_may_wall() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        let session = h.log_in(ada, "10.0.0.1");
+        h.attach(session);
+        let _ = lines_on(&mut rx, session);
+
+        h.run_command(ada, "@wall everybody listen to me");
+
+        let said = lines_on(&mut rx, session);
+        assert!(!said.contains("announces"), "an ordinary player walled: {said}");
+    }
+
+    #[test]
+    fn booting_somebody_leaves_a_trace() {
+        // It left none. The socket closed, the room heard the same thing it
+        // hears when anybody quits, and presence is not in the database — so
+        // nothing anywhere said that somebody had been turned out.
+        let (mut h, _dir) = hub_with_history("boot");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(Dbref::GOD, "10.0.0.1");
+        h.log_in(ada, "10.0.0.2");
+        h.run_command(Dbref::GOD, "@boot Ada");
+        assert!(audit(&h, Dbref::GOD).contains(&"God booted Ada".to_string()));
     }
 
     #[test]

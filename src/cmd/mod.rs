@@ -251,6 +251,14 @@ pub struct Ctx<'a> {
     /// down a connection, and a command does not have one — it has an actor,
     /// who may be reading this at a terminal with nowhere to put a window.
     pub show_profiles: Option<String>,
+    /// What the actor did that belongs in the audit log.
+    ///
+    /// Recorded rather than done, like `boot` and the rest: the log is a file
+    /// the hub holds open, and a command has no more business writing to it
+    /// than it has closing a socket. Buffered here and drained by the session
+    /// layer once the command has finished, so a command that fails partway
+    /// through does not leave half of what it said on the record.
+    pub remembered: Vec<Remembered>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -292,6 +300,7 @@ impl<'a> Ctx<'a> {
             out: Output::new(),
             moved: None,
             show_profiles: None,
+            remembered: Vec::new(),
         }
     }
 
@@ -320,6 +329,34 @@ impl<'a> Ctx<'a> {
         let actor = self.actor;
         self.out.to_room(self.world, room, &[actor], text);
     }
+
+    /// Note something for the audit log.
+    ///
+    /// What is written down is what was *said*, not the line that was typed:
+    /// `say hello`, `"hello` and a script speaking on somebody's behalf all
+    /// produce the same word, and an audit that recorded the typing would show
+    /// three different things for one.
+    pub fn remember(
+        &mut self,
+        kind: crate::history::Kind,
+        target: Option<String>,
+        text: impl Into<String>,
+    ) {
+        self.remembered.push(Remembered {
+            kind,
+            target,
+            text: text.into(),
+        });
+    }
+}
+
+/// One line a command wants written to the audit log.
+#[derive(Debug, Clone)]
+pub struct Remembered {
+    pub kind: crate::history::Kind,
+    /// Who it was said or done to, by name, when there is one.
+    pub target: Option<String>,
+    pub text: String,
 }
 
 /// Why a command did not do what was asked.

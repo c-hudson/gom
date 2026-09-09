@@ -8,6 +8,7 @@ mod cmd;
 mod config;
 mod db;
 mod exe;
+mod history;
 mod lang;
 mod media;
 mod ipc;
@@ -800,6 +801,24 @@ async fn run_world(args: WorldArgs) -> Result<()> {
         hub.lock().expect("hub lock").attach_journal(journal);
     }
 
+    {
+        let history = crate::history::History::open(config.history_dir(), config.db.sync_writes)
+            .context("opening the history log")?;
+        tracing::info!(
+            dir = %config.history_dir().display(),
+            keep_days = crate::history::KEEP_DAYS,
+            "history ready"
+        );
+        let mut hub = hub.lock().expect("hub lock");
+        hub.attach_history(history);
+        // On the way up as well as on the beat, so a server that is started
+        // once a week still keeps its promise about how much it remembers.
+        let dropped = hub.prune_history();
+        if dropped > 0 {
+            tracing::info!(days = dropped, "history older than the retention period removed");
+        }
+    }
+
     let flusher = tokio::spawn(flush_periodically(
         Arc::clone(&hub),
         config.db.journal_flush_secs,
@@ -1055,6 +1074,10 @@ async fn flush_periodically(hub: net::Shared, every_secs: u64) {
         ticker.tick().await;
         let Ok(mut hub) = hub.lock() else { break };
         hub.flush_journal();
+        // On the same beat, because a promise measured in days needs checking
+        // far less often than this and asking here costs a `read_dir` on a
+        // directory with seven files in it.
+        hub.prune_history();
     }
 }
 

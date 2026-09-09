@@ -235,6 +235,14 @@ impl World {
     ///
     /// Set by the session layer before running a command, so the journal says
     /// who did each thing rather than only what was done.
+    ///
+    /// **Sticky**, and deliberately so: one command makes many changes and
+    /// they all belong to the same person. The cost is that a path which
+    /// writes without saying who it is for is not recorded as anonymous — it
+    /// is recorded against whoever went last, which is a lie rather than a
+    /// gap. Every entry point that writes on somebody's behalf must call this;
+    /// one that writes on nobody's behalf must call it with
+    /// [`Dbref::NOTHING`].
     #[allow(dead_code)]
     pub fn set_actor(&mut self, actor: Dbref) {
         self.actor = actor;

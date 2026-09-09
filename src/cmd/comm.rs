@@ -5,6 +5,7 @@
 //! what is said once per connection rather than once per player.
 
 use super::{Command, Ctx, CmdError, CmdResult, fail, look};
+use crate::history::Kind;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
 use crate::session::brief_duration;
@@ -56,6 +57,7 @@ fn cmd_say(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let name = ctx.actor_name();
     ctx.reply(format!("You say, \"{text}\""));
     ctx.announce(format!("{name} says, \"{text}\""));
+    ctx.remember(Kind::Speech, None, text);
     Ok(())
 }
 
@@ -85,7 +87,10 @@ fn pose(ctx: &mut Ctx<'_>, args: &str, spaced: bool) -> CmdResult {
     // The poser sees exactly what everyone else sees, so there is never any
     // doubt about how it read.
     ctx.reply(line.clone());
-    ctx.announce(line);
+    ctx.announce(line.clone());
+    // The whole line, name and all: a pose *is* the sentence, and recording
+    // only the tail would leave "waves" with nobody waving.
+    ctx.remember(Kind::Speech, None, line);
     Ok(())
 }
 
@@ -119,6 +124,9 @@ fn cmd_whisper(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     ctx.reply(format!("You whisper, \"{text}\" to {target_name}."));
     ctx.out
         .to(target, format!("{speaker} whispers, \"{text}\""));
+    // A whisper is directed speech, so it is logged as a page rather than as
+    // something the room heard — because the room did not hear it.
+    ctx.remember(Kind::Page, Some(target_name), text);
     Ok(())
 }
 
@@ -153,6 +161,7 @@ fn cmd_page(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let speaker = ctx.actor_name();
     ctx.reply(format!("You page {target_name}: {text}"));
     ctx.out.to(target, format!("{speaker} pages: {text}"));
+    ctx.remember(Kind::Page, Some(target_name), text);
     Ok(())
 }
 
