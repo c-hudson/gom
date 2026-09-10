@@ -1117,6 +1117,27 @@ impl Hub {
             .and_then(|room| self.playing.get(&room))
             .filter(|sounding| sounding.player == player)
             .map(|sounding| sounding.state);
+        // Who put this on. Kept so that closing the window can mean stopping
+        // it for the person who chose it and nothing at all for anybody else.
+        let starter = here
+            .and_then(|room| self.playing.get(&room))
+            .filter(|sounding| sounding.player == player)
+            .map(|sounding| sounding.started_by);
+
+        // A window closing is a stop, but only for whoever started it. For
+        // everybody else it is a window closing — they walked away from the
+        // jukebox, they did not turn it off.
+        //
+        // Answered by going quiet rather than by refusing: closing a window is
+        // not a thing to be told you may not do.
+        let action = if action == "closed" {
+            if starter != Some(who) || held.is_none() {
+                return;
+            }
+            "stop"
+        } else {
+            action
+        };
 
         let next = match action {
             // Just tell me. This is what a window asks when it opens, what a
@@ -1181,26 +1202,6 @@ impl Hub {
             _ => held,
         };
 
-        // Whatever the room was playing, it is playing this now. Taking over
-        // is the whole of the rule and needs no code of its own: the room is
-        // the key, so a second jukebox started in here replaces the first
-        // rather than joining it.
-        let stopped = match (here, next) {
-            (Some(room), Some(state)) => self
-                .playing
-                .insert(room, music::Sounding { player, state })
-                .map(|was| was.player)
-                .filter(|was| *was != player),
-            // Only this player's music is this player's to stop. `stop` on a
-            // window for something that is not playing must not silence the
-            // room.
-            (Some(room), None) if held.is_some() => {
-                self.playing.remove(&room);
-                None
-            }
-            _ => None,
-        };
-
         // Whether this is playback *beginning* rather than carrying on. The
         // page opens a window on it: somebody in the room who did not touch
         // anything gets the controls in front of them, so there is a way to
@@ -1215,6 +1216,36 @@ impl Hub {
                 !state.paused && (was.paused || was.track != state.track)
             }
             _ => false,
+        };
+
+        // Whatever the room was playing, it is playing this now. Taking over
+        // is the whole of the rule and needs no code of its own: the room is
+        // the key, so a second jukebox started in here replaces the first
+        // rather than joining it.
+        let stopped = match (here, next) {
+            (Some(room), Some(state)) => self
+                .playing
+                .insert(
+                    room,
+                    music::Sounding {
+                        player,
+                        // Whoever began it. Pausing, seeking and skipping are
+                        // working the record that is on rather than choosing
+                        // one, so they leave it with the person who did.
+                        started_by: if began { who } else { starter.unwrap_or(who) },
+                        state,
+                    },
+                )
+                .map(|was| was.player)
+                .filter(|was| *was != player),
+            // Only this player's music is this player's to stop. `stop` on a
+            // window for something that is not playing must not silence the
+            // room.
+            (Some(room), None) if held.is_some() => {
+                self.playing.remove(&room);
+                None
+            }
+            _ => None,
         };
 
         // The one it took over from, told it has stopped. Its window is open in
@@ -8327,6 +8358,115 @@ mod tests {
         control(&mut h, 1, player, "stop");
         let stopped = drain_events(&mut rx);
         assert!(stopped.iter().all(|e| e["began"] != true), "{stopped:?}");
+    }
+
+    #[test]
+    fn the_one_who_put_it_on_stops_it_by_closing_the_window() {
+        // Anybody in the room may work the controls — it is a jukebox — but
+        // closing a window means stopping only for the person who chose what
+        // is on. For everybody else it is walking away from the jukebox
+        // rather than turning it off.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        let _ = drain_events(&mut rx);
+
+        // Ada, who did not put it on, closes hers.
+        control(&mut h, 2, player, "closed");
+        let after = drain_events(&mut rx);
+        assert!(
+            after.iter().all(|e| e["type"] != "sound"),
+            "somebody else closing a window said something: {after:?}"
+        );
+        control(&mut h, 1, player, "ask");
+        let asked = drain_events(&mut rx);
+        assert!(
+            asked.iter().any(|e| e["type"] == "sound" && e["playing"] == true),
+            "it stopped when it should not have: {asked:?}"
+        );
+
+        // And now the one who did.
+        control(&mut h, 1, player, "closed");
+        let stopped = drain_events(&mut rx);
+        assert!(
+            stopped
+                .iter()
+                .any(|e| e["type"] == "sound" && e["playing"] == false),
+            "the room was not told it had stopped: {stopped:?}"
+        );
+        control(&mut h, 2, player, "ask");
+        let quiet = drain_events(&mut rx);
+        assert!(
+            quiet.iter().all(|e| e["playing"] != true),
+            "it is still playing: {quiet:?}"
+        );
+    }
+
+    #[test]
+    fn working_the_controls_does_not_make_it_yours() {
+        // Pausing, seeking and skipping are working the record that is on
+        // rather than choosing one — so they leave it with whoever put it on,
+        // and closing a window still does nothing for anybody else.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        // Ada pauses it and starts it again, and skips a track.
+        control(&mut h, 2, player, "pause");
+        control(&mut h, 2, player, "seek");
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 2, player, "closed");
+        let after = drain_events(&mut rx);
+        assert!(
+            after.iter().all(|e| e["type"] != "sound"),
+            "pausing somebody else's music made it hers: {after:?}"
+        );
+    }
+
+    #[test]
+    fn starting_something_new_makes_it_yours() {
+        // The other half of the same rule: pressing play is choosing what is
+        // on, and whoever does that owns the stopping of it.
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        control(&mut h, 1, player, "play");
+        // Ada puts on a different track, which is choosing.
+        h.message(
+            2,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: player.as_i64(),
+                action: "play".to_string(),
+                at: 0.0,
+                track: Some(1),
+            },
+        );
+        let _ = drain_events(&mut rx);
+
+        // God, who started the first one, no longer owns it.
+        control(&mut h, 1, player, "closed");
+        let after = drain_events(&mut rx);
+        assert!(
+            after.iter().all(|e| e["type"] != "sound"),
+            "the person who started the *last* thing is not the owner: {after:?}"
+        );
+
+        control(&mut h, 2, player, "closed");
+        let stopped = drain_events(&mut rx);
+        assert!(
+            stopped
+                .iter()
+                .any(|e| e["type"] == "sound" && e["playing"] == false),
+            "whoever put it on could not stop it: {stopped:?}"
+        );
     }
 
     #[test]

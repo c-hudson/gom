@@ -2127,6 +2127,35 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_media_window_tells_the_room_and_a_swap_does_not() {
+        // Closing means stopping for whoever put the record on. Which of the
+        // two a person is, is the world's to know — the page only says that a
+        // window went.
+        let js = asset("app.js");
+        let closing = body_of(&js, "function closeWindow(key) {");
+        assert!(
+            closing.contains("action: \"closed\""),
+            "closing a media window says nothing: {closing}"
+        );
+        // Only for the window that is showing what is playing. Closing a
+        // second jukebox's window is not closing this one.
+        assert!(closing.contains("String(heard.dbref) === about"), "{closing}");
+
+        // And a desktop being replaced must not say it. Every window goes on a
+        // swap, and a deploy that stopped the music for the person who started
+        // it would be this rule firing at the worst possible moment.
+        let detaching = body_of(&js, "function detach() {");
+        assert!(
+            !detaching.contains("closeWindow("),
+            "a swap closes windows through the door that stops the music: {detaching}"
+        );
+        assert!(
+            detaching.contains("panel.remove()"),
+            "windows are not taken down directly on a swap, so this proves nothing"
+        );
+    }
+
+    #[test]
     fn youtube_is_asked_for_no_subtitles_and_then_told() {
         // `cc_load_policy` is a request and loses to whatever somebody has set
         // in their own YouTube account, so the modules are unloaded outright.

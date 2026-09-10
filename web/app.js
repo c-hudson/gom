@@ -3628,7 +3628,14 @@ function makeApp(ctx, saved) {
     // away should not have it opened again by the same thing.
     if (key.startsWith("object:sound:") && heard) {
       const about = key.slice("object:sound:".length);
-      if (String(heard.dbref) === about) shushed.set(heard.dbref, heard.track);
+      if (String(heard.dbref) === about) {
+        shushed.set(heard.dbref, heard.track);
+        // Told to the room. For whoever put this on it means stop — they are
+        // putting the record away, not walking off and leaving it playing.
+        // For anybody else it means nothing at all, and the world is the one
+        // that knows which of the two this is.
+        send({ type: "sound", dbref: heard.dbref, action: "closed" });
+      }
     }
     const panel = windows.get(key);
     if (panel) {

@@ -69,6 +69,17 @@ pub struct Playing {
 pub struct Sounding {
     /// The object whose playlist this is.
     pub player: Dbref,
+    /// Who put this on.
+    ///
+    /// Anybody in the room may work the controls — it is a jukebox — but only
+    /// the person who started something has closing the window mean stopping
+    /// it. For everybody else closing a window is closing a window, which is
+    /// the difference between putting the record away and leaving the room.
+    ///
+    /// Carried across pausing, seeking and skipping: those are working the
+    /// record that is on, not putting a new one on. It changes when playback
+    /// begins again, which is when somebody has genuinely chosen what plays.
+    pub started_by: Dbref,
     pub state: Playing,
 }
 
