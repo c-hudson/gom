@@ -2093,6 +2093,58 @@ mod tests {
     }
 
     #[test]
+    fn a_track_is_not_labelled_with_the_tail_of_its_address() {
+        // The names came from the last part of the path, and for a YouTube
+        // link that part is the word "watch" — so a playlist read "watch" and
+        // the line above it read "Playing watch". Taken out at the owner's
+        // asking, knowing the cost: one row now looks much like another until
+        // it is playing, and the one playing is the one that is marked.
+        let js = asset("app.js");
+        let rows = body_of(&js, "function drawTracks(list, view) {");
+        assert!(
+            !rows.contains("name.textContent = track.name;"),
+            "a playlist row is still labelled with the tail of its address"
+        );
+        let drawing = body_of(&js, "function drawSound() {");
+        assert!(
+            !drawing.contains("\"Playing \" + track.name"),
+            "the now-playing line still says it too"
+        );
+        // The line itself stays. Everything else it carries is a message
+        // somebody has to see — a video that refuses to be embedded, a
+        // queue's count, and the one telling you to press play because the
+        // browser will not start on its own.
+        for kept in ["tubeRefused", "needsAClick", "waiting to be approved"] {
+            assert!(drawing.contains(kept), "{kept} was thrown out with the name");
+        }
+        // And the approval queue keeps its names: deciding whether a file may
+        // stay on this server without being told which file is not a decision
+        // anybody can make.
+        assert!(
+            rows.contains("named.textContent = track.name;") && rows.contains("view.review"),
+            "a moderator is asked to judge something nameless: {rows}"
+        );
+    }
+
+    #[test]
+    fn youtube_is_asked_for_no_subtitles_and_then_told() {
+        // `cc_load_policy` is a request and loses to whatever somebody has set
+        // in their own YouTube account, so the modules are unloaded outright.
+        let js = asset("app.js");
+        let made = body_of(&js, "function makeTube() {");
+        assert!(made.contains("cc_load_policy: 0"), "captions are not even asked off");
+        assert!(made.contains("hushCaptions()"), "and never actually taken off");
+        let hush = body_of(&js, "function hushCaptions() {");
+        assert!(hush.contains("unloadModule"), "{hush}");
+        // Both names: the HTML5 player answers to one and the older one to the
+        // other, and asking for a module that is not there costs nothing.
+        assert!(hush.contains("\"captions\", \"cc\""), "{hush}");
+        // Said again after every load, because a new video brings its own.
+        let follow = body_of(&js, "function followTube(id, should) {");
+        assert!(follow.contains("hushCaptions()"), "a new video brings them back");
+    }
+
+    #[test]
     fn a_youtube_video_shows_its_own_picture_before_anybody_starts_it() {
         // One image, from the address YouTube publishes for every video. A
         // great deal less than their player, which is a script, a frame and an

@@ -5248,10 +5248,22 @@ function makeApp(ctx, saved) {
       // Still no controls of their own. Ours drive the *room*, and a second set
       // that moved only this listener would put everybody out of step — which
       // is also why the screen takes no clicks at all.
-      playerVars: { autoplay: 0, controls: 0, disablekb: 1, playsinline: 1 },
+      //
+      // `cc_load_policy: 0` asks for no subtitles. It is only an ask — a
+      // person who has turned captions on in their own YouTube settings gets
+      // them anyway — so the modules are unloaded as well once the player is
+      // there, which is the part that actually takes them off.
+      playerVars: {
+        autoplay: 0,
+        controls: 0,
+        disablekb: 1,
+        playsinline: 1,
+        cc_load_policy: 0,
+      },
       events: {
         onReady: function () {
           tubeReady = true;
+          hushCaptions();
           followSound();
         },
         onStateChange: function (event) {
@@ -5282,6 +5294,27 @@ function makeApp(ctx, saved) {
         },
       },
     });
+  }
+
+  /**
+   * Take the subtitles off.
+   *
+   * `cc_load_policy` is a request and loses to whatever somebody has set in
+   * their own YouTube account, so the captions are unloaded outright. Both
+   * names, because the HTML5 player answers to `captions` and the older one to
+   * `cc`, and asking for a module that is not there costs nothing.
+   *
+   * Said again after every load: a new video brings its own back.
+   */
+  function hushCaptions() {
+    if (!tubePlayer || !tubePlayer.unloadModule) return;
+    for (const module of ["captions", "cc"]) {
+      try {
+        tubePlayer.unloadModule(module);
+      } catch (e) {
+        // Not every build of their player has both.
+      }
+    }
   }
 
   function stopTube() {
@@ -5786,6 +5819,8 @@ function makeApp(ctx, saved) {
     if (!showing || showing.video_id !== id) {
       tubeRefused = "";
       tubePlayer.loadVideoById({ videoId: id, startSeconds: Math.max(0, should) });
+      // A new video brings its own captions with it.
+      hushCaptions();
       watchTubeStart();
       return;
     }
@@ -6218,7 +6253,13 @@ function makeApp(ctx, saved) {
         now.textContent =
           "Press play to listen — your browser will not start sound on its own.";
       } else if (mine && track) {
-        now.textContent = (heard.playing ? "Playing " : "Paused — ") + track.name;
+        // The name is gone from here too. It was the same worthless word — the
+        // tail of the address — and "Playing watch" said less than nothing.
+        // The line itself stays, because everything above it is a message
+        // somebody has to see: a video that refuses to be embedded, a queue's
+        // count, and the one telling you to press play because the browser
+        // will not start on its own.
+        now.textContent = heard.playing ? "" : "Paused.";
       } else {
         now.textContent = "Nothing playing.";
       }
@@ -6307,11 +6348,14 @@ function makeApp(ctx, saved) {
       row.tabIndex = 0;
       row.setAttribute("role", "button");
 
-      const name = document.createElement("span");
-      name.className = "sound-name";
-      name.textContent = track.name;
-      row.appendChild(name);
-
+      // No name on the row. The names came from the address — the last part
+      // of the path — and for a YouTube link that part is the word "watch",
+      // which told nobody anything. Taken out rather than mended, which was
+      // asked for knowing what it costs: one row now looks much like another
+      // until it is playing, and the one playing is marked.
+      //
+      // The approval queue keeps its names below, because a moderator being
+      // asked to allow or destroy a file has to be told which file.
       if (track.waiting) {
         const note = document.createElement("span");
         note.className = "sound-note";
@@ -6334,6 +6378,13 @@ function makeApp(ctx, saved) {
 
       if (view.review) {
         row.classList.remove("sound-waiting");
+        // Named here and only here: deciding whether a file may stay on this
+        // server without being told which file is not a decision anybody can
+        // make.
+        const named = document.createElement("span");
+        named.className = "sound-name";
+        named.textContent = track.name;
+        row.insertBefore(named, row.firstChild);
         row.appendChild(judgeButtons(index, track.name));
       }
       list.appendChild(row);
