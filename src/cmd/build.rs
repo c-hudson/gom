@@ -649,7 +649,11 @@ mod tests {
         let (mut w, p, alice) = scene();
         run(&mut w, &p, alice, "@create Lamp");
         run(&mut w, &p, alice, "@describe Lamp=It is dented.");
-        assert_eq!(said(&mut w, &p, alice, "look Lamp"), "Lamp\nIt is dented.");
+        let lamp = look::resolve(&w, alice, "Lamp").unwrap();
+        assert_eq!(
+            said(&mut w, &p, alice, "look Lamp"),
+            format!("Lamp(#{})\nIt is dented.", lamp.as_i64())
+        );
     }
 
     #[test]

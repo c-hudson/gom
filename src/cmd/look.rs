@@ -115,6 +115,21 @@ pub fn candidates(world: &World, actor: Dbref, name: &str) -> Vec<Dbref> {
     Vec::new()
 }
 
+/// A name, with its number when the looker is somebody who could act on it.
+///
+/// The number is what every building command takes when a name is ambiguous,
+/// or long, or shared with something else in the room — so the people who need
+/// it are exactly the people who can change the thing. To anybody else it is a
+/// detail of the database rather than of the room, and a room described in
+/// dbrefs reads like a listing instead of a place.
+fn with_number(world: &World, looker: Dbref, id: Dbref, name: &str) -> String {
+    if crate::cmd::controls(world, looker, id) {
+        format!("{name}(#{})", id.as_i64())
+    } else {
+        name.to_string()
+    }
+}
+
 /// Describe one thing to the actor.
 pub fn look_at(ctx: &mut Ctx<'_>, name: &str) -> CmdResult {
     let target = resolve(ctx.world, ctx.actor, name)
@@ -125,8 +140,9 @@ pub fn look_at(ctx: &mut Ctx<'_>, name: &str) -> CmdResult {
         return Ok(());
     }
 
+    let actor = ctx.actor;
     let obj = ctx.world.expect(target)?;
-    let heading = obj.name.clone();
+    let heading = with_number(ctx.world, actor, target, &obj.name);
     let desc = obj
         .attr_value("DESC")
         .unwrap_or("You see nothing special.")
@@ -136,7 +152,7 @@ pub fn look_at(ctx: &mut Ctx<'_>, name: &str) -> CmdResult {
         .iter()
         .filter_map(|c| ctx.world.get(*c))
         .filter(|c| !c.has_flag("DARK"))
-        .map(|c| c.name.clone())
+        .map(|c| with_number(ctx.world, actor, c.id, &c.name))
         .collect();
 
     ctx.reply(heading);
@@ -183,7 +199,7 @@ pub fn show_room(ctx: &mut Ctx<'_>, room: Dbref) {
             .filter(|c| {
                 c.otype != ObjType::Player || ctx.presence.is_connected(c.id)
             })
-            .map(|c| c.name.clone())
+            .map(|c| with_number(ctx.world, actor, c.id, &c.name))
             .collect()
     };
 
@@ -192,9 +208,10 @@ pub fn show_room(ctx: &mut Ctx<'_>, room: Dbref) {
         .iter()
         .filter_map(|e| ctx.world.get(*e))
         .filter(|e| !e.has_flag("DARK"))
-        .map(|e| e.name.clone())
+        .map(|e| with_number(ctx.world, actor, e.id, &e.name))
         .collect();
 
+    let name = with_number(ctx.world, actor, room, &name);
     ctx.reply(name);
     if !desc.is_empty() {
         ctx.reply(desc);
@@ -422,10 +439,64 @@ mod tests {
     }
 
     #[test]
+    fn a_look_names_the_numbers_of_what_you_can_act_on() {
+        // The number is what every building command takes when a name is
+        // ambiguous — which is the whole reason to want it in front of you.
+        // So it is shown for the things you could act on, and only those:
+        // somebody else's lamp is part of the room, not part of your toolkit.
+        let (mut w, alice, _) = scene();
+        let here = w.get(alice).unwrap().location;
+
+        let mine = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        let theirs = w.create(ObjType::Thing, "Idol", Dbref::GOD).unwrap();
+        w.move_to(mine, here).unwrap();
+        w.move_to(theirs, here).unwrap();
+
+        let seen = run(&mut w, alice, "look").join("\n");
+        assert!(
+            seen.contains(&format!("Lamp(#{})", mine.as_i64())),
+            "her own is not numbered:\n{seen}"
+        );
+        assert!(
+            seen.contains("Idol") && !seen.contains(&format!("Idol(#{}", theirs.as_i64())),
+            "somebody else's was numbered:\n{seen}"
+        );
+
+        // The ways out too, and the room itself — both are things a builder
+        // reaches for by number.
+        let hall = crate::db::grid::dig(&mut w, here, Direction::East, "Hall", alice).unwrap();
+        let east = w
+            .get(here)
+            .unwrap()
+            .exits
+            .iter()
+            .copied()
+            .find(|e| w.get(*e).is_some_and(|o| o.matches_name("east")))
+            .expect("no exit east");
+        let seen = run(&mut w, alice, "look").join("\n");
+        assert!(
+            seen.contains(&format!("(#{})", east.as_i64())),
+            "the way out is not numbered:\n{seen}"
+        );
+
+        // And God, who controls everything, sees them everywhere.
+        w.move_to(Dbref::GOD, hall).unwrap();
+        let seen = run(&mut w, Dbref::GOD, "look").join("\n");
+        assert!(
+            seen.contains(&format!("Hall(#{})", hall.as_i64())),
+            "the room is not numbered for somebody who owns it:\n{seen}"
+        );
+    }
+
+    #[test]
     fn looking_at_yourself_works() {
         let (mut w, alice, _) = scene();
         w.set_attr(alice, "DESC", "Travel-stained.", Dbref::GOD).unwrap();
-        assert_eq!(run(&mut w, alice, "look me"), vec!["Alice", "Travel-stained."]);
+        // Her own number, because everybody controls themselves.
+        assert_eq!(
+            run(&mut w, alice, "look me"),
+            vec![format!("Alice(#{})", alice.as_i64()), "Travel-stained.".into()]
+        );
     }
 
     #[test]
@@ -462,7 +533,10 @@ mod tests {
         w.set_attr(mine, "DESC", "Yours.", Dbref::GOD).unwrap();
         w.move_to(mine, alice).unwrap();
 
-        assert_eq!(run(&mut w, alice, "look lamp"), vec!["Lamp", "Yours."]);
+        assert_eq!(
+            run(&mut w, alice, "look lamp"),
+            vec![format!("Lamp(#{})", mine.as_i64()), "Yours.".into()]
+        );
     }
 
     #[test]
