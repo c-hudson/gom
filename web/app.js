@@ -36,6 +36,23 @@ function makeApp(ctx, saved) {
   const bar = document.getElementById("textwindow-bar");
   const icons = document.getElementById("icons");
   const title = document.getElementById("textwindow-title");
+  const faces = document.getElementById("textwindow-faces");
+
+  // The title bar's faces keep their state up here, with the handles, and not
+  // beside the code that uses it. `applyGeometry` runs during start-up — long
+  // before the first room arrives — and it refits the strip, so anything the
+  // strip reads must already exist by then. Declared next to its own functions
+  // instead, a `let` is hoisted but not yet initialised, and start-up died on
+  // `Cannot access 'faceFloorPx' before initialization`.
+
+  /** Two pixels, as the stylesheet has it. */
+  const FACE_GAP = 2;
+  /** What the strip last drew, so it is not drawn again for nothing. */
+  let facesDrawn = "";
+  /** How small a face may get, measured once from the stylesheet. */
+  let faceFloorPx = 0;
+  /** The room the strip is showing, so a resize can redraw without one. */
+  let facesRoom = null;
   const mapPanel = document.getElementById("map");
   const shortcutBar = document.getElementById("shortcuts");
   // Outside the desktop, so a swap cannot stop the music. See index.html.
@@ -455,6 +472,20 @@ function makeApp(ctx, saved) {
       "aria-label",
       (geometry.minimized ? "Restore" : "Minimize") + " the world window"
     );
+    // How many faces fit depends on how wide the bar is, and every way the
+    // bar changes width — the grip, the browser, pinning — arrives here.
+    refitFaces();
+  }
+
+  /**
+   * Draw the strip again for the room it is already showing.
+   *
+   * Guarded rather than reaching for `room`: this runs during start-up, when
+   * there is no room yet and `room` is a `let` further down the file that has
+   * not been reached.
+   */
+  function refitFaces() {
+    if (facesRoom) drawFaces(facesRoom);
   }
 
   /**
@@ -810,6 +841,9 @@ function makeApp(ctx, saved) {
     if (geometry.height !== null && geometry.height > ceiling) {
       geometry.height = Math.round(ceiling);
     }
+    // A page zoomed in or out has a different root font size, and that is
+    // what the face floor is measured from.
+    faceFloorPx = 0;
     fitOnScreen();
     applyGeometry();
     // The hole is worked out from the room the window has, so a window that
@@ -1019,6 +1053,7 @@ function makeApp(ctx, saved) {
   function drawRoom(view) {
     room = view;
     title.textContent = view.name;
+    drawFaces(view);
 
     // The background is cropped from the centre: the text window covers the
     // middle, and the detail that matters is at the edges.
@@ -1033,6 +1068,132 @@ function makeApp(ctx, saved) {
     drawIcons(view.contents);
     if (view.crowd) icons.appendChild(makeCrowd(view.crowd));
   }
+
+  // ---- Who is here, on the title bar ----
+  //
+  // The same people the icon column draws, in a strip after the room's name,
+  // so the bar reads as one sentence: this is Limbo, and this is who is in
+  // Limbo. They are `<button>`s and that is load-bearing rather than tidy:
+  // this bar is a drag handle with no surface filter, so every pointerdown on
+  // it starts a drag *unless* the target is inside a button, input, select,
+  // textarea, anchor or label. The same list guards the double-click that
+  // minimises the window. A span here would drag the window about and
+  // minimise it when double-clicked.
+
+  /** Everyone standing here, newest arrival first. */
+  function whoIsHere(view) {
+    if (!view) return [];
+    const people = (view.contents || []).filter(function (c) {
+      return c.kind === "player";
+    });
+    // A crowded room has already had most of its people folded out of
+    // `contents` and into the crowd. Reading both keeps this strip agreeing
+    // with the count on the map about who is present.
+    if (view.crowd && view.crowd.members) people.push(...view.crowd.members);
+    return people.sort(newestFirst);
+  }
+
+  /** One face. */
+  function makeFace(entry) {
+    const face = document.createElement("button");
+    face.type = "button";
+    face.className = "bar-face" + (entry.is_self ? " is-self" : "");
+    face.dataset.dbref = entry.dbref;
+    face.title = entry.name;
+    face.setAttribute("aria-label", entry.name);
+    if (entry.icon) {
+      paint(face, entry.icon, entry);
+      face.classList.add("has-image");
+    } else {
+      face.textContent = initial(entry.name);
+    }
+    return face;
+  }
+
+  /**
+   * Draw the strip, dropping the tail for a count when it will not fit.
+   *
+   * The shrinking is the stylesheet's — flex takes the faces from full size
+   * down to their floor on its own. Only this last step needs measuring, and
+   * it is a question about what to draw rather than how big to draw it.
+   */
+  function drawFaces(view) {
+    facesRoom = view;
+    const people = whoIsHere(view);
+    const floor = faceFloor();
+    const space = faces.clientWidth;
+    // `+ gap` on both sides: n faces have n-1 gaps between them, so each one
+    // costs its own width plus a gap, and the row is owed one gap back.
+    const fit =
+      floor > 0 ? Math.floor((space + FACE_GAP) / (floor + FACE_GAP)) : people.length;
+
+    let shown = people;
+    let folded = 0;
+    if (people.length > fit) {
+      // One slot goes to the count, so it is never itself the thing cut off.
+      shown = people.slice(0, Math.max(0, fit - 1));
+      folded = people.length - shown.length;
+    }
+
+    // Redrawn only when the answer changes. This runs from `applyGeometry`,
+    // which runs on every frame of a drag — rebuilding a row of faces sixty
+    // times a second would repaint every picture in it for nothing.
+    const key =
+      shown.map(function (p) { return p.dbref + ":" + p.icon; }).join(",") +
+      "|" + folded;
+    if (key === facesDrawn) return;
+    facesDrawn = key;
+
+    faces.replaceChildren();
+    for (const person of shown) faces.appendChild(makeFace(person));
+    if (folded) faces.appendChild(makeMoreFaces(people, folded));
+  }
+
+  /** The chip standing for everyone who did not fit. */
+  function makeMoreFaces(people, folded) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "bar-face-more";
+    more.textContent = "+" + folded;
+    more.title = folded + " more here";
+    // Kept on the element, the way the crowd icon keeps its own: opening it
+    // needs nothing from the server.
+    more.folded = {
+      count: folded,
+      members: people.slice(people.length - folded),
+    };
+    return more;
+  }
+
+  /**
+   * How small a face is allowed to get, asked of the stylesheet rather than
+   * written down twice.
+   *
+   * Measured once. It can only change if the root font size does, which is
+   * what the resize handler clears it for.
+   */
+  function faceFloor() {
+    if (faceFloorPx) return faceFloorPx;
+    const probe = document.createElement("div");
+    probe.style.cssText =
+      "position:absolute;visibility:hidden;width:var(--face-small)";
+    document.body.appendChild(probe);
+    faceFloorPx = probe.getBoundingClientRect().width;
+    probe.remove();
+    return faceFloorPx;
+  }
+
+  /** A face opens that person, the way their icon does. */
+  bind(faces, "click", function (event) {
+    const chip = event.target.closest(".bar-face-more");
+    if (chip && chip.folded) {
+      openCrowd(chip.folded);
+      return;
+    }
+    const face = event.target.closest(".bar-face");
+    if (!face) return;
+    openOrClose(Number(face.dataset.dbref));
+  });
 
   /** The one icon that stands for everyone the room did not show separately. */
   function makeCrowd(crowd) {
@@ -1115,18 +1276,26 @@ function makeApp(ctx, saved) {
         return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
       });
     } else if (geometry.arrange === "arrival") {
-      // Newest first, and anything that has never moved sorts last rather
-      // than pretending to have arrived at the dawn of the world.
-      list.sort(function (a, b) {
-        const at = a.arrived || "";
-        const bt = b.arrived || "";
-        if (at === bt) return a.dbref - b.dbref;
-        if (!at) return 1;
-        if (!bt) return -1;
-        return bt < at ? -1 : 1;
-      });
+      list.sort(newestFirst);
     }
     return list;
+  }
+
+  /**
+   * Newest first, and anything that has never moved sorts last rather than
+   * pretending to have arrived at the dawn of the world.
+   *
+   * Lifted out of `arranged` when the title bar wanted the same order: two
+   * copies of a comparator are two chances for the icon column and the faces
+   * above it to disagree about who arrived when.
+   */
+  function newestFirst(a, b) {
+    const at = a.arrived || "";
+    const bt = b.arrived || "";
+    if (at === bt) return a.dbref - b.dbref;
+    if (!at) return 1;
+    if (!bt) return -1;
+    return bt < at ? -1 : 1;
   }
 
   // ---- Where things sit, for everybody ----

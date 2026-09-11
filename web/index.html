@@ -67,6 +67,11 @@
          aria-orientation="vertical" tabindex="0"></div>
     <div id="textwindow-bar">
       <span id="textwindow-title">World</span>
+      <!-- Who is standing in the room, after its name. A span rather than a
+           div: the test that checks the pin sits beside the minimise slices
+           this bar from its opening tag to the first closing div, and a div
+           here would hide both of them from it. -->
+      <span id="textwindow-faces" aria-label="Who is here"></span>
       <!-- Pinned is where this window starts: along the bottom of the screen,
            the shape a chat window has everywhere else. The control says so and
            lets somebody put it back to being a window they can carry about. -->

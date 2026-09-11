@@ -120,6 +120,13 @@
      on the character so it follows a player between machines. */
   --text-height: 38vh;
   --text-width: 100%;
+
+  /* The title bar's height, and the faces that stand on it.
+     Its height was content-derived, which made "twice the title bar" a thing
+     that could only be measured. Given a value, it is true by construction. */
+  --bar-height: 1.75rem;
+  --face-big: calc(var(--bar-height) * 2);
+  --face-small: var(--bar-height);
 }
 
 
@@ -1117,6 +1124,7 @@ html, body {
 #textwindow-bar {
   display: flex;
   align-items: center;
+  min-height: var(--bar-height);
   /* Not `space-between`. With a title and two controls that spread all three
      across the bar, and the pin ended up marooned in the middle instead of
      beside the minimise it belongs with. The title takes the slack instead, so
@@ -1177,12 +1185,99 @@ html, body {
 /* The title takes whatever the controls do not, which is what keeps them
    together rather than spread out along the bar. */
 #textwindow-title {
-  flex: 1 1 auto;
+  /* No longer grows. The faces beside it take the slack instead, which is
+     what keeps them against the name rather than against the pin — the
+     controls still end up together at the end, which is what this was for. */
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Who is standing in the room, after its name.
+ *
+ * Zero height on purpose, twice over. The window's height is fixed in all
+ * three of its arrangements, so a bar that grew would not make the window
+ * taller — it would take the space out of the scrollback. And a zero-height
+ * line centred in the bar puts exactly half of each circle above it and half
+ * below, which is the hang this is for.
+ *
+ * It yields a thousand times more readily than the name does. Shrink is
+ * shared out in proportion to this number times the base size, and nine faces
+ * are much the larger of the two — so left level, they squeezed "Limbo" down
+ * to "LIM…" before giving up a pixel. The name is what the bar is for; the
+ * faces have a floor to shrink to and a count to fall back on, and spend
+ * both first. */
+#textwindow-faces {
+  flex: 1 1000 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 0;
+  margin-left: 0.5rem;
+  margin-right: 0.3rem;
+}
+
+/* One face. The shrink is the stylesheet's, not the script's: flex takes them
+   from full size down to the floor as the room fills, and nothing has to be
+   measured for it. Only the last step — dropping the tail for a count — needs
+   the script, because that is a question about what to draw rather than how
+   big to draw it. */
+.bar-face {
+  flex: 0 1 auto;
+  width: var(--face-big);
+  min-width: var(--face-small);
+  aspect-ratio: 1;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--accent-faint);
+  border-radius: 50%;
+  background: var(--surface-strong);
+  background-size: cover;
+  background-position: center;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  /* Full ink, and a ground of its own. The desktop icon gets away with dim
+     ink because its letter is 1.6rem on a 64px tile; at a third of that, on
+     the light themes, it was a grey smudge. */
+  color: var(--ink);
+  cursor: pointer;
+  overflow: hidden;
+  /* So the overhanging half paints over the scrollback rather than under it. */
+  position: relative;
+  z-index: 1;
+}
+
+.bar-face.has-image { color: transparent; border-color: transparent; }
+/* Your own, picked out the way your own icon is. */
+.bar-face.is-self { box-shadow: 0 0 0 2px var(--accent); }
+.bar-face:hover { filter: brightness(1.12); }
+.bar-face:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Everyone who did not fit, said rather than left out. */
+.bar-face-more {
+  flex: 0 0 auto;
+  height: var(--face-small);
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  cursor: pointer;
+  position: relative;
+  z-index: 1;
+}
+.bar-face-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 #output {
   flex: 1;

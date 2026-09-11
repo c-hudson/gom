@@ -2546,9 +2546,9 @@ mod tests {
     /// The elements the page itself provides, which a desktop borrows and must
     /// give back. Everything else it puts on screen it also removes, because it
     /// made the node and the node goes with it.
-    const LASTING: [&str; 15] = [
+    const LASTING: [&str; 16] = [
         "document", "window", "output", "form", "input", "desktop", "textwindow",
-        "minimize", "grip", "bar", "icons", "mapPanel",
+        "minimize", "grip", "bar", "icons", "mapPanel", "faces",
         // Outside the desktop entirely, so that a swap cannot stop what is
         // playing — which makes these the elements most in need of this rule.
         "jukebox", "videoBox", "screenBox",
@@ -3838,12 +3838,120 @@ mod tests {
             !bar.contains("justify-content: space-between"),
             "the controls are still spread along the bar:\n{bar}"
         );
+        // The slack is the faces' now, not the title's. Which element holds
+        // it was never the point — keeping the controls together at the end
+        // was — and the faces have to hold it or they would sit against the
+        // pin instead of against the name they belong to.
         let title = css
             .split("#textwindow-title {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
             .expect("the title takes no space of its own");
-        assert!(title.contains("flex: 1"), "{title}");
+        assert!(
+            title.contains("flex: 0 1"),
+            "the name grows again, so the faces are pushed off the name:\n{title}"
+        );
+        let strip = css
+            .split("#textwindow-faces {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("nothing takes the slack");
+        assert!(strip.contains("flex: 1"), "{strip}");
+    }
+
+    #[test]
+    fn the_title_bar_says_who_is_standing_in_the_room() {
+        let html = asset("index.html");
+        let css = asset("desktop.css");
+        // Raw, not `code_only`: the thing being checked here is a string
+        // literal, and `code_only` empties strings — that is what it is for.
+        // Safe because `makeFace`'s body carries no comments to match instead.
+        let js = asset("app.js");
+
+        // A span, not a div. The test above slices this bar from its opening
+        // tag to the first closing div, and a div here would hide the pin and
+        // the minimise from it — the assertion would still pass, having found
+        // nothing to disagree with.
+        assert!(
+            html.contains(r#"<span id="textwindow-faces""#),
+            "there is nowhere for the faces to go"
+        );
+        let bar = html
+            .split(r#"<div id="textwindow-bar">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .expect("no title bar");
+        let name = bar.find("textwindow-title").expect("no name");
+        let strip = bar.find("textwindow-faces").expect("the faces are not on the bar");
+        let pin = bar.find("textwindow-pin").expect("the pin is not on the bar");
+        assert!(name < strip && strip < pin, "the faces are not after the name:\n{bar}");
+
+        // Every face is a button, and that is load-bearing rather than tidy.
+        // This bar is a drag handle with no surface filter, so a pointerdown
+        // anywhere on it starts a drag *unless* the target is inside a button,
+        // input, select, textarea, anchor or label — and the same list guards
+        // the double-click that minimises the window. A span would drag the
+        // window about and minimise it when double-clicked.
+        let made = body_of(&js, "function makeFace(");
+        assert!(
+            made.contains(r#"createElement("button")"#),
+            "a face is not a button, so it drags the window:\n{made}"
+        );
+
+        let strip_rule = css
+            .split("#textwindow-faces {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the strip is not styled");
+        // Zero height, twice over. The window's height is fixed in all three
+        // of its arrangements, so a bar that grew would take the space out of
+        // the scrollback rather than out of the screen — and a zero-height
+        // line centred in the bar is what puts half of each circle above it
+        // and half below.
+        assert!(
+            strip_rule.contains("height: 0"),
+            "the faces would grow the bar and shorten the scrollback:\n{strip_rule}"
+        );
+        assert!(strip_rule.contains("gap: 2px"), "{strip_rule}");
+
+        let face = css
+            .split(".bar-face {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a face is not styled");
+        // Full size, and a floor to shrink to. Flex does the shrinking, which
+        // is why neither number is in the script.
+        assert!(
+            face.contains("var(--face-big)") && face.contains("var(--face-small)"),
+            "a face has no size, or nothing to shrink to:\n{face}"
+        );
+        assert!(face.contains("border-radius: 50%"), "the faces are not round:\n{face}");
+    }
+
+    #[test]
+    fn a_crowded_title_bar_says_how_many_it_left_out() {
+        // Nothing hidden without saying so. The strip shrinks to its floor on
+        // its own; past that it has to drop people, and a bar that quietly
+        // showed four of eleven would be a window lying about the room.
+        // `code_only` here, because these bodies *do* carry comments saying
+        // the words being looked for — and a test satisfied by a sentence
+        // about the code is a test of nothing.
+        let js = code_only(&asset("app.js"));
+        let drawn = body_of(&js, "function drawFaces(");
+        assert!(
+            drawn.contains("makeMoreFaces"),
+            "the ones that do not fit are simply dropped:\n{drawn}"
+        );
+        // And a crowded room has already folded most of its people out of
+        // `contents`. Reading only that would disagree with the map's count.
+        let who = body_of(&js, "function whoIsHere(");
+        assert!(
+            who.contains("crowd") && who.contains("members"),
+            "a crowded room would show only the few it did not fold:\n{who}"
+        );
+        // Newest first, by the same comparator the icon column uses, so the
+        // two cannot disagree about who arrived when.
+        assert!(who.contains("newestFirst"), "{who}");
     }
 
     #[test]
@@ -6179,6 +6287,9 @@ mod tests {
                     | "--map-mortar"
                     | "--map-door"
                     | "--map-stone"
+                    | "--bar-height"
+                    | "--face-big"
+                    | "--face-small"
                     | "--input-height"
             ) {
                 continue;
