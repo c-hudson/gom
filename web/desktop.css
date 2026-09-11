@@ -497,6 +497,7 @@ html, body {
 }
 
 .map-title {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -509,10 +510,39 @@ html, body {
   user-select: none;
 }
 
+/* Closer and further. Plain marks rather than icons, because a plus and a
+   minus are the two symbols nobody has to be taught, and they sit beside the
+   pin as part of the same small row of controls. */
+.map-zoom {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.map-zoom:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
+.map-zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* At the end of its travel. Dimmed rather than taken away: a control that
+   vanished would shuffle the other two along the bar every time somebody
+   reached the limit. */
+.map-zoom:disabled { opacity: 0.3; cursor: default; }
+
 /* The same control the world window's bar carries, and the same ink: it
    inherits `currentColor`, so it is a mark on the bar rather than a sticker on
    it, and it tilts rather than changing shape when the map is let loose. */
 .map-pin {
+  /* Out at the edge rather than in the row: taken out of the flow so the
+     minus, the name and the plus stay centred on the map however wide the
+     name happens to be. */
+  position: absolute;
+  right: 0;
   flex: 0 0 auto;
   display: grid;
   place-items: center;

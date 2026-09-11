@@ -189,6 +189,12 @@ pub enum ClientMessage {
         #[serde(default)]
         holds: bool,
     },
+    /// How far this person's map should reach.
+    ///
+    /// The panel is a fixed width, so this is what zooming *is*: fewer squares
+    /// across the same space is a bigger room. A request like any other —
+    /// what it is clamped to is decided where it is answered.
+    MapZoom { radius: i32 },
     /// Keep-alive from the page.
     Ping,
 }

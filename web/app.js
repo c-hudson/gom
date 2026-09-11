@@ -2724,6 +2724,16 @@ function makeApp(ctx, saved) {
     return svg;
   }
 
+  /**
+   * How close and how far a map may be zoomed.
+   *
+   * The same two numbers the world holds, kept here so a button can be greyed
+   * out rather than pressed and refused. The world clamps regardless — this is
+   * what the page shows, not what it decides.
+   */
+  const MAP_CLOSEST = 1;
+  const MAP_FURTHEST = 5;
+
   function drawMap(view) {
     mapPanel.replaceChildren();
 
@@ -2733,7 +2743,6 @@ function makeApp(ctx, saved) {
     heading.className = "map-title";
     const label = document.createElement("span");
     label.textContent = "Map";
-    heading.appendChild(label);
 
     // The same choice the world window offers, and said the same way: pinned
     // to its corner, or carried about. Built here rather than in index.html
@@ -2765,6 +2774,38 @@ function makeApp(ctx, saved) {
       saveGeometry();
       drawMap(view);
     });
+    // Closer and further. The panel does not change size, so this changes how
+    // many squares are across it — which is the only thing that can make a
+    // room bigger in a box that stays the same. Closer shows less ground.
+    //
+    // Which way round: `+` shows fewer, larger rooms, because that is what
+    // zooming in means everywhere else, and the map is the thing being zoomed
+    // rather than the ground under it.
+    // Out one side of the name and in the other, which is the arrangement
+    // every zoom control has: less on the left, more on the right, and the
+    // thing being zoomed between them.
+    const zoomButton = function (mark, step, title) {
+      const zoom = document.createElement("button");
+      zoom.type = "button";
+      zoom.className = "map-zoom";
+      zoom.textContent = mark;
+      zoom.title = title;
+      zoom.setAttribute("aria-label", title);
+      const wanted = view.radius + step;
+      // Nothing beyond the ends. A control that is there and refuses is a
+      // control that has to be explained.
+      zoom.disabled = wanted < MAP_CLOSEST || wanted > MAP_FURTHEST;
+      zoom.addEventListener("click", function () {
+        send({ type: "map_zoom", radius: wanted });
+      });
+      return zoom;
+    };
+
+    heading.appendChild(zoomButton("\u2212", 1, "Show more, smaller"));
+    heading.appendChild(label);
+    heading.appendChild(zoomButton("+", -1, "Show less, larger"));
+    // The pin sits out at the edge rather than in the row, so the three in the
+    // middle stay centred on the map however wide the name happens to be.
     heading.appendChild(mapPin);
     mapPanel.appendChild(heading);
 

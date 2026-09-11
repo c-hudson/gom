@@ -75,6 +75,29 @@ pub struct MapView {
     pub buttons: Vec<&'static str>,
 }
 
+/// The closest and furthest a map may be zoomed.
+///
+/// The panel is a fixed width, so the radius is the *only* thing that decides
+/// how big a room is drawn: fewer squares across the same space is a bigger
+/// room. Three squares is as close as it goes and eleven as far — beyond that
+/// a room is a few pixels and there is nothing to see in it, which is not a
+/// map, it is a texture.
+pub const CLOSEST: i32 = 1;
+pub const FURTHEST: i32 = 5;
+
+/// How far this character's map reaches.
+///
+/// Theirs if they have said, and the server's setting if they have not — so
+/// zooming is a thing one person does to their own map rather than a thing
+/// anybody does to everybody's.
+pub fn radius_for(world: &World, who: Dbref, configured: i32) -> i32 {
+    world
+        .attr_value(who, "_MAP_RADIUS")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(configured)
+        .clamp(CLOSEST, FURTHEST)
+}
+
 /// How many people are standing in a room and on a socket.
 ///
 /// Counted over the room's *contents*, which is what makes it a count of
@@ -428,6 +451,47 @@ mod tests {
         let south = hall.exits.iter().find(|w| w.dir == "south").unwrap();
         assert!(south.known, "the way she came is not marked as known");
         assert!(!north.known, "a room she has never entered is marked as known");
+    }
+
+    #[test]
+    fn a_map_reaches_as_far_as_its_owner_says() {
+        // Zooming is a thing one person does to their own map. The server's
+        // setting is what somebody gets until they say otherwise.
+        let (mut w, alice) = scene();
+        assert_eq!(radius_for(&w, alice, 3), 3, "the setting is not the default");
+
+        w.set_attr_internal(alice, "_MAP_RADIUS", "1").unwrap();
+        assert_eq!(radius_for(&w, alice, 3), 1);
+
+        // Clamped rather than believed. The attribute is internal, so only
+        // this server writes it — but a number that got in some other way must
+        // not draw a map eight hundred squares across.
+        w.set_attr_internal(alice, "_MAP_RADIUS", "500").unwrap();
+        assert_eq!(radius_for(&w, alice, 3), FURTHEST);
+        w.set_attr_internal(alice, "_MAP_RADIUS", "-9").unwrap();
+        assert_eq!(radius_for(&w, alice, 3), CLOSEST);
+        w.set_attr_internal(alice, "_MAP_RADIUS", "not a number").unwrap();
+        assert_eq!(radius_for(&w, alice, 3), 3, "nonsense should fall back");
+    }
+
+    #[test]
+    fn zooming_changes_how_much_is_drawn_and_nothing_else() {
+        // The panel is a fixed width, so fewer squares across it is a bigger
+        // room — which is the whole of what zooming can mean here.
+        let (mut w, alice) = scene();
+        walk(&mut w, alice, "north");
+
+        let far = map_view(&w, &Presence::new(), alice, 3).unwrap();
+        let near = map_view(&w, &Presence::new(), alice, 1).unwrap();
+        assert_eq!(far.radius, 3);
+        assert_eq!(near.radius, 1);
+        assert!(
+            near.cells.len() <= far.cells.len(),
+            "zooming in showed more ground rather than less"
+        );
+        // And the square underfoot is on both, whichever way it is zoomed.
+        assert!(near.cells.iter().any(|c| c.here));
+        assert!(far.cells.iter().any(|c| c.here));
     }
 
     #[test]

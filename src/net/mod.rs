@@ -562,6 +562,27 @@ impl Hub {
                     search,
                 },
             )),
+            ClientMessage::MapZoom { radius } => {
+                // Clamped rather than refused: a page asking for something
+                // silly is a page with a bug in it, and losing the gesture
+                // teaches nobody anything.
+                let wanted = radius.clamp(map::CLOSEST, map::FURTHEST);
+                self.world.set_actor(who);
+                let _ = self
+                    .world
+                    .set_attr_internal(who, "_MAP_RADIUS", wanted.to_string());
+                // Only this person's map changed, so only this person is told
+                // — and told at once rather than on the next thing that
+                // happens, because pressing a button that does nothing until
+                // somebody speaks is a button that looks broken.
+                // No need to forget what was last sent: the radius is part of
+                // the map, so a map at a different one is a different map and
+                // the comparison already says so.
+                if let Some(event) = map::map_event(&self.world, &self.presence, who, wanted) {
+                    self.push_if_changed(who, "map", event);
+                }
+                None
+            }
             ClientMessage::Assign { profile, who: whom, holds } => {
                 self.assign_profile(who, Dbref::new(whom), &profile, holds)
             }
@@ -3188,11 +3209,14 @@ impl Hub {
     /// comparison is what makes this cheap enough to run unconditionally:
     /// a room full of people talking produces no view traffic at all.
     pub fn push_views(&mut self) {
-        let radius = self.map_radius;
+        let configured = self.map_radius;
         for who in self.presence.connected() {
             if let Some(room) = view::room_event(&self.world, &self.presence, who) {
                 self.push_if_changed(who, "room", room);
             }
+            // Each person's own, because zooming is a thing you do to your map
+            // and not to everybody's.
+            let radius = map::radius_for(&self.world, who, configured);
             if let Some(map) = map::map_event(&self.world, &self.presence, who, radius) {
                 self.push_if_changed(who, "map", map);
             }

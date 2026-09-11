@@ -509,6 +509,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         doc: "Rooms this character has entered. The map shows only these.",
     },
     AttrSpec {
+        name: "_MAP_RADIUS",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "How far this character's map reaches, if they have said. Empty \
+              means whatever the server was configured with.",
+    },
+    AttrSpec {
         name: "_UI",
         applies_to: applies::PLAYER,
         kind: AttrKind::Text,

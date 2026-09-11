@@ -6399,6 +6399,64 @@ mod tests {
     }
 
     #[test]
+    fn the_map_can_be_zoomed_without_the_panel_changing_size() {
+        // The panel is a fixed width, so fewer squares across it is a bigger
+        // room. That is the whole of what zooming can mean here, and it is why
+        // this is the radius rather than a scale.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(drawing.contains("map-zoom"), "there is nothing to zoom with");
+        assert!(
+            drawing.contains("type: \"map_zoom\""),
+            "the buttons ask for nothing: {drawing}"
+        );
+        // Greyed out at the ends rather than pressed and refused.
+        assert!(
+            drawing.contains("MAP_CLOSEST") && drawing.contains("MAP_FURTHEST"),
+            "nothing stops at the ends: {drawing}"
+        );
+        assert!(drawing.contains("zoom.disabled"), "{drawing}");
+
+        // Less on the left of the name, more on the right, and the pin out at
+        // the edge — so the three in the middle stay centred on the map
+        // however wide the name happens to be.
+        let minus = drawing.find("zoomButton(\"\\u2212\"").expect("no minus");
+        let named = drawing.find("heading.appendChild(label)").expect("no name");
+        let plus = drawing.find("zoomButton(\"+\"").expect("no plus");
+        assert!(minus < named && named < plus, "the row is in the wrong order");
+        let css = asset("desktop.css");
+        let pin = css
+            .split("\n.map-pin {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the pin is not styled");
+        assert!(
+            pin.contains("position: absolute") && pin.contains("right: 0"),
+            "the pin is in the row rather than at the edge: {pin}"
+        );
+
+        // The grid follows the radius the world sent, which is what makes the
+        // rooms change size rather than the panel.
+        assert!(
+            drawing.contains("\"--map-size\""),
+            "the grid does not follow the radius"
+        );
+
+        // The page shows the limits; the world decides them. A page can be
+        // made to send anything.
+        let rust = std::fs::read_to_string("src/net/map.rs").expect("src/net/map.rs");
+        assert!(
+            rust.contains("clamp(CLOSEST, FURTHEST)"),
+            "a number that got in some other way would be believed"
+        );
+        let mod_rs = std::fs::read_to_string("src/net/mod.rs").expect("src/net/mod.rs");
+        assert!(
+            mod_rs.contains("radius.clamp(map::CLOSEST, map::FURTHEST)"),
+            "what the page asks for is taken as given"
+        );
+    }
+
+    #[test]
     fn a_way_you_can_walk_is_an_arrow_pointing_that_way() {
         // No letter on it: the shape says which way it points. The name stays
         // on the title and the label, so somebody who cannot see the shape is
