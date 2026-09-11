@@ -230,19 +230,18 @@ pub async fn handler(
 /// started from. A page that has been updated and a process that has not is
 /// not an edge case, it is the ordinary order of a deploy.
 ///
-/// **And it is the gate that has not.** This runs in the half that holds the
-/// sockets, so this frame is parsed here and never reaches the world — which
-/// means `@restart`, which replaces only the world, cannot fix it however many
-/// times it is run. The message used to say to do exactly that, and anybody
-/// who followed it got the same error back and no way forward.
-fn explain_refusal(complaint: &str) -> String {
+/// It used to be the gate that had not, and the gate cannot be replaced while
+/// anybody is connected — so the honest advice was to restart the whole server,
+/// and somebody who ran `@restart` three times was right to be annoyed. Frames
+/// now cross as text and are read [in the world](crate::net::Hub::message), so
+/// the half that needs the new build is the half `@restart` replaces, and the
+/// obvious cure is the one that works.
+pub(crate) fn explain_refusal(complaint: &str) -> String {
     if complaint.contains("unknown variant") {
         return format!(
-            "This desktop is newer than the server it is talking to, so the \
-             server does not know what it just asked for ({complaint}). This one \
-             needs the *whole* server restarted rather than @restart: the frame \
-             is read by the half that holds the sockets, and @restart replaces \
-             only the world behind it. The page is already up to date."
+            "This desktop is newer than the world it is talking to, so the \
+             world does not know what it just asked for ({complaint}). Rebuild \
+             and @restart. The page is already up to date."
         );
     }
     format!("bad message: {complaint}")
@@ -318,23 +317,21 @@ async fn run(
         let Ok(message) = incoming else { break };
         match message {
             Message::Text(text) => {
-                // Parsed here and handed over as a message, not as bytes: a
-                // malformed frame is the page's bug and is answered on the
-                // spot, and the world only ever sees frames it can act on.
-                match serde_json::from_str::<ClientMessage>(&text) {
-                    Ok(message) => link.session(
-                        session_id,
-                        SessionEvent::Message {
-                            body: Box::new(message),
-                        },
-                    ),
-                    Err(e) => {
-                        let _ = tx.send(Wire::Event(json!({
-                            "type": "error",
-                            "text": explain_refusal(&e.to_string()),
-                        })));
-                    }
-                }
+                // Handed over as it arrived. Reading it here would mean this
+                // half had to know every message the page can send, and this
+                // half is the one holding the sockets — it cannot be replaced
+                // without dropping everybody, so anything it has to know is
+                // something `@restart` cannot teach it.
+                //
+                // The cost is that a malformed frame is refused a round trip
+                // later instead of on the spot. A malformed frame is a bug in
+                // the page; nobody is waiting on that path.
+                link.session(
+                    session_id,
+                    SessionEvent::Message {
+                        body: text.to_string(),
+                    },
+                );
             }
             Message::Close(_) => break,
             // Pings and pongs are answered by the library; binary frames are
@@ -366,22 +363,20 @@ mod tests {
         // which message it was.
         assert!(said.contains("explore"), "{said}");
 
-        // And the cure has to be the right one. This function runs in the half
-        // that holds the sockets, so the frame is parsed here and never
-        // reaches the world — which means `@restart` cannot fix it however
-        // many times it is run. The message used to say to do exactly that,
-        // and it was reported by somebody who had done it three times.
+        // And the cure has to be the right one. This used to be read in the
+        // gate, which `@restart` does not replace, so the only honest advice
+        // was to restart the whole server — and it was reported by somebody
+        // who had run `@restart` three times on the strength of an earlier
+        // message that said to. Frames now cross as text and are read in the
+        // world, so the plain answer is the true one, and this test is here to
+        // notice if that ever quietly stops being so.
         assert!(
-            said.contains("whole"),
-            "it does not say the whole server has to go: {said}"
+            said.contains("Rebuild and @restart"),
+            "it does not name the cure that now works: {said}"
         );
         assert!(
-            !said.contains("Rebuild and @restart"),
-            "it is still sending people round the loop that does not work: {said}"
-        );
-        assert!(
-            said.contains("@restart replaces"),
-            "it does not say why @restart is not the answer: {said}"
+            !said.contains("whole"),
+            "it is still sending people to restart the whole server: {said}"
         );
     }
 
@@ -395,6 +390,38 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_half_holding_the_socket_does_not_read_what_crosses_it() {
+        // The whole of step 32.1, as a property rather than a behaviour.
+        //
+        // Every message the page can send used to be decoded here, in the half
+        // that holds the TCP listener and every open connection — so the half
+        // that cannot be replaced without disconnecting everybody had to know
+        // about each one, and teaching it a new one cost a full restart. A new
+        // `map_zoom` button was reported as broken after a rebuild and three
+        // `@restart`s, and it could not have been anything else.
+        //
+        // Nothing stops somebody putting the parse back, which is why this is
+        // here: it would compile, it would pass every other test, and the
+        // first sign of it would be the same bug reported again.
+        let source = include_str!("ws.rs");
+        let run = source
+            .split("\nasync fn run(")
+            .nth(1)
+            .expect("no run()")
+            .split("\n}")
+            .next()
+            .unwrap_or_default();
+        assert!(
+            !run.contains("ClientMessage"),
+            "the gate is reading frames again:\n{run}"
+        );
+        assert!(
+            run.contains("body: text.to_string()"),
+            "the frame is not handed across as it arrived:\n{run}"
+        );
+    }
 
     fn parse(raw: &str) -> Result<ClientMessage, serde_json::Error> {
         serde_json::from_str(raw)

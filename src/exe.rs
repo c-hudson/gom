@@ -108,19 +108,62 @@ pub fn on_disk_build() -> String {
 /// let them check that something is different from something else.
 fn fingerprint(path: &Path) -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let built = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .map(|when| {
-            let stamp = time::OffsetDateTime::from(when);
-            stamp
-                .format(&time::format_description::well_known::Rfc3339)
-                .unwrap_or_else(|_| "at an unknown time".to_string())
-        });
-    match built {
+    match built_at(path) {
         Some(built) => format!("{version} built {built}"),
         None => format!("{version}, build time unknown"),
     }
+}
+
+/// When a file was last written, if it can be read at all.
+fn built_at(path: &Path) -> Option<String> {
+    let when = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let stamp = time::OffsetDateTime::from(when);
+    Some(
+        stamp
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "at an unknown time".to_string()),
+    )
+}
+
+/// Whether the binary on disk is no longer the one this process is running.
+///
+/// Which is worth saying out loud, because for one half of this server it is
+/// the only warning there will be. `@restart` replaces the world, so a world
+/// running an old build fixes itself the moment somebody asks. The gate is not
+/// replaced by anything short of taking the server down, and everything still
+/// compiled into it — the TLS setup, how a connection's protocol is guessed,
+/// cookies, the login page, the routes above the fallback — goes on being the
+/// old version with nothing to show for it.
+///
+/// A file that cannot be read at all answers `false`. Somebody told to restart
+/// because a `stat` failed would be restarting for nothing, and a warning that
+/// is sometimes about nothing is a warning people learn to ignore.
+pub fn running_is_stale() -> bool {
+    built_at(&path()).is_some() && on_disk_build() != running_build()
+}
+
+/// What the gate said it was running, once it has said hello.
+///
+/// A `OnceLock` because from the world's side it genuinely happens once: a
+/// world process meets exactly one gate, at the start, and then either runs
+/// until it is replaced or dies. The gate's side of the same question is a
+/// `Mutex` on [`crate::net::gate::Gate`], because from there the answer
+/// changes every time a world is replaced.
+///
+/// Kept at all so that `@restart` can tell somebody which half is behind.
+/// Before this, the gate's build crossed in the handshake and was dropped on
+/// arrival, which meant the world could say what it was loading and nothing
+/// could say what was already there beside it.
+static GATE: OnceLock<String> = OnceLock::new();
+
+/// Note what the gate said when it introduced itself.
+pub fn remember_gate(build: &str) {
+    let _ = GATE.set(build.to_string());
+}
+
+/// The build the gate is running, if it has said.
+pub fn gate_build() -> Option<String> {
+    GATE.get().cloned()
 }
 
 /// Strip the marker Linux adds to the path of a file that has been unlinked.
@@ -195,6 +238,27 @@ mod tests {
         std::fs::write(&binary, b"two").unwrap();
         assert_ne!(before, fingerprint(&binary), "a rebuild went unnoticed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_binary_that_cannot_be_read_is_not_called_stale() {
+        // The guard in `running_is_stale`. A `stat` that fails answers
+        // "unknown", and "unknown" compared against a real fingerprint is
+        // never equal — so without this, a binary that had merely gone missing
+        // would tell every open page that the server needed restarting. A
+        // warning that is sometimes about nothing is one people learn to
+        // ignore, and this one has to be believed the day it is right.
+        assert!(built_at(Path::new("/nowhere/at/all/gom")).is_none());
+        // And the running binary, which is certainly readable, is not.
+        assert!(built_at(&path()).is_some());
+    }
+
+    #[test]
+    fn nothing_is_stale_when_nothing_has_been_rebuilt() {
+        // The test binary has not been replaced while it is running, so this
+        // has to answer no. It is the false-alarm case, and the one that would
+        // be noticed by everybody rather than by nobody.
+        assert!(!running_is_stale());
     }
 
     #[test]

@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::object::Dbref;
 use crate::net::Wire;
-use crate::net::ws::ClientMessage;
 
 /// What this build speaks.
 ///
@@ -20,7 +19,14 @@ use crate::net::ws::ClientMessage;
 ///
 /// Bumped whenever a frame changes shape — a new variant added to an enum
 /// below, a field removed, a meaning altered.
-pub const VERSION: u32 = 1;
+///
+/// It stayed at 1 for a long time, which made it look decorative. It is not.
+/// A mismatch that gets past this check does not fail loudly: an unreadable
+/// frame is dropped with a line in the log and the link stays up, so the
+/// symptom is a button that does nothing and a question that times out thirty
+/// seconds later. Refusing the handshake is the only place a mismatch can be
+/// reported as what it is.
+pub const VERSION: u32 = 2;
 
 /// Which side of the world a connection is on.
 ///
@@ -109,8 +115,16 @@ pub enum SessionEvent {
     },
     /// A line typed at a terminal.
     Input { line: String },
-    /// A frame from a browser.
-    Message { body: Box<ClientMessage> },
+    /// A frame from a browser, exactly as it arrived.
+    ///
+    /// Text rather than a parsed message, and that is the whole point. While
+    /// the gate decoded this, every new thing the page could say had to be
+    /// known to the half that cannot be replaced without dropping every
+    /// connection — so adding one meant restarting the server, and `@restart`
+    /// was powerless however many times it was run. Carried as it was sent,
+    /// what a frame *means* is the world's business, and the world is the half
+    /// `@restart` replaces.
+    Message { body: String },
     /// The far end went away.
     Closed,
 }
@@ -197,6 +211,30 @@ pub enum Call {
         name: String,
         value: String,
     },
+    /// A path the gate has no route for and no file to answer with.
+    ///
+    /// The generic one, and the reason it exists: every other call here had to
+    /// be matched by a route compiled into the gate, so a new endpoint meant a
+    /// new gate, and a new gate means dropping every connection on the server.
+    /// Offered here instead, a new endpoint is world-side code and `@restart`
+    /// loads it.
+    ///
+    /// Tried only after the web root has been looked in, so a file always wins
+    /// and the cost of this falls on requests that were going to be a 404.
+    ///
+    /// `viewer` is filled in by the gate from the cookie, because the gate is
+    /// the only half that ever sees one. Nothing a request says about who it
+    /// is reaches here — which also means a route answering this decides its
+    /// own permissions, since there is no longer a handler written for it that
+    /// did so on the way past.
+    Route {
+        method: String,
+        path: String,
+        query: String,
+        viewer: Option<Dbref>,
+        #[serde(skip)]
+        body: Vec<u8>,
+    },
     Upload {
         who: Dbref,
         target: Dbref,
@@ -245,6 +283,17 @@ pub enum Reply {
     TooFar { total: u64 },
     /// An upload's JSON answer, ready to hand back as it stands.
     Uploaded { body: String },
+    /// A route the world answered for itself.
+    ///
+    /// A status of its own rather than always 200: a world-side route that
+    /// wants to refuse something has to be able to say so, and the gate is in
+    /// no position to work out which refusal was meant.
+    Served {
+        status: u16,
+        content_type: String,
+        #[serde(skip)]
+        body: Vec<u8>,
+    },
     /// The world is being replaced. The gate turns this into a 503 and a
     /// message that says so, rather than a silence somebody has to guess at.
     Away,
@@ -358,6 +407,10 @@ impl ToWorld {
                 call: Call::Upload { bytes, .. },
                 ..
             } => std::mem::take(bytes),
+            ToWorld::Ask {
+                call: Call::Route { body, .. },
+                ..
+            } => std::mem::take(body),
             _ => Vec::new(),
         };
         Ok(Parts {
@@ -368,12 +421,16 @@ impl ToWorld {
 
     pub fn decode(parts: Parts) -> Result<ToWorld, serde_json::Error> {
         let mut message: ToWorld = serde_json::from_slice(&parts.head)?;
-        if let ToWorld::Ask {
-            call: Call::Upload { bytes, .. },
-            ..
-        } = &mut message
-        {
-            *bytes = parts.body;
+        match &mut message {
+            ToWorld::Ask {
+                call: Call::Upload { bytes, .. },
+                ..
+            } => *bytes = parts.body,
+            ToWorld::Ask {
+                call: Call::Route { body, .. },
+                ..
+            } => *body = parts.body,
+            _ => {}
         }
         Ok(message)
     }
@@ -386,6 +443,10 @@ impl ToGate {
                 reply: Reply::Bytes { bytes, .. },
                 ..
             } => std::mem::take(bytes),
+            ToGate::Answer {
+                reply: Reply::Served { body, .. },
+                ..
+            } => std::mem::take(body),
             _ => Vec::new(),
         };
         Ok(Parts {
@@ -396,12 +457,16 @@ impl ToGate {
 
     pub fn decode(parts: Parts) -> Result<ToGate, serde_json::Error> {
         let mut message: ToGate = serde_json::from_slice(&parts.head)?;
-        if let ToGate::Answer {
-            reply: Reply::Bytes { bytes, .. },
-            ..
-        } = &mut message
-        {
-            *bytes = parts.body;
+        match &mut message {
+            ToGate::Answer {
+                reply: Reply::Bytes { bytes, .. },
+                ..
+            } => *bytes = parts.body,
+            ToGate::Answer {
+                reply: Reply::Served { body, .. },
+                ..
+            } => *body = parts.body,
+            _ => {}
         }
         Ok(message)
     }
@@ -433,12 +498,30 @@ mod tests {
 
     #[test]
     fn a_browser_frame_survives_the_trip() {
-        // The page's own message type, carried whole: the world runs exactly
-        // the code it ran when the socket was in the same process.
+        // Carried as the page sent it. What it means is settled at the far
+        // end, where the code that knows is.
         let message = ToWorld::Session {
             session: 3,
             event: SessionEvent::Message {
-                body: Box::new(ClientMessage::Open { dbref: 42 }),
+                body: r#"{"type":"open","dbref":42}"#.to_string(),
+            },
+        };
+        assert_eq!(there_and_back_to_world(message.clone()), message);
+    }
+
+    #[test]
+    fn a_frame_this_build_has_never_heard_of_still_reaches_the_world() {
+        // The one that started this. A new page asked for `map_zoom`, the gate
+        // had never heard of it, and the frame died in the half that `@restart`
+        // cannot replace — so a rebuild and three restarts changed nothing.
+        //
+        // Nothing here knows what `map_zoom` is, and nothing here needs to.
+        // A frame naming anything at all crosses unexamined, which is what
+        // makes the world the only half that has to learn a new message.
+        let message = ToWorld::Session {
+            session: 3,
+            event: SessionEvent::Message {
+                body: r#"{"type":"something_invented_next_year","radius":3}"#.to_string(),
             },
         };
         assert_eq!(there_and_back_to_world(message.clone()), message);

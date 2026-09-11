@@ -11,6 +11,15 @@
 //! adds the few frames a restart needs on top. Nothing new was invented for
 //! the protocol, which is the main reason to believe it fits.
 //!
+//! Two of the frames below are shaped by a second concern, which is worth
+//! knowing before reading them. The gate cannot be replaced while anybody is
+//! connected, so anything it has to *understand* is something `@restart`
+//! cannot change — and a new button on the desktop, or a new endpoint, would
+//! then cost a full restart apiece. So a browser's frame crosses as text and
+//! is read at the far end, and a path the gate has no route and no file for is
+//! offered to the world before anybody is told no. Both put the knowing in the
+//! half that can be thrown away and built again.
+//!
 //! Two flavours travel over one socket:
 //!
 //! * **Streaming**, the hot path — a line typed, a room pushed. Tagged with a

@@ -17,6 +17,7 @@ pub mod ws;
 pub mod telnet;
 pub mod tls;
 pub mod view;
+pub mod routes;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -442,12 +443,40 @@ impl Hub {
         });
     }
 
-    /// A frame from a browser.
+    /// A frame from a browser, as the page sent it.
     ///
-    /// What the WebSocket task used to do inline. It lives here for the same
-    /// reason the login prompt does: the socket is a relay, and what a message
-    /// *means* is the world's business.
-    pub fn message(&mut self, session: u64, message: crate::net::ws::ClientMessage) {
+    /// Read here rather than at the socket for the same reason the login
+    /// prompt is: the socket is a relay, and what a message *means* is the
+    /// world's business. Which also settles who has to be rebuilt to
+    /// understand a new one — this half, the half `@restart` replaces.
+    pub fn message(&mut self, session: u64, raw: &str) {
+        let message = match serde_json::from_str::<crate::net::ws::ClientMessage>(raw) {
+            Ok(message) => message,
+            Err(e) => {
+                // A frame this build cannot read. Said back to the one browser
+                // that sent it, because it is that page's problem and nobody
+                // else's — and said at all, because the alternative is a
+                // button that silently does nothing.
+                self.to_gate(ToGate::Send {
+                    session,
+                    wire: Wire::Event(serde_json::json!({
+                        "type": "error",
+                        "text": crate::net::ws::explain_refusal(&e.to_string()),
+                    })),
+                });
+                return;
+            }
+        };
+        self.act(session, message);
+    }
+
+    /// Do what a frame asks.
+    ///
+    /// Split from reading it so that a test can say which message it means
+    /// instead of spelling out the JSON for one — what a frame *does* and
+    /// whether it parses are two different questions, and only the first is
+    /// what most of this file is about.
+    pub fn act(&mut self, session: u64, message: crate::net::ws::ClientMessage) {
         use crate::net::ws::ClientMessage;
         let Some(Stage::Playing { who }) = self.stages.get(&session).cloned() else {
             // A frame on a connection nobody is on. Not an error: a browser
@@ -4395,7 +4424,7 @@ mod tests {
         let bob = a_player(&mut h, "Bob");
         let lamp = h.world.create(ObjType::Thing, "Lamp", bob).unwrap();
         h.world.move_to(lamp, bob).unwrap();
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::PutIn {
                 dbref: lamp.as_i64(),
@@ -4422,7 +4451,7 @@ mod tests {
         let mut rx = with_a_browser(&mut h, ada, session);
         let _ = heard_on(&mut rx, session);
 
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::Cmd {
                 line: "take nothing at all".to_string(),
@@ -4452,7 +4481,7 @@ mod tests {
         let mut rx = with_a_browser(&mut h, ada, session);
         let _ = heard_on(&mut rx, session);
 
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::Cmd {
                 line: "@describe #0 = mine now".to_string(),
@@ -6870,7 +6899,7 @@ mod tests {
     }
 
     fn press(h: &mut Hub, session: u64, id: &str, button: &str, picked: &[&str]) {
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::PanelAction {
                 id: id.to_string(),
@@ -7013,7 +7042,7 @@ mod tests {
         column: &str,
     ) {
         let id = watch.id(session);
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::PanelOpen {
                 id,
@@ -8255,7 +8284,7 @@ mod tests {
         let (mut h, mut rx) = wired();
         h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = lines(&mut rx);
-        h.message(
+        h.act(
             5,
             crate::net::ws::ClientMessage::Cmd {
                 line: "say hello".into(),
@@ -8270,7 +8299,7 @@ mod tests {
         let (mut h, mut rx) = wired();
         h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
-        h.message(
+        h.act(
             5,
             crate::net::ws::ClientMessage::Explore {
                 query: String::new(),
@@ -8319,7 +8348,7 @@ mod tests {
         h.browser_opened(6, ada, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
 
-        h.message(
+        h.act(
             6,
             crate::net::ws::ClientMessage::Explore {
                 query: "lamp".to_string(),
@@ -8368,7 +8397,7 @@ mod tests {
         h.browser_opened(7, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
 
-        h.message(
+        h.act(
             7,
             crate::net::ws::ClientMessage::Explore {
                 // Matches nothing, so nothing can end the walk early.
@@ -8416,8 +8445,8 @@ mod tests {
             all: true,
             open: false,
         };
-        h.message(8, searching("nothing is called this"));
-        h.message(8, searching("nothing is called that"));
+        h.act(8, searching("nothing is called this"));
+        h.act(8, searching("nothing is called that"));
         let _ = drain_events(&mut rx);
         assert!(h.searches.len() <= 1, "two searches for one connection");
     }
@@ -8451,7 +8480,7 @@ mod tests {
 
     /// Named apart from the panel `press` above: this one works a jukebox.
     fn control(h: &mut Hub, session: u64, player: Dbref, action: &str) {
-        h.message(
+        h.act(
             session,
             crate::net::ws::ClientMessage::Sound {
                 dbref: player.as_i64(),
@@ -8649,7 +8678,7 @@ mod tests {
 
         control(&mut h, 1, player, "play");
         // Ada puts on a different track, which is choosing.
-        h.message(
+        h.act(
             2,
             crate::net::ws::ClientMessage::Sound {
                 dbref: player.as_i64(),
@@ -8871,7 +8900,7 @@ mod tests {
         let _ = drain_events(&mut rx);
 
         let ended = |h: &mut Hub, session: u64, which: usize| {
-            h.message(
+            h.act(
                 session,
                 crate::net::ws::ClientMessage::Sound {
                     dbref: player.as_i64(),
@@ -9025,7 +9054,7 @@ mod tests {
         h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
 
-        h.message(
+        h.act(
             1,
             crate::net::ws::ClientMessage::Sound {
                 dbref: queue.as_i64(),
@@ -9048,7 +9077,7 @@ mod tests {
         h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
         h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
-        h.message(
+        h.act(
             1,
             crate::net::ws::ClientMessage::Sound {
                 dbref: queue.as_i64(),
@@ -9122,7 +9151,7 @@ mod tests {
         let _ = drain_events(&mut rx);
 
         // An admin may look, and gets it to themselves.
-        h.message(
+        h.act(
             1,
             crate::net::ws::ClientMessage::Profiles {
                 action: "open".to_string(),
@@ -9140,7 +9169,7 @@ mod tests {
         // used to refuse them outright, which meant somebody opening their own
         // profile from their own window was told they were not allowed to look
         // at it.
-        h.message(
+        h.act(
             2,
             crate::net::ws::ClientMessage::Profiles {
                 action: "open".to_string(),
@@ -9162,7 +9191,7 @@ mod tests {
         assert_eq!(listed, vec!["player"], "they were shown somebody else's");
 
         // And somebody else's is still not theirs to read.
-        h.message(
+        h.act(
             2,
             crate::net::ws::ClientMessage::Profiles {
                 action: "open".to_string(),
@@ -9188,7 +9217,7 @@ mod tests {
         let _ = drain_events(&mut rx);
 
         let before = crate::perm::profile::get(&h.world, "guest").unwrap();
-        h.message(
+        h.act(
             1,
             crate::net::ws::ClientMessage::Profiles {
                 action: "apply".to_string(),
@@ -9219,7 +9248,7 @@ mod tests {
         let (mut h, mut rx) = wired();
         h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
         let _ = drain_events(&mut rx);
-        h.message(5, crate::net::ws::ClientMessage::Ping);
+        h.act(5, crate::net::ws::ClientMessage::Ping);
         let events = drain_events(&mut rx);
         assert!(
             events.iter().any(|e| e["type"] == "pong"),
@@ -9231,7 +9260,42 @@ mod tests {
     fn a_frame_on_a_connection_nobody_is_on_is_ignored() {
         // A browser may still have had one in flight when it was closed.
         let (mut h, _rx) = wired();
-        h.message(404, crate::net::ws::ClientMessage::Ping);
+        h.act(404, crate::net::ws::ClientMessage::Ping);
+    }
+
+    #[test]
+    fn a_frame_this_build_cannot_read_is_refused_here_rather_than_at_the_socket() {
+        // The gate used to read these, and the gate is the half that cannot be
+        // replaced while anybody is connected — so a page that had learned a
+        // new message and a gate that had not could only be reconciled by
+        // taking the server down. Reading it here is what makes `@restart` the
+        // cure, and the refusal has to come from here too or a page ahead of
+        // its world would just see nothing happen.
+        let (mut h, mut rx) = wired();
+        h.message(5, r#"{"type":"a_message_from_next_year"}"#);
+        let events = drain_events(&mut rx);
+        let said = events
+            .iter()
+            .find(|e| e["type"] == "error")
+            .map(|e| e["text"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_else(|| panic!("nothing came back: {events:?}"));
+        assert!(said.contains("a_message_from_next_year"), "{said}");
+        assert!(said.contains("@restart"), "{said}");
+    }
+
+    #[test]
+    fn a_frame_that_reads_is_acted_on() {
+        // The other half of the same seam: text in, and the thing it names
+        // actually happens.
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+        h.message(5, r#"{"type":"ping"}"#);
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "pong"),
+            "no pong came back: {events:?}"
+        );
     }
 
     fn drain_events(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<serde_json::Value> {

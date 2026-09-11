@@ -227,6 +227,118 @@ fn what_the_server_is_made_of_is_answered_even_while_the_world_is_away() {
 }
 
 #[test]
+fn what_the_server_is_made_of_names_the_gate_as_well_as_the_world() {
+    // The gate's build crossed in the handshake from the very first version of
+    // the split, and was dropped on arrival. So the half that cannot be
+    // replaced without disconnecting everybody was also the half nothing could
+    // report — and a gate left behind by a rebuild showed up only as a control
+    // that quietly did not work.
+    let server = Server::start("restart-bothbuilds");
+    let reply = request(
+        server.port,
+        "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(reply.contains("200 OK"), "{}", reply.lines().next().unwrap_or(""));
+    for part in ["\"gate\"", "\"stale\""] {
+        assert!(reply.contains(part), "no {part} in:\n{reply}");
+    }
+
+    // Both halves come out of one binary, so a server nobody has rebuilt under
+    // reports the same build twice — and reports itself current. The false
+    // alarm is the failure that matters here: a notice that is always showing
+    // is one nobody reads on the day it is true.
+    assert!(
+        reply.contains("\"stale\":false"),
+        "a freshly started server says it is out of date:\n{reply}"
+    );
+    let build = |key: &str| {
+        reply
+            .split(&format!("\"{key}\":\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("no {key} in:\n{reply}"))
+            .to_string()
+    };
+    assert_eq!(
+        build("gate"),
+        build("world"),
+        "two halves of one binary reported different builds"
+    );
+    server.stop();
+}
+
+#[test]
+fn a_restart_says_which_half_it_is_not_replacing() {
+    // Somebody who rebuilds and types `@restart` has done the whole of what
+    // they can do from inside, and there is no way to tell from in here that
+    // half the server is still the old one. It used to take three goes and an
+    // error message that named the wrong cure. Now it is said up front — but
+    // only when it is true, which on a server nobody has rebuilt under it is
+    // not.
+    let server = Server::start("restart-whichhalf");
+    let mut god = server.as_god();
+    let said = god.send_slow("@restart");
+    assert!(
+        !said.contains("does not replace it"),
+        "it warned about a gate that is running the same binary:\n{said}"
+    );
+    wait_for_world(&server, &mut god, "Limbo");
+    server.stop();
+}
+
+#[test]
+fn a_path_the_gate_never_heard_of_is_answered_by_the_world() {
+    // The other half of what this phase is for. Every route on this server is
+    // compiled into the gate, which holds every open socket and therefore
+    // cannot be replaced while anybody is connected — so each one cost a full
+    // restart to add. A path that matches no route and no file is now offered
+    // to the world first, which puts a new endpoint in the half `@restart`
+    // replaces.
+    let server = Server::start("restart-worldroute");
+    let cookie = cookie_for(&server, "God", harness::GOD_PASSWORD);
+
+    let ask = |extra: &str| {
+        request(
+            server.port,
+            &format!(
+                "GET /api/world HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n"
+            ),
+        )
+    };
+
+    let reply = ask(&format!("Cookie: {cookie}\r\n"));
+    assert!(reply.contains("200 OK"), "{}", reply.lines().next().unwrap_or(""));
+    assert!(reply.contains("\"build\""), "no build in:\n{reply}");
+    assert!(reply.contains("\"players\""), "no headcount in:\n{reply}");
+
+    // Who is asking comes from the cookie the gate alone can see. A request
+    // cannot claim to be somebody — and a stranger is told nothing is there
+    // rather than that something is and they may not have it.
+    let stranger = ask("");
+    assert!(
+        stranger.contains("404"),
+        "a stranger was served it: {}",
+        stranger.lines().next().unwrap_or("")
+    );
+
+    // And a path nobody claims still reads exactly as it always did, so a
+    // mistyped URL does not start looking like a route that exists.
+    let missing = request(
+        server.port,
+        &format!(
+            "GET /no/such/thing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Cookie: {cookie}\r\n\r\n"
+        ),
+    );
+    assert!(
+        missing.contains("404"),
+        "{}",
+        missing.lines().next().unwrap_or("")
+    );
+    server.stop();
+}
+
+#[test]
 fn only_god_may_replace_the_world() {
     let server = Server::start("restart-permission");
     let mut ada = server.telnet();

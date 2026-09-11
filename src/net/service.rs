@@ -61,7 +61,7 @@ impl WorldEars for Service {
                     hub.close_session(session);
                 }
             }
-            SessionEvent::Message { body } => hub.message(session, *body),
+            SessionEvent::Message { body } => hub.message(session, &body),
             SessionEvent::Closed => hub.closed(session),
         }
     }
@@ -114,6 +114,23 @@ impl WorldEars for Service {
                         message: e.to_string(),
                     },
                 }
+            }
+            // A path the gate had no route for and no file to answer with.
+            // Held under the lock for its whole length, which is what keeps
+            // this cheap enough to be safe: a world route reads what is
+            // already in memory. Anything that wants to touch the disk should
+            // follow `Call::Picture` below and let the lock go first.
+            Call::Route {
+                method,
+                path,
+                query,
+                viewer,
+                body,
+            } => {
+                let Ok(hub) = self.hub.lock() else {
+                    return Reply::Away;
+                };
+                crate::net::routes::answer(&hub, &method, &path, &query, viewer, &body)
             }
             Call::Splash => {
                 let Ok(hub) = self.hub.lock() else {

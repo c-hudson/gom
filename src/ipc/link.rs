@@ -325,7 +325,11 @@ where
                     tracing::error!(why, "refusing to talk to this gate");
                     break Ok(());
                 }
-                tracing::info!("the gate is here");
+                // Kept rather than only logged: this is the only time the
+                // world is told what the half in front of it is running, and
+                // `@restart` needs it to say which half is behind.
+                crate::exe::remember_gate(&hello.build);
+                tracing::info!(build = %hello.build, "the gate is here");
             }
             ToWorld::Session { session, event } => ears.heard(session, event),
             ToWorld::Ask { id, call } => {

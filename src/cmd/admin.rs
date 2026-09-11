@@ -694,6 +694,22 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     } else {
         ctx.reply(format!("Running {running}; loading {loading}."));
     }
+    // And which half this will not touch.
+    //
+    // `@restart` replaces the world. The gate in front of it — the listener,
+    // every open socket, the TLS setup, the login page, the routes — is the
+    // same process it has always been, and a rebuild does not reach it. That
+    // used to be something people found out by running this three times and
+    // getting the same error back, so it is said here, where whoever just
+    // rebuilt is looking.
+    if let Some(gate) = crate::exe::gate_build()
+        && gate != loading
+    {
+        ctx.reply(format!(
+            "The gate in front of this world is still running {gate}. \
+             @restart does not replace it — that needs the server restarted."
+        ));
+    }
     ctx.reply("Saving. You will be told when the new world is up.");
     ctx.restart = true;
     Ok(())

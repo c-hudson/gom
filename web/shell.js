@@ -319,6 +319,7 @@ function checkVersion() {
     })
     .then(function (now) {
       if (!now) return;
+      sayIfBehind(now);
       if (!booted) {
         booted = now;
         return;
@@ -345,6 +346,31 @@ function checkVersion() {
       // A failed check is not worth saying anything about. The page is still
       // working, which is more than a reload prompt would improve on.
     });
+}
+
+/** Whether the half holding this socket is behind the binary on disk.
+
+    Everything else here is a file that can be swapped under a running page,
+    which is why none of it needs saying: a new stylesheet is taken, a new
+    desktop is imported, and a new shell is offered. The gate is not a file. It
+    holds the listener and every open connection, so it can only be replaced by
+    taking the server down, and until somebody does, the parts still compiled
+    into it stay the old version — with nothing to show for it but something
+    that does not work.
+
+    Said once. It is true for as long as it is true, and repeating it on every
+    check would push the rest of the log off the screen. A line rather than a
+    dialogue for the same reason: it is worth knowing and it is not worth
+    interrupting somebody mid-sentence for. */
+let mentioned = false;
+
+function sayIfBehind(now) {
+  if (!now.stale || mentioned || !app) return;
+  mentioned = true;
+  app.note(
+    "The server is running an older build than the one on disk. " +
+      "@restart covers the world; the rest needs the server restarted."
+  );
 }
 
 /** Whether one part has a version, had one before, and they differ.

@@ -191,7 +191,7 @@ pub fn router(state: AppState) -> Router {
             post(upload)
                 .layer(crate::net::pictures::body_limit(&state.config)),
         )
-        .fallback(static_file)
+        .fallback(unmatched)
         .with_state(state)
 }
 
@@ -483,11 +483,97 @@ pub fn client_host(headers: &HeaderMap, peer: &str) -> String {
 }
 
 /// Serve anything else out of the web root.
-async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+/// Everything the router above did not match.
+///
+/// The web root first, because that is where `app.js` and the stylesheet live
+/// and this is the path they come down — a check before every asset would be a
+/// syscall on the hot path to serve a case that is rare.
+///
+/// And when there is no such file, the world is offered it before anybody is
+/// told no. That is the whole of how a new endpoint gets added without
+/// replacing the gate: the gate is the half holding every open socket, so a
+/// route compiled into it is a route that costs a full restart to add, and
+/// every route above this line is one somebody already paid for. A path that
+/// reaches here has already failed to be a file, so the round trip falls only
+/// on requests that were going to be a 404 anyway.
+///
+/// A file of the same name wins, which is worth knowing and easy to live with.
+///
+/// The body is read in whole before it can be passed on, so this inherits
+/// axum's own `DefaultBodyLimit` — two megabytes — because no layer here
+/// raises it. `/upload` is the route that carries photographs, and it has one.
+async fn unmatched(
+    State(state): State<AppState>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    uri: Uri,
+    body: axum::body::Bytes,
+) -> Response {
     let Some(relative) = safe_path(uri.path()) else {
         return (StatusCode::BAD_REQUEST, "Bad path").into_response();
     };
-    serve_from_root(&state.config, &relative, &headers).await
+    let served = serve_from_root(&state.config, &relative, &headers).await;
+    if served.status() != StatusCode::NOT_FOUND {
+        return served;
+    }
+    ask_the_world_for(&state, method, &headers, &uri, body, served).await
+}
+
+/// Offer one unmatched path to the world, and turn what comes back into HTTP.
+///
+/// `fallback` is what is answered if the world has no route either — the 404
+/// the web root already wrote, kept rather than rebuilt so that a path nobody
+/// claims reads exactly as it always did.
+async fn ask_the_world_for(
+    state: &AppState,
+    method: axum::http::Method,
+    headers: &HeaderMap,
+    uri: &Uri,
+    body: axum::body::Bytes,
+    fallback: Response,
+) -> Response {
+    // Who is asking is settled here and sent along, because this is the only
+    // half that ever sees a cookie. A world-side route is told who it is
+    // talking to; it is never in a position to be told by the request.
+    let viewer = requester(state, headers);
+    let reply = state
+        .link
+        .ask(Call::Route {
+            method: method.to_string(),
+            path: uri.path().to_string(),
+            query: uri.query().unwrap_or_default().to_string(),
+            viewer,
+            body: body.to_vec(),
+        })
+        .await;
+    match reply {
+        Reply::Served {
+            status,
+            content_type,
+            body,
+        } => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            (
+                code,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::CACHE_CONTROL, NO_STORE.to_string()),
+                ],
+                body,
+            )
+                .into_response()
+        }
+        // Nobody claims this path. The answer the web root already wrote.
+        Reply::NotFound => fallback,
+        // Being asked during a restart is the ordinary case, not a failure.
+        Reply::Away => away(state),
+        // Anything else means a world that answered a question it was not
+        // asked; 404 is the honest reading, and the log carries the rest.
+        other => {
+            tracing::warn!(?other, path = %uri.path(), "odd answer to a route");
+            fallback
+        }
+    }
 }
 
 /// Turn a request path into a relative path that cannot escape the web root.
@@ -649,8 +735,19 @@ async fn asset_tag(config: &Config, relative: &str) -> String {
 /// `no-store`, because a cached answer to "what is running now" is a wrong
 /// answer.
 async fn version(State(state): State<AppState>) -> Response {
-    let mut parts: Vec<String> = Vec::with_capacity(PAGE_FILES.len() + 1);
+    let mut parts: Vec<String> = Vec::with_capacity(PAGE_FILES.len() + 3);
     parts.push(format!("\"world\":{}", quoted(&state.gate.world_build())));
+    // And the gate's own, which nothing has ever reported.
+    //
+    // The world's build has been here since the split, because `@restart` had
+    // something to say about it. The gate's was computed at every handshake,
+    // sent across, and thrown away — so a gate left behind by a rebuild was
+    // invisible, and the only sign of it was a control that quietly did not
+    // work. `stale` is that made visible: the binary on disk is no longer the
+    // one this half is running, and nothing short of restarting the server
+    // will change that.
+    parts.push(format!("\"gate\":{}", quoted(&crate::exe::running_build())));
+    parts.push(format!("\"stale\":{}", crate::exe::running_is_stale()));
     for (key, file) in PAGE_FILES {
         let tag = asset_tag(&state.config, file).await;
         parts.push(format!("\"{key}\":{}", quoted(&tag)));
@@ -2863,6 +2960,54 @@ mod tests {
             asset("shell.js").contains("fetch(\"/version\""),
             "nothing fetches /version"
         );
+    }
+
+    #[test]
+    fn a_gate_left_behind_by_a_rebuild_is_said_once_and_not_dwelt_on() {
+        // The half that cannot be replaced without dropping every connection
+        // is also the half with nothing to show for being old — a control that
+        // quietly does not work, and no way to tell that from a bug. Now it
+        // says so.
+        let shell = asset("shell.js");
+        let check = top_body_of(&shell, "function checkVersion(");
+        assert!(
+            check.contains("sayIfBehind(now)"),
+            "the version check does not look at whether the gate is behind:\n{check}"
+        );
+
+        let said = top_body_of(&shell, "function sayIfBehind(");
+        assert!(said.contains("now.stale"), "it does not read the flag:\n{said}");
+        // A line in the log, not a dialogue. It is true for as long as it is
+        // true, which is precisely what must not interrupt somebody.
+        assert!(
+            said.contains("app.note("),
+            "it does not write a line:\n{said}"
+        );
+        assert!(
+            !said.contains("showDialog") && !said.contains("offerReload"),
+            "it interrupts somebody with something they cannot act on now:\n{said}"
+        );
+        // And once. Checked on every hello and every time the tab is looked
+        // at, this would otherwise push the rest of the log off the screen.
+        assert!(
+            said.contains("mentioned"),
+            "it would say it again on every check:\n{said}"
+        );
+    }
+
+    #[test]
+    fn what_the_server_is_made_of_names_both_halves() {
+        // The world's build has been reported since the split, because
+        // `@restart` had something to say about it. The gate's was computed at
+        // every handshake and thrown away, so a gate left behind by a rebuild
+        // was invisible to everything.
+        // The three facts, by the names of the things that know them — the
+        // JSON spelling is checked where it can be read off a real answer,
+        // in `tests/restart.rs`.
+        let body = top_body_of(include_str!("http.rs"), "async fn version(");
+        for part in ["world_build()", "running_build()", "running_is_stale()"] {
+            assert!(body.contains(part), "/version does not report {part}:\n{body}");
+        }
     }
 
     #[test]
