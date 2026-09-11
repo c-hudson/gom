@@ -5961,6 +5961,27 @@ mod tests {
             .collect()
     }
 
+    /// The same, with what each one is set to.
+    fn theme_tokens_with_values(css: &str, theme: &str) -> Vec<(String, String)> {
+        let needle = format!("[data-theme=\"{theme}\"] {{");
+        let at = css
+            .find(&needle)
+            .unwrap_or_else(|| panic!("no token block for the {theme} theme"));
+        let body = &css[at + needle.len()..];
+        let body = &body[..body.find('}').expect("an unclosed theme block")];
+        body.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("--"))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| {
+                (
+                    name.trim().to_string(),
+                    value.trim().trim_end_matches(';').to_string(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn a_person_opens_in_their_own_window_and_not_a_folder() {
         // The window is chosen by `openWindow`, and the branch has to be in
@@ -6665,6 +6686,51 @@ mod tests {
                     && line.contains("clip-path")
             });
             assert!(cut, "the {side} arrow is still a box");
+        }
+    }
+
+    #[test]
+    fn the_ground_between_the_rooms_is_grass() {
+        // The map is a place, so the parts of it nobody has built on are
+        // ground rather than panel.
+        let css = asset("desktop.css");
+        let grid = css
+            .split(".map-grid {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the grid is not styled");
+        assert!(
+            grid.contains("url(\"/assets/map/grass.webp\")"),
+            "there is no ground under the map: {grid}"
+        );
+        // A square picture in a square grid: `cover` fits it exactly and crops
+        // nothing, so there is no tile and no seam to line up.
+        assert!(
+            grid.contains("background-size: cover"),
+            "the ground does not fill the grid: {grid}"
+        );
+        // And a colour under it, which is what shows if the file is missing or
+        // the browser will not have it. A lawn gone flat green is a map you
+        // can still read; a transparent one is a map with holes in it.
+        assert!(
+            grid.contains("var(--map-grass)"),
+            "nothing shows if the picture does not: {grid}"
+        );
+
+        // The rooms have to cover it. The floor was a translucent wash over
+        // the panel, which over grass would make every room a lawn seen
+        // through frosted glass — so it is opaque now, in every theme.
+        for theme in THEMES {
+            let floor = theme_tokens_with_values(&css, theme)
+                .into_iter()
+                .find(|(name, _)| name == "--map-floor")
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| panic!("the {theme} theme has no floor"));
+            assert!(
+                !floor.contains("rgba") || !floor.contains(", 0."),
+                "the {theme} floor is see-through, so the grass shows \
+                 through the rooms: {floor}"
+            );
         }
     }
 

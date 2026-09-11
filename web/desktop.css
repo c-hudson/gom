@@ -40,9 +40,16 @@
      tokens rather than borrowed ones, because a room on a map is the one place
      in this page where a *surface* and its *edge* have to read as different
      materials rather than as a panel with a border. */
-  --map-floor: rgba(226, 232, 240, 0.16);
-  --map-wall: rgba(203, 213, 225, 0.55);
-  --map-joint: rgba(13, 15, 21, 0.55);
+  /* The map is a picture, not a widget, so it keeps one palette across every
+     theme — grass is grass. What stays themed is the chrome around it: the
+     title, the pin, the zoom, the arrows, and the accent ring on the square
+     you are standing in. */
+  --map-grass: #7fbe55;
+  --map-floor: #ece7dd;
+  --map-wall: #8b8279;
+  --map-joint: rgba(255, 255, 255, 0.5);
+  --map-ink: #33402c;
+  --map-ink-dim: #6d7767;
   /* The arrows you press to walk. Green because it is the colour every map
      has used for "this way", and an edge a shade darker so the shape holds
      against a floor of any colour. */
@@ -608,12 +615,31 @@ html, body {
  *
  * With five across there is room for a proper gutter again, so the paths
  * between rooms read as paths rather than as the seams they had become. */
+/* The ground, which is everywhere the rooms are not: the gutters the paths run
+   through, and every square nobody has been to yet.
+ *
+ * Laid under the whole grid rather than into the gaps, because a CSS grid's
+ * gap is not a thing that can be painted — it is the absence of one. So the
+ * grass goes behind everything and the rooms cover it, which is why their
+ * floor had to stop being a translucent wash. A room you can see the lawn
+ * through is not a room.
+ *
+ * A square picture in a square grid, so `cover` fits it exactly and crops
+ * nothing — there is no tile, and therefore no seam to line up.
+ *
+ * `--map-grass` stays underneath as the colour of the ground. It is what shows
+ * if the file is missing or the browser will not have it, and a lawn that has
+ * gone flat green is a map you can still read. */
 .map-grid {
   display: grid;
   grid-template-columns: repeat(var(--map-size, 5), 1fr);
   gap: var(--map-gutter);
   width: 100%;
   aspect-ratio: 1;
+  background-color: var(--map-grass);
+  background-image: url("/assets/map/grass.webp");
+  background-size: cover;
+  background-position: center;
 }
 
 .map-cell {
@@ -783,14 +809,14 @@ html, body {
 }
 .map-stair-up {
   top: calc(var(--map-mortar) + 1px);
-  border-bottom: 4px solid var(--ink-dim);
+  border-bottom: 4px solid var(--map-ink-dim);
 }
 .map-stair-down {
   bottom: calc(var(--map-mortar) + 1px);
-  border-top: 4px solid var(--ink-dim);
+  border-top: 4px solid var(--map-ink-dim);
 }
-.map-here .map-stair-up { border-bottom-color: var(--ink); }
-.map-here .map-stair-down { border-top-color: var(--ink); }
+.map-here .map-stair-up { border-bottom-color: var(--map-ink); }
+.map-here .map-stair-down { border-top-color: var(--map-ink); }
 
 /* How many are standing here, in the middle of the floor. Only ever on the
    square underfoot. */
@@ -802,8 +828,11 @@ html, body {
   font-size: 0.68rem;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  color: var(--ink);
-  text-shadow: 0 1px 2px var(--halo);
+  /* Read against the floor rather than against the desktop. The floor is one
+     colour in every theme now, so the number that sits on it is too — `--ink`
+     is near-white on the dark theme and would have vanished the moment the
+     floor stopped being dark. */
+  color: var(--map-ink);
   pointer-events: none;
 }
 
@@ -1970,9 +1999,16 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.06);
   --surface-strong: rgba(0, 0, 0, 0.09);
   --map-cell: rgba(0, 0, 0, 0.08);
-  --map-floor: rgba(120, 113, 108, 0.14);
-  --map-wall: rgba(87, 83, 78, 0.55);
-  --map-joint: rgba(255, 255, 255, 0.45);
+  /* The map is a picture, not a widget, so it keeps one palette across every
+     theme — grass is grass. What stays themed is the chrome around it: the
+     title, the pin, the zoom, the arrows, and the accent ring on the square
+     you are standing in. */
+  --map-grass: #7fbe55;
+  --map-floor: #ece7dd;
+  --map-wall: #8b8279;
+  --map-joint: rgba(255, 255, 255, 0.5);
+  --map-ink: #33402c;
+  --map-ink-dim: #6d7767;
   --map-go: #16a34a;
   --map-go-edge: #052e16;
 
@@ -2042,9 +2078,16 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.07);
   --surface-strong: rgba(0, 0, 0, 0.11);
   --map-cell: rgba(0, 0, 0, 0.09);
-  --map-floor: rgba(120, 113, 108, 0.15);
-  --map-wall: rgba(87, 83, 78, 0.58);
-  --map-joint: rgba(255, 255, 255, 0.45);
+  /* The map is a picture, not a widget, so it keeps one palette across every
+     theme — grass is grass. What stays themed is the chrome around it: the
+     title, the pin, the zoom, the arrows, and the accent ring on the square
+     you are standing in. */
+  --map-grass: #7fbe55;
+  --map-floor: #ece7dd;
+  --map-wall: #8b8279;
+  --map-joint: rgba(255, 255, 255, 0.5);
+  --map-ink: #33402c;
+  --map-ink-dim: #6d7767;
   --map-go: #16a34a;
   --map-go-edge: #052e16;
 
@@ -2121,9 +2164,16 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.08);
   --surface-strong: rgba(0, 0, 0, 0.11);
   --map-cell: rgba(0, 0, 0, 0.08);
-  --map-floor: rgba(120, 113, 108, 0.14);
-  --map-wall: rgba(87, 83, 78, 0.55);
-  --map-joint: rgba(255, 255, 255, 0.45);
+  /* The map is a picture, not a widget, so it keeps one palette across every
+     theme — grass is grass. What stays themed is the chrome around it: the
+     title, the pin, the zoom, the arrows, and the accent ring on the square
+     you are standing in. */
+  --map-grass: #7fbe55;
+  --map-floor: #ece7dd;
+  --map-wall: #8b8279;
+  --map-joint: rgba(255, 255, 255, 0.5);
+  --map-ink: #33402c;
+  --map-ink-dim: #6d7767;
   --map-go: #16a34a;
   --map-go-edge: #052e16;
 
@@ -2203,9 +2253,16 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.06);
   --surface-strong: rgba(0, 0, 0, 0.09);
   --map-cell: rgba(0, 0, 0, 0.07);
-  --map-floor: rgba(120, 113, 108, 0.13);
-  --map-wall: rgba(87, 83, 78, 0.5);
-  --map-joint: rgba(255, 255, 255, 0.4);
+  /* The map is a picture, not a widget, so it keeps one palette across every
+     theme — grass is grass. What stays themed is the chrome around it: the
+     title, the pin, the zoom, the arrows, and the accent ring on the square
+     you are standing in. */
+  --map-grass: #7fbe55;
+  --map-floor: #ece7dd;
+  --map-wall: #8b8279;
+  --map-joint: rgba(255, 255, 255, 0.5);
+  --map-ink: #33402c;
+  --map-ink-dim: #6d7767;
   --map-go: #16a34a;
   --map-go-edge: #052e16;
 
