@@ -2987,11 +2987,41 @@ mod tests {
             !said.contains("showDialog") && !said.contains("offerReload"),
             "it interrupts somebody with something they cannot act on now:\n{said}"
         );
-        // And once. Checked on every hello and every time the tab is looked
-        // at, this would otherwise push the rest of the log off the screen.
+        // And once per stale gate, not once per page.
+        //
+        // This was a variable in the file, which a reload resets — so after
+        // any rebuild followed by `@reload`, which leaves the gate behind by
+        // definition, it came back on every page load and would not go away
+        // for anything short of stopping the server. Reported by somebody who
+        // had done both and was still being told.
         assert!(
-            said.contains("mentioned"),
-            "it would say it again on every check:\n{said}"
+            said.contains("alreadySaid") && said.contains("rememberSaid"),
+            "it forgets as soon as the page is reloaded:\n{said}"
+        );
+        // Against the gate's build, so a gate that is restarted and later
+        // falls behind again is heard about again.
+        assert!(
+            said.contains("now.gate"),
+            "it does not remember which gate it was about:\n{said}"
+        );
+        // Stored, so it survives the reload that resets everything else here.
+        let kept = top_body_of(&shell, "function rememberSaid(");
+        assert!(kept.contains("localStorage"), "not kept anywhere:\n{kept}");
+        assert!(
+            kept.contains("catch"),
+            "a browser with storage blocked would throw:\n{kept}"
+        );
+
+        // And it names the half it is about. "The server" was wrong after an
+        // `@reload`: that leaves the world current and only the gate behind,
+        // and somebody told the server was old would try `@reload` again.
+        assert!(
+            said.contains("gate is still running"),
+            "it does not say which half is behind:\n{said}"
+        );
+        assert!(
+            said.contains("cannot replace it"),
+            "it does not say @reload will not fix this:\n{said}"
         );
     }
 

@@ -358,18 +358,57 @@ function checkVersion() {
     into it stay the old version — with nothing to show for it but something
     that does not work.
 
-    Said once. It is true for as long as it is true, and repeating it on every
-    check would push the rest of the log off the screen. A line rather than a
-    dialogue for the same reason: it is worth knowing and it is not worth
-    interrupting somebody mid-sentence for. */
-let mentioned = false;
+    Said once, and *once* has to mean once per stale gate rather than once per
+    page. It was a variable in this file, which a reload resets — so after any
+    rebuild followed by `@reload`, which leaves the gate behind by definition,
+    this reappeared on every page load and would not go away for anything short
+    of stopping the server. That is the shape of a warning people learn to
+    scroll past, which is the one thing it cannot afford to be.
+
+    Remembered against the gate's own build, so a gate that is later restarted
+    and goes stale again says so again. A browser with storage blocked simply
+    forgets, and says it once per page as before.
+
+    A line rather than a dialogue: worth knowing, not worth interrupting
+    somebody mid-sentence for. */
+const TOLD = "gom.gate.behind";
+
+function alreadySaid(build) {
+  try {
+    return localStorage.getItem(TOLD) === build;
+  } catch (e) {
+    // Storage blocked is not an error. It just forgets.
+    return false;
+  }
+}
+
+function rememberSaid(build) {
+  try {
+    if (build) localStorage.setItem(TOLD, build);
+    else localStorage.removeItem(TOLD);
+  } catch (e) {
+    // As above: nothing to do, and nothing worth saying about it.
+  }
+}
 
 function sayIfBehind(now) {
-  if (!now.stale || mentioned || !app) return;
-  mentioned = true;
+  if (!app) return;
+  if (!now.stale) {
+    // Caught up — by a restart, or by the binary on disk going back to the one
+    // the gate is running. Forgotten, so that the next time it falls behind is
+    // heard about.
+    rememberSaid("");
+    return;
+  }
+  const build = now.gate || "unknown";
+  if (alreadySaid(build)) return;
+  rememberSaid(build);
+  // Named by the half it is about. "The server" was wrong after an `@reload`,
+  // which leaves the world current and only the gate behind — and somebody
+  // told the server was old would reasonably try `@reload` again.
   app.note(
-    "The server is running an older build than the one on disk. " +
-      "@reload covers the world; the rest needs the server restarted."
+    "The gate is still running an older build than the one on disk. " +
+      "@reload cannot replace it — that needs the server stopped and started."
   );
 }
 
