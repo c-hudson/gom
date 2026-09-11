@@ -97,7 +97,7 @@
      The gutter is the ground between rooms, and has to be wide enough for a
      path to read as a path rather than as a seam. The mortar is the wall's
      thickness, and the door is how much of a wall a way out takes out of it. */
-  --map-gutter: 4px;
+  --map-gutter: 8px;
   --map-mortar: 2px;
   --map-door: 7px;
   /* How long one stone is along a wall. The wall is drawn as a course of these
@@ -565,16 +565,22 @@ html, body {
    *outside* — the ground between rooms — so it has to be wide enough to read
    as a gap rather than as a seam.
  *
- * It is also where a bigger room has to come from, since the map does not
- * grow. Seven squares across a hundred and eighty pixels: the squares get
- * whatever is left once the map's own padding, the margin the arrows sit in,
- * and six gutters have been taken out. Trimming those three took a square from
- * about fourteen pixels to about eighteen, which is the thirty per cent — the
- * arrows lost two pixels each to pay for part of it, which they had to spare
- * and the rooms did not. */
+ * How big a room is follows from three things and nothing else: how wide the
+ * panel is, how many squares are across it, and how much of that goes to
+ * padding and gutters. The panel does not grow, so the only real lever is the
+ * third — and once that is spent, the only lever left is the second.
+ *
+ * Both have now been pulled. Seven squares across a hundred and eighty pixels
+ * gave a room of about fourteen; trimming the padding and the arrows' margin
+ * took it to eighteen, and dropping to five squares takes it to about
+ * twenty-four. That last one is `world.map_radius`, and it is a trade rather
+ * than a setting: more ground means smaller rooms on it.
+ *
+ * With five across there is room for a proper gutter again, so the paths
+ * between rooms read as paths rather than as the seams they had become. */
 .map-grid {
   display: grid;
-  grid-template-columns: repeat(var(--map-size, 7), 1fr);
+  grid-template-columns: repeat(var(--map-size, 5), 1fr);
   gap: var(--map-gutter);
   width: 100%;
   aspect-ratio: 1;

@@ -69,4 +69,8 @@ icons_before_crowd = 6
 # The least-idle players who keep an individual icon once that happens.
 crowd_individual = 4
 crowd_thumbnails = 4
-map_radius = 3
+# How far the map reaches, as a (2 * radius + 1) square centred on you. Two is
+# five squares across. The panel is a fixed width, so this is a trade and not a
+# setting: more ground means smaller rooms on it, and at seven across each room
+# is too small to show its walls and its doorways.
+map_radius = 2

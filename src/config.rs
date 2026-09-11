@@ -268,6 +268,14 @@ pub struct World {
     /// Mini-icons drawn on the crowd icon itself.
     pub crowd_thumbnails: usize,
     /// Map is a (2 * radius + 1) square centred on the player.
+    ///
+    /// Two, so the map is five squares across rather than seven. The panel is
+    /// a fixed width and the rooms drawn in it have to be big enough to show a
+    /// floor, walls with stones in them and a doorway on each side that has a
+    /// way out — and seven of those across a hundred and eighty pixels leaves
+    /// each one too small to read. Raising this shows more ground and makes
+    /// every room on it smaller; there is no third option, because the panel
+    /// does not grow.
     pub map_radius: i32,
 }
 
@@ -282,7 +290,7 @@ impl Default for World {
             icons_before_crowd: 6,
             crowd_individual: 4,
             crowd_thumbnails: 4,
-            map_radius: 3,
+            map_radius: 2,
         }
     }
 }
