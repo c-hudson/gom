@@ -2515,8 +2515,10 @@ html, body {
  *
  * Wider than a settings table on purpose. This one holds a shelf of icons and
  * a column of dated lines, and both read badly in a narrow box. */
-.detail-player { width: min(520px, 94vw); }
-.detail-player .detail-body {
+.detail-player,
+.detail-room { width: min(520px, 94vw); }
+.detail-player .detail-body,
+.detail-room .detail-body {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2674,7 +2676,8 @@ html, body {
 
 /* A person's window says where a drop would land the same way a folder's
    does. */
-.detail-player.drop-into { outline: 2px solid var(--accent); }
+.detail-player.drop-into,
+.detail-room.drop-into { outline: 2px solid var(--accent); }
 
 /* ---- The jukebox ----
  *

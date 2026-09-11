@@ -424,6 +424,71 @@ pub fn object_deeds(
     found
 }
 
+/// What has happened *to* a place, newest first.
+///
+/// The other way round from [`object_deeds`], which asks what one person did.
+/// A room is not an actor — it does nothing — so its history is the things
+/// that happened to it: what arrived, and the moment it was made. Read from
+/// the change log, which has recorded both since the first day and needed no
+/// new writing for either.
+///
+/// Deliberately narrow. What was *said* in a room is not here: speech is
+/// somebody's, and a room that kept a transcript of everybody who had ever
+/// stood in it would be a different thing from a room.
+pub fn deeds_about(
+    dir: &Path,
+    place: Dbref,
+    search: &str,
+    limit: usize,
+    name_of: impl Fn(Dbref) -> Option<String>,
+) -> Vec<Deed> {
+    let mut found: Vec<Deed> = Vec::new();
+    let needle = search.to_lowercase();
+    for path in crate::db::journal::files_in(dir).into_iter().rev() {
+        let Ok(file) = crate::db::journal::read_file(&path) else {
+            continue;
+        };
+        for record in file.records.iter().rev() {
+            let Some(text) = describe_arrival(record, place, &name_of) else {
+                continue;
+            };
+            if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
+                continue;
+            }
+            found.push(Deed {
+                at: record.ts.format(&Rfc3339).unwrap_or_default(),
+                text,
+            });
+            if found.len() >= limit {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+/// One change, if it is one this place would remember.
+pub fn describe_arrival(
+    record: &crate::db::change::ChangeRecord,
+    place: Dbref,
+    name_of: &impl Fn(Dbref) -> Option<String>,
+) -> Option<String> {
+    use crate::db::change::Op;
+
+    let named = |id: Dbref| match name_of(id) {
+        Some(name) => format!("{name} ({id})"),
+        None => id.to_string(),
+    };
+    match &record.op {
+        Op::Create { id, .. } if *id == place => Some("this place was made".to_string()),
+        // Arrivals. Not departures: a thing that has gone is a thing that
+        // arrived somewhere else, and a list of both is the same list twice
+        // with half of it about places nobody asked about.
+        Op::Move { id, after, .. } if *after == place => Some(format!("{} arrived", named(*id))),
+        _ => None,
+    }
+}
+
 /// Render one change as a line somebody can read, or `None` to leave it out.
 ///
 /// Left out: anything whose attribute name begins with an underscore. Those

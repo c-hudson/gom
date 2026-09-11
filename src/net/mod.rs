@@ -2164,6 +2164,13 @@ impl Hub {
         use crate::history::Group;
         use crate::net::view::Reach;
 
+        // A place keeps a different kind of history from a person, because it
+        // is not an actor: it does nothing, and what it remembers is what was
+        // done to it.
+        if self.world.is_type(target, ObjType::Room) {
+            return self.place_history_event(viewer, target, ask);
+        }
+
         let reach = crate::net::view::history_reach(&self.world, viewer, target);
         if reach == Reach::Nothing {
             return serde_json::json!({
@@ -2246,6 +2253,91 @@ impl Hub {
             // there, rather than showing three that quietly do nothing.
             "full": full,
             "kept_days": crate::history::KEEP_DAYS,
+            "entries": lines,
+        })
+    }
+
+    /// What has happened to a place: what arrived, and when it was made.
+    ///
+    /// Read from the change log, which has recorded both since the first day.
+    /// Nothing new is written down for this and nothing needs to be.
+    ///
+    /// What was *said* here is not in it. Speech belongs to whoever said it,
+    /// and a room that kept a transcript of everybody who had ever stood in it
+    /// would be a different thing from a room.
+    ///
+    /// Shown to whoever controls the place — the same rule that decides
+    /// whether the desktop offers its properties at all, so the window and its
+    /// history are reached by one permission rather than two.
+    fn place_history_event(
+        &self,
+        viewer: Dbref,
+        place: Dbref,
+        ask: &HistoryAsk,
+    ) -> serde_json::Value {
+        let name = self
+            .world
+            .get(place)
+            .map_or_else(|| place.to_string(), |o| o.name.clone());
+        if !perm::can(&self.world, viewer, place, perm::Access::Write) {
+            return serde_json::json!({
+                "type": "error",
+                "text": format!("You do not control {name}."),
+            });
+        }
+
+        let name_of = |id: Dbref| self.world.get(id).map(|o| o.name.clone());
+        let needle = ask.search.to_lowercase();
+        let mut lines: Vec<serde_json::Value> = Vec::new();
+
+        // What has not reached a change file yet, which is up to ten minutes
+        // of it — a room somebody just walked into must not look empty.
+        for record in self.world.pending().iter().rev() {
+            let Some(text) = crate::history::describe_arrival(record, place, &name_of) else {
+                continue;
+            };
+            if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
+                continue;
+            }
+            lines.push(serde_json::json!({
+                "at": record.ts.format(&Rfc3339).unwrap_or_default(),
+                "text": text,
+                "group": crate::history::Group::Objects,
+            }));
+        }
+        if let Some(dir) = self.journal.as_ref().map(|j| j.dir().to_path_buf()) {
+            let written = crate::history::deeds_about(
+                &dir,
+                place,
+                &ask.search,
+                Self::AUDIT_LIMIT.saturating_sub(lines.len()),
+                name_of,
+            );
+            lines.extend(written.into_iter().map(|deed| {
+                serde_json::json!({
+                    "at": deed.at,
+                    "text": deed.text,
+                    "group": crate::history::Group::Objects,
+                })
+            }));
+        }
+        lines.sort_by(|a, b| {
+            b["at"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(a["at"].as_str().unwrap_or_default())
+        });
+        lines.truncate(Self::AUDIT_LIMIT);
+
+        serde_json::json!({
+            "type": "history",
+            "dbref": place.as_i64(),
+            "name": name,
+            "full": true,
+            // A place remembers as far back as the change log goes, which is
+            // to the beginning of the world — nothing here is pruned, because
+            // nothing here was written for this.
+            "kept_days": serde_json::Value::Null,
             "entries": lines,
         })
     }
@@ -4065,6 +4157,80 @@ mod tests {
             !lines.iter().any(|l| l.contains('_')),
             "an internal attribute reached the audit: {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_place_remembers_what_arrived_and_when_it_was_made() {
+        // A room is not an actor — it does nothing — so its history is what
+        // was done *to* it. Both halves have been in the change log since the
+        // first day and needed no new recording.
+        let (mut h, _dir) = hub_with_history("place");
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let lamp = h.world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        h.world.move_to(lamp, hall).unwrap();
+
+        let lines = audit_lines(&h.history_event(Dbref::GOD, hall, &ask_everything()));
+        assert!(
+            lines.iter().any(|l| l.contains("Lamp") && l.contains("arrived")),
+            "nothing says what arrived: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("this place was made")),
+            "nothing says when it was made: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn what_was_said_in_a_room_is_not_the_rooms_to_keep() {
+        // Speech belongs to whoever said it. A room that kept a transcript of
+        // everybody who had ever stood in it would be a different thing from a
+        // room.
+        let (mut h, _dir) = hub_with_history("quiet");
+        let ada = a_player(&mut h, "Ada");
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.log_in(ada, "10.0.0.1");
+        h.run_command(ada, "say something memorable");
+
+        let event = h.history_event(Dbref::GOD, Dbref::LIMBO, &ask_everything());
+        let whole = event.to_string();
+        assert!(
+            !whole.contains("memorable"),
+            "the room kept what was said in it: {whole}"
+        );
+    }
+
+    #[test]
+    fn a_places_history_is_for_whoever_controls_it() {
+        // The same permission that decides whether the desktop offers a room's
+        // properties at all, so the window and its history are reached by one
+        // rule rather than two.
+        let (mut h, _dir) = hub_with_history("mine");
+        let ada = a_player(&mut h, "Ada");
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+
+        assert_eq!(h.history_event(Dbref::GOD, hall, &ask_everything())["full"], true);
+        let refused = h.history_event(ada, hall, &ask_everything());
+        assert_eq!(refused["type"], "error", "a stranger read a room's history");
+    }
+
+    #[test]
+    fn a_place_opens_as_a_place() {
+        // The desktop's own right-click is the only way to a room's settings,
+        // so forcing the bare table there would mean a room could never be
+        // opened as itself.
+        let mut h = hub();
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        assert_eq!(crate::net::view::view_of(&h.world, hall), "room");
+
+        let shown = crate::net::view::properties_event(&h.world, &h.presence, Dbref::GOD, hall)
+            .expect("God cannot look at a room");
+        assert_eq!(shown["view"], "room");
+
+        // And everything else still gets the settings table from that control.
+        let lamp = h.world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        let table = crate::net::view::properties_event(&h.world, &h.presence, Dbref::GOD, lamp)
+            .expect("God cannot look at a lamp");
+        assert_eq!(table["view"], "properties");
     }
 
     #[test]

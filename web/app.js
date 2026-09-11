@@ -3744,7 +3744,7 @@ function makeApp(ctx, saved) {
     made.panel.dataset.name = view.name;
     // What it is and whether it is yours, so a drag looking for somewhere to
     // put something can tell without asking the server mid-gesture.
-    if (kind === "folder" || kind === "gallery" || kind === "player") {
+    if (kind === "folder" || kind === "gallery" || kind === "player" || kind === "room") {
       // A person's window is a drop target for the same reason a folder's is:
       // it shows what they are holding, and something dropped on it is being
       // given to them. `put_in` already demands write on both ends, so the
@@ -3790,6 +3790,9 @@ function makeApp(ctx, saved) {
         break;
 
       case "player":
+      case "room":
+        // One window for both. A place and a person are different in what the
+        // row of icons offers, not in the shape of the thing.
         personWindow(made, view);
         break;
 
@@ -3830,6 +3833,24 @@ function makeApp(ctx, saved) {
     { key: "profiles", label: "Profiles" },
     { key: "history", label: "History" },
   ];
+
+  /**
+   * The same window for a place, with what only fits a person left out.
+   *
+   * No profiles: a room is not allowed to do anything, so there is nothing to
+   * list. And "Contents" rather than "Inventory", because a room does not
+   * carry what is in it — people are standing in it.
+   */
+  const ROOM_PANES = [
+    { key: "contents", label: "Contents" },
+    { key: "properties", label: "Properties" },
+    { key: "history", label: "History" },
+  ];
+
+  /** Which row of icons this kind of thing gets. */
+  function panesFor(view) {
+    return view.view === "room" ? ROOM_PANES : PERSON_PANES;
+  }
 
   /**
    * Which pane each person's window is showing, by dbref.
@@ -3876,7 +3897,7 @@ function makeApp(ctx, saved) {
     toolbar.setAttribute("aria-label", "What to show about " + view.name);
 
     const showing = personPane.get(dbref) || "contents";
-    for (const pane of PERSON_PANES) {
+    for (const pane of panesFor(view)) {
       toolbar.appendChild(personButton(made, view, pane, showing === pane.key));
     }
     made.body.appendChild(toolbar);
@@ -4129,7 +4150,9 @@ function makeApp(ctx, saved) {
 
     const ticks = document.createElement("div");
     ticks.className = "explorer-ticks";
-    for (const [key, label] of PERSON_BOXES) {
+    // A place has one kind of history and there is nothing to tick: boxes that
+    // only ever narrow a list to itself are four controls that do nothing.
+    for (const [key, label] of view.view === "room" ? [] : PERSON_BOXES) {
       const tick = document.createElement("label");
       tick.className = "explorer-tick";
       tick.dataset.tick = key;
@@ -4195,7 +4218,12 @@ function makeApp(ctx, saved) {
 
   /** The answer. Drawn into whichever window asked, if it is still open. */
   function drawPersonHistory(view) {
-    for (const panel of document.querySelectorAll(".detail.detail-player")) {
+    // A place's window as well as a person's. `personUnder` above stays
+    // people-only on purpose: a profile is something somebody holds, and a
+    // room holds nothing of the kind.
+    for (const panel of document.querySelectorAll(
+      ".detail.detail-player, .detail.detail-room"
+    )) {
       if (String(panel.dataset.dbref) !== String(view.dbref)) continue;
       const list = panel.querySelector(".person-log");
       const foot = panel.querySelector(".person-history .explorer-foot");
@@ -4227,9 +4255,16 @@ function makeApp(ctx, saved) {
         // to look like an empty week: what was said is kept for a few days and
         // then thrown away, and what was done to objects is in the change log
         // and goes back to the beginning of the world.
-        foot.textContent = view.full
-          ? "Speech and connections are kept for " + view.kept_days + " days."
-          : "You may see when " + view.name + " was connected, and no more.";
+        // A place remembers as far back as the change log goes, which is to
+        // the beginning of the world — nothing about it was written for this,
+        // so nothing about it is thrown away.
+        if (view.kept_days === null || view.kept_days === undefined) {
+          foot.textContent = "What arrived here, as far back as this world goes.";
+        } else {
+          foot.textContent = view.full
+            ? "Speech and connections are kept for " + view.kept_days + " days."
+            : "You may see when " + view.name + " was connected, and no more.";
+        }
       }
     }
   }

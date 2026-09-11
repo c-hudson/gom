@@ -5818,6 +5818,42 @@ mod tests {
     }
 
     #[test]
+    fn a_place_gets_the_same_window_with_what_only_fits_a_person_left_out() {
+        // The same shape — a row of icons over a pane — because a place is
+        // more than a table of settings too. What differs is the row.
+        let js = asset("app.js");
+        let panes = js
+            .split("const ROOM_PANES = [")
+            .nth(1)
+            .and_then(|rest| rest.split("];").next())
+            .expect("app.js has no room panes");
+        assert!(panes.contains("contents"), "a place does not show what is in it");
+        assert!(panes.contains("properties"), "no settings");
+        assert!(panes.contains("history"), "no history");
+        assert!(
+            !panes.contains("profiles"),
+            "a place is offered profiles, which it cannot hold: {panes}"
+        );
+        // "Contents", not "Inventory": a room does not carry what is in it.
+        assert!(panes.contains("Contents"), "{panes}");
+
+        // One window builder for both.
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(
+            opening.contains("case \"room\":") && opening.contains("personWindow(made, view)"),
+            "a place gets a window of its own rather than the same one"
+        );
+
+        // And no checkmarks on its history: a place has one kind, so boxes
+        // that only ever narrow a list to itself are controls that do nothing.
+        let pane = body_of(&js, "function personHistory(view) {");
+        assert!(
+            pane.contains("view.view === \"room\" ? [] : PERSON_BOXES"),
+            "a place is offered four boxes that all mean the same thing: {pane}"
+        );
+    }
+
+    #[test]
     fn the_row_of_icons_opens_on_what_somebody_is_carrying() {
         // Inventory first, because it is where the window opens and the row
         // reads in the order somebody meets it. It used to be reached by

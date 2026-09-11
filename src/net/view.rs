@@ -926,7 +926,13 @@ pub fn properties_event(
     target: Dbref,
 ) -> Option<Value> {
     let mut view = object_view(world, presence, viewer, target)?;
-    view.view = "properties";
+    // A place keeps its own window. This is the control that *reaches* a
+    // room's settings — the desktop's own right-click has nowhere else to send
+    // you — so forcing the bare table here would mean a room could never be
+    // opened as itself.
+    if !world.is_type(target, ObjType::Room) {
+        view.view = "properties";
+    }
     serde_json::to_value(view).ok()
 }
 
@@ -1010,6 +1016,12 @@ pub fn view_of(world: &World, id: Dbref) -> &'static str {
     // registry says does not apply, and `view_of` obeyed it regardless. So a
     // character carrying one was stuck with whatever it said and had no control
     // anywhere that could clear it.
+    // A place, like a person, is more than a table of settings: what is in it,
+    // what it is, and what has happened to it. The same window, with the parts
+    // that only make sense for somebody left out.
+    if object.otype == ObjType::Room {
+        return "room";
+    }
     if object.otype == ObjType::Player {
         // A person is not a box with a name on it either. What they are
         // carrying is worth showing — that is what the shelf used to do — but
