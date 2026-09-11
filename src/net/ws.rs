@@ -224,18 +224,25 @@ pub async fn handler(
 /// Turn serde's complaint into something an operator can act on.
 ///
 /// `unknown variant \`explore\`` is a true sentence and a useless one. It has
-/// exactly one cause: the page is newer than the world it is talking to. The
-/// page's files are read from disk on every request, so a deploy replaces them
-/// at once — while the world is a running process holding the binary it was
-/// started from, and only `@restart` replaces that. So a page that has been
-/// updated and a world that has not is not an edge case, it is the ordinary
-/// order of a deploy, and the message should say what to do about it.
+/// exactly one cause: the page is newer than the binary reading what it sends.
+/// The page's files are read from disk on every request, so a deploy replaces
+/// them at once, while a running process goes on holding the binary it was
+/// started from. A page that has been updated and a process that has not is
+/// not an edge case, it is the ordinary order of a deploy.
+///
+/// **And it is the gate that has not.** This runs in the half that holds the
+/// sockets, so this frame is parsed here and never reaches the world — which
+/// means `@restart`, which replaces only the world, cannot fix it however many
+/// times it is run. The message used to say to do exactly that, and anybody
+/// who followed it got the same error back and no way forward.
 fn explain_refusal(complaint: &str) -> String {
     if complaint.contains("unknown variant") {
         return format!(
-            "This desktop is newer than the world it is talking to, so the world \
-             does not know what it just asked for ({complaint}). Rebuild and \
-             @restart to load the new world; the page is already up to date."
+            "This desktop is newer than the server it is talking to, so the \
+             server does not know what it just asked for ({complaint}). This one \
+             needs the *whole* server restarted rather than @restart: the frame \
+             is read by the half that holds the sockets, and @restart replaces \
+             only the world behind it. The page is already up to date."
         );
     }
     format!("bad message: {complaint}")
@@ -348,20 +355,34 @@ async fn run(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_page_ahead_of_its_world_is_told_what_to_do_about_it() {
+    fn a_page_ahead_of_its_server_is_told_what_to_do_about_it() {
         // Reported: `bad message: unknown variant \`explore\`` — a true
         // sentence and a useless one. It has one cause and one cure, and
         // neither is in it. The page's files are read from disk on every
-        // request, so a deploy replaces them at once; the world is a running
-        // process holding the binary it started from, and only `@restart`
-        // replaces that. A page ahead of its world is the ordinary order of a
-        // deploy rather than an edge case.
+        // request, so a deploy replaces them at once, while a running process
+        // goes on holding the binary it started from.
         let said = explain_refusal("unknown variant `explore`, expected one of `cmd`");
-        assert!(said.contains("@restart"), "{said}");
-        assert!(said.contains("newer than the world"), "{said}");
         // The complaint is still in there: whoever reads this may want to know
         // which message it was.
         assert!(said.contains("explore"), "{said}");
+
+        // And the cure has to be the right one. This function runs in the half
+        // that holds the sockets, so the frame is parsed here and never
+        // reaches the world — which means `@restart` cannot fix it however
+        // many times it is run. The message used to say to do exactly that,
+        // and it was reported by somebody who had done it three times.
+        assert!(
+            said.contains("whole"),
+            "it does not say the whole server has to go: {said}"
+        );
+        assert!(
+            !said.contains("Rebuild and @restart"),
+            "it is still sending people round the loop that does not work: {said}"
+        );
+        assert!(
+            said.contains("@restart replaces"),
+            "it does not say why @restart is not the answer: {said}"
+        );
     }
 
     #[test]
