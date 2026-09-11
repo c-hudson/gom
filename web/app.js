@@ -2748,14 +2748,31 @@ function makeApp(ctx, saved) {
           square.tabIndex = 0;
           square.classList.add("map-room");
           if (cell.here) square.classList.add("map-here");
-          for (const dir of cell.exits) {
-            square.classList.add("map-link-" + dir);
+          for (const way of cell.exits) {
+            square.classList.add("map-link-" + way.dir);
             // A doorway through the wall and a path reaching out of it. One
             // element for both, because they are one thing: a way out is a
             // gap in the wall and the ground beyond it.
-            const way = document.createElement("span");
-            way.className = "map-way map-way-" + dir;
-            square.appendChild(way);
+            const path = document.createElement("span");
+            path.className = "map-way map-way-" + way.dir;
+            // A path that stops because there is nothing beyond it and one
+            // that stops because *you* have not been beyond it look the same
+            // drawn the same way, and only one of them is worth walking down.
+            if (!way.known) {
+              path.classList.add("map-way-unknown");
+              path.title = "A way out you have not taken";
+            }
+            square.appendChild(path);
+          }
+          // A floor above or below. Not a way out — planes are separate grids
+          // and no amount of walking north reaches one — so it is a mark on
+          // the square rather than a path off it.
+          for (const [flag, which] of [[cell.up, "up"], [cell.down, "down"]]) {
+            if (!flag) continue;
+            const stair = document.createElement("span");
+            stair.className = "map-stair map-stair-" + which;
+            stair.title = which === "up" ? "Somewhere above" : "Somewhere below";
+            square.appendChild(stair);
           }
           // How many are standing here. Only ever on the square underfoot —
           // the server says nothing about anywhere else, because a map of

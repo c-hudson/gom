@@ -16,6 +16,19 @@ use crate::db::grid::{self, Coords, Direction};
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
 
+/// One way out of a room, and whether it leads anywhere you have been.
+///
+/// The difference matters on a map: a path that stops because there is
+/// nothing beyond it and a path that stops because *you* have not been beyond
+/// it look the same drawn the same way, and only one of them is worth walking
+/// down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Way {
+    pub dir: &'static str,
+    /// Whether the room on the other side is one this player has been to.
+    pub known: bool,
+}
+
 /// One square of the map.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Cell {
@@ -27,7 +40,16 @@ pub struct Cell {
     /// True for the square the player is standing on.
     pub here: bool,
     /// Directions this room has ways out in, so the page can draw the links.
-    pub exits: Vec<&'static str>,
+    pub exits: Vec<Way>,
+    /// Whether there is a room this player has been to directly above or below
+    /// this one.
+    ///
+    /// Planes are independent grids — rooms only ever connect within one — so
+    /// a floor above is not reachable by walking north. Saying it is there is
+    /// the whole of what the map can usefully do about it: there is a
+    /// staircase somewhere, and this is which square it is over.
+    pub up: bool,
+    pub down: bool,
     /// How many people are standing here, for the square underfoot.
     ///
     /// Only for that one square, and deliberately. The server knows who is in
@@ -83,6 +105,33 @@ fn exits_of(world: &World, room: Dbref) -> Vec<&'static str> {
         .collect()
 }
 
+/// Which ways out a room has, and which of them lead anywhere you have been.
+fn ways_of(
+    world: &World,
+    room: Dbref,
+    visited: &[Dbref],
+    here: Dbref,
+) -> Vec<Way> {
+    Direction::ALL
+        .into_iter()
+        .filter_map(|dir| {
+            let exit = grid::exit_in_direction(world, room, dir)?;
+            if world.get(exit)?.has_flag("DARK") {
+                return None;
+            }
+            // Where it goes, if it goes anywhere at all. An exit with no
+            // destination is a way out that is still a way out — it is drawn,
+            // and it is drawn as leading nowhere you know.
+            let beyond = world.get(exit).map(|e| e.destination);
+            let known = beyond.is_some_and(|to| to == here || visited.contains(&to));
+            Some(Way {
+                dir: dir.name(),
+                known,
+            })
+        })
+        .collect()
+}
+
 /// Build the map a player should see.
 /// The room something is in, however deep inside other things it is.
 ///
@@ -119,6 +168,28 @@ pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
 
     let visited = movement::visited(world, viewer);
 
+    // Every room this player has been to on the floor above and the floor
+    // below, by where it sits. Gathered once rather than looked up per square:
+    // this runs on every command, and a scan of the whole store for each of
+    // forty-nine squares is a scan too many.
+    //
+    // Only rooms they have been to. A staircase to somewhere nobody has been
+    // is not something a map of where you have been should be pointing at.
+    let mut stacked: std::collections::HashSet<(i64, i64, i64)> =
+        std::collections::HashSet::new();
+    for room in world.iter().filter(|o| o.otype == ObjType::Room) {
+        if !visited.contains(&room.id) {
+            continue;
+        }
+        let Some(at) = grid::coords(world, room.id) else {
+            continue;
+        };
+        if !at.is_on_grid() || (at.plane - centre.plane).abs() != 1 {
+            continue;
+        }
+        stacked.insert((at.x, at.y, at.plane));
+    }
+
     let mut cells: Vec<Cell> = world
         .iter()
         .filter(|o| o.otype == ObjType::Room)
@@ -146,7 +217,9 @@ pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
                 dbref: room.id.as_i64(),
                 name: room.name.clone(),
                 here: underfoot,
-                exits: exits_of(world, room.id),
+                exits: ways_of(world, room.id, &visited, here),
+                up: stacked.contains(&(at.x, at.y, at.plane + 1)),
+                down: stacked.contains(&(at.x, at.y, at.plane - 1)),
                 people: underfoot.then(|| people_in(world, room.id)),
             })
         })
@@ -326,7 +399,51 @@ mod tests {
         walk(&mut w, alice, "north");
         let v = map_view(&w, alice, 3).unwrap();
         let hall = v.cells.iter().find(|c| c.name == "Hall").unwrap();
-        assert_eq!(hall.exits, vec!["north", "south"]);
+        let dirs: Vec<&str> = hall.exits.iter().map(|w| w.dir).collect();
+        assert_eq!(dirs, vec!["north", "south"]);
+
+        // And whether each one leads anywhere this player has been. She walked
+        // north *into* the Hall, so the way she came is the one going back
+        // south to Limbo; the Gallery beyond the north door she has never
+        // seen, and a path to it should not look like a path to anywhere.
+        let north = hall.exits.iter().find(|w| w.dir == "north").unwrap();
+        let south = hall.exits.iter().find(|w| w.dir == "south").unwrap();
+        assert!(south.known, "the way she came is not marked as known");
+        assert!(!north.known, "a room she has never entered is marked as known");
+    }
+
+    #[test]
+    fn a_floor_above_is_said_to_be_there_rather_than_drawn() {
+        // Planes are independent grids — rooms only ever connect within one —
+        // so a floor above is not reachable by walking north. Saying it is
+        // there is the whole of what a flat map can usefully do about it.
+        let (mut w, alice) = scene();
+        let here = w.get(alice).unwrap().location;
+        let under = grid::coords(&w, here).unwrap();
+
+        let attic = w.create(ObjType::Room, "Attic", Dbref::GOD).unwrap();
+        grid::set_coords(
+            &mut w,
+            attic,
+            Coords {
+                x: under.x,
+                y: under.y,
+                plane: under.plane + 1,
+            },
+        )
+        .unwrap();
+
+        // Not yet: a staircase to somewhere nobody has been is not something a
+        // map of where you *have* been should be pointing at.
+        let before = map_view(&w, alice, 3).unwrap();
+        let square = before.cells.iter().find(|c| c.here).unwrap();
+        assert!(!square.up, "a room nobody has been to is already on the map");
+
+        movement::mark_visited(&mut w, alice, attic);
+        let after = map_view(&w, alice, 3).unwrap();
+        let square = after.cells.iter().find(|c| c.here).unwrap();
+        assert!(square.up, "the floor above is not marked");
+        assert!(!square.down, "there is nothing below, and it says there is");
     }
 
     #[test]

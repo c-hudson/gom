@@ -5982,6 +5982,7 @@ mod tests {
                     | "--map-gutter"
                     | "--map-mortar"
                     | "--map-door"
+                    | "--map-stone"
                     | "--input-height"
             ) {
                 continue;
@@ -6409,14 +6410,22 @@ mod tests {
             .and_then(|rest| rest.split('}').next())
             .expect("a visited room is not styled");
         assert!(room.contains("var(--map-floor)"), "the floor is not coloured: {room}");
-        // The wall is drawn inside the square. A border would grow it, and
-        // every square growing is a grid whose gutters no longer line up with
-        // the paths running through them.
+        // The wall is a course of stones with a joint between each, not one
+        // flat line. A border cannot do it — it is one colour per side — and
+        // `border-image`, which could, gives up the repeat on the left and
+        // right edges and stretches a single stone the whole height.
         assert!(
-            room.contains("inset") && room.contains("var(--map-wall)"),
-            "the wall is not drawn inside the square: {room}"
+            room.contains("var(--map-wall)") && room.contains("var(--map-joint)"),
+            "the wall has no stones in it: {room}"
         );
-        assert!(!room.contains("border:"), "a border would grow the square: {room}");
+        assert!(
+            room.matches("repeating-linear-gradient").count() >= 4,
+            "fewer than four walls are laid: {room}"
+        );
+        assert!(
+            room.contains("background-repeat"),
+            "the courses do not repeat, so each wall is one stone: {room}"
+        );
 
         // A way out is a gap in the wall and the ground beyond it — one
         // element doing both, because they are one thing.
@@ -6432,6 +6441,59 @@ mod tests {
         let js = asset("app.js");
         let drawing = body_of(&js, "function drawMap(view) {");
         assert!(drawing.contains("map-way map-way-"), "nothing draws one");
+    }
+
+    #[test]
+    fn a_way_you_have_not_taken_does_not_look_like_one_you_have() {
+        // A path that stops because there is nothing beyond it and one that
+        // stops because *you* have not been beyond it look the same drawn the
+        // same way, and only one of them is worth walking down.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(
+            drawing.contains("if (!way.known)") && drawing.contains("map-way-unknown"),
+            "every way out is drawn alike: {drawing}"
+        );
+        let css = asset("desktop.css");
+        assert!(css.contains(".map-way-unknown {"), "and nothing says how");
+
+        // The server is what knows: whether the room beyond has been entered
+        // is fog, and fog is not the page's to decide.
+        let rust = std::fs::read_to_string("src/net/map.rs").expect("src/net/map.rs");
+        assert!(
+            rust.contains("visited.contains(&to)"),
+            "the page is left to guess what it has seen"
+        );
+    }
+
+    #[test]
+    fn a_floor_above_or_below_is_marked_rather_than_drawn() {
+        // Planes are independent grids — rooms only ever connect within one —
+        // so a floor above is not reachable by walking north, and drawing it
+        // as a way off the square would be drawing a lie.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(
+            drawing.contains("[cell.up, \"up\"], [cell.down, \"down\"]"),
+            "nothing marks a floor above or below: {drawing}"
+        );
+        let css = asset("desktop.css");
+        for mark in [".map-stair-up", ".map-stair-down"] {
+            assert!(css.contains(mark), "{mark} is not drawn");
+        }
+        // And only for somewhere this player has been. A staircase to a room
+        // nobody has entered is not something a map of where you *have* been
+        // should point at.
+        let rust = std::fs::read_to_string("src/net/map.rs").expect("src/net/map.rs");
+        let gathering = rust
+            .split("let mut stacked:")
+            .nth(1)
+            .and_then(|rest| rest.split("let mut cells").next())
+            .expect("nothing gathers the floors above and below");
+        assert!(
+            gathering.contains("visited.contains(&room.id)"),
+            "a room nobody has been to is put on the map: {gathering}"
+        );
     }
 
     #[test]
