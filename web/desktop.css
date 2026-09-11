@@ -355,42 +355,6 @@ html, body {
 .icon-player .icon-art { border-color: var(--accent-faint); }
 .icon-picture .icon-art { border-style: double; border-width: 3px; }
 
-/* The one icon that stands for everyone a crowded room did not show
-   separately. Four faces on it, so it is worth glancing at rather than
-   merely counting. */
-.crowd-art {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  gap: 2px;
-  padding: 3px;
-  position: relative;
-  border-style: dashed;
-}
-
-.crowd-face {
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--surface-strong);
-  background-size: cover;
-  background-position: center;
-  font-size: 0.7rem;
-  color: var(--ink-dim);
-}
-
-.crowd-count {
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  padding: 0 0.25rem;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 0.62rem;
-  font-weight: 700;
-}
-
 /* Someone who has closed their window. Their body is still standing here. */
 .icon-asleep .icon-art { opacity: 0.4; border-style: dashed; }
 .icon-asleep .icon-label { color: var(--ink-dim); }

@@ -3929,6 +3929,40 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_draws_things_and_the_title_bar_draws_people() {
+        // Drawn in both places, the icon column — the biggest part of the
+        // screen — was mostly faces you cannot pick up, and the things you can
+        // were pushed down past them. People moved to the title bar; the
+        // column keeps what there is something to do with.
+        // Raw for this one: what is being checked is a string literal, and
+        // `code_only` empties strings. Safe because the comment above the
+        // filter does not spell the test out.
+        let raw = asset("app.js");
+        let drawn = body_of(&raw, "function drawIcons(");
+        assert!(
+            drawn.contains("kind !== \"player\""),
+            "the column still draws people:\n{drawn}"
+        );
+        let js = code_only(&raw);
+
+        // The crowd icon stood for the people a full room did not show
+        // separately, so it goes where they went. The server still folds them
+        // and the title bar still reads the fold — only the icon is gone.
+        assert!(
+            !js.contains("function makeCrowd("),
+            "the crowd icon is still built, and nothing draws it"
+        );
+        assert!(
+            js.contains("function openCrowd("),
+            "the list behind the title bar's count went with it"
+        );
+        assert!(
+            !asset("desktop.css").contains(".crowd-art"),
+            "the crowd icon's stylesheet outlived the icon"
+        );
+    }
+
+    #[test]
     fn a_crowded_title_bar_says_how_many_it_left_out() {
         // Nothing hidden without saying so. The strip shrinks to its floor on
         // its own; past that it has to drop people, and a bar that quietly
@@ -4493,7 +4527,11 @@ mod tests {
         let js = asset("app.js");
         for drawn in [
             "paint(art, entry.icon, entry)",
-            "paint(mini, face.icon, face)",
+            // The title bar's faces. This replaced the crowd icon's, which
+            // went when people came off the desktop — the rule is that a
+            // picture is framed wherever it is drawn, so the list follows the
+            // drawing rather than staying as it was.
+            "paint(face, entry.icon, entry)",
             "paint(art, entry.image, entry)",
             "paint(shown, art, view)",
         ] {

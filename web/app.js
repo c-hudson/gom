@@ -1066,7 +1066,6 @@ function makeApp(ctx, saved) {
     showBackdrop(view);
 
     drawIcons(view.contents);
-    if (view.crowd) icons.appendChild(makeCrowd(view.crowd));
   }
 
   // ---- Who is here, on the title bar ----
@@ -1195,46 +1194,7 @@ function makeApp(ctx, saved) {
     openOrClose(Number(face.dataset.dbref));
   });
 
-  /** The one icon that stands for everyone the room did not show separately. */
-  function makeCrowd(crowd) {
-    const cell = document.createElement("div");
-    cell.className = "icon icon-crowd";
-    cell.tabIndex = 0;
-    cell.title = crowd.count + " more here";
-    cell.dataset.crowd = "1";
-
-    const art = document.createElement("div");
-    art.className = "icon-art crowd-art";
-    // Four faces on the icon, the most recent arrivals among those folded in,
-    // which is what makes it worth glancing at rather than merely counting.
-    for (const face of crowd.faces) {
-      const mini = document.createElement("span");
-      mini.className = "crowd-face";
-      if (face.icon) {
-        paint(mini, face.icon, face);
-      } else {
-        mini.textContent = initial(face.name);
-      }
-      mini.title = face.name;
-      art.appendChild(mini);
-    }
-
-    const count = document.createElement("span");
-    count.className = "crowd-count";
-    count.textContent = "+" + crowd.count;
-    art.appendChild(count);
-
-    const label = document.createElement("span");
-    label.className = "icon-label";
-    label.textContent = crowd.count + (crowd.count === 1 ? " other" : " others");
-
-    cell.append(art, label);
-    // Kept on the element, so opening it needs nothing from the server.
-    cell.crowd = crowd;
-    return cell;
-  }
-
-  /** The window that opens on the crowd icon: everyone folded into it. */
+  /** Everyone the title bar's count stands for. */
   function openCrowd(crowd) {
     const made = makeWindow({
       key: "crowd",
@@ -1710,8 +1670,13 @@ function makeApp(ctx, saved) {
   }
 
   function drawIcons(contents) {
-    lastContents = contents;
-    const order = arranged(contents);
+    // Things only. Who is standing here is drawn on the world window's title
+    // bar, and drawing them twice made the busiest part of the screen the one
+    // with the least in it that you could pick up and move.
+    lastContents = contents.filter(function (entry) {
+      return entry.kind !== "player";
+    });
+    const order = arranged(lastContents);
     placeNewcomers(order);
     spreadOut(order);
     icons.replaceChildren();
@@ -2214,10 +2179,6 @@ function makeApp(ctx, saved) {
   bind(icons, "dblclick", function (event) {
     const cell = event.target.closest(".icon");
     if (!cell) return;
-    if (cell.dataset.crowd) {
-      openCrowd(cell.crowd);
-      return;
-    }
     openOrClose(Number(cell.dataset.dbref));
   });
 
@@ -2232,10 +2193,6 @@ function makeApp(ctx, saved) {
     const cell = event.target.closest(".icon");
     if (!cell) return;
     event.preventDefault();
-    if (cell.dataset.crowd) {
-      openCrowd(cell.crowd);
-      return;
-    }
     openOrClose(Number(cell.dataset.dbref));
   });
 
@@ -2530,7 +2487,7 @@ function makeApp(ctx, saved) {
   /** The object underneath the pointer, if a picture can be dropped on it. */
   function dropTargetAt(target) {
     const cell = target.closest(".icon");
-    if (cell && !cell.dataset.crowd) return cell;
+    if (cell) return cell;
     // An open window is a target too, so a picture can be dropped on something
     // you are already looking at rather than hunted for in the column again.
     const panel = target.closest(".detail");
