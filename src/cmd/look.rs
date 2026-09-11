@@ -33,29 +33,56 @@ fn cmd_look(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 /// Every candidate is tried for an exact name first, and only then for a
 /// partial one. Otherwise a thing actually named `lamp` could lose to a
 /// `Brass Lamp` that merely happened to be nearer.
+///
+/// The first of [`candidates`], which is where the searching actually happens.
+/// When two things tie exactly — same place, matched the same way — this picks
+/// one of them, and which one is an accident of the order they were made in.
+/// That is fine for looking and not fine for anything that cannot be undone;
+/// see [`candidates`] for how to tell a real tie from a decided one.
 pub fn resolve(world: &World, actor: Dbref, name: &str) -> Option<Dbref> {
+    candidates(world, actor, name).first().copied()
+}
+
+/// Everything `name` could mean, from where the actor is standing.
+///
+/// Empty when nothing answers to it, and longer than one only when the tie is
+/// a genuine one: two things in the same place, matched the same way, with
+/// nothing in the rules to separate them. The orderings [`resolve`] applies —
+/// nearest first, exact before partial — are decisions rather than coin
+/// tosses, so a lamp you are carrying and a lamp on the floor come back as one
+/// answer, not as an ambiguity.
+///
+/// Which makes this the thing to ask before doing something irreversible. A
+/// command that destroys should not pick between two identical names on the
+/// strength of which was created first.
+pub fn candidates(world: &World, actor: Dbref, name: &str) -> Vec<Dbref> {
     let name = name.trim();
     if name.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let here = world.get(actor)?.location;
+    let Some(here) = world.get(actor).map(|o| o.location) else {
+        return Vec::new();
+    };
 
     if name.eq_ignore_ascii_case("me") || name.eq_ignore_ascii_case("self") {
-        return Some(actor);
+        return vec![actor];
     }
     if name.eq_ignore_ascii_case("here") {
-        return world.exists(here).then_some(here);
+        return if world.exists(here) { vec![here] } else { Vec::new() };
     }
     // Only an explicit `#7` is a dbref; a bare `7` stays a name, or a thing
-    // called "7" could never be referred to.
+    // called "7" could never be referred to. Always exactly one thing, which
+    // is what makes it the way out of an ambiguity.
     if name.starts_with('#')
         && let Ok(dbref) = name.parse::<Dbref>()
         && world.exists(dbref)
     {
-        return Some(dbref);
+        return vec![dbref];
     }
 
-    // Nearest first, and within that, exact before partial.
+    // Nearest first, and within that, exact before partial. The first group
+    // with anything in it is the answer — everything in that group, because
+    // within a group there is nothing left to choose by.
     for exact in [true, false] {
         let hit = |id: &&Dbref| {
             world.get(**id).is_some_and(|o| {
@@ -66,18 +93,26 @@ pub fn resolve(world: &World, actor: Dbref, name: &str) -> Option<Dbref> {
                 }
             })
         };
-        if let Some(carried) = world.get(actor)?.contents.iter().find(hit) {
-            return Some(*carried);
+        let Some(carrier) = world.get(actor) else {
+            return Vec::new();
+        };
+        let carried: Vec<Dbref> = carrier.contents.iter().filter(hit).copied().collect();
+        if !carried.is_empty() {
+            return carried;
         }
-        let room = world.get(here)?;
-        if let Some(present) = room.contents.iter().find(hit) {
-            return Some(*present);
+        let Some(room) = world.get(here) else {
+            return Vec::new();
+        };
+        let present: Vec<Dbref> = room.contents.iter().filter(hit).copied().collect();
+        if !present.is_empty() {
+            return present;
         }
-        if let Some(way) = room.exits.iter().find(hit) {
-            return Some(*way);
+        let ways: Vec<Dbref> = room.exits.iter().filter(hit).copied().collect();
+        if !ways.is_empty() {
+            return ways;
         }
     }
-    None
+    Vec::new()
 }
 
 /// Describe one thing to the actor.
@@ -196,6 +231,46 @@ mod tests {
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
         (w, alice, hall)
+    }
+
+    #[test]
+    fn an_ordering_that_decides_is_not_an_ambiguity() {
+        // The two rules `resolve` applies are decisions, and `candidates` has
+        // to keep them decisions or the whole thing collapses into "there is
+        // more than one of these" for names that have always worked.
+        let (mut w, alice, _) = scene();
+        let here = w.get(alice).unwrap().location;
+
+        // Nearest first: the one in her hands, not both.
+        let held = w.create(ObjType::Thing, "lamp", alice).unwrap();
+        let dropped = w.create(ObjType::Thing, "lamp", alice).unwrap();
+        w.move_to(held, alice).unwrap();
+        w.move_to(dropped, here).unwrap();
+        assert_eq!(candidates(&w, alice, "lamp"), vec![held]);
+
+        // Exact before partial: a thing actually called "torch" beats one that
+        // merely begins with it, and is one answer rather than two.
+        let exact = w.create(ObjType::Thing, "torch", alice).unwrap();
+        let longer = w.create(ObjType::Thing, "torchlight", alice).unwrap();
+        w.move_to(exact, here).unwrap();
+        w.move_to(longer, here).unwrap();
+        assert_eq!(candidates(&w, alice, "torch"), vec![exact]);
+
+        // And a real tie is a real tie: same place, matched the same way.
+        let one = w.create(ObjType::Thing, "a sound", alice).unwrap();
+        let two = w.create(ObjType::Thing, "a sound", alice).unwrap();
+        w.move_to(one, here).unwrap();
+        w.move_to(two, here).unwrap();
+        assert_eq!(candidates(&w, alice, "a sound"), vec![one, two]);
+
+        // A number is never a tie, which is what makes it the way out of one.
+        assert_eq!(
+            candidates(&w, alice, &format!("#{}", two.as_i64())),
+            vec![two]
+        );
+
+        // And nothing at all is nothing, not an ambiguity.
+        assert!(candidates(&w, alice, "nothing like that").is_empty());
     }
 
     fn run(world: &mut World, actor: Dbref, line: &str) -> Vec<String> {

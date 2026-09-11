@@ -228,10 +228,39 @@ fn cmd_destroy(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     if what.is_empty() {
         return Err(CmdError::NeedsArgument("@destroy <object>"));
     }
-    // Destroying is its own permission, so a profile can allow changing
-    // something without allowing its removal.
-    let id = look::resolve(ctx.world, ctx.actor, what)
-        .ok_or_else(|| fail(format!("You see no \"{what}\" here.")))?;
+    // Which one, and only if there is no doubt about it.
+    //
+    // `resolve` settles a tie by taking the first thing it comes across, and
+    // in the same room with the same name that is the order they were created
+    // in — which is not something anybody typing a name knows or should have
+    // to. For looking, guessing costs a second look. For this, it costs the
+    // wrong object, permanently. So it is refused, and the way past it is the
+    // number, which can only mean one thing.
+    let found = look::candidates(ctx.world, ctx.actor, what);
+    let [id] = found[..] else {
+        if found.is_empty() {
+            return Err(fail(format!("You see no \"{what}\" here.")));
+        }
+        // Named, so the number is to hand rather than something to go and
+        // look up. Capped because this is one line at a terminal and a script
+        // can make a hundred of anything; past a few, the count is the useful
+        // part and `@find` is the tool for the rest.
+        const NAMED: usize = 6;
+        let mut each: Vec<String> = found
+            .iter()
+            .take(NAMED)
+            .filter_map(|id| ctx.world.get(*id))
+            .map(|o| o.dbref_name())
+            .collect();
+        if found.len() > NAMED {
+            each.push(format!("and {} more", found.len() - NAMED));
+        }
+        return Err(fail(format!(
+            "There is more than one \"{what}\" here: {}. \
+             Destroy it by number, so there is no doubt which.",
+            each.join(", ")
+        )));
+    };
     let name = ctx.world.expect(id)?.name.clone();
     if !may_destroy(ctx.world, ctx.actor, id) {
         return Err(fail(format!("You are not allowed to destroy {name}.")));
@@ -691,6 +720,77 @@ mod tests {
         w.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
         run(&mut w, &p, Dbref::GOD, "@destroy Trinket");
         assert!(!w.exists(hers));
+    }
+
+    #[test]
+    fn two_things_of_the_same_name_are_not_destroyed_by_guesswork() {
+        // Reported: `@destroy "a sound"` with two of them in the room. One of
+        // them went, and which one was decided by the order they happened to
+        // be created in — which is not something the person typing the name
+        // knows, or could have meant.
+        let (mut w, p, alice) = scene();
+        let first = w.create(ObjType::Thing, "a sound", alice).unwrap();
+        let second = w.create(ObjType::Thing, "a sound", alice).unwrap();
+        let here = w.get(alice).unwrap().location;
+        w.move_to(first, here).unwrap();
+        w.move_to(second, here).unwrap();
+
+        let reply = said(&mut w, &p, alice, "@destroy a sound");
+        assert!(reply.contains("more than one"), "{reply}");
+        // Both still there. Refusing and then destroying one anyway would be
+        // the worst of both.
+        assert!(w.exists(first) && w.exists(second), "something was destroyed");
+
+        // And it says which ones, by the number that can only mean one thing.
+        assert!(
+            reply.contains(&format!("#{}", first.as_i64()))
+                && reply.contains(&format!("#{}", second.as_i64())),
+            "it does not say which ones: {reply}"
+        );
+
+        // A script can make a hundred of anything, and this is one line at a
+        // terminal. Past a few, the count is the useful part.
+        let many: Vec<Dbref> = (0..9)
+            .map(|_| {
+                let it = w.create(ObjType::Thing, "a hum", alice).unwrap();
+                w.move_to(it, here).unwrap();
+                it
+            })
+            .collect();
+        let crowded = said(&mut w, &p, alice, "@destroy a hum");
+        assert!(crowded.contains("more than one"), "{crowded}");
+        assert!(crowded.contains("and 3 more"), "it listed all nine: {crowded}");
+        assert!(
+            many.iter().all(|id| w.exists(*id)),
+            "something was destroyed"
+        );
+
+        // That number is the way past it, and it takes the one it names.
+        run(&mut w, &p, alice, &format!("@destroy #{}", second.as_i64()));
+        assert!(!w.exists(second), "the number was not obeyed");
+        assert!(w.exists(first), "it took the wrong one");
+
+        // With only one left, the name is unambiguous again.
+        run(&mut w, &p, alice, "@destroy a sound");
+        assert!(!w.exists(first));
+    }
+
+    #[test]
+    fn what_you_are_carrying_is_still_not_an_ambiguity() {
+        // Nearest-first is a decision, not a tie. `@destroy lamp` while
+        // holding one has always meant the one in your hands, and refusing
+        // that as ambiguous would break a rule people rely on to say which
+        // lamp they mean in the first place.
+        let (mut w, p, alice) = scene();
+        let mine = w.create(ObjType::Thing, "lamp", alice).unwrap();
+        let theirs = w.create(ObjType::Thing, "lamp", alice).unwrap();
+        let here = w.get(alice).unwrap().location;
+        w.move_to(mine, alice).unwrap();
+        w.move_to(theirs, here).unwrap();
+
+        run(&mut w, &p, alice, "@destroy lamp");
+        assert!(!w.exists(mine), "the one in her hands survived");
+        assert!(w.exists(theirs), "it reached past the one she was holding");
     }
 
     #[test]
