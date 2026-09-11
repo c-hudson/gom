@@ -57,8 +57,8 @@ pub static COMMANDS: &[Command] = &[
     },
     Command {
         name: "@reload",
-        aliases: &["@certs"],
-        help: "@reload — re-read the TLS certificate, without stopping.",
+        aliases: &[],
+        help: "@reload — pick up a new binary and a renewed certificate.",
         handler: cmd_reload,
     },
     Command {
@@ -66,12 +66,6 @@ pub static COMMANDS: &[Command] = &[
         aliases: &[],
         help: "@profiles [name] — open the profile editor, or list them.",
         handler: cmd_profiles,
-    },
-    Command {
-        name: "@restart",
-        aliases: &[],
-        help: "@restart — load a new server binary. Nobody is disconnected.",
-        handler: cmd_restart,
     },
     Command {
         name: "@boot",
@@ -630,54 +624,53 @@ fn cmd_wall(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     Ok(())
 }
 
-/// Re-read the TLS certificate after it has been renewed.
+/// Pick up everything a running server can be given without being stopped.
 ///
-/// God only, and the narrowest of the three ways to do it: `SIGHUP` is what a
-/// renewal hook sends, `@restart` replaces the whole world, and this changes
-/// one thing without stopping anything. It exists so that whoever runs the MUD
-/// does not need a shell on the machine to pick up a new certificate.
+/// God only, and one command rather than the two this used to be. `@reload`
+/// re-read the certificate and `@restart` replaced the world — but replacing
+/// the world *already* re-read the certificate on the way past, in
+/// [`crate::net::supervise`], so one was a strict subset of the other and
+/// anybody who wanted both had to know which order to type them in.
 ///
-/// The answer arrives a moment later and from somewhere else. The certificate
-/// is the gate's, not this process's, so all a command can do is ask — and the
-/// gate replies straight down the asker's own connection, which it is holding.
+/// What is lost is only what was never written down: scripts that were
+/// running, panels half built, windows that were open. The database is saved
+/// before the world goes and loaded after. Nobody is disconnected — the
+/// sockets are held by the other half, which is the entire reason GOM is two
+/// processes.
+///
+/// Certificates alone, stopping nothing, is still `SIGHUP`, which is what a
+/// renewal hook sends anyway. This is for a person, and a person who has just
+/// renewed a certificate has almost always just built something too.
+///
+/// Part of the answer arrives a moment later and from somewhere else. The
+/// certificate is the gate's, not this process's, so all a command can do is
+/// ask — and the gate replies straight down the asker's own connection, which
+/// it is holding.
 fn cmd_reload(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     only_god(ctx)?;
     if !args.trim().is_empty() {
         return Err(fail(
-            "@reload takes nothing. It re-reads the certificate named in the \
-             configuration, or found beside the server.",
+            "@reload takes nothing. It re-reads the certificate and replaces \
+             the world with whatever binary is now on disk.",
         ));
-    }
-    ctx.reply("Asking for the certificate to be re-read.");
-    ctx.reload_certificates = true;
-    Ok(())
-}
-
-/// Replace the running world with whatever binary is now on disk.
-///
-/// God only. This is the sharpest tool in the server: it ends the process
-/// everything in the world lives in. What it does *not* end is anybody's
-/// connection — those are held by the other half, which is the entire reason
-/// GOM is two processes.
-///
-/// The world is saved before it goes and reloaded after, so nothing in the
-/// database is lost. What is lost is what was never written down: scripts that
-/// were running, panels half built, windows that were open. A desktop redraws
-/// and hides most of it; a script mid-`wait` does not come back.
-fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
-    only_god(ctx)?;
-    if !args.trim().is_empty() {
-        return Err(fail("@restart takes nothing. It replaces the whole world."));
     }
     // The binary that would be run is checked before this one is given up.
     // `--check` already exists and loads the configuration exactly as a real
     // start would, so a broken deploy is refused here — while there is still a
     // world to refuse it — rather than discovered as a world that will not come
     // back. Worth the moment it takes: the alternative is a MUD that is down.
+    //
+    // The certificate is still re-read, and that is the point of doing it this
+    // way round rather than refusing the whole command: somebody whose build
+    // is broken and whose certificate has expired needs the half that works,
+    // and telling them to go and find `SIGHUP` would be a poor answer.
     if let Err(why) = check_replacement() {
-        return Err(fail(format!(
-            "Not restarting: {why} The world you have is still running."
-        )));
+        ctx.reply(format!(
+            "Not replacing the world: {why} The one you have is still running."
+        ));
+        ctx.reply("Asking for the certificate to be re-read anyway.");
+        ctx.reload_certificates = true;
+        return Ok(());
     }
 
     // What is running, and what is about to be. Said now rather than only
@@ -696,7 +689,7 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
     // And which half this will not touch.
     //
-    // `@restart` replaces the world. The gate in front of it — the listener,
+    // `@reload` replaces the world. The gate in front of it — the listener,
     // every open socket, the TLS setup, the login page, the routes — is the
     // same process it has always been, and a rebuild does not reach it. That
     // used to be something people found out by running this three times and
@@ -707,9 +700,16 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     {
         ctx.reply(format!(
             "The gate in front of this world is still running {gate}. \
-             @restart does not replace it — that needs the server restarted."
+             @reload does not replace it — that needs the server restarted."
         ));
     }
+    // Asked for before the world is given up, so that the answer comes back
+    // while there is still somebody here to make sense of it. The supervisor
+    // re-reads the certificate again when it starts the replacement; this one
+    // is what gets a *reply*, and a renewal that failed is worth hearing about
+    // from the command that asked for it.
+    ctx.reply("Asking for the certificate to be re-read.");
+    ctx.reload_certificates = true;
     ctx.reply("Saving. You will be told when the new world is up.");
     ctx.restart = true;
     Ok(())
@@ -718,7 +718,7 @@ fn cmd_restart(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 /// Run the binary that would replace this world, and see whether it starts.
 fn check_replacement() -> Result<(), String> {
     // The path taken at startup, not `current_exe`. Rebuilding is the whole
-    // reason anybody types `@restart`, and a rebuild unlinks the running
+    // reason anybody types `@reload`, and a rebuild unlinks the running
     // binary — after which `current_exe` names a file that no longer exists
     // and this check refuses every restart, which is the one moment it must
     // not.
@@ -735,8 +735,29 @@ fn check_replacement() -> Result<(), String> {
     // The reason, not merely the fact. An operator who has just deployed
     // something broken wants to know what is wrong with it.
     let said = String::from_utf8_lossy(&output.stderr);
-    let first = said.lines().last().unwrap_or("it would not start").trim();
-    Err(format!("{} says: {first}.", binary.display()))
+    // All of it to the log. A parse error is five lines with a caret under the
+    // offending column, which is exactly what somebody fixing it wants and is
+    // not what a line of MUD output can carry.
+    tracing::error!(binary = %binary.display(), "{}", said.trim());
+    Err(format!("{} says: {}.", binary.display(), why_it_failed(&said)))
+}
+
+/// The one line of a failed `--check` worth putting in front of a person.
+///
+/// The *first* line that says anything, not the last. A configuration error
+/// leads with the file and the position and then draws a caret under the
+/// column, so the last line is the fragment without the context — and, because
+/// the output ends with a blank line, `lines().last()` was the blank one.
+/// Somebody whose deploy was broken was told `says: .` and nothing else.
+fn why_it_failed(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("it would not start");
+    // The binary is already named by the caller, and it names itself again at
+    // the front of everything it prints.
+    line.strip_prefix("gom: ").unwrap_or(line).to_string()
 }
 
 fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
@@ -1009,6 +1030,33 @@ mod tests {
     use crate::db::bootstrap::bootstrap;
     use crate::db::world::World;
     use crate::session::Presence;
+
+    #[test]
+    fn a_deploy_that_will_not_start_is_told_what_is_wrong_with_it() {
+        // Reported by running it: a broken configuration answered
+        // "gom says: ." — a sentence with the reason cut out of it.
+        //
+        // Two things went wrong at once. `--check` writes a parse error as
+        // several lines with a caret under the offending column and a blank
+        // line after it, so the *last* line was the blank one; and the last
+        // line would have been the wrong one to pick anyway, because the
+        // context — which file, which line, which column — is at the front.
+        let said = why_it_failed(
+            "gom: parsing config file /srv/gom.toml: TOML parse error at line 1, column 6\n               |\n1 | this is not toml\n  |      ^\nkey with no value, expected `=`\n\n",
+        );
+        assert!(said.contains("/srv/gom.toml"), "no file named: {said}");
+        assert!(said.contains("line 1, column 6"), "no position: {said}");
+        // The caller already names the binary, and this named it again.
+        assert!(!said.starts_with("gom: "), "it says its own name twice: {said}");
+    }
+
+    #[test]
+    fn a_deploy_that_fails_silently_still_says_something() {
+        // Nothing on stderr at all — a binary that exits non-zero without a
+        // word. There is still a sentence to finish.
+        assert_eq!(why_it_failed(""), "it would not start");
+        assert_eq!(why_it_failed("\n  \n\n"), "it would not start");
+    }
 
     fn scene() -> (World, Presence, Dbref) {
         let mut w = World::new();

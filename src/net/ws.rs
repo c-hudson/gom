@@ -232,16 +232,16 @@ pub async fn handler(
 ///
 /// It used to be the gate that had not, and the gate cannot be replaced while
 /// anybody is connected — so the honest advice was to restart the whole server,
-/// and somebody who ran `@restart` three times was right to be annoyed. Frames
+/// and somebody who ran `@reload` three times was right to be annoyed. Frames
 /// now cross as text and are read [in the world](crate::net::Hub::message), so
-/// the half that needs the new build is the half `@restart` replaces, and the
+/// the half that needs the new build is the half `@reload` replaces, and the
 /// obvious cure is the one that works.
 pub(crate) fn explain_refusal(complaint: &str) -> String {
     if complaint.contains("unknown variant") {
         return format!(
             "This desktop is newer than the world it is talking to, so the \
              world does not know what it just asked for ({complaint}). Rebuild \
-             and @restart. The page is already up to date."
+             and @reload. The page is already up to date."
         );
     }
     format!("bad message: {complaint}")
@@ -321,7 +321,7 @@ async fn run(
                 // half had to know every message the page can send, and this
                 // half is the one holding the sockets — it cannot be replaced
                 // without dropping everybody, so anything it has to know is
-                // something `@restart` cannot teach it.
+                // something `@reload` cannot teach it.
                 //
                 // The cost is that a malformed frame is refused a round trip
                 // later instead of on the spot. A malformed frame is a bug in
@@ -364,14 +364,14 @@ mod tests {
         assert!(said.contains("explore"), "{said}");
 
         // And the cure has to be the right one. This used to be read in the
-        // gate, which `@restart` does not replace, so the only honest advice
+        // gate, which `@reload` does not replace, so the only honest advice
         // was to restart the whole server — and it was reported by somebody
-        // who had run `@restart` three times on the strength of an earlier
+        // who had run `@reload` three times on the strength of an earlier
         // message that said to. Frames now cross as text and are read in the
         // world, so the plain answer is the true one, and this test is here to
         // notice if that ever quietly stops being so.
         assert!(
-            said.contains("Rebuild and @restart"),
+            said.contains("Rebuild and @reload"),
             "it does not name the cure that now works: {said}"
         );
         assert!(
@@ -386,7 +386,7 @@ mod tests {
         // deploy problem would send somebody restarting a perfectly good world.
         let said = explain_refusal("invalid type: floating point `55.5`, expected i64");
         assert!(said.starts_with("bad message: "), "{said}");
-        assert!(!said.contains("@restart"), "{said}");
+        assert!(!said.contains("@reload"), "{said}");
     }
 
     use super::*;
@@ -400,7 +400,7 @@ mod tests {
         // that cannot be replaced without disconnecting everybody had to know
         // about each one, and teaching it a new one cost a full restart. A new
         // `map_zoom` button was reported as broken after a rebuild and three
-        // `@restart`s, and it could not have been anything else.
+        // `@reload`s, and it could not have been anything else.
         //
         // Nothing stops somebody putting the parse back, which is why this is
         // here: it would compile, it would pass every other test, and the

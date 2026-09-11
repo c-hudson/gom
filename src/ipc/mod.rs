@@ -3,7 +3,7 @@
 //! GOM runs as two processes so that one of them can be replaced while people
 //! are connected. The **gate** holds the sockets — TCP, TLS, the protocol mux,
 //! and the cookies that get a browser back in. The **world** holds everything
-//! else, and is the half `@restart` throws away and builds again.
+//! else, and is the half `@reload` throws away and builds again.
 //!
 //! The split is possible at all because the boundary was already here. A
 //! connection has only ever been sent [`Wire`], and a browser has only ever
@@ -13,7 +13,7 @@
 //!
 //! Two of the frames below are shaped by a second concern, which is worth
 //! knowing before reading them. The gate cannot be replaced while anybody is
-//! connected, so anything it has to *understand* is something `@restart`
+//! connected, so anything it has to *understand* is something `@reload`
 //! cannot change — and a new button on the desktop, or a new endpoint, would
 //! then cost a full restart apiece. So a browser's frame crosses as text and
 //! is read at the far end, and a path the gate has no route and no file for is

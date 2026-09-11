@@ -279,7 +279,7 @@ pub async fn serve_gate(
 
     // Two ways this world ends, and the restart is the one that has to *win*.
     //
-    // Waiting only on `run_world_side` was a deadlock: `@restart` sent
+    // Waiting only on `run_world_side` was a deadlock: `@reload` sent
     // `GoingDown` and then sat there, because the world's socket loop waits for
     // the gate to close and the gate — having been told a restart is coming —
     // waits for the world to close. Both halves politely waiting for the other
@@ -325,7 +325,7 @@ async fn watch_for_restart(hub: Shared, to_gate: tokio::sync::mpsc::UnboundedSen
         // the world that replaces this one — and that world will never have
         // heard of them.
         let _ = to_gate.send(ToGate::GoingDown {
-            reason: "@restart".to_string(),
+            reason: "@reload".to_string(),
             who: Some(asked_by),
         });
         // A moment for the frame to reach the socket. The alternative is to

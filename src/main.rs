@@ -154,7 +154,7 @@ enum Parsed {
     /// The half that holds the world, talking to a gate over a socket.
     ///
     /// Not something an operator types. The gate starts it, and starts another
-    /// when `@restart` replaces this one — which is the whole reason the two
+    /// when `@reload` replaces this one — which is the whole reason the two
     /// halves are separate processes: a thread cannot be replaced with new
     /// machine code, and a process can.
     World(WorldArgs),
@@ -655,7 +655,7 @@ fn confirm(question: &str) -> Result<bool> {
 
 async fn run() -> Result<()> {
     // Before anything else, and before anybody can rebuild underneath us: this
-    // is the path a replacement world is started from, and the path `@restart`
+    // is the path a replacement world is started from, and the path `@reload`
     // checks. Asked for later it comes back with " (deleted)" on the end.
     exe::remember();
 
@@ -724,7 +724,7 @@ async fn run() -> Result<()> {
 
     // The gate holds no world at all. It binds the port, terminates TLS, keeps
     // the cookies, and starts a world to talk to — which it will start again
-    // when `@restart` replaces the one it has.
+    // when `@reload` replaces the one it has.
     let (gate, link) = net::gate::Gate::start();
 
     let certificates = net::tls::Certificates::load(Arc::clone(&config));
@@ -766,7 +766,7 @@ async fn run() -> Result<()> {
 /// no listener and no certificate, because it has no sockets — the only thing
 /// it talks to is the gate.
 async fn run_world(args: WorldArgs) -> Result<()> {
-    // So that `@restart` can hand the same configuration to the binary it runs.
+    // So that `@reload` can hand the same configuration to the binary it runs.
     config::remember_path(&args.config);
     let config = Config::load(&args.config)?;
     config.validate()?;
@@ -1133,9 +1133,14 @@ async fn run_searches(hub: net::Shared) {
 ///
 /// SIGHUP is how every other service on the machine is told to re-read what is
 /// on disk, so it is how this one is told too — a renewal hook that already
-/// knows to send it needs no special case for GOM. `@restart` reloads through
-/// the same call, which is the point of the certificate being held behind a
-/// lock rather than baked into the accept loop.
+/// knows to send it needs no special case for GOM. `@reload` goes through the
+/// same call, which is the point of the certificate being held behind a lock
+/// rather than baked into the accept loop.
+///
+/// It is also the only way left to take a certificate and nothing else.
+/// `@reload` replaces the world on its way past, which a person who has just
+/// built something wants and an automated renewal at four in the morning does
+/// not.
 ///
 /// A failed reload is reported and changed nothing: whatever was serving keeps
 /// serving.

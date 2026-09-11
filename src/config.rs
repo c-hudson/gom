@@ -85,7 +85,7 @@ impl Default for Server {
 
 /// Where this process's configuration was read from.
 ///
-/// Remembered at startup so that `@restart` can hand the same path to the
+/// Remembered at startup so that `@reload` can hand the same path to the
 /// binary it is about to run. Nothing else needs it: everywhere else the
 /// configuration itself is passed, which is better than a path anything could
 /// re-read and disagree about.

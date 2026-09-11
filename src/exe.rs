@@ -6,7 +6,7 @@
 //! the path comes back with **` (deleted)`** stuck on the end. It is not a path
 //! any more; nothing can be run from it.
 //!
-//! Which is precisely the situation `@restart` exists for. You build, and then
+//! Which is precisely the situation `@reload` exists for. You build, and then
 //! you restart to pick up what you built. Asking `current_exe` at that moment
 //! is asking it at the one moment it cannot answer:
 //!
@@ -103,7 +103,7 @@ pub fn on_disk_build() -> String {
 /// this must never give.
 ///
 /// And a time is simply better at the job. Somebody who has just run `cargo
-/// build` and typed `@restart` is asking "is this the thing I made a minute
+/// build` and typed `@reload` is asking "is this the thing I made a minute
 /// ago?", and a timestamp answers that directly, where two hex strings only
 /// let them check that something is different from something else.
 fn fingerprint(path: &Path) -> String {
@@ -128,7 +128,7 @@ fn built_at(path: &Path) -> Option<String> {
 /// Whether the binary on disk is no longer the one this process is running.
 ///
 /// Which is worth saying out loud, because for one half of this server it is
-/// the only warning there will be. `@restart` replaces the world, so a world
+/// the only warning there will be. `@reload` replaces the world, so a world
 /// running an old build fixes itself the moment somebody asks. The gate is not
 /// replaced by anything short of taking the server down, and everything still
 /// compiled into it — the TLS setup, how a connection's protocol is guessed,
@@ -150,7 +150,7 @@ pub fn running_is_stale() -> bool {
 /// `Mutex` on [`crate::net::gate::Gate`], because from there the answer
 /// changes every time a world is replaced.
 ///
-/// Kept at all so that `@restart` can tell somebody which half is behind.
+/// Kept at all so that `@reload` can tell somebody which half is behind.
 /// Before this, the gate's build crossed in the handshake and was dropped on
 /// arrival, which meant the world could say what it was loading and nothing
 /// could say what was already there beside it.
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_rebuilt_binary_is_still_named_by_its_path() {
-        // The reported failure, exactly: `@restart` refused because the path it
+        // The reported failure, exactly: `@reload` refused because the path it
         // was handed had " (deleted)" on the end, which is what /proc/self/exe
         // says after a `cargo build` has replaced the file.
         assert_eq!(
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn there_is_always_some_answer() {
-        // `@restart` and the supervisor both need a path to try. Failing to
+        // `@reload` and the supervisor both need a path to try. Failing to
         // produce one at all would turn "that binary would not run" — which
         // says what to fix — into a panic, which does not.
         assert!(!path().as_os_str().is_empty());

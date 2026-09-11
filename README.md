@@ -109,7 +109,7 @@ megabyte down every socket is worth not doing by accident.
 
 ## Keeping a page up to date
 
-`@restart` replaces the world and keeps every socket, which is the point — but
+`@reload` replaces the world and keeps every socket, which is the point — but
 it has a consequence: because the socket never closes, nothing in an open tab
 ever fetches anything again, and a browser can go on running last week's
 JavaScript against today's world for as long as it is left open.
@@ -117,12 +117,18 @@ JavaScript against today's world for as long as it is left open.
 `GET /version` is the gate's answer to "what are you made of":
 
 ```json
-{"world":"0.1.0 built …","page":"…","shell":"…","app":"…","css":"…"}
+{"world":"0.1.0 built …","gate":"0.1.0 built …","stale":false,
+ "page":"…","shell":"…","app":"…","css":"…"}
 ```
 
 The file versions are length and modification time — the same tag the files are
 served with. The gate answers it **alone**, so it still works during the one
 moment a page most wants to ask: while the world is being replaced.
+
+Both halves report their build, and `stale` says whether the binary on disk has
+moved on from the one the gate is running. That matters because `@reload`
+cannot replace the gate: when it is true, the desktop writes one line in the
+log saying so, and some of what is below still needs the server restarted.
 
 The desktop asks at every hello — one when the page boots, one from every world
 that takes the connections over — and again when a tab is brought back to the
@@ -508,7 +514,7 @@ any `SCRIPT` box opens the second.
 
 The script editor's colours come from the server's own lexer, so they cannot
 drift from what actually compiles — and because the lexer needs no world, the
-**gate** answers for it and colour keeps working while `@restart` is replacing
+**gate** answers for it and colour keeps working while `@reload` is replacing
 the world underneath you.
 
 ## Windows a script can open
@@ -638,15 +644,27 @@ The split exists for one reason. A thread cannot be replaced with new machine
 code and a process can, so the sockets live in the half that is never replaced:
 
 ```
-@restart
+@reload
 ```
 
-God only. It says what is running and what it is about to load, re-reads the
-TLS certificate, runs the binary now on disk with `--check` first, and refuses
-if that fails — a broken deploy is turned down while there is still a world to
-turn it down, rather than discovered as a world that does not come back. Then
-the world saves, exits, and the gate starts the new one and reintroduces
-everybody who was connected.
+God only, and one command rather than the two it used to be — `@reload` took
+the certificate and `@restart` took the world, but replacing the world already
+re-read the certificate on its way past, so one was a strict subset of the
+other.
+
+It says what is running and what it is about to load, asks for the TLS
+certificate to be re-read, runs the binary now on disk with `--check` first,
+and refuses the world half if that fails — a broken deploy is turned down while
+there is still a world to turn it down, rather than discovered as a world that
+does not come back. The certificate is still re-read when that happens, because
+somebody with a broken build and an expired certificate needs the half that
+works. Then the world saves, exits, and the gate starts the new one and
+reintroduces everybody who was connected.
+
+What it cannot replace is the gate, and it says so when the binary on disk has
+moved on from the one the gate is running. Certificates *alone*, stopping
+nothing, is `SIGHUP` — which is what a renewal hook sends anyway, and what you
+want at four in the morning when nobody has built anything.
 
 | Survives a restart | Does not |
 |---|---|
@@ -748,7 +766,7 @@ assembled program, not about any function in it.
 | `desktop` | a real WebSocket: room events, the fog-of-war map, and nine people folding into a crowd icon |
 | `persistence` | a polite shutdown, a power cut, and winding the world back |
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
-| `restart` | `@restart` loads a new binary and nobody is disconnected |
+| `restart` | `@reload` loads a new binary and nobody is disconnected |
 | `login` | the front door: the backdrop, a guest, and a character made from the page |
 
 `desktop` also covers the whole picture story end to end: a real upload over

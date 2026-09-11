@@ -170,7 +170,7 @@ impl Certificates {
 
     /// Read the files again and start using what they say.
     ///
-    /// This is what a renewal needs, and what `@restart` triggers: the world
+    /// This is what a renewal needs, and what `@reload` triggers: the world
     /// is replaced often, certificates change rarely, and neither should have
     /// to wait for the other.
     pub fn reload(&self) -> Result<()> {

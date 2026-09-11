@@ -1,7 +1,7 @@
 // The half of the desktop that never reloads.
 //
 // GOM's gate holds the sockets while the world is replaced behind it, so
-// `@restart` disconnects nobody. This file is that same idea one level up: it
+// `@reload` disconnects nobody. This file is that same idea one level up: it
 // holds the WebSocket, and the desktop is replaced behind *it*, so a new front
 // end disconnects nobody either. A reload cannot do that — it destroys the
 // page's heap, and the socket goes with it — but importing a module does not,
@@ -278,7 +278,7 @@ function swap(tag) {
 
 // ---- Keeping up with the server ----
 //
-// `@restart` never closes the socket, which is the point of it — and the
+// `@reload` never closes the socket, which is the point of it — and the
 // consequence is that nothing in an open tab would ever fetch anything again.
 // A page could go on running last week's desktop against today's world for as
 // long as it was left open.
@@ -369,7 +369,7 @@ function sayIfBehind(now) {
   mentioned = true;
   app.note(
     "The server is running an older build than the one on disk. " +
-      "@restart covers the world; the rest needs the server restarted."
+      "@reload covers the world; the rest needs the server restarted."
   );
 }
 

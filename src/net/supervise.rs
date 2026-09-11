@@ -7,7 +7,7 @@
 //!
 //! Three things happen when a world ends, and they are not the same thing:
 //!
-//! * It said **`GoingDown`** — `@restart`. Start another at once; this is
+//! * It said **`GoingDown`** — `@reload`. Start another at once; this is
 //!   what the whole design is for.
 //! * Its socket **simply stopped** — it crashed. Start another, but back off,
 //!   because a world that dies on boot would otherwise be started for ever.
@@ -203,7 +203,7 @@ async fn wait_for_world(listener: &UnixListener) -> Option<UnixStream> {
 }
 
 fn spawn_world(config_path: &Path, socket: &Path) -> std::io::Result<Child> {
-    // Whatever binary is on disk *now*, which is the point: `@restart` is how
+    // Whatever binary is on disk *now*, which is the point: `@reload` is how
     // a new one gets loaded, and it gets loaded by being run. The path is the
     // one taken at startup rather than `current_exe` — after a rebuild that
     // comes back with " (deleted)" on the end, and this gate would then never

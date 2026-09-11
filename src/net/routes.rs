@@ -7,7 +7,7 @@
 //!
 //! A path that matches no route and no file in the web root is offered here
 //! before anybody is told no. Which puts a new endpoint in the world, and the
-//! world is what `@restart` replaces.
+//! world is what `@reload` replaces.
 //!
 //! Two things are different from writing a handler up in [`crate::net::http`],
 //! and both follow from there being no router here that knows what a route is:
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn the_world_says_what_build_it_is_running() {
-        // The operator question this whole arrangement exists for: `@restart`
+        // The operator question this whole arrangement exists for: `@reload`
         // has run, and did the thing I compiled actually start?
         let h = hub();
         let Reply::Served {

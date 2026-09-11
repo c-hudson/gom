@@ -1,6 +1,6 @@
 //! Replacing the world while people are connected.
 //!
-//! The claim this whole phase exists to make: `@restart` loads a new binary,
+//! The claim this whole phase exists to make: `@reload` loads a new binary,
 //! and the sockets that were open before it are the same sockets afterwards.
 //! Nothing here can be checked in one process — the point is that there are
 //! two, and that one of them is replaced — so every test starts the real
@@ -51,7 +51,7 @@ fn cookie_for(server: &Server, name: &str, password: &str) -> String {
 ///
 /// The log check is not decoration. Without it this waited only for `look` to
 /// say "Limbo" — which the world being replaced answers perfectly well, for the
-/// moment between `@restart` and its own exit. Every test here passed that way
+/// moment between `@reload` and its own exit. Every test here passed that way
 /// while the restart was in fact deadlocked and no second world ever started.
 /// A test that a restart happened has to look at something only a second world
 /// could have produced.
@@ -83,7 +83,7 @@ fn wait_for_world(server: &Server, telnet: &mut Telnet, wanted: &str) -> String 
 #[test]
 fn a_restart_keeps_the_connection_it_was_asked_on() {
     // The whole claim, on one socket: the same TCP connection that ran
-    // `@restart` is still usable afterwards, and the world on the other end of
+    // `@reload` is still usable afterwards, and the world on the other end of
     // it is a different process that knows who is on it.
     let server = Server::start("restart");
     let mut god = server.as_god();
@@ -92,10 +92,10 @@ fn a_restart_keeps_the_connection_it_was_asked_on() {
     god.send("@dig Vault = north");
     says(&god.send("look"), "Limbo");
 
-    let asked = god.send_slow("@restart");
+    let asked = god.send_slow("@reload");
     assert!(
         asked.contains("Saving") || asked.contains("replaced"),
-        "@restart said nothing useful: {asked}"
+        "@reload said nothing useful: {asked}"
     );
 
     // The same `god` — the same socket — after the world underneath it has
@@ -130,7 +130,7 @@ fn a_browser_cookie_outlives_the_world() {
     assert!(before.contains("id=\"desktop\""), "not the desktop:\n{before}");
 
     let mut god = server.as_god();
-    god.send_slow("@restart");
+    god.send_slow("@reload");
     wait_for_world(&server, &mut god, "Limbo");
 
     let after = request(
@@ -153,7 +153,7 @@ fn the_login_page_keeps_answering_while_the_world_is_away() {
     // wire. A restart must not take the front door down with it.
     let server = Server::start("restart-frontdoor");
     let mut god = server.as_god();
-    god.send_slow("@restart");
+    god.send_slow("@reload");
 
     // Immediately, without waiting for the world: the page still answers.
     let page = request(
@@ -195,7 +195,7 @@ fn what_the_server_is_made_of_is_answered_even_while_the_world_is_away() {
         "the answer may be cached:\n{before}"
     );
 
-    god.send_slow("@restart");
+    god.send_slow("@reload");
     let during = ask(server.port);
     assert!(
         during.contains("200 OK"),
@@ -269,7 +269,7 @@ fn what_the_server_is_made_of_names_the_gate_as_well_as_the_world() {
 
 #[test]
 fn a_restart_says_which_half_it_is_not_replacing() {
-    // Somebody who rebuilds and types `@restart` has done the whole of what
+    // Somebody who rebuilds and types `@reload` has done the whole of what
     // they can do from inside, and there is no way to tell from in here that
     // half the server is still the old one. It used to take three goes and an
     // error message that named the wrong cure. Now it is said up front — but
@@ -277,7 +277,7 @@ fn a_restart_says_which_half_it_is_not_replacing() {
     // not.
     let server = Server::start("restart-whichhalf");
     let mut god = server.as_god();
-    let said = god.send_slow("@restart");
+    let said = god.send_slow("@reload");
     assert!(
         !said.contains("does not replace it"),
         "it warned about a gate that is running the same binary:\n{said}"
@@ -292,7 +292,7 @@ fn a_path_the_gate_never_heard_of_is_answered_by_the_world() {
     // compiled into the gate, which holds every open socket and therefore
     // cannot be replaced while anybody is connected — so each one cost a full
     // restart to add. A path that matches no route and no file is now offered
-    // to the world first, which puts a new endpoint in the half `@restart`
+    // to the world first, which puts a new endpoint in the half `@reload`
     // replaces.
     let server = Server::start("restart-worldroute");
     let cookie = cookie_for(&server, "God", harness::GOD_PASSWORD);
@@ -339,18 +339,24 @@ fn a_path_the_gate_never_heard_of_is_answered_by_the_world() {
 }
 
 #[test]
-fn only_god_may_replace_the_world() {
+fn only_god_may_reload() {
     let server = Server::start("restart-permission");
     let mut ada = server.telnet();
     ada.banner();
     ada.send_slow("create Ada swordfish99");
-    let refused = ada.send("@restart");
-    // Two layers refuse, and the outer one answers first: `@restart` is on no
+    let refused = ada.send("@reload");
+    // Two layers refuse, and the outer one answers first: `@reload` is on no
     // profile's command list, so a player is stopped before the command runs
     // at all. `only_god` inside it is the second lock on the same door.
     assert!(
         refused.contains("not allowed") || refused.contains("Only God"),
         "she was not refused: {refused}"
+    );
+    // Refused, and told so — not "I do not understand", which is what a word
+    // that is not a command gets and would send somebody hunting for a typo.
+    assert!(
+        !refused.contains("not something") && !refused.contains("understand"),
+        "a real command was reported as nonsense: {refused}"
     );
 
     // And the world is still the one she was in.
@@ -359,12 +365,12 @@ fn only_god_may_replace_the_world() {
 }
 
 #[test]
-fn restart_takes_no_arguments() {
+fn reloading_takes_no_arguments() {
     // It replaces the whole world; there is nothing to point it at, and a
     // silently ignored argument would invite somebody to believe otherwise.
     let server = Server::start("restart-args");
     let mut god = server.as_god();
-    let refused = god.send("@restart now");
+    let refused = god.send("@reload now");
     assert!(refused.contains("takes nothing"), "{refused}");
     says(&god.send("look"), "Limbo");
     server.stop();
@@ -372,12 +378,15 @@ fn restart_takes_no_arguments() {
 
 
 #[test]
-fn the_certificate_can_be_re_read_from_inside_the_world() {
-    // Whoever runs the MUD should not need a shell on the machine to pick up a
-    // renewed certificate. The interesting part is that the certificate is not
-    // in the process the command runs in — it belongs to the gate — so the
-    // answer comes back from somewhere else, a moment later, on this same
-    // connection.
+fn reloading_re_reads_the_certificate_and_replaces_the_world() {
+    // One command, where there were two. `@reload` took the certificate and
+    // `@restart` took the world — but replacing the world already re-read the
+    // certificate on its way past, so one was a strict subset of the other and
+    // anybody who wanted both had to know which order to type them in.
+    //
+    // The interesting part of the certificate half is that it is not in the
+    // process the command runs in — it belongs to the gate — so that answer
+    // comes back from somewhere else, a moment later, on this same connection.
     let server = Server::start_with(
         "reload",
         harness::Options {
@@ -392,8 +401,12 @@ fn the_certificate_can_be_re_read_from_inside_the_world() {
         "the certificate was not re-read:\n{heard}"
     );
 
-    // And the world is still there afterwards: this stops nothing.
-    says(&god.send("look"), "Limbo");
+    // And the world went too, which is the half that used to need a second
+    // command. Waited for rather than assumed: `look` answers perfectly well
+    // from a world that is on its way out, which is how a whole suite of these
+    // once passed while no replacement was starting at all.
+    let back = wait_for_world(&server, &mut god, "Limbo");
+    says(&back, "Limbo");
     server.stop();
 }
 
@@ -408,6 +421,49 @@ fn re_reading_says_so_when_there_is_no_certificate_to_re_read() {
         heard.contains("Could not") && heard.contains("turned off"),
         "it claimed to have done something:\n{heard}"
     );
+    // The other half of the command still happened. Waited for, so this does
+    // not leave a world being started as the server is being torn down.
+    wait_for_world(&server, &mut god, "Limbo");
+    server.stop();
+}
+
+#[test]
+fn a_build_that_will_not_start_still_gets_the_certificate_re_read() {
+    // The awkward corner of putting two commands together. Replacing the world
+    // is refused when the binary that would replace it does not start — which
+    // is right, and used to be the end of it, because re-reading a certificate
+    // was a different command.
+    //
+    // Now it is not, and somebody whose build is broken and whose certificate
+    // has expired needs the half that still works. So the refusal is of the
+    // world half only, and it says which half it did.
+    let server = Server::start_with(
+        "reload-broken",
+        harness::Options {
+            tls: true,
+            ..harness::Options::default()
+        },
+    );
+    let mut god = server.as_god();
+
+    // The running world holds its configuration in memory; `--check` re-reads
+    // it from disk. So breaking the file makes the replacement refuse to start
+    // without touching the server that is already up — which is exactly the
+    // shape of a bad deploy, and far easier to arrange than a bad binary.
+    std::fs::write(server.data_dir.join("gom.toml"), "this is not toml [[[\n")
+        .expect("breaking the configuration");
+
+    let heard = ask_to_reload(&mut god);
+    assert!(
+        heard.contains("Not replacing the world"),
+        "it tried to load a world that will not start:\n{heard}"
+    );
+    assert!(
+        heard.contains("Re-read the certificate"),
+        "the half that still works did not happen:\n{heard}"
+    );
+    // And the world nobody could replace is still the one answering.
+    says(&god.send("look"), "Limbo");
     server.stop();
 }
 
@@ -421,26 +477,6 @@ fn ask_to_reload(god: &mut Telnet) -> String {
         heard.push_str(&god.read_for(Duration::from_millis(400)));
     }
     heard
-}
-
-#[test]
-fn only_god_may_re_read_the_certificate() {
-    let server = Server::start("reload-permission");
-    let mut ada = server.telnet();
-    ada.banner();
-    ada.send_slow("create Ada swordfish99");
-    let refused = ada.send("@reload");
-    // Refused, and told so — not "I do not understand", which is what a word
-    // that is not a command gets and would send somebody hunting for a typo.
-    assert!(
-        refused.contains("not allowed") || refused.contains("Only God"),
-        "she was not refused: {refused}"
-    );
-    assert!(
-        !refused.contains("not something") && !refused.contains("understand"),
-        "a real command was reported as nonsense: {refused}"
-    );
-    server.stop();
 }
 
 
@@ -464,7 +500,7 @@ fn a_restart_re_reads_the_certificate_too() {
     let mut god = server.as_god();
     says(&god.send("look"), "Limbo");
 
-    god.send_slow("@restart");
+    god.send_slow("@reload");
     wait_for_world(&server, &mut god, "Limbo");
 
     assert!(
@@ -499,7 +535,7 @@ fn an_old_worlds_player_gains_the_commands_the_server_has_added() {
         "the profile was not put back"
     );
 
-    god.send_slow("@restart");
+    god.send_slow("@reload");
     wait_for_world(&server, &mut god, "Limbo");
 
     let after = god.send_slow("@profile player");
@@ -529,7 +565,7 @@ fn a_restart_says_when_it_has_finished_and_what_it_loaded() {
     // and a restart takes about one, so the answer usually arrives inside this
     // very reply — which is the point, but it means a test that started
     // listening afterwards would miss it.
-    let mut heard = god.send_slow("@restart");
+    let mut heard = god.send_slow("@reload");
     assert!(heard.contains("Running"), "it did not say what is running: {heard}");
     assert!(heard.contains("built"), "{heard}");
 
@@ -560,7 +596,7 @@ fn a_browser_is_redrawn_by_the_world_that_replaces_the_one_it_was_talking_to() {
     let server = Server::start("restart-redraw");
     let mut god = server.as_god();
     god.send("@dig Cellar = down");
-    god.send_slow("@restart");
+    god.send_slow("@reload");
     wait_for_world(&server, &mut god, "Limbo");
 
     // A telnet client is not a browser, but the same path carries both: what
@@ -602,7 +638,7 @@ fn colour_keeps_working_while_the_world_is_away() {
 
     // Take the world away and ask again.
     let mut god = server.as_god();
-    god.send_slow("@restart");
+    god.send_slow("@reload");
 
     let during = coloured(server.port);
     assert!(

@@ -739,7 +739,7 @@ async fn version(State(state): State<AppState>) -> Response {
     parts.push(format!("\"world\":{}", quoted(&state.gate.world_build())));
     // And the gate's own, which nothing has ever reported.
     //
-    // The world's build has been here since the split, because `@restart` had
+    // The world's build has been here since the split, because `@reload` had
     // something to say about it. The gate's was computed at every handshake,
     // sent across, and thrown away — so a gate left behind by a rebuild was
     // invisible, and the only sign of it was a control that quietly did not
@@ -793,7 +793,7 @@ fn lost_the_connection(uri: &Uri) -> bool {
 ///
 /// Answered by the gate alone, like `/version` and for the same reason: the
 /// session table is the gate's, and this is asked at exactly the moments the
-/// world may be away. A `@restart` must not turn into everybody being sent
+/// world may be away. A `@reload` must not turn into everybody being sent
 /// back to the login page.
 ///
 /// `no-store`: a cached answer to "am I still logged in" is a wrong answer.
@@ -1842,7 +1842,7 @@ mod tests {
 
     #[test]
     fn asking_whether_you_are_known_never_waits_on_the_world() {
-        // A `@restart` takes the world away for a moment, and that moment is
+        // A `@reload` takes the world away for a moment, and that moment is
         // exactly when a page asks. A route that needed the world would answer
         // nothing, the page would read that as a lost session, and a restart
         // would send everybody back to the login screen — the very thing this
@@ -2998,7 +2998,7 @@ mod tests {
     #[test]
     fn what_the_server_is_made_of_names_both_halves() {
         // The world's build has been reported since the split, because
-        // `@restart` had something to say about it. The gate's was computed at
+        // `@reload` had something to say about it. The gate's was computed at
         // every handshake and thrown away, so a gate left behind by a rebuild
         // was invisible to everything.
         // The three facts, by the names of the things that know them — the

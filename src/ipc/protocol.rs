@@ -49,7 +49,7 @@ pub struct Hello {
     /// The build this half is running: a version and a short digest of the
     /// binary it was started from.
     ///
-    /// Reported so that `@restart` can say something worth believing. "The
+    /// Reported so that `@reload` can say something worth believing. "The
     /// world is restarting" is a promise; "the world is back, running a
     /// different binary from the one before" is an observation, and only the
     /// second tells you whether the thing you built is the thing now running.
@@ -120,10 +120,10 @@ pub enum SessionEvent {
     /// Text rather than a parsed message, and that is the whole point. While
     /// the gate decoded this, every new thing the page could say had to be
     /// known to the half that cannot be replaced without dropping every
-    /// connection — so adding one meant restarting the server, and `@restart`
+    /// connection — so adding one meant restarting the server, and `@reload`
     /// was powerless however many times it was run. Carried as it was sent,
     /// what a frame *means* is the world's business, and the world is the half
-    /// `@restart` replaces.
+    /// `@reload` replaces.
     Message { body: String },
     /// The far end went away.
     Closed,
@@ -216,7 +216,7 @@ pub enum Call {
     /// The generic one, and the reason it exists: every other call here had to
     /// be matched by a route compiled into the gate, so a new endpoint meant a
     /// new gate, and a new gate means dropping every connection on the server.
-    /// Offered here instead, a new endpoint is world-side code and `@restart`
+    /// Offered here instead, a new endpoint is world-side code and `@reload`
     /// loads it.
     ///
     /// Tried only after the web root has been looked in, so a file always wins
@@ -512,7 +512,7 @@ mod tests {
     #[test]
     fn a_frame_this_build_has_never_heard_of_still_reaches_the_world() {
         // The one that started this. A new page asked for `map_zoom`, the gate
-        // had never heard of it, and the frame died in the half that `@restart`
+        // had never heard of it, and the frame died in the half that `@reload`
         // cannot replace — so a rebuild and three restarts changed nothing.
         //
         // Nothing here knows what `map_zoom` is, and nothing here needs to.

@@ -191,7 +191,7 @@ pub struct Hub {
     /// means by it and also what stops a fast typist from setting a dozen
     /// walks going at once.
     searches: HashMap<u64, InFlight>,
-    /// Set when `@restart` has been run and this world is to be replaced.
+    /// Set when `@reload` has been run and this world is to be replaced.
     ///
     /// A flag rather than an action: the process is ended by whoever is
     /// watching for this, once the command's output has gone out and the lock
@@ -448,7 +448,7 @@ impl Hub {
     /// Read here rather than at the socket for the same reason the login
     /// prompt is: the socket is a relay, and what a message *means* is the
     /// world's business. Which also settles who has to be rebuilt to
-    /// understand a new one — this half, the half `@restart` replaces.
+    /// understand a new one — this half, the half `@reload` replaces.
     pub fn message(&mut self, session: u64, raw: &str) {
         let message = match serde_json::from_str::<crate::net::ws::ClientMessage>(raw) {
             Ok(message) => message,
@@ -840,7 +840,7 @@ impl Hub {
         for who in self.presence.connected() {
             self.send_text(who, "The world is being replaced. One moment.");
         }
-        tracing::info!(%asked_by, "@restart: the world is going down to be replaced");
+        tracing::info!(%asked_by, "@reload: the world is going down to be replaced");
         self.restart_wanted = Some(asked_by);
     }
 
@@ -9268,7 +9268,7 @@ mod tests {
         // The gate used to read these, and the gate is the half that cannot be
         // replaced while anybody is connected — so a page that had learned a
         // new message and a gate that had not could only be reconciled by
-        // taking the server down. Reading it here is what makes `@restart` the
+        // taking the server down. Reading it here is what makes `@reload` the
         // cure, and the refusal has to come from here too or a page ahead of
         // its world would just see nothing happen.
         let (mut h, mut rx) = wired();
@@ -9280,7 +9280,7 @@ mod tests {
             .map(|e| e["text"].as_str().unwrap_or_default().to_string())
             .unwrap_or_else(|| panic!("nothing came back: {events:?}"));
         assert!(said.contains("a_message_from_next_year"), "{said}");
-        assert!(said.contains("@restart"), "{said}");
+        assert!(said.contains("@reload"), "{said}");
     }
 
     #[test]

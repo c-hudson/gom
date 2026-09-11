@@ -327,7 +327,7 @@ where
                 }
                 // Kept rather than only logged: this is the only time the
                 // world is told what the half in front of it is running, and
-                // `@restart` needs it to say which half is behind.
+                // `@reload` needs it to say which half is behind.
                 crate::exe::remember_gate(&hello.build);
                 tracing::info!(build = %hello.build, "the gate is here");
             }
@@ -521,7 +521,7 @@ mod tests {
         for message in [
             ToGate::Hello(Hello::world()),
             ToGate::GoingDown {
-                reason: "@restart".into(),
+                reason: "@reload".into(),
                 who: None,
             },
         ] {

@@ -3,7 +3,7 @@
 //! GOM is being taken apart into two pieces so that one of them can be
 //! replaced while people stay connected: a **gate** owning the connections,
 //! TLS and the cookies, and a **world** owning the database and everything
-//! that happens in it. `@restart` throws away the second and keeps the first.
+//! that happens in it. `@reload` throws away the second and keeps the first.
 //!
 //! This is the gate, and at this step it is still a task in the same process
 //! as the world. That is deliberate. Moving the boundary and moving the
@@ -113,7 +113,7 @@ impl Gate {
     ///
     /// The comparison is the point. "The world is back" is worth little on its
     /// own; "the world is back and it is a different binary" is the thing
-    /// somebody typing `@restart` after a build actually wants to know — and
+    /// somebody typing `@reload` after a build actually wants to know — and
     /// "it is the same binary" is worth even more, because it means they
     /// forgot to build and would otherwise be looking for their change in a
     /// server that never had it.
