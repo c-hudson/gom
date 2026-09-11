@@ -2696,6 +2696,30 @@ function makeApp(ctx, saved) {
     { dir: "south", side: "s" },
   ];
 
+  /**
+   * The pin, drawn rather than written.
+   *
+   * The same shape the world window's title bar carries, built here with the
+   * DOM rather than with `innerHTML` — nothing else on this page parses markup
+   * out of a string, and a constant that is safe today is an invitation
+   * tomorrow. An emoji would not do either: it arrives with its own palette
+   * and reads as a sticker rather than as ink on the bar.
+   */
+  function pinGlyph() {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute(
+      "d",
+      "M9.9 1.1 14.9 6.1l-1.1 1.1-1.4-.4-2.6 2.6.4 2.3-1.1 1.1-3-3-3.6 3.6-.8-.8 3.6-3.6-3-3L3.4 5l2.3.4 2.6-2.6-.4-1.4z"
+    );
+    svg.appendChild(path);
+    return svg;
+  }
+
   function drawMap(view) {
     mapPanel.replaceChildren();
 
@@ -2703,7 +2727,41 @@ function makeApp(ctx, saved) {
     // once you already know it is one.
     const heading = document.createElement("div");
     heading.className = "map-title";
-    heading.textContent = "Map";
+    const label = document.createElement("span");
+    label.textContent = "Map";
+    heading.appendChild(label);
+
+    // The same choice the world window offers, and said the same way: pinned
+    // to its corner, or carried about. Built here rather than in index.html
+    // because the map redraws itself wholesale on every step, and a control
+    // outside that would have to be kept out of the way of it.
+    const pinned = !geometry.mapAt;
+    const mapPin = document.createElement("button");
+    mapPin.type = "button";
+    mapPin.className = "map-pin";
+    mapPin.title = pinned ? "Unpin" : "Pin to the corner";
+    mapPin.setAttribute("aria-pressed", pinned ? "true" : "false");
+    mapPin.setAttribute(
+      "aria-label",
+      pinned ? "Unpin the map from the corner" : "Pin the map to the corner"
+    );
+    mapPin.appendChild(pinGlyph());
+    mapPin.addEventListener("click", function () {
+      // Pinning gives up wherever it had been dragged to: a pinned map has one
+      // place, and remembering a second would only be a way for the two to
+      // disagree. Unpinning leaves it exactly where it is, so it does not jump
+      // out from under the hand that just pressed the button.
+      if (geometry.mapAt) {
+        geometry.mapAt = null;
+      } else {
+        const box = mapPanel.getBoundingClientRect();
+        geometry.mapAt = onScreenAt({ x: box.left, y: box.top }, box.width, box.height);
+      }
+      applyGeometry();
+      saveGeometry();
+      drawMap(view);
+    });
+    heading.appendChild(mapPin);
     mapPanel.appendChild(heading);
 
     const frame = document.createElement("div");

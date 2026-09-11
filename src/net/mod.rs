@@ -3193,7 +3193,7 @@ impl Hub {
             if let Some(room) = view::room_event(&self.world, &self.presence, who) {
                 self.push_if_changed(who, "room", room);
             }
-            if let Some(map) = map::map_event(&self.world, who, radius) {
+            if let Some(map) = map::map_event(&self.world, &self.presence, who, radius) {
                 self.push_if_changed(who, "map", map);
             }
             // The same for everyone, and it changes rarely — but it is still

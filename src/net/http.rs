@@ -6512,9 +6512,53 @@ mod tests {
 
         let rust = std::fs::read_to_string("src/net/map.rs").expect("src/net/map.rs");
         assert!(
-            rust.contains("underfoot.then(|| people_in(world, room.id))"),
+            rust.contains("underfoot.then(|| people_in(world, presence, room.id))"),
             "every room on the map reports who is standing in it"
         );
+        // And it counts the room's contents rather than its connections, which
+        // is what keeps somebody logged in twice from being two people.
+        let counting = rust
+            .split("fn people_in(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("nothing counts anybody");
+        assert!(
+            counting.contains("presence.is_connected"),
+            "somebody who has gone home is still counted: {counting}"
+        );
+        assert!(
+            !counting.contains("sessions_for"),
+            "a second window would count as a second person: {counting}"
+        );
+    }
+
+    #[test]
+    fn the_map_can_be_pinned_to_its_corner_or_carried_about() {
+        // The same choice the world window offers, said the same way.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(drawing.contains("map-pin"), "the map has no pin");
+        assert!(
+            drawing.contains("aria-pressed"),
+            "nothing says which of the two it is: {drawing}"
+        );
+        // Pinning gives up wherever it had been dragged to: a pinned map has
+        // one place, and remembering a second is only a way for the two to
+        // disagree.
+        assert!(drawing.contains("geometry.mapAt = null;"), "{drawing}");
+        // Unpinning leaves it where it is, so it does not jump out from under
+        // the hand that just pressed the button.
+        assert!(drawing.contains("onScreenAt("), "{drawing}");
+
+        // Drawn, not written. Nothing else on this page parses markup out of a
+        // string, and a constant that is safe today is an invitation tomorrow.
+        // Asked of the code and not of the prose — a comment saying why this
+        // is avoided is not the page doing it.
+        assert!(
+            !code_only(&js).contains("innerHTML"),
+            "the page has started parsing markup out of a string"
+        );
+        assert!(body_of(&js, "function pinGlyph() {").contains("createElementNS"));
     }
 
     #[test]

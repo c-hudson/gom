@@ -15,6 +15,7 @@ use crate::cmd::movement;
 use crate::db::grid::{self, Coords, Direction};
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
+use crate::session::Presence;
 
 /// One way out of a room, and whether it leads anywhere you have been.
 ///
@@ -74,19 +75,26 @@ pub struct MapView {
     pub buttons: Vec<&'static str>,
 }
 
-/// How many people are standing in a room.
+/// How many people are standing in a room and on a socket.
 ///
-/// Everybody, whether or not they are on a socket: somebody who has closed
-/// their window is still standing there, and a count that went down when they
-/// did would be counting connections rather than people. Its immediate
-/// contents, because somebody inside a box in here is in the box.
-fn people_in(world: &World, room: Dbref) -> usize {
+/// Counted over the room's *contents*, which is what makes it a count of
+/// people rather than of connections: somebody logged in twice is one
+/// character standing in one room, and appears once here however many windows
+/// they have open. Counting sessions instead would have said two.
+///
+/// Only those actually connected. A character whose player has gone home is
+/// still standing there as far as the database is concerned, and a map that
+/// counted them would report a crowd in an empty room.
+///
+/// Immediate contents, because somebody inside a box in here is in the box.
+fn people_in(world: &World, presence: &Presence, room: Dbref) -> usize {
     world
         .get(room)
         .map(|r| {
             r.contents
                 .iter()
                 .filter(|id| world.is_type(**id, ObjType::Player))
+                .filter(|id| presence.is_connected(**id))
                 .count()
         })
         .unwrap_or(0)
@@ -148,7 +156,12 @@ fn enclosing_room(world: &World, mut at: Dbref) -> Option<Dbref> {
     None
 }
 
-pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
+pub fn map_view(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    radius: i32,
+) -> Option<MapView> {
     let here = world.get(viewer)?.location;
     // Somebody inside a thing is still somewhere on the map: where the thing
     // is. Walking up rather than giving up, because giving up leaves the map
@@ -220,7 +233,7 @@ pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
                 exits: ways_of(world, room.id, &visited, here),
                 up: stacked.contains(&(at.x, at.y, at.plane + 1)),
                 down: stacked.contains(&(at.x, at.y, at.plane - 1)),
-                people: underfoot.then(|| people_in(world, room.id)),
+                people: underfoot.then(|| people_in(world, presence, room.id)),
             })
         })
         .collect();
@@ -237,8 +250,13 @@ pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
     })
 }
 
-pub fn map_event(world: &World, viewer: Dbref, radius: i32) -> Option<Value> {
-    serde_json::to_value(map_view(world, viewer, radius)?).ok()
+pub fn map_event(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    radius: i32,
+) -> Option<Value> {
+    serde_json::to_value(map_view(world, presence, viewer, radius)?).ok()
 }
 
 /// Where the map centre sits in the world, for tests and diagnostics.
@@ -285,7 +303,7 @@ mod tests {
     #[test]
     fn the_map_starts_showing_only_where_you_are() {
         let (w, alice) = scene();
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert_eq!(names(&v), vec!["Limbo"]);
         assert!(v.cells[0].here);
         assert_eq!((v.cells[0].dx, v.cells[0].dy), (0, 0));
@@ -295,7 +313,7 @@ mod tests {
     fn a_room_you_have_never_entered_is_not_on_the_map() {
         // Its door is in plain sight from Limbo, and it still does not appear.
         let (w, alice) = scene();
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert!(!names(&v).contains(&"Hall"), "{:?}", names(&v));
         assert!(!names(&v).contains(&"Solar"), "{:?}", names(&v));
     }
@@ -306,7 +324,7 @@ mod tests {
         walk(&mut w, alice, "north");
         walk(&mut w, alice, "south");
 
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let mut found = names(&v);
         found.sort();
         assert_eq!(found, vec!["Hall", "Limbo"]);
@@ -327,7 +345,7 @@ mod tests {
         walk(&mut w, alice, "east");
         walk(&mut w, alice, "west");
 
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let at = |name: &str| {
             let c = v.cells.iter().find(|c| c.name == name).unwrap();
             (c.dx, c.dy)
@@ -343,7 +361,7 @@ mod tests {
         let (mut w, alice) = scene();
         walk(&mut w, alice, "north");
 
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         // Standing in the Hall now, so Limbo is the square to the south.
         let limbo = v.cells.iter().find(|c| c.name == "Limbo").unwrap();
         assert_eq!((limbo.dx, limbo.dy), (0, -1));
@@ -359,8 +377,8 @@ mod tests {
         walk(&mut w, alice, "south");
 
         // Everything is known, but a radius of 1 only reaches one square out.
-        assert_eq!(map_view(&w, alice, 3).unwrap().cells.len(), 3);
-        let near = map_view(&w, alice, 1).unwrap();
+        assert_eq!(map_view(&w, &Presence::new(), alice, 3).unwrap().cells.len(), 3);
+        let near = map_view(&w, &Presence::new(), alice, 1).unwrap();
         assert!(!names(&near).contains(&"Gallery"), "{:?}", names(&near));
         assert_eq!(near.cells.len(), 2);
     }
@@ -368,7 +386,7 @@ mod tests {
     #[test]
     fn buttons_appear_only_for_ways_that_exist() {
         let (w, alice) = scene();
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         // Limbo was dug north and east, and nothing else.
         assert_eq!(v.buttons, vec!["north", "east"]);
     }
@@ -378,7 +396,7 @@ mod tests {
         let (mut w, alice) = scene();
         walk(&mut w, alice, "north");
         // The Hall leads back south and onward north.
-        assert_eq!(map_view(&w, alice, 3).unwrap().buttons, vec!["north", "south"]);
+        assert_eq!(map_view(&w, &Presence::new(), alice, 3).unwrap().buttons, vec!["north", "south"]);
     }
 
     #[test]
@@ -389,7 +407,7 @@ mod tests {
         flags.set("DARK").unwrap();
         w.set_flags(exit, flags).unwrap();
 
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert_eq!(v.buttons, vec!["east"]);
     }
 
@@ -397,7 +415,7 @@ mod tests {
     fn each_cell_carries_the_links_the_page_draws() {
         let (mut w, alice) = scene();
         walk(&mut w, alice, "north");
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let hall = v.cells.iter().find(|c| c.name == "Hall").unwrap();
         let dirs: Vec<&str> = hall.exits.iter().map(|w| w.dir).collect();
         assert_eq!(dirs, vec!["north", "south"]);
@@ -410,6 +428,41 @@ mod tests {
         let south = hall.exits.iter().find(|w| w.dir == "south").unwrap();
         assert!(south.known, "the way she came is not marked as known");
         assert!(!north.known, "a room she has never entered is marked as known");
+    }
+
+    #[test]
+    fn the_count_is_of_people_here_and_awake_not_of_connections() {
+        // Reported as a five where three were connected. It counted everybody
+        // standing in the room whether or not anybody was at the keyboard, so
+        // characters left behind by people who had gone home were counted as a
+        // crowd.
+        //
+        // And it counts the room's *contents*, which is what keeps somebody
+        // logged in twice from being two: they are one character standing in
+        // one room however many windows they have open. Counting sessions
+        // would have said two.
+        let (mut w, alice) = scene();
+        let here = w.get(alice).unwrap().location;
+
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, here).unwrap();
+        let asleep = w.create(ObjType::Player, "Carol", Dbref::GOD).unwrap();
+        w.move_to(asleep, here).unwrap();
+
+        let mut presence = Presence::new();
+        presence.connect(alice, "10.0.0.1");
+        // Twice. One person, two windows.
+        presence.connect(bob, "10.0.0.2");
+        presence.connect(bob, "10.0.0.3");
+        // Carol is standing there and nobody is at the keyboard.
+
+        let v = map_view(&w, &presence, alice, 3).unwrap();
+        let underfoot = v.cells.iter().find(|c| c.here).unwrap();
+        assert_eq!(
+            underfoot.people,
+            Some(2),
+            "a second window counted as a second person, or somebody asleep was counted"
+        );
     }
 
     #[test]
@@ -435,12 +488,12 @@ mod tests {
 
         // Not yet: a staircase to somewhere nobody has been is not something a
         // map of where you *have* been should be pointing at.
-        let before = map_view(&w, alice, 3).unwrap();
+        let before = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let square = before.cells.iter().find(|c| c.here).unwrap();
         assert!(!square.up, "a room nobody has been to is already on the map");
 
         movement::mark_visited(&mut w, alice, attic);
-        let after = map_view(&w, alice, 3).unwrap();
+        let after = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let square = after.cells.iter().find(|c| c.here).unwrap();
         assert!(square.up, "the floor above is not marked");
         assert!(!square.down, "there is nothing below, and it says there is");
@@ -454,7 +507,7 @@ mod tests {
         movement::mark_visited(&mut w, alice, upstairs);
 
         // Visited, at the same x and y, and still not on this plane's map.
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert!(!names(&v).contains(&"Upstairs"), "{:?}", names(&v));
     }
 
@@ -467,8 +520,8 @@ mod tests {
         walk(&mut w, alice, "south");
         walk(&mut w, alice, "east");
         walk(&mut w, alice, "west");
-        let a = map_view(&w, alice, 3).unwrap();
-        let b = map_view(&w, alice, 3).unwrap();
+        let a = map_view(&w, &Presence::new(), alice, 3).unwrap();
+        let b = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert_eq!(a, b);
         assert_eq!(
             serde_json::to_string(&a).unwrap(),
@@ -480,7 +533,7 @@ mod tests {
     fn an_off_grid_room_has_no_map_but_still_has_buttons() {
         let (mut w, alice) = scene();
         w.move_to(alice, Dbref::MASTER).unwrap();
-        let v = map_view(&w, alice, 3).unwrap();
+        let v = map_view(&w, &Presence::new(), alice, 3).unwrap();
         assert!(v.cells.is_empty());
         assert!(v.buttons.is_empty());
     }
@@ -489,13 +542,13 @@ mod tests {
     fn a_viewer_who_is_nowhere_has_no_map() {
         let (mut w, alice) = scene();
         w.move_to(alice, Dbref::NOTHING).unwrap();
-        assert!(map_view(&w, alice, 3).is_none());
+        assert!(map_view(&w, &Presence::new(), alice, 3).is_none());
     }
 
     #[test]
     fn the_map_serializes_with_the_type_the_page_switches_on() {
         let (w, alice) = scene();
-        let event = map_event(&w, alice, 3).unwrap();
+        let event = map_event(&w, &Presence::new(), alice, 3).unwrap();
         assert_eq!(event["type"], "map");
         assert_eq!(event["radius"], 3);
         assert!(event["cells"].is_array());
@@ -511,7 +564,7 @@ mod tests {
         w.move_to(cart, Dbref::LIMBO).unwrap();
         w.move_to(alice, cart).unwrap();
 
-        let view = map_view(&w, alice, 3).expect("a cart in a room is on the map");
+        let view = map_view(&w, &Presence::new(), alice, 3).expect("a cart in a room is on the map");
         let here = view
             .cells
             .iter()
@@ -529,6 +582,6 @@ mod tests {
         w.move_to(crate_, cart).unwrap();
         w.move_to(alice, crate_).unwrap();
 
-        assert!(map_view(&w, alice, 3).is_some());
+        assert!(map_view(&w, &Presence::new(), alice, 3).is_some());
     }
 }

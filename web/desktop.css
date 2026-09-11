@@ -492,12 +492,38 @@ html, body {
 }
 
 .map-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100%;
   font-size: 0.7rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ink-dim);
   user-select: none;
 }
+
+/* The same control the world window's bar carries, and the same ink: it
+   inherits `currentColor`, so it is a mark on the bar rather than a sticker on
+   it, and it tilts rather than changing shape when the map is let loose. */
+.map-pin {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.map-pin svg { width: 10px; height: 10px; fill: currentColor; }
+.map-pin:hover { color: var(--ink); background: var(--surface); }
+.map-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.map-pin[aria-pressed="false"] svg { transform: rotate(45deg); opacity: 0.75; }
 
 /* A room you have been to can be opened, so it should look like something you
    can point at. */
