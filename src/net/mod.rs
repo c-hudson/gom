@@ -2257,7 +2257,7 @@ impl Hub {
         })
     }
 
-    /// What has happened to a place: what arrived, and when it was made.
+    /// What has happened to a place: what came and went, and when it was made.
     ///
     /// Read from the change log, which has recorded both since the first day.
     /// Nothing new is written down for this and nothing needs to be.
@@ -2293,7 +2293,7 @@ impl Hub {
         // What has not reached a change file yet, which is up to ten minutes
         // of it — a room somebody just walked into must not look empty.
         for record in self.world.pending().iter().rev() {
-            let Some(text) = crate::history::describe_arrival(record, place, &name_of) else {
+            let Some(text) = crate::history::describe_visit(record, place, &name_of) else {
                 continue;
             };
             if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
@@ -4160,14 +4160,16 @@ mod tests {
     }
 
     #[test]
-    fn a_place_remembers_what_arrived_and_when_it_was_made() {
+    fn a_place_remembers_what_came_and_went_and_when_it_was_made() {
         // A room is not an actor — it does nothing — so its history is what
-        // was done *to* it. Both halves have been in the change log since the
+        // was done *to* it. All of it has been in the change log since the
         // first day and needed no new recording.
         let (mut h, _dir) = hub_with_history("place");
         let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let elsewhere = h.world.create(ObjType::Room, "Elsewhere", Dbref::GOD).unwrap();
         let lamp = h.world.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
         h.world.move_to(lamp, hall).unwrap();
+        h.world.move_to(lamp, elsewhere).unwrap();
 
         let lines = audit_lines(&h.history_event(Dbref::GOD, hall, &ask_everything()));
         assert!(
@@ -4175,8 +4177,25 @@ mod tests {
             "nothing says what arrived: {lines:?}"
         );
         assert!(
+            lines.iter().any(|l| l.contains("Lamp") && l.contains("left")),
+            "nothing says what went: {lines:?}"
+        );
+        assert!(
             lines.iter().any(|l| l.contains("this place was made")),
             "nothing says when it was made: {lines:?}"
+        );
+
+        // One move, named at both ends: the place it left and the place it
+        // reached each remember their own half and neither remembers the
+        // other's.
+        let there = audit_lines(&h.history_event(Dbref::GOD, elsewhere, &ask_everything()));
+        assert!(
+            there.iter().any(|l| l.contains("Lamp") && l.contains("arrived")),
+            "the place it went to did not notice: {there:?}"
+        );
+        assert!(
+            !there.iter().any(|l| l.contains("left")),
+            "the place it went to thinks it also left: {there:?}"
         );
     }
 

@@ -4259,7 +4259,7 @@ function makeApp(ctx, saved) {
         // the beginning of the world — nothing about it was written for this,
         // so nothing about it is thrown away.
         if (view.kept_days === null || view.kept_days === undefined) {
-          foot.textContent = "What arrived here, as far back as this world goes.";
+          foot.textContent = "What has come and gone here, as far back as this world goes.";
         } else {
           foot.textContent = view.full
             ? "Speech and connections are kept for " + view.kept_days + " days."

@@ -428,9 +428,9 @@ pub fn object_deeds(
 ///
 /// The other way round from [`object_deeds`], which asks what one person did.
 /// A room is not an actor — it does nothing — so its history is the things
-/// that happened to it: what arrived, and the moment it was made. Read from
-/// the change log, which has recorded both since the first day and needed no
-/// new writing for either.
+/// that happened to it: what came and went, and the moment it was made. Read
+/// from the change log, which has recorded all of it since the first day and
+/// needed no new writing for any of it.
 ///
 /// Deliberately narrow. What was *said* in a room is not here: speech is
 /// somebody's, and a room that kept a transcript of everybody who had ever
@@ -449,7 +449,7 @@ pub fn deeds_about(
             continue;
         };
         for record in file.records.iter().rev() {
-            let Some(text) = describe_arrival(record, place, &name_of) else {
+            let Some(text) = describe_visit(record, place, &name_of) else {
                 continue;
             };
             if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
@@ -468,7 +468,12 @@ pub fn deeds_about(
 }
 
 /// One change, if it is one this place would remember.
-pub fn describe_arrival(
+///
+/// Coming and going, and the moment it was made. A move is one record naming
+/// both ends, so it is asked about twice — once as the place somebody arrived
+/// at and once as the place they left — and a move that goes nowhere is not a
+/// change at all and never reaches the log to be asked about.
+pub fn describe_visit(
     record: &crate::db::change::ChangeRecord,
     place: Dbref,
     name_of: &impl Fn(Dbref) -> Option<String>,
@@ -481,10 +486,8 @@ pub fn describe_arrival(
     };
     match &record.op {
         Op::Create { id, .. } if *id == place => Some("this place was made".to_string()),
-        // Arrivals. Not departures: a thing that has gone is a thing that
-        // arrived somewhere else, and a list of both is the same list twice
-        // with half of it about places nobody asked about.
         Op::Move { id, after, .. } if *after == place => Some(format!("{} arrived", named(*id))),
+        Op::Move { id, before, .. } if *before == place => Some(format!("{} left", named(*id))),
         _ => None,
     }
 }
