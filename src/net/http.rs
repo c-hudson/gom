@@ -6399,6 +6399,43 @@ mod tests {
     }
 
     #[test]
+    fn a_way_you_can_walk_is_an_arrow_pointing_that_way() {
+        // No letter on it: the shape says which way it points. The name stays
+        // on the title and the label, so somebody who cannot see the shape is
+        // still told.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(
+            !drawing.contains("point.side.toUpperCase()"),
+            "the arrows are still lettered: {drawing}"
+        );
+        assert!(drawing.contains("\"Go \" + point.dir"), "and now say nothing at all");
+
+        let css = asset("desktop.css");
+        // A triangle cut from a box, edged with a shadow that follows the cut
+        // rather than the box — the only way to put a line around a triangle
+        // without drawing the triangle twice.
+        let go = css
+            .split("\n.map-go {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the arrows are not styled");
+        assert!(go.contains("var(--map-go)"), "they are not coloured: {go}");
+        assert!(go.contains("drop-shadow"), "they have no edge: {go}");
+        // Looked for line by line, because each of these classes appears twice
+        // — once in a shared rule giving it a size, and once on its own being
+        // cut to shape — and splitting on the name finds whichever comes
+        // first rather than the one being asked about.
+        for side in ["n", "s", "e", "w"] {
+            let cut = css.lines().any(|line| {
+                line.trim_start().starts_with(&format!(".map-go-{side} {{"))
+                    && line.contains("clip-path")
+            });
+            assert!(cut, "the {side} arrow is still a box");
+        }
+    }
+
+    #[test]
     fn a_room_on_the_map_has_a_floor_walls_and_doorways() {
         // A square of flat colour is a square. A floor inside walls, with a gap
         // where each way out is and a path reaching across to the next room, is
@@ -6538,6 +6575,14 @@ mod tests {
         let js = asset("app.js");
         let drawing = body_of(&js, "function drawMap(view) {");
         assert!(drawing.contains("map-pin"), "the map has no pin");
+        // Pinned unless somebody has moved it. A map you have to pin before it
+        // goes anywhere sensible is a map that starts in the wrong place.
+        let start = js
+            .split("mapAt: null,")
+            .nth(1)
+            .map(|_| true)
+            .unwrap_or(false);
+        assert!(start, "the map does not start pinned");
         assert!(
             drawing.contains("aria-pressed"),
             "nothing says which of the two it is: {drawing}"
@@ -6559,10 +6604,26 @@ mod tests {
             "the page has started parsing markup out of a string"
         );
         assert!(body_of(&js, "function pinGlyph() {").contains("createElementNS"));
+
+        // And it looks different in each of the two states, exactly as the
+        // world window's pin does. It did not, so the only way to tell which
+        // it was was to look at where the map had ended up.
+        let css = asset("desktop.css");
+        for (what, selector) in [
+            ("the world window's", "#textwindow-pin"),
+            ("the map's", ".map-pin"),
+        ] {
+            for state in ["true", "false"] {
+                assert!(
+                    css.contains(&format!("{selector}[aria-pressed=\"{state}\"]")),
+                    "{what} pin says nothing when it is {state}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn the_map_is_pinned_to_the_corner_and_the_icons_start_below_it() {
+    fn the_map_is_pinned_to_the_corner_and_nothing_runs_under_it() {
         let css = asset("desktop.css");
         let map = css
             .split("\n#map {")
@@ -6570,25 +6631,40 @@ mod tests {
             .and_then(|rest| rest.split('}').next())
             .expect("the map is not styled at all");
         assert!(map.contains("position: fixed"), "{map}");
-        assert!(map.contains("top: 3px") && map.contains("left: 3px"), "{map}");
+        assert!(map.contains("top: 3px") && map.contains("right: 3px"), "{map}");
 
-        // Out from under it. A map lying on top of the first two icons would
-        // make them unreachable, and nothing else would say why.
-        let icons = css
-            .split("\n#icons {")
+        // The shortcuts gather towards that corner, so they are kept clear of
+        // it — and only while it is pinned there. Carrying the map off gives
+        // the space back, which is most of the reason for carrying it off.
+        assert!(
+            css.contains("#desktop.map-pinned #shortcuts"),
+            "the shortcuts run under a pinned map"
+        );
+        let room = css
+            .split("#desktop.map-pinned #shortcuts {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
-            .expect("the icon column is not styled at all");
+            .expect("nothing makes room");
         assert!(
-            icons.contains("var(--map-width)"),
-            "the icons start at the top, under the map: {icons}"
+            room.contains("var(--map-width)"),
+            "the room made is a number of its own, which will drift: {room}"
         );
-        // Worked out from the one number that says how wide the map is, so the
-        // two cannot drift.
+
+        let js = asset("app.js");
+        let applying = body_of(&js, "function applyGeometry() {");
         assert!(
-            icons.contains("padding:"),
-            "written as something a later shorthand could undo: {icons}"
+            applying.contains("\"map-pinned\", !geometry.mapAt"),
+            "nothing says whether it is pinned: {applying}"
         );
+
+        // And carried off it is placed by its corner like everything else that
+        // has been dragged: left and right together over-constrain a fixed box.
+        let floating = css
+            .split("#map.floating {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a dragged map has no rule of its own");
+        assert!(floating.contains("right: auto"), "{floating}");
     }
 
     #[test]

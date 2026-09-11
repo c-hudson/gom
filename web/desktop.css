@@ -43,6 +43,11 @@
   --map-floor: rgba(226, 232, 240, 0.16);
   --map-wall: rgba(203, 213, 225, 0.55);
   --map-joint: rgba(13, 15, 21, 0.55);
+  /* The arrows you press to walk. Green because it is the colour every map
+     has used for "this way", and an edge a shade darker so the shape holds
+     against a floor of any colour. */
+  --map-go: #4ade80;
+  --map-go-edge: #14532d;
 
   --accent-soft: rgba(77, 159, 255, 0.8);
   --accent-faint: rgba(77, 159, 255, 0.5);
@@ -84,7 +89,7 @@
      out was worse — a size measured once while it was already collapsed was
      then kept for ever, and the map came back a few pixels wide with a single
      square in it. */
-  --map-width: 250px;
+  --map-width: 180px;
   /* The map's measurements. Layout rather than appearance, so they are said
      once here and no theme restates them: how wide a wall is does not change
      with the colour of it.
@@ -92,14 +97,17 @@
      The gutter is the ground between rooms, and has to be wide enough for a
      path to read as a path rather than as a seam. The mortar is the wall's
      thickness, and the door is how much of a wall a way out takes out of it. */
-  --map-gutter: 9px;
-  --map-mortar: 3px;
-  --map-door: 9px;
-  /* How long one stone is along a wall. The wall is drawn as a course of
-     these with a joint between each, which is the whole of the detail — and
-     the reason the map is as wide as it is: at twenty pixels a square there is
-     no room for a stone to be a stone. */
-  --map-stone: 7px;
+  --map-gutter: 4px;
+  --map-mortar: 2px;
+  --map-door: 7px;
+  /* How long one stone is along a wall. The wall is drawn as a course of these
+     with a joint between each, which is the whole of the detail.
+     
+     Small, because the map is small. At this width a square is about twenty
+     pixels across, so a stone has to be short enough for three or four of them
+     to make a course — a seven-pixel stone would put one and a half on a wall,
+     which reads as a smudge rather than as masonry. */
+  --map-stone: 5px;
 
   /* The text window's size. Dragged by the grip at its top-left corner, kept
      on the character so it follows a player between machines. */
@@ -287,12 +295,7 @@ html, body {
   flex-direction: column;
   align-items: center;
   gap: 0.7rem;
-  /* Out from under the map. Worked out from the map's own width, because the
-     squares are `aspect-ratio: 1` and everything above and below them is a
-     known height — so the map's height follows from how wide it is, and one
-     number decides both. Written as one `padding` rather than added after it,
-     or the shorthand below would undo it. */
-  padding: calc(var(--map-width) + 3.4rem) 0 0.3rem;
+  padding: 0.3rem 0;
 }
 
 /* An icon and its name, as on a desktop. */
@@ -399,6 +402,9 @@ html, body {
   justify-content: flex-end;
   gap: 0.35rem;
   padding: 0.25rem 0.4rem;
+  /* Room for the map is made below, and only while it is pinned over this
+     corner: carrying it off gives the space back, which is most of the reason
+     for carrying it off. */
   overflow-x: auto;
   background: none;
   border: none;
@@ -471,13 +477,12 @@ html, body {
  *
  * Three pixels in, which is nearer the edge than anything else on the desktop
  * gets — a map is a thing you glance at and then ignore, and the corner is
- * where a glance goes. Out of the grid, so the middle column gets the width it
- * used to take; the icon column is pushed down by exactly its height, because
- * a map sitting on top of the first two icons would make them unreachable. */
+ * where a glance goes. The right-hand one, which is the side it has always
+ * been on, and the side the shortcuts already gather towards. */
 #map {
   position: fixed;
   top: 3px;
-  left: 3px;
+  right: 3px;
   width: var(--map-width);
   /* Above the icons it sits over, below every window. */
   z-index: 4;
@@ -488,7 +493,7 @@ html, body {
   justify-items: center;
   align-content: start;
   gap: 0.25rem;
-  padding: 0.4rem;
+  padding: 0.3rem;
 }
 
 .map-title {
@@ -523,6 +528,13 @@ html, body {
 .map-pin svg { width: 10px; height: 10px; fill: currentColor; }
 .map-pin:hover { color: var(--ink); background: var(--surface); }
 .map-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* The two states, said exactly as the world window's pin says them: the accent
+   while it is pinned, and tilted and dimmed while it is not. It was missing
+   the first half, so the control looked the same either way and the only way
+   to know which it was was to look at where the map had ended up. */
+.map-pin[aria-pressed="true"] { color: var(--accent); }
+.map-pin[aria-pressed="true"]:hover { color: var(--accent-soft); }
 .map-pin[aria-pressed="false"] svg { transform: rotate(45deg); opacity: 0.75; }
 
 /* A room you have been to can be opened, so it should look like something you
@@ -538,17 +550,28 @@ html, body {
 }
 
 /* The grid, with room for a direction button on each side. */
+/* The grid, with room around it for an arrow on each side. Tighter than it was
+   — the arrows are smaller than the lettered buttons they replaced, and the
+   room they no longer need goes back to the map. */
 .map-frame {
   position: relative;
   display: grid;
   place-items: center;
-  padding: 1.15rem;
+  padding: 0.5rem;
   width: 100%;
 }
 
 /* Room enough between the squares for a path to run. The gutter is the
    *outside* — the ground between rooms — so it has to be wide enough to read
-   as a gap rather than as a seam. */
+   as a gap rather than as a seam.
+ *
+ * It is also where a bigger room has to come from, since the map does not
+ * grow. Seven squares across a hundred and eighty pixels: the squares get
+ * whatever is left once the map's own padding, the margin the arrows sit in,
+ * and six gutters have been taken out. Trimming those three took a square from
+ * about fourteen pixels to about eighteen, which is the thirty per cent — the
+ * arrows lost two pixels each to pay for part of it, which they had to spare
+ * and the rooms did not. */
 .map-grid {
   display: grid;
   grid-template-columns: repeat(var(--map-size, 7), 1fr);
@@ -748,26 +771,53 @@ html, body {
   pointer-events: none;
 }
 
-/* Direction buttons, outside the grid on the side they point to. */
+/* The ways you can walk, outside the grid on the side they point to.
+ *
+ * A triangle pointing the way, with no letter on it: the shape says which way
+ * it points, and the name is still on the title and the label for anybody who
+ * cannot see it. Narrow, because these sit in the margin around the map and
+ * the map is what somebody came to look at.
+ *
+ * Cut from a plain box with `clip-path`, and edged with `drop-shadow` — which
+ * follows the *clipped* shape rather than the box, and is the only way to put
+ * a line around a triangle without drawing the triangle twice. Two of them,
+ * because one is too faint to read against a light floor. */
 .map-go {
   position: absolute;
-  padding: 0 0.3rem;
-  background: none;
-  border: 1px solid var(--edge);
-  border-radius: 3px;
-  color: var(--ink-dim);
-  font: inherit;
-  font-size: 0.66rem;
-  line-height: 1.35;
+  padding: 0;
+  border: none;
+  background: var(--map-go);
+  filter:
+    drop-shadow(0 0 0.6px var(--map-go-edge))
+    drop-shadow(0 0 0.6px var(--map-go-edge));
   cursor: pointer;
 }
 
-.map-go:hover { color: var(--accent); border-color: var(--accent); }
+.map-go:hover { background: color-mix(in srgb, var(--map-go) 70%, white); }
+.map-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
-.map-go-n { top: 0; left: 50%; transform: translateX(-50%); }
-.map-go-s { bottom: 0; left: 50%; transform: translateX(-50%); }
-.map-go-w { left: 0; top: 50%; transform: translateY(-50%); }
-.map-go-e { right: 0; top: 50%; transform: translateY(-50%); }
+.map-go-n,
+.map-go-s {
+  width: 11px;
+  height: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.map-go-e,
+.map-go-w {
+  width: 8px;
+  height: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.map-go-n { top: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.map-go-s { bottom: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.map-go-e { right: 0; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.map-go-w { left: 0; clip-path: polygon(100% 0, 100% 100%, 0 50%); }
 #textwindow {
   grid-area: text;
   display: flex;
@@ -1887,6 +1937,8 @@ html, body {
   --map-floor: rgba(120, 113, 108, 0.14);
   --map-wall: rgba(87, 83, 78, 0.55);
   --map-joint: rgba(255, 255, 255, 0.45);
+  --map-go: #16a34a;
+  --map-go-edge: #052e16;
 
   --accent-soft: rgba(59, 110, 165, 0.85);
   --accent-faint: rgba(59, 110, 165, 0.45);
@@ -1957,6 +2009,8 @@ html, body {
   --map-floor: rgba(120, 113, 108, 0.15);
   --map-wall: rgba(87, 83, 78, 0.58);
   --map-joint: rgba(255, 255, 255, 0.45);
+  --map-go: #16a34a;
+  --map-go-edge: #052e16;
 
   --accent-soft: rgba(74, 144, 217, 0.9);
   --accent-faint: rgba(74, 144, 217, 0.5);
@@ -2034,6 +2088,8 @@ html, body {
   --map-floor: rgba(120, 113, 108, 0.14);
   --map-wall: rgba(87, 83, 78, 0.55);
   --map-joint: rgba(255, 255, 255, 0.45);
+  --map-go: #16a34a;
+  --map-go-edge: #052e16;
 
   --accent-soft: rgba(53, 132, 228, 0.9);
   --accent-faint: rgba(53, 132, 228, 0.5);
@@ -2114,6 +2170,8 @@ html, body {
   --map-floor: rgba(120, 113, 108, 0.13);
   --map-wall: rgba(87, 83, 78, 0.5);
   --map-joint: rgba(255, 255, 255, 0.4);
+  --map-go: #16a34a;
+  --map-go-edge: #052e16;
 
   --accent-soft: rgba(0, 103, 192, 0.85);
   --accent-faint: rgba(0, 103, 192, 0.45);
@@ -2256,6 +2314,14 @@ html, body {
 #map.floating {
   width: var(--map-width);
   height: auto;
+  /* Carried off, so it is placed by its top-left like everything else that has
+     been dragged. Left and right together over-constrain a fixed box, and the
+     one that loses is not worth having to remember. */
+  right: auto;
+}
+
+#desktop.map-pinned #shortcuts {
+  padding-right: calc(var(--map-width) + 0.8rem);
 }
 
 #desktop.text-floating {

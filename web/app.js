@@ -400,6 +400,10 @@ function makeApp(ctx, saved) {
     // used to be measured as the map was picked up, which meant a size taken
     // once while it happened to be collapsed was then kept for ever.
     place(mapPanel, geometry.mapAt);
+    // Said on the desktop so the stylesheet can keep the shortcuts clear of a
+    // pinned map — and stop reserving that room the moment it is carried off,
+    // which is the whole reason somebody would carry it off.
+    desktop.classList.toggle("map-pinned", !geometry.mapAt);
 
     if (pinned) {
       // Left to the stylesheet, which centres it and hangs it off the bottom
@@ -2777,7 +2781,9 @@ function makeApp(ctx, saved) {
       button.dataset.dir = point.dir;
       button.title = "Go " + point.dir;
       button.setAttribute("aria-label", "Go " + point.dir);
-      button.textContent = point.side.toUpperCase();
+      // No letter on it. A triangle pointing the way says which way it points,
+      // and the name is still on the title and the label for anybody who
+      // cannot see the shape.
       frame.appendChild(button);
     }
 
