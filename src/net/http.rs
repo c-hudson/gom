@@ -5979,6 +5979,9 @@ mod tests {
                     | "--text-width"
                     | "--map-size"
                     | "--map-width"
+                    | "--map-gutter"
+                    | "--map-mortar"
+                    | "--map-door"
                     | "--input-height"
             ) {
                 continue;
@@ -6192,13 +6195,15 @@ mod tests {
             css.contains("--map-width:"),
             "there is no one place that says how wide the map is"
         );
-        // Both the column and the floating panel take it from that one place.
-        let column = css
-            .split("grid-template-columns:")
+        // Both where it sits and where it is dragged to take it from that one
+        // place. It used to be the grid column and the floating panel; the
+        // column is gone, and the map's own rule took its part.
+        let map = css
+            .split("\n#map {")
             .nth(1)
-            .and_then(|rest| rest.split(';').next())
-            .expect("the desktop has no columns");
-        assert!(column.contains("var(--map-width)"), "{column}");
+            .and_then(|rest| rest.split('}').next())
+            .expect("the map is not styled at all");
+        assert!(map.contains("var(--map-width)"), "{map}");
         let floating = css
             .split("#map.floating {")
             .nth(1)
@@ -6375,16 +6380,109 @@ mod tests {
     #[test]
     fn the_desktop_lays_out_as_the_design_asks() {
         let css = asset("desktop.css");
-        // Icons down the left spanning every row, shortcuts and map along the
-        // top, the text window above the input.
+        // Icons down the left spanning every row, shortcuts along the top, the
+        // text window above the input. The map is not among them: it is pinned
+        // to the corner of the screen, out of the layout entirely.
         for row in [
-            "\"icons shortcuts map\"",
-            "\"icons .         .\"",
-            "\"icons text      text\"",
-            "\"icons input     input\"",
+            "\"icons shortcuts\"",
+            "\"icons .\"",
+            "\"icons text\"",
+            "\"icons input\"",
         ] {
             assert!(css.contains(row), "missing grid row {row}");
         }
+        assert!(
+            !css.contains("grid-area: map"),
+            "the map is still claiming a cell it no longer occupies"
+        );
+    }
+
+    #[test]
+    fn a_room_on_the_map_has_a_floor_walls_and_doorways() {
+        // A square of flat colour is a square. A floor inside walls, with a gap
+        // where each way out is and a path reaching across to the next room, is
+        // a map.
+        let css = asset("desktop.css");
+        let room = css
+            .split(".map-room {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a visited room is not styled");
+        assert!(room.contains("var(--map-floor)"), "the floor is not coloured: {room}");
+        // The wall is drawn inside the square. A border would grow it, and
+        // every square growing is a grid whose gutters no longer line up with
+        // the paths running through them.
+        assert!(
+            room.contains("inset") && room.contains("var(--map-wall)"),
+            "the wall is not drawn inside the square: {room}"
+        );
+        assert!(!room.contains("border:"), "a border would grow the square: {room}");
+
+        // A way out is a gap in the wall and the ground beyond it — one
+        // element doing both, because they are one thing.
+        assert!(css.contains(".map-way {"), "there are no ways out drawn");
+        assert!(
+            css.contains(".map-room .map-way::after"),
+            "the wall has no gap in it, so a path runs into a solid wall"
+        );
+        for dir in ["north", "south", "east", "west"] {
+            assert!(css.contains(&format!(".map-way-{dir}")), "no way out {dir}");
+        }
+
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(drawing.contains("map-way map-way-"), "nothing draws one");
+    }
+
+    #[test]
+    fn only_the_room_underfoot_says_how_many_are_in_it() {
+        // The server knows who is in every room on the map. Saying so would
+        // turn a map of where you have *been* into a live report of where
+        // everybody *is*, which is a different thing and not one anybody asked
+        // for. Where you are standing you can see for yourself.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawMap(view) {");
+        assert!(
+            drawing.contains("typeof cell.people === \"number\""),
+            "the count is drawn without being given: {drawing}"
+        );
+        assert!(drawing.contains("map-count"), "nothing shows it");
+
+        let rust = std::fs::read_to_string("src/net/map.rs").expect("src/net/map.rs");
+        assert!(
+            rust.contains("underfoot.then(|| people_in(world, room.id))"),
+            "every room on the map reports who is standing in it"
+        );
+    }
+
+    #[test]
+    fn the_map_is_pinned_to_the_corner_and_the_icons_start_below_it() {
+        let css = asset("desktop.css");
+        let map = css
+            .split("\n#map {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the map is not styled at all");
+        assert!(map.contains("position: fixed"), "{map}");
+        assert!(map.contains("top: 3px") && map.contains("left: 3px"), "{map}");
+
+        // Out from under it. A map lying on top of the first two icons would
+        // make them unreachable, and nothing else would say why.
+        let icons = css
+            .split("\n#icons {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the icon column is not styled at all");
+        assert!(
+            icons.contains("var(--map-width)"),
+            "the icons start at the top, under the map: {icons}"
+        );
+        // Worked out from the one number that says how wide the map is, so the
+        // two cannot drift.
+        assert!(
+            icons.contains("padding:"),
+            "written as something a later shorthand could undo: {icons}"
+        );
     }
 
     #[test]

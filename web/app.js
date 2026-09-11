@@ -2746,9 +2746,27 @@ function makeApp(ctx, saved) {
           square.dataset.dbref = cell.dbref;
           square.dataset.name = cell.name;
           square.tabIndex = 0;
+          square.classList.add("map-room");
           if (cell.here) square.classList.add("map-here");
           for (const dir of cell.exits) {
             square.classList.add("map-link-" + dir);
+            // A doorway through the wall and a path reaching out of it. One
+            // element for both, because they are one thing: a way out is a
+            // gap in the wall and the ground beyond it.
+            const way = document.createElement("span");
+            way.className = "map-way map-way-" + dir;
+            square.appendChild(way);
+          }
+          // How many are standing here. Only ever on the square underfoot —
+          // the server says nothing about anywhere else, because a map of
+          // where you have been is not a report of where everybody is.
+          if (typeof cell.people === "number") {
+            const count = document.createElement("span");
+            count.className = "map-count";
+            count.textContent = String(cell.people);
+            count.title =
+              cell.people === 1 ? "One person here" : cell.people + " people here";
+            square.appendChild(count);
           }
         }
         grid.appendChild(square);

@@ -36,6 +36,12 @@
   --surface-hover: rgba(255, 255, 255, 0.12);
   --surface-strong: rgba(255, 255, 255, 0.16);
   --map-cell: rgba(255, 255, 255, 0.13);
+  /* The map's own two: a floor to stand on and a wall around it. Their own
+     tokens rather than borrowed ones, because a room on a map is the one place
+     in this page where a *surface* and its *edge* have to read as different
+     materials rather than as a panel with a border. */
+  --map-floor: rgba(226, 232, 240, 0.16);
+  --map-wall: rgba(203, 213, 225, 0.55);
 
   --accent-soft: rgba(77, 159, 255, 0.8);
   --accent-faint: rgba(77, 159, 255, 0.5);
@@ -78,6 +84,16 @@
      then kept for ever, and the map came back a few pixels wide with a single
      square in it. */
   --map-width: 180px;
+  /* The map's measurements. Layout rather than appearance, so they are said
+     once here and no theme restates them: how wide a wall is does not change
+     with the colour of it.
+
+     The gutter is the ground between rooms, and has to be wide enough for a
+     path to read as a path rather than as a seam. The mortar is the wall's
+     thickness, and the door is how much of a wall a way out takes out of it. */
+  --map-gutter: 9px;
+  --map-mortar: 2px;
+  --map-door: 7px;
 
   /* The text window's size. Dragged by the grip at its top-left corner, kept
      on the character so it follows a player between machines. */
@@ -238,17 +254,19 @@ html, body {
   height: 100%;
   padding: var(--gap);
   gap: var(--gap);
-  /* icons | middle | map */
-  grid-template-columns: minmax(90px, 130px) 1fr minmax(130px, var(--map-width));
+  /* icons | middle. The map is no longer one of the columns — it is pinned to
+     the corner of the *screen*, out of the grid entirely — so the room it used
+     to take is given back to the middle. */
+  grid-template-columns: minmax(90px, 130px) 1fr;
   /* The empty row between the shortcuts and the text window is deliberate:
      it is where the room shows through, and it absorbs whatever height the
      text window is not using. */
   grid-template-rows: auto 1fr var(--text-height) auto;
   grid-template-areas:
-    "icons shortcuts map"
-    "icons .         ."
-    "icons text      text"
-    "icons input     input";
+    "icons shortcuts"
+    "icons ."
+    "icons text"
+    "icons input";
   /* The room background sits behind everything, cropped from the centre:
      the text window covers the middle, and the detail that matters is at
      the edges. */
@@ -263,7 +281,12 @@ html, body {
   flex-direction: column;
   align-items: center;
   gap: 0.7rem;
-  padding: 0.3rem 0;
+  /* Out from under the map. Worked out from the map's own width, because the
+     squares are `aspect-ratio: 1` and everything above and below them is a
+     known height — so the map's height follows from how wide it is, and one
+     number decides both. Written as one `padding` rather than added after it,
+     or the shorthand below would undo it. */
+  padding: calc(var(--map-width) + 3.4rem) 0 0.3rem;
 }
 
 /* An icon and its name, as on a desktop. */
@@ -438,8 +461,20 @@ html, body {
   color: transparent;
   border-color: transparent;
 }
+/* Pinned to the corner of the screen rather than placed in the layout.
+ *
+ * Three pixels in, which is nearer the edge than anything else on the desktop
+ * gets — a map is a thing you glance at and then ignore, and the corner is
+ * where a glance goes. Out of the grid, so the middle column gets the width it
+ * used to take; the icon column is pushed down by exactly its height, because
+ * a map sitting on top of the first two icons would make them unreachable. */
 #map {
-  grid-area: map;
+  position: fixed;
+  top: 3px;
+  left: 3px;
+  width: var(--map-width);
+  /* Above the icons it sits over, below every window. */
+  z-index: 4;
   display: grid;
   /* The label sits above the map rather than beside it, so the square stays
      square however narrow the column gets. */
@@ -479,39 +514,120 @@ html, body {
   width: 100%;
 }
 
+/* Room enough between the squares for a path to run. The gutter is the
+   *outside* — the ground between rooms — so it has to be wide enough to read
+   as a gap rather than as a seam. */
 .map-grid {
   display: grid;
   grid-template-columns: repeat(var(--map-size, 7), 1fr);
-  gap: 2px;
+  gap: var(--map-gutter);
   width: 100%;
   aspect-ratio: 1;
 }
 
 .map-cell {
   position: relative;
-  border-radius: 2px;
-  background: var(--map-cell);
 }
 
-/* A room never entered is simply absent, not greyed out. */
+/* A room never entered is simply absent, not greyed out — no floor, no walls,
+   nothing to suggest there is something there to find. */
 .map-unknown { background: none; }
 
-.map-here {
-  background: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+/* A room you have been to: a floor, and a wall around it.
+ *
+ * The wall is drawn with `box-shadow` rather than `border` so it sits *inside*
+ * the square. A border would grow the square, and every square growing by four
+ * pixels is a grid that no longer lines up with the gutters the paths run
+ * through. */
+.map-room {
+  background: var(--map-floor);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 var(--map-mortar) var(--map-wall);
 }
 
-/* Short stubs showing which sides a room has ways out on. */
-.map-cell[class*="map-link-"]::before,
-.map-cell[class*="map-link-"]::after { content: none; }
+/* The one you are standing in. Its floor lit rather than filled with the
+   accent: the number in the middle has to stay readable, and a square painted
+   solid leaves nothing for it to be read against. */
+.map-here {
+  background: color-mix(in srgb, var(--accent) 28%, var(--map-floor));
+  box-shadow:
+    inset 0 0 0 var(--map-mortar) var(--accent),
+    0 0 0 1px var(--accent-faint);
+}
 
-.map-link-north { box-shadow: inset 0 2px 0 var(--accent-soft); }
-.map-link-south { box-shadow: inset 0 -2px 0 var(--accent-soft); }
-.map-link-east  { box-shadow: inset -2px 0 0 var(--accent-soft); }
-.map-link-west  { box-shadow: inset 2px 0 0 var(--accent-soft); }
+/* A way out: a gap in the wall, and the ground beyond it.
+ *
+ * One element doing both, because they are one thing. It starts inside the
+ * wall — painted in the floor colour, which is what makes the doorway — and
+ * reaches out across the gutter to meet whatever is on the other side. */
+.map-way {
+  position: absolute;
+  background: var(--map-wall);
+  pointer-events: none;
+}
 
-.map-link-north.map-link-south { box-shadow: inset 0 2px 0 var(--accent-soft), inset 0 -2px 0 var(--accent-soft); }
-.map-link-east.map-link-west   { box-shadow: inset -2px 0 0 var(--accent-soft), inset 2px 0 0 var(--accent-soft); }
+.map-way-north,
+.map-way-south {
+  left: 50%;
+  width: var(--map-door);
+  height: calc(var(--map-gutter) / 2 + var(--map-mortar));
+  transform: translateX(-50%);
+}
+.map-way-north { top: calc(0px - var(--map-gutter) / 2); }
+.map-way-south { bottom: calc(0px - var(--map-gutter) / 2); }
+
+.map-way-east,
+.map-way-west {
+  top: 50%;
+  height: var(--map-door);
+  width: calc(var(--map-gutter) / 2 + var(--map-mortar));
+  transform: translateY(-50%);
+}
+.map-way-east { right: calc(0px - var(--map-gutter) / 2); }
+.map-way-west { left: calc(0px - var(--map-gutter) / 2); }
+
+/* The doorway itself: the part of the path that lies over the wall, in the
+   colour of the floor, so the wall reads as having a gap in it. */
+.map-room .map-way::after {
+  content: "";
+  position: absolute;
+  background: var(--map-floor);
+}
+.map-way-north::after,
+.map-way-south::after {
+  left: 0;
+  right: 0;
+  height: var(--map-mortar);
+}
+.map-way-north::after { bottom: 0; }
+.map-way-south::after { top: 0; }
+.map-way-east::after,
+.map-way-west::after {
+  top: 0;
+  bottom: 0;
+  width: var(--map-mortar);
+}
+.map-way-east::after { left: 0; }
+.map-way-west::after { right: 0; }
+
+.map-here .map-way::after {
+  background: color-mix(in srgb, var(--accent) 28%, var(--map-floor));
+}
+
+/* How many are standing here, in the middle of the floor. Only ever on the
+   square underfoot. */
+.map-count {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--ink);
+  text-shadow: 0 1px 2px var(--halo);
+  pointer-events: none;
+}
 
 /* Direction buttons, outside the grid on the side they point to. */
 .map-go {
@@ -1649,6 +1765,8 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.06);
   --surface-strong: rgba(0, 0, 0, 0.09);
   --map-cell: rgba(0, 0, 0, 0.08);
+  --map-floor: rgba(120, 113, 108, 0.14);
+  --map-wall: rgba(87, 83, 78, 0.55);
 
   --accent-soft: rgba(59, 110, 165, 0.85);
   --accent-faint: rgba(59, 110, 165, 0.45);
@@ -1716,6 +1834,8 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.07);
   --surface-strong: rgba(0, 0, 0, 0.11);
   --map-cell: rgba(0, 0, 0, 0.09);
+  --map-floor: rgba(120, 113, 108, 0.15);
+  --map-wall: rgba(87, 83, 78, 0.58);
 
   --accent-soft: rgba(74, 144, 217, 0.9);
   --accent-faint: rgba(74, 144, 217, 0.5);
@@ -1790,6 +1910,8 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.08);
   --surface-strong: rgba(0, 0, 0, 0.11);
   --map-cell: rgba(0, 0, 0, 0.08);
+  --map-floor: rgba(120, 113, 108, 0.14);
+  --map-wall: rgba(87, 83, 78, 0.55);
 
   --accent-soft: rgba(53, 132, 228, 0.9);
   --accent-faint: rgba(53, 132, 228, 0.5);
@@ -1867,6 +1989,8 @@ html, body {
   --surface-hover: rgba(0, 0, 0, 0.06);
   --surface-strong: rgba(0, 0, 0, 0.09);
   --map-cell: rgba(0, 0, 0, 0.07);
+  --map-floor: rgba(120, 113, 108, 0.13);
+  --map-wall: rgba(87, 83, 78, 0.5);
 
   --accent-soft: rgba(0, 103, 192, 0.85);
   --accent-faint: rgba(0, 103, 192, 0.45);
@@ -2003,8 +2127,9 @@ html, body {
   margin: 0;
 }
 
-/* The same width the grid column gave it. The height follows from that: the
-   squares are `aspect-ratio: 1`, so a fixed width is a fixed map. */
+/* The map is already fixed and already that width, so being dragged changes
+   only where it is. Left here because `floating` is what says a thing has been
+   carried off its own place, and the map's own place is now the corner. */
 #map.floating {
   width: var(--map-width);
   height: auto;

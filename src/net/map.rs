@@ -28,6 +28,15 @@ pub struct Cell {
     pub here: bool,
     /// Directions this room has ways out in, so the page can draw the links.
     pub exits: Vec<&'static str>,
+    /// How many people are standing here, for the square underfoot.
+    ///
+    /// Only for that one square, and deliberately. The server knows who is in
+    /// every room on the map; saying so would turn a map of where you have
+    /// *been* into a live report of where everybody *is*, which is a different
+    /// thing and not one anybody asked for. Where you are standing you can see
+    /// for yourself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<usize>,
 }
 
 /// The map around a player.
@@ -41,6 +50,24 @@ pub struct MapView {
     /// Directions that can actually be walked from here. The page draws a
     /// button for each, and for no others.
     pub buttons: Vec<&'static str>,
+}
+
+/// How many people are standing in a room.
+///
+/// Everybody, whether or not they are on a socket: somebody who has closed
+/// their window is still standing there, and a count that went down when they
+/// did would be counting connections rather than people. Its immediate
+/// contents, because somebody inside a box in here is in the box.
+fn people_in(world: &World, room: Dbref) -> usize {
+    world
+        .get(room)
+        .map(|r| {
+            r.contents
+                .iter()
+                .filter(|id| world.is_type(**id, ObjType::Player))
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 /// Which ways out a room has, in a fixed order.
@@ -112,13 +139,15 @@ pub fn map_view(world: &World, viewer: Dbref, radius: i32) -> Option<MapView> {
             if !known {
                 return None;
             }
+            let underfoot = room.id == here;
             Some(Cell {
                 dx,
                 dy,
                 dbref: room.id.as_i64(),
                 name: room.name.clone(),
-                here: room.id == here,
+                here: underfoot,
                 exits: exits_of(world, room.id),
+                people: underfoot.then(|| people_in(world, room.id)),
             })
         })
         .collect();
