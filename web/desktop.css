@@ -2501,11 +2501,19 @@ html, body {
  * would be a worse version of the same answer. Only two numbers come from
  * outside: how wide somebody has made it, and how tall the input turned out to
  * be — which nobody can know until the font has been found. */
+/* Pinned to the *right*, by the same margin it keeps from the bottom.
+ *
+ * It was centred, which meant the gap at its side was whatever was left over —
+ * 64px against the bottom's 10 on a wide screen — and the window did not sit
+ * in a corner so much as float near one. Anchored bottom-right, the two
+ * margins are one number, and the edges that move are the other two: the top
+ * and the left. Which is what the grips below now offer. */
 #desktop.text-pinned #textwindow,
 #desktop.text-pinned #inputbar {
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
+  right: var(--gap);
+  left: auto;
+  transform: none;
   width: var(--text-width);
   max-width: calc(100% - var(--gap) * 2);
   z-index: 5;
@@ -2550,13 +2558,16 @@ html, body {
 /* Its bar is a label rather than a handle, so it must not say otherwise. */
 #desktop.text-pinned #textwindow-bar { cursor: default; }
 
-/* The bottom two corners go: the bottom edge is where it is pinned, and a grip
-   that could not move anything would be a control that lied. The top two stay,
-   and are how it is made taller or narrower. */
+/* All three corner grips go. The bottom edge is where it is pinned and the
+   right edge is too, now that it is anchored into that corner — and a grip
+   that could not move anything would be a control that lied.
+   What is left is the top-left, and nothing has to be turned on for it:
+   `#textwindow-grip` has always been that corner, which is why `.grip-nw` is
+   hidden on this window in every arrangement. It moves the two edges that are
+   free — taller or shorter from the top, wider or narrower from the left. */
 #desktop.text-pinned #textwindow > .grip-sw,
-#desktop.text-pinned #textwindow > .grip-se { display: none; }
-
-#desktop.text-pinned #textwindow > .grip-ne { display: block; }
+#desktop.text-pinned #textwindow > .grip-se,
+#desktop.text-pinned #textwindow > .grip-ne { display: none; }
 
 /* ---- Windows that have been dragged out of the layout ----
  *

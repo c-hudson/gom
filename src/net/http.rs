@@ -3145,15 +3145,17 @@ mod tests {
         let least = bar.find("textwindow-minimize").expect("no minimise");
         assert!(pin < least, "the pin is not next to the minimise:\n{bar}");
 
-        // Placed by the stylesheet, not by arithmetic in the script: centring
-        // and hanging off the bottom stay true while a browser is resized.
+        // Placed by the stylesheet, not by arithmetic in the script: sitting
+        // in the corner and hanging off the bottom stay true while a browser
+        // is resized. It was centred once; the side margin was then whatever
+        // was left over, which is not a corner.
         let rule = css
             .split("#desktop.text-pinned #textwindow,")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
             .expect("nothing pins the window");
         assert!(rule.contains("position: fixed"), "{rule}");
-        assert!(rule.contains("left: 50%") && rule.contains("translateX(-50%)"), "{rule}");
+        assert!(rule.contains("right: var(--gap)"), "{rule}");
         assert!(css.contains("#desktop.text-pinned #inputbar { bottom: var(--gap); }"));
     }
 
@@ -4270,15 +4272,78 @@ mod tests {
         assert!(refused < moves, "the refusal comes after the move:\n{drag}");
         assert!(css.contains("#desktop.text-pinned #textwindow-bar { cursor: default; }"));
 
-        // The bottom corners go, because the bottom edge is where it is
-        // pinned and a grip that could not move anything would be a lie.
+        // All three corner grips go. The bottom edge is where it is pinned,
+        // and so is the right, now that it is anchored into that corner — a
+        // grip that could not move anything would be a lie.
         assert!(
             css.contains("#desktop.text-pinned #textwindow > .grip-sw,")
-                && css.contains("#desktop.text-pinned #textwindow > .grip-se { display: none; }"),
-            "the bottom grips are still offered on a pinned window"
+                && css.contains("#desktop.text-pinned #textwindow > .grip-se,")
+                && css.contains("#desktop.text-pinned #textwindow > .grip-ne { display: none; }"),
+            "a pinned window still offers a grip on an edge it cannot move"
         );
-        // The top ones stay, and are how it is made taller.
-        assert!(css.contains("#desktop.text-pinned #textwindow > .grip-ne { display: block; }"));
+        // And nothing is turned on for the top-left, because `#textwindow-grip`
+        // has always been that corner — which is why `.grip-nw` is hidden on
+        // this window in every arrangement, and why turning it on here would
+        // have stacked a second handle on top of the first.
+        assert!(
+            !css.contains("#desktop.text-pinned #textwindow > .grip-nw { display: block; }"),
+            "a second handle is stacked on the corner the grip already holds"
+        );
+        assert!(css.contains("#textwindow > .grip-nw { display: none; }"));
+    }
+
+    #[test]
+    fn a_pinned_window_sits_in_the_corner_and_the_box_comes_with_it() {
+        let css = asset("desktop.css");
+        let js = code_only(&asset("app.js"));
+
+        let pinned = css
+            .split("#desktop.text-pinned #textwindow,\n#desktop.text-pinned #inputbar {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("nothing is pinned");
+        // Anchored into the corner rather than centred. Measured in a browser,
+        // centring left 64px at its side against the bottom's 10 — so it did
+        // not sit in a corner so much as float near one.
+        assert!(
+            pinned.contains("right: var(--gap)"),
+            "the pinned window does not keep the bottom's margin at its side:\n{pinned}"
+        );
+        assert!(
+            !pinned.contains("left: 50%") && !pinned.contains("translateX(-50%)"),
+            "it is still centred, so its side margin is whatever is left over:\n{pinned}"
+        );
+
+        // Both edges no longer move at once, so the doubling that kept a
+        // centred edge up with the pointer would now run away from it.
+        assert!(
+            !js.contains("centred && centred()"),
+            "a resize still moves the window twice as fast as the hand"
+        );
+
+        // Unpinning hands the window its own position. The grid it used to go
+        // back to puts the input in the row *below*, a `--gap` away, and that
+        // gap is the two coming apart — it closed only when the window was
+        // dragged, because dragging is what made it float.
+        let unpin = js
+            .split("geometry.pinned = !geometry.pinned;")
+            .nth(1)
+            .and_then(|rest| rest.split("saveGeometry();").next())
+            .expect("nothing handles the pin");
+        assert!(
+            unpin.contains("geometry.textAt = {"),
+            "unpinning does not say where the window went, so the box is left \
+             behind in the grid:\n{unpin}"
+        );
+
+        // And a layout saved before that went back to being pinned, rather
+        // than to a third arrangement that splits the two.
+        assert!(
+            js.matches("if (!geometry.pinned && !geometry.textAt) geometry.pinned = true;")
+                .count()
+                >= 2,
+            "an older saved layout still opens with the box adrift"
+        );
     }
 
     #[test]
@@ -4353,7 +4418,7 @@ mod tests {
             "panel windows are not resizable by corner"
         );
         assert!(
-            js.contains("resizeByCorners(\n    textwindow,"),
+            js.contains("resizeByCorners(textwindow,"),
             "the world window is not resizable by corner"
         );
         // And the browser's own is gone, or the two would fight over the same
@@ -4371,7 +4436,7 @@ mod tests {
         // size but the corner that moves the position does not stop moving.
         let js = asset("app.js");
         let body = js
-            .split("function resizeByCorners(element, least, onSize, centred)")
+            .split("function resizeByCorners(element, least, onSize)")
             .nth(1)
             .and_then(|rest| rest.split("\n  let drag").next())
             .expect("app.js has no resizeByCorners");

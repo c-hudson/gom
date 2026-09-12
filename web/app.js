@@ -317,6 +317,12 @@ function makeApp(ctx, saved) {
       geometry.windows = saved.windows;
     }
     geometry.minimized = !!saved.minimized;
+    // An unpinned window with no position saved is a layout from before
+    // unpinning started handing one over. There is no third arrangement now:
+    // the grid puts the input in the row *below*, a `--gap` away, and that gap
+    // is the two coming apart. So it goes back to being pinned, which is where
+    // it started and is well defined.
+    if (!geometry.pinned && !geometry.textAt) geometry.pinned = true;
   }
 
   function saveGeometry() {
@@ -361,6 +367,12 @@ function makeApp(ctx, saved) {
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
+    // An unpinned window with no position saved is a layout from before
+    // unpinning started handing one over. There is no third arrangement now:
+    // the grid puts the input in the row *below*, a `--gap` away, and that gap
+    // is the two coming apart. So it goes back to being pinned, which is where
+    // it started and is well defined.
+    if (!geometry.pinned && !geometry.textAt) geometry.pinned = true;
     if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
     // The column is already on screen by the time these arrive.
     if (lastContents) drawIcons(lastContents);
@@ -579,10 +591,17 @@ function makeApp(ctx, saved) {
     if (geometry.pinned) {
       geometry.textAt = null;
     } else {
-      // Nine tenths of the screen wide, let go where it happened to be: half
-      // of it would be past the edge, and the page would grow scrollbars to
-      // reach a window it had just put there itself. Applied first so the
-      // measuring below sees the size it is going to have.
+      // Let go exactly where it stood, at the size it already was.
+      //
+      // Unpinning used to hand it back to the grid, and the grid puts the
+      // input in the row *below* — a `--gap` away. That gap is the two coming
+      // apart, and it closed again the moment the window was dragged, because
+      // dragging is what made it float. So unpinning floats it too, and the
+      // input travels with it from the start.
+      const box = textwindow.getBoundingClientRect();
+      geometry.textAt = { x: Math.round(box.left), y: Math.round(box.top) };
+      if (geometry.width === null) geometry.width = Math.round(box.width);
+      if (geometry.height === null) geometry.height = Math.round(box.height);
       applyGeometry();
       fitOnScreen();
     }
@@ -652,7 +671,7 @@ function makeApp(ctx, saved) {
    * the size, and working that out in one place keeps the two from disagreeing
    * — which is what makes a window appear to jump as it is resized.
    */
-  function resizeByCorners(element, least, onSize, centred) {
+  function resizeByCorners(element, least, onSize) {
     for (const corner of CORNERS) {
       const hold = document.createElement("div");
       hold.className = "grip grip-" + corner.at;
@@ -681,13 +700,9 @@ function makeApp(ctx, saved) {
         // Clamped first, then the corner worked out from the size that was
         // actually allowed. The other way round, a window held at its minimum
         // would go on sliding as the pointer kept moving.
-        // Twice the movement for a window held in the middle of the screen:
-        // both edges move, so an edge that followed the pointer one-for-one
-        // would be an edge going half as fast as the hand dragging it.
-        const reach = centred && centred() ? 2 : 1;
         const width = Math.max(
           least.width,
-          from.width + (event.clientX - from.x) * corner.x * reach
+          from.width + (event.clientX - from.x) * corner.x
         );
         const height = Math.max(
           least.height,
@@ -743,12 +758,10 @@ function makeApp(ctx, saved) {
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
     const wide = Math.round(Math.max(MIN_WIDTH, width));
     if (geometry.pinned) {
-      // Held in the middle, so both edges move and the corner keeps up with
-      // the pointer only if the width changes by twice the distance.
-      const reached = Math.round(
-        Math.max(MIN_WIDTH, drag.width - (event.clientX - drag.x) * 2)
-      );
-      geometry.pinnedWidth = Math.min(reached, window.innerWidth);
+      // One for one. It used to be two, because a centred window moved both
+      // edges at once; anchored into the corner, only the left one moves and
+      // doubling made the edge run away from the hand dragging it.
+      geometry.pinnedWidth = Math.min(wide, window.innerWidth);
     } else {
       geometry.width = wide;
     }
@@ -794,14 +807,7 @@ function makeApp(ctx, saved) {
     applyGeometry();
   };
   worldSize.finished = saveGeometry;
-  resizeByCorners(
-    textwindow,
-    { width: MIN_WIDTH, height: MIN_HEIGHT },
-    worldSize,
-    function () {
-      return !!geometry.pinned;
-    }
-  );
+  resizeByCorners(textwindow, { width: MIN_WIDTH, height: MIN_HEIGHT }, worldSize);
 
   // The grip is focusable, so the keyboard can resize too.
   bind(grip, "keydown", function (event) {
