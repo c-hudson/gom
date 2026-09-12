@@ -1213,7 +1213,11 @@ html, body {
   padding: 0;
   display: grid;
   place-items: center;
-  border: 1px solid var(--accent-faint);
+  /* Solid, not the faint wash the desktop icon uses. At half alpha and a
+     single pixel it read as no border at all beside a face wearing the ring
+     below, and the two looked like different kinds of thing rather than like
+     two people. Your own is still told apart — the ring sits outside this. */
+  border: 1px solid var(--accent);
   border-radius: 50%;
   background: var(--surface-strong);
   background-size: cover;
@@ -1242,7 +1246,15 @@ html, body {
    rather than from a number in the script. */
 .bar-face { container-type: inline-size; }
 
-.bar-face.has-image { color: transparent; border-color: transparent; }
+/* The border stays when there is a picture.
+ *
+ * It did not, copied across from the desktop icon, where a picture is meant to
+ * sit in the column unframed. Here it is the ring that says "this is a person"
+ * — so a character with a photograph had one and a character without had the
+ * other, which reads as two kinds of thing rather than two people.
+ *
+ * `color: transparent` went with it: the letter is its own element now and is
+ * hidden outright, so there was nothing left for it to do. */
 
 /* The letter shown for somebody with no picture. Its own element, because the
    tag below it is a second child. */

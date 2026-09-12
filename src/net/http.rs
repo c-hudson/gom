@@ -3993,6 +3993,26 @@ mod tests {
         );
         assert!(tag.contains("bottom: 0"), "the tag floats above the circle:\n{tag}");
 
+        // Every face wears the ring that says "this is a person", whether or
+        // not there is a photograph in it. Copied from the desktop icon, the
+        // rule blanked the border as soon as a picture arrived — so somebody
+        // with one and somebody without looked like two kinds of thing.
+        assert!(
+            !css.contains(".bar-face.has-image { color: transparent; border-color: transparent; }"),
+            "a face with a picture still loses its border"
+        );
+        let face = css
+            .split(".bar-face {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a face is not styled");
+        assert!(
+            face.contains("border: 1px solid var(--accent)")
+                && !face.contains("var(--accent-faint)"),
+            "the border is the faint wash again, which at one pixel reads as \
+             none at all beside a face wearing the self ring:\n{face}"
+        );
+
         // Lighter, and see-through.
         for theme in THEMES {
             let ground = theme_tokens_with_values(&css, theme)
