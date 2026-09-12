@@ -7076,6 +7076,49 @@ mod tests {
     }
 
     #[test]
+    fn the_roads_between_the_rooms_can_be_seen_against_the_grass() {
+        // They were the wall's colour, and a wall is read against the light
+        // stone of a floor while a road is read against grass. The warm grey
+        // that suited the first was much the same value as the second, so the
+        // roads were drawn and could not be made out.
+        let css = asset("desktop.css");
+        let way = css
+            .split("\n.map-way {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("nothing draws a road");
+        assert!(
+            way.contains("var(--map-path)") && !way.contains("var(--map-wall)"),
+            "a road is still drawn in the wall's colour:\n{way}"
+        );
+
+        // And the point of it having a colour of its own is that the colour is
+        // darker than what it is drawn on. Naming the token proves nothing if
+        // it is set to the same grey again, so the values are what is checked.
+        let hex = |name: &str| -> (f32, f32, f32) {
+            let value = theme_tokens_with_values(&css, THEMES[0])
+                .into_iter()
+                .find(|(token, _)| token == name)
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| panic!("no {name}"));
+            let value = value.trim().trim_start_matches('#');
+            let bit = |at: usize| {
+                u8::from_str_radix(&value[at..at + 2], 16).unwrap_or(0) as f32 / 255.0
+            };
+            (bit(0), bit(2), bit(4))
+        };
+        // Rough and good enough to tell a dark road from a bright lawn.
+        let light = |(r, g, b): (f32, f32, f32)| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let road = light(hex("--map-path"));
+        let grass = light(hex("--map-grass"));
+        assert!(
+            grass - road > 0.25,
+            "the road is {road:.2} against grass at {grass:.2}, which is the \
+             shade of difference that made them invisible in the first place"
+        );
+    }
+
+    #[test]
     fn the_ground_between_the_rooms_is_grass() {
         // The map is a place, so the parts of it nobody has built on are
         // ground rather than panel.

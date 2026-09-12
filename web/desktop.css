@@ -53,6 +53,11 @@
   --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
+  /* The paths between rooms. Their own colour rather than the wall's: a wall
+     is read against the light stone of a floor, a path against grass, and the
+     warm grey that suited the first was the same value as the second — so the
+     roads were there and could not be seen. */
+  --map-path: #46403a;
   --map-joint: rgba(255, 255, 255, 0.5);
   --map-ink: #33402c;
   --map-ink-dim: #6d7767;
@@ -709,7 +714,7 @@ html, body {
  * reaches out across the gutter to meet whatever is on the other side. */
 .map-way {
   position: absolute;
-  background: var(--map-wall);
+  background: var(--map-path);
   pointer-events: none;
 }
 
@@ -767,7 +772,7 @@ html, body {
    down. */
 .map-way-unknown {
   background: repeating-linear-gradient(
-    var(--map-wall) 0 2px,
+    var(--map-path) 0 2px,
     transparent 2px 4px
   );
   opacity: 0.55;
@@ -776,7 +781,7 @@ html, body {
 .map-way-west.map-way-unknown {
   background: repeating-linear-gradient(
     90deg,
-    var(--map-wall) 0 2px,
+    var(--map-path) 0 2px,
     transparent 2px 4px
   );
 }
@@ -2160,6 +2165,11 @@ html, body {
   --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
+  /* The paths between rooms. Their own colour rather than the wall's: a wall
+     is read against the light stone of a floor, a path against grass, and the
+     warm grey that suited the first was the same value as the second — so the
+     roads were there and could not be seen. */
+  --map-path: #46403a;
   --map-joint: rgba(255, 255, 255, 0.5);
   --map-ink: #33402c;
   --map-ink-dim: #6d7767;
@@ -2245,6 +2255,11 @@ html, body {
   --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
+  /* The paths between rooms. Their own colour rather than the wall's: a wall
+     is read against the light stone of a floor, a path against grass, and the
+     warm grey that suited the first was the same value as the second — so the
+     roads were there and could not be seen. */
+  --map-path: #46403a;
   --map-joint: rgba(255, 255, 255, 0.5);
   --map-ink: #33402c;
   --map-ink-dim: #6d7767;
@@ -2337,6 +2352,11 @@ html, body {
   --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
+  /* The paths between rooms. Their own colour rather than the wall's: a wall
+     is read against the light stone of a floor, a path against grass, and the
+     warm grey that suited the first was the same value as the second — so the
+     roads were there and could not be seen. */
+  --map-path: #46403a;
   --map-joint: rgba(255, 255, 255, 0.5);
   --map-ink: #33402c;
   --map-ink-dim: #6d7767;
@@ -2432,6 +2452,11 @@ html, body {
   --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
+  /* The paths between rooms. Their own colour rather than the wall's: a wall
+     is read against the light stone of a floor, a path against grass, and the
+     warm grey that suited the first was the same value as the second — so the
+     roads were there and could not be seen. */
+  --map-path: #46403a;
   --map-joint: rgba(255, 255, 255, 0.5);
   --map-ink: #33402c;
   --map-ink-dim: #6d7767;
