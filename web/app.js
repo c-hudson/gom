@@ -1102,7 +1102,10 @@ function makeApp(ctx, saved) {
   function makeFace(entry) {
     const face = document.createElement("button");
     face.type = "button";
-    face.className = "bar-face" + (entry.is_self ? " is-self" : "");
+    // No `is-self` any more: every face wears the same ring, so the class had
+    // nothing left to style. `entry.is_self` is still in the room message if
+    // a distinction is ever wanted again.
+    face.className = "bar-face";
     face.dataset.dbref = entry.dbref;
     face.title = entry.name;
     face.setAttribute("aria-label", entry.name);

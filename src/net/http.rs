@@ -4012,7 +4012,19 @@ mod tests {
             face.contains("border: 1px solid var(--accent)")
                 && !face.contains("var(--accent-faint)"),
             "the border is the faint wash again, which at one pixel reads as \
-             none at all beside a face wearing the self ring:\n{face}"
+             none at all:\n{face}"
+        );
+        // And the ring is on every face, not on the viewer's alone. A shadow
+        // is painted outside the box and takes no room, so one face wearing it
+        // was both heavier *and* four pixels wider than the rest — identical
+        // boxes that did not look it.
+        assert!(
+            face.contains("box-shadow: 0 0 0 2px var(--accent)"),
+            "the ring is not on every face:\n{face}"
+        );
+        assert!(
+            !css.contains(".bar-face.is-self"),
+            "one face is still singled out, so they are not identical"
         );
 
         // Lighter, and see-through.

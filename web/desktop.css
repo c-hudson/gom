@@ -1236,6 +1236,10 @@ html, body {
      ink because its letter is 1.6rem on a 64px tile; at a third of that, on
      the light themes, it was a grey smudge. */
   color: var(--ink);
+  /* The ring every face wears. It used to be your own alone, which made one
+     circle heavier and, because a shadow is painted outside the box and takes
+     no room, fractionally larger than the rest. */
+  box-shadow: 0 0 0 2px var(--accent);
   cursor: pointer;
   /* No `overflow: hidden`. The picture is clipped to the circle by the
      border-radius on its own account; `overflow` only ever clipped children,
@@ -1314,7 +1318,6 @@ html, body {
 .bar-face[data-name="longer"] .bar-name { font-size: clamp(0.43rem, 17cqw, 0.47rem); }
 .bar-face[data-name="longest"] .bar-name { font-size: clamp(0.42rem, 15cqw, 0.44rem); }
 /* Your own, picked out the way your own icon is. */
-.bar-face.is-self { box-shadow: 0 0 0 2px var(--accent); }
 .bar-face:hover { filter: brightness(1.12); }
 .bar-face:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
