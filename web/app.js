@@ -1104,8 +1104,26 @@ function makeApp(ctx, saved) {
       paint(face, entry.icon, entry);
       face.classList.add("has-image");
     } else {
-      face.textContent = initial(entry.name);
+      // Its own element now, because the name tag below is a second child and
+      // `textContent` would take it away again.
+      const letter = document.createElement("span");
+      letter.className = "bar-initial";
+      letter.textContent = initial(entry.name);
+      face.appendChild(letter);
     }
+
+    // The name, on a tag across the foot of the circle.
+    //
+    // How small the lettering goes is the stylesheet's, from the width of the
+    // circle it is on. What is said here is only how long the name is, which
+    // needs no measuring — a longer one is set smaller so that more of it
+    // fits before the ellipsis has to do the rest.
+    const tag = document.createElement("span");
+    tag.className = "bar-name";
+    tag.textContent = entry.name;
+    const length = entry.name.length;
+    face.dataset.name = length > 10 ? "longest" : length > 6 ? "longer" : "long";
+    face.appendChild(tag);
     return face;
   }
 
@@ -1182,16 +1200,32 @@ function makeApp(ctx, saved) {
     return faceFloorPx;
   }
 
-  /** A face opens that person, the way their icon does. */
-  bind(faces, "click", function (event) {
-    const chip = event.target.closest(".bar-face-more");
-    if (chip && chip.folded) {
-      openCrowd(chip.folded);
-      return;
-    }
+  /**
+   * A face opens that person, the way their icon does: on a double-click.
+   *
+   * One click opened it, which is not what opening anything else here takes —
+   * and a strip of faces is something a pointer crosses on its way to the
+   * scrollback, so a single click opened windows nobody asked for.
+   */
+  bind(faces, "dblclick", function (event) {
     const face = event.target.closest(".bar-face");
     if (!face) return;
     openOrClose(Number(face.dataset.dbref));
+  });
+
+  /** And from the keyboard, where a double-click cannot be asked for. */
+  bind(faces, "keydown", function (event) {
+    if (event.key !== "Enter") return;
+    const face = event.target.closest(".bar-face");
+    if (!face) return;
+    event.preventDefault();
+    openOrClose(Number(face.dataset.dbref));
+  });
+
+  /** The count is a control rather than a person, so one click is enough. */
+  bind(faces, "click", function (event) {
+    const chip = event.target.closest(".bar-face-more");
+    if (chip && chip.folded) openCrowd(chip.folded);
   });
 
   /** Everyone the title bar's count stands for. */

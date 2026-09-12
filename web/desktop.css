@@ -45,6 +45,12 @@
      title, the pin, the zoom, the arrows, and the accent ring on the square
      you are standing in. */
   --map-grass: #7fbe55;
+  /* The name tag on a face. Light with dark lettering in every theme, the way
+     a caption on a photograph is: the circle behind it may be anybody's
+     picture, and a tag that took the theme's ink would be unreadable on half
+     of them. */
+  --face-tag: rgba(255, 255, 255, 0.64);
+  --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
   --map-joint: rgba(255, 255, 255, 0.5);
@@ -1212,13 +1218,74 @@ html, body {
      the light themes, it was a grey smudge. */
   color: var(--ink);
   cursor: pointer;
-  overflow: hidden;
+  /* No `overflow: hidden`. The picture is clipped to the circle by the
+     border-radius on its own account; `overflow` only ever clipped children,
+     and the one child here is the name tag — which it cut through the middle
+     of a letter, along the curve, where `text-overflow` could not reach to put
+     an ellipsis instead. */
   /* So the overhanging half paints over the scrollback rather than under it. */
   position: relative;
   z-index: 1;
 }
 
+/* So the tag's lettering can be sized from the width of the circle it sits on
+   rather than from a number in the script. */
+.bar-face { container-type: inline-size; }
+
 .bar-face.has-image { color: transparent; border-color: transparent; }
+
+/* The letter shown for somebody with no picture. Its own element, because the
+   tag below it is a second child. */
+.bar-initial { pointer-events: none; }
+.bar-face.has-image .bar-initial { display: none; }
+
+/* The name, on a tag across the foot of the circle.
+ *
+ * Clipped by the circle — the face is `overflow: hidden` — so the tag takes
+ * the curve rather than sitting in a rectangle over it.
+ *
+ * How small the lettering goes follows the circle: `cqw` is a share of the
+ * face's own width, so a face that has shrunk to its floor sets its name
+ * smaller without anything being told to. The clamp is what keeps that from
+ * running away at either end. Below the floor of the clamp the name is
+ * shortened instead, which is what the ellipsis is for. */
+.bar-name {
+  position: absolute;
+  /* Inset to about the width of the circle where it sits. A tag the full
+     width of the diameter hangs well outside the curve down here — the chord
+     at this height is nothing like the diameter — and six of them in a row
+     ran together into one grey strip. */
+  left: 15%;
+  right: 15%;
+  /* Flush with the foot of the circle, not floating a few pixels above it. */
+  bottom: 0;
+  padding: 0 4%;
+  /* Square, with the corners taken off. A full pill read as a second, smaller
+     circle stuck to the first; a band with soft corners reads as a label on
+     it. */
+  border-radius: 3px;
+  background: var(--face-tag);
+  color: var(--face-tag-ink);
+  font-size: clamp(0.44rem, 20cqw, 0.52rem);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* A longer name is set smaller before it is cut short: more of it survives,
+   and how much smaller is still the circle's business rather than a number.
+ *
+ * "To some extent" is the whole of it, and the floor of each clamp is where
+ * that extent stops. Left to shrink as far as it liked, "Bartholomew" fitted
+ * a 47-pixel circle entire, at a size nobody could read — which is not fitting
+ * it. Below these the ellipsis takes over, which is the right answer. */
+.bar-face[data-name="longer"] .bar-name { font-size: clamp(0.43rem, 17cqw, 0.47rem); }
+.bar-face[data-name="longest"] .bar-name { font-size: clamp(0.42rem, 15cqw, 0.44rem); }
 /* Your own, picked out the way your own icon is. */
 .bar-face.is-self { box-shadow: 0 0 0 2px var(--accent); }
 .bar-face:hover { filter: brightness(1.12); }
@@ -2063,6 +2130,12 @@ html, body {
      title, the pin, the zoom, the arrows, and the accent ring on the square
      you are standing in. */
   --map-grass: #7fbe55;
+  /* The name tag on a face. Light with dark lettering in every theme, the way
+     a caption on a photograph is: the circle behind it may be anybody's
+     picture, and a tag that took the theme's ink would be unreadable on half
+     of them. */
+  --face-tag: rgba(255, 255, 255, 0.64);
+  --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
   --map-joint: rgba(255, 255, 255, 0.5);
@@ -2142,6 +2215,12 @@ html, body {
      title, the pin, the zoom, the arrows, and the accent ring on the square
      you are standing in. */
   --map-grass: #7fbe55;
+  /* The name tag on a face. Light with dark lettering in every theme, the way
+     a caption on a photograph is: the circle behind it may be anybody's
+     picture, and a tag that took the theme's ink would be unreadable on half
+     of them. */
+  --face-tag: rgba(255, 255, 255, 0.64);
+  --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
   --map-joint: rgba(255, 255, 255, 0.5);
@@ -2228,6 +2307,12 @@ html, body {
      title, the pin, the zoom, the arrows, and the accent ring on the square
      you are standing in. */
   --map-grass: #7fbe55;
+  /* The name tag on a face. Light with dark lettering in every theme, the way
+     a caption on a photograph is: the circle behind it may be anybody's
+     picture, and a tag that took the theme's ink would be unreadable on half
+     of them. */
+  --face-tag: rgba(255, 255, 255, 0.64);
+  --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
   --map-joint: rgba(255, 255, 255, 0.5);
@@ -2317,6 +2402,12 @@ html, body {
      title, the pin, the zoom, the arrows, and the accent ring on the square
      you are standing in. */
   --map-grass: #7fbe55;
+  /* The name tag on a face. Light with dark lettering in every theme, the way
+     a caption on a photograph is: the circle behind it may be anybody's
+     picture, and a tag that took the theme's ink would be unreadable on half
+     of them. */
+  --face-tag: rgba(255, 255, 255, 0.64);
+  --face-tag-ink: #16191f;
   --map-floor: #ece7dd;
   --map-wall: #8b8279;
   --map-joint: rgba(255, 255, 255, 0.5);

@@ -3963,6 +3963,110 @@ mod tests {
     }
 
     #[test]
+    fn a_face_on_the_title_bar_wears_its_name() {
+        let css = asset("desktop.css");
+        let raw = asset("app.js");
+
+        let made = body_of(&raw, "function makeFace(");
+        assert!(
+            made.contains("bar-name") && made.contains("tag.textContent = entry.name"),
+            "a face carries no name:\n{made}"
+        );
+
+        let tag = css
+            .split(".bar-name {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the name tag is not styled");
+
+        // Square with the corners taken off, not a pill and not a second
+        // circle stuck to the first.
+        let radius = tag
+            .split("border-radius:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("the tag has no corners")
+            .trim();
+        assert!(
+            radius.ends_with("px") && !radius.contains("50%") && !radius.contains("999"),
+            "the tag is not a square with rounded edges: {radius}"
+        );
+        assert!(tag.contains("bottom: 0"), "the tag floats above the circle:\n{tag}");
+
+        // Lighter, and see-through.
+        for theme in THEMES {
+            let ground = theme_tokens_with_values(&css, theme)
+                .into_iter()
+                .find(|(name, _)| name == "--face-tag")
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| panic!("the {theme} theme has no tag colour"));
+            assert!(
+                ground.starts_with("rgba(") && !ground.contains(", 1)"),
+                "the {theme} tag is not transparent: {ground}"
+            );
+        }
+
+        // Shrunk "to some extent", and then shortened — not shrunk until it
+        // technically fits and nobody can read it. The floor of every clamp is
+        // where that extent stops, so the floors are the thing to pin.
+        assert!(
+            tag.contains("text-overflow: ellipsis") && tag.contains("white-space: nowrap"),
+            "a name too long is never shortened:\n{tag}"
+        );
+        let mut floors = Vec::new();
+        for at in css.match_indices(".bar-name { font-size: clamp(").map(|(i, _)| i) {
+            floors.push(&css[at..]);
+        }
+        let sizes: Vec<&str> = css
+            .match_indices("font-size: clamp(")
+            .map(|(at, _)| &css[at + "font-size: clamp(".len()..])
+            .filter(|rest| rest.starts_with('0'))
+            .map(|rest| rest.split(',').next().unwrap_or("").trim())
+            .collect();
+        assert!(sizes.len() >= 3, "expected three tiers of lettering, found {sizes:?}");
+        for size in &sizes {
+            let rem: f32 = size.trim_end_matches("rem").parse().unwrap_or(0.0);
+            assert!(
+                rem >= 0.4,
+                "a name may shrink to {size}, which is smaller than anybody can \
+                 read — it should be shortened at that point instead"
+            );
+        }
+        let _ = floors;
+    }
+
+    #[test]
+    fn a_face_is_opened_by_two_clicks_like_every_other_icon() {
+        // It was one, which is not what opening anything else here takes — and
+        // the strip sits between the pointer and the scrollback, so a single
+        // click opened windows nobody had asked for.
+        // Raw, not `code_only`: every one of these is a string literal, and
+        // `code_only` empties strings. Safe because no comment in this file
+        // spells out a `bind(faces, "...")` call.
+        let js = asset("app.js");
+        assert!(
+            js.contains(r#"bind(faces, "dblclick""#),
+            "nothing opens a face on a double-click"
+        );
+        // The click that remains is the count's, which is a control rather
+        // than a person. It must not open anybody.
+        let clicked = js
+            .split(r#"bind(faces, "click""#)
+            .nth(1)
+            .and_then(|rest| rest.split("\n  });").next())
+            .expect("no click handler at all");
+        assert!(
+            !clicked.contains("openOrClose"),
+            "one click still opens somebody:\n{clicked}"
+        );
+        // And from the keyboard, where a double-click cannot be asked for.
+        assert!(
+            js.contains(r#"bind(faces, "keydown""#),
+            "a face cannot be opened without a mouse"
+        );
+    }
+
+    #[test]
     fn a_crowded_title_bar_says_how_many_it_left_out() {
         // Nothing hidden without saying so. The strip shrinks to its floor on
         // its own; past that it has to drop people, and a bar that quietly
