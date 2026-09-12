@@ -6943,6 +6943,54 @@ mod tests {
     }
 
     #[test]
+    fn the_map_wears_a_title_bar_the_size_of_every_other_one() {
+        // What the eye reads as the map's title bar is not `.map-title` alone
+        // — it is everything above the first row of the map: the panel's
+        // border and padding, the title, the gap beneath it, and the frame's
+        // padding. Measured in a browser that came to 32.5px against the world
+        // window's 27.3px, and five pixels showed when the two sat side by
+        // side.
+        //
+        // The frame's padding was where the slack was, and only its vertical
+        // could be spent: the horizontal is what decides how wide the squares
+        // are, `.map-grid` being `width: 100%` of whatever is left it. So the
+        // shape of the fix is two values rather than one, and that is what is
+        // worth pinning — a later tidy that collapses them back to `padding:
+        // 0.5rem` would put the five pixels back, and a tidy that collapses
+        // them the other way would shrink the map.
+        let css = asset("desktop.css");
+        let frame = css
+            .split(".map-frame {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the map frame is not styled");
+        let padding = frame
+            .split("padding:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("the frame has no padding")
+            .trim();
+        let parts: Vec<f32> = padding
+            .split_whitespace()
+            .map(|v| v.trim_end_matches("rem").parse().unwrap_or(-1.0))
+            .collect();
+        assert_eq!(
+            parts.len(),
+            2,
+            "the frame's padding is one value, so trimming the header would \
+             also narrow the map: {padding}"
+        );
+        assert!(
+            parts[0] > 0.0 && parts[1] > 0.0,
+            "the frame's padding is not in rem: {padding}"
+        );
+        assert!(
+            parts[0] < parts[1],
+            "the map's header is as deep as its sides again: {padding}"
+        );
+    }
+
+    #[test]
     fn the_ground_between_the_rooms_is_grass() {
         // The map is a place, so the parts of it nobody has built on are
         // ground rather than panel.

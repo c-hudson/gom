@@ -567,11 +567,21 @@ html, body {
 /* The grid, with room around it for an arrow on each side. Tighter than it was
    — the arrows are smaller than the lettered buttons they replaced, and the
    room they no longer need goes back to the map. */
+/* Vertical padding trimmed right back, horizontal left alone.
+ *
+ * What the eye reads as the map's title bar is not `.map-title` — it is
+ * everything above the first row of the map: the panel's border and padding,
+ * the title, the gap under it, and this. That came to 32.5px against the world
+ * window's 27.3px, and the five pixels showed when the two sat side by side.
+ *
+ * Only the vertical, because the horizontal is what sets how wide the squares
+ * are: `.map-grid` is `width: 100%` of what this leaves it, and the map's size
+ * has been settled deliberately more than once. */
 .map-frame {
   position: relative;
   display: grid;
   place-items: center;
-  padding: 0.5rem;
+  padding: 0.15rem 0.5rem;
   width: 100%;
 }
 
