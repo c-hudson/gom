@@ -132,6 +132,30 @@ pub fn subject_of(world: &World, id: Dbref) -> Option<Subject> {
     None
 }
 
+/// Whether this object is waiting for words rather than having some.
+///
+/// "Has a description" cannot be "DESC is not empty", because it never is: the
+/// registry gives every object "You see nothing special." the moment it is
+/// created. Asked naively, a batch found that everything in a room was already
+/// described and did nothing at all — which is how this function came to
+/// exist rather than being two lines at a call site.
+///
+/// The default is read from the registry rather than written here, so the one
+/// place that decides what an undescribed object says is the place that says
+/// it.
+///
+/// A draft already waiting counts as described too. It is somebody's to accept
+/// or throw away, and spending another minute of the machine on a second
+/// opinion nobody asked for would be the wrong kind of helpful.
+pub fn undescribed(world: &World, id: Dbref) -> bool {
+    let said = world.attr_value(id, "DESC").unwrap_or_default().trim();
+    let stock = crate::db::attr::spec("DESC").map_or("", |s| s.default).trim();
+    if !said.is_empty() && said != stock {
+        return false;
+    }
+    world.attr_value(id, "_CAPTION").unwrap_or_default().trim().is_empty()
+}
+
 /// What to run, and what to say to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -248,6 +272,15 @@ impl Captioner {
     /// it wait would be a queue that stopped everybody else from typing.
     pub fn send(&self, request: Request) -> bool {
         self.outgoing.try_send(request).is_ok()
+    }
+
+    /// How many are queued but not yet started.
+    ///
+    /// Asked before handing over the next of a batch, so a roomful does not
+    /// fill the queue and be refused for the rest of it. `capacity` is what is
+    /// *left*, which is the question turned round.
+    pub fn waiting(&self) -> usize {
+        WAITING.saturating_sub(self.outgoing.capacity())
     }
 
     /// Everything that has come back since last time.
@@ -699,6 +732,29 @@ mod tests {
             subject_of(&w, room),
             Some(Subject::Shipped("/assets/backgrounds/library.jpg".to_string()))
         );
+    }
+
+    #[test]
+    fn the_stock_description_does_not_count_as_a_description() {
+        // The bug this exists for: `DESC` is never empty, because the registry
+        // gives every object "You see nothing special." the moment it is made.
+        // Asked naively, a batch found that everything in a room was already
+        // described and did nothing whatsoever.
+        let (mut w, lamp) = world_with(ObjType::Thing, "Lamp", "_PIC_FULL", &"a".repeat(64));
+        assert!(
+            undescribed(&w, lamp),
+            "a brand new object counted as already described"
+        );
+
+        w.set_attr_internal(lamp, "DESC", "A dented brass lamp.").unwrap();
+        assert!(!undescribed(&w, lamp));
+
+        // And a draft waiting counts too: it is somebody's to accept or throw
+        // away, and a second opinion nobody asked for is the wrong kind of
+        // helpful.
+        w.set_attr_internal(lamp, "DESC", "").unwrap();
+        w.set_attr_internal(lamp, "_CAPTION", "Waiting to be read.").unwrap();
+        assert!(!undescribed(&w, lamp));
     }
 
     #[test]

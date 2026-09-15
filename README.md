@@ -1200,6 +1200,8 @@ somebody wrote, so it doesn't.
 @caption lamp              have its picture looked at, or show the draft
 @caption lamp=accept       keep it, as the description
 @caption lamp=discard      throw it away
+@caption here=all          everything in this room that has none yet
+@caption me=all            everything you are carrying
 ```
 
 Only somebody who controls the object may ask, since looking at a picture is
@@ -1230,9 +1232,21 @@ correctly, is smaller (3.2 GB against 4.7) and fits a 6 GB card comfortably,
 at about twice the time: twenty seconds rather than ten. With no command configured the feature is off
 and says so rather than going quiet.
 
+`=all` takes a container and everything in it: a room and what is standing in
+it, a person and what they are carrying, a folder and its contents. Only what
+you control, only what has a picture or a sound, and only what has no
+description yet — including the stock "You see nothing special.", which every
+object is given when it is made and which is not a description anybody wrote.
+Something with a draft still waiting is left alone too.
+
 One picture is looked at at a time — a machine has one model, and two at once
-finishes neither sooner — and a queue that is already full refuses rather than
-joining, because being told now is kinder than being told in ten minutes.
+finishes neither sooner. A queue that is already full **refuses** what somebody
+asked for by pressing a thing, because being told now is kinder than being told
+in ten minutes; a batch **waits** instead, in a line of its own, and is handed
+over one at a time as room appears. A room of forty pictures would otherwise be
+refused thirty-two times. The line is not written down anywhere: a server
+stopped halfway leaves the descriptions it has already made and forgets the
+rest, which is a sentence to somebody rather than a fault.
 Whatever is running is killed if it takes longer than `timeout_secs`, and again
 if the world is replaced under it, so a `@reload` cannot leave a model running
 for nobody.

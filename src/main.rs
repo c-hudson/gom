@@ -1118,7 +1118,8 @@ async fn run_scripts(hub: net::Shared, tick_ms: u64) {
     }
 }
 
-/// Give the world's own tidying a slice, letting go of the lock between each.
+/// Give the world's own tidying a slice, and the caption queue one object,
+/// letting go of the lock between each.
 ///
 /// The same shape as [`run_searches`], and for the same reason — a walk of the
 /// whole store must not be a moment in which nobody can type. What differs is
@@ -1132,7 +1133,13 @@ async fn run_upkeep(hub: net::Shared) {
     loop {
         let working = {
             let Ok(mut hub) = hub.lock() else { break };
-            hub.carry_on_tidying()
+            // Both on the same loop, and neither starves the other: a chore
+            // slice is a couple of milliseconds and handing one object to the
+            // captioner is a channel send, so doing both every time round
+            // costs less than deciding which to do.
+            let tidied = hub.carry_on_tidying();
+            let described = hub.carry_on_captioning();
+            tidied || described
         };
         if working {
             tokio::task::yield_now().await;

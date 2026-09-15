@@ -283,6 +283,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.1 Scripts stop with their object; a freed number comes back after a reload
 - [x] 40.2 Bytes nothing points at are swept up
 - [x] 40.3 A sound can be described, and a description is a picture's alt text
+- [x] 40.4 A roomful can be asked for at once, and waits its turn
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4397,3 +4398,32 @@ the chore may outlive the reload that rebuilds it.
   the description is a description *of* it. Icons keep the name alone: reading a
   paragraph for each one as somebody tabs along a row would be worse than saying
   what it is.
+- 40.4: `@caption <container>=all` takes a container and everything in it — a
+  room and what is standing in it, a person and what they are carrying. `all`
+  is the right-hand side rather than an object called `all`, which would be a
+  word somebody could take away by naming something after it; the left-hand
+  side still names a real object and still goes through `target`, so who may
+  ask is decided where it is decided for everything else.
+- 40.4: The queue is eight deep, which is right for what a person asks for by
+  pressing things: being refused now is kinder than joining a queue that is
+  already an hour long. A roomful is a different request and would have been
+  refused thirty-two times out of forty, so a batch waits in a line of its own
+  in the hub and is handed over one at a time as room appears. Not written
+  down, like the sweep's cursor: a server stopped halfway leaves what it has
+  already made and forgets the rest, which is a sentence to somebody rather
+  than a fault.
+- 40.4: The first version did nothing at all, and the reason is worth keeping.
+  "Has a description" cannot be "DESC is not empty", because it never is — the
+  registry gives every object "You see nothing special." the moment it is made.
+  A batch found that everything in the room was already described and queued
+  none of it. `caption::undescribed` reads the stock answer from the registry
+  rather than writing it down again, so the one place that decides what an
+  undescribed object says is the place that says it.
+- 40.4: Driven against the real model: a gallery and three pictures asked for
+  as two batches, four descriptions arriving one at a time in the order they
+  were asked for, and asking again while the drafts were waiting doing nothing.
+  The campfire scene came back as a night camp under a full moon with a fire in
+  the foreground, which is what it is.
+- 40.4: The scope is one container at a time. Describing every room in a world
+  means walking it, which is honest work for a builder and a good deal less
+  dangerous than a command that sets off four hundred jobs from the lobby.
