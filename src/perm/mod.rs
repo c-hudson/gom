@@ -149,6 +149,27 @@ pub fn may_see_hosts(world: &World, who: Dbref) -> bool {
     may_run(world, who, "@hosts")
 }
 
+/// Does this person's reach go past their own things?
+///
+/// The profile system's own answer to "are you somebody who looks after other
+/// people's things" — `Scope::NotGods` is the wizard's reach and
+/// `Scope::Everything` is God's, and both are written down in the profile
+/// rather than inferred from a command somebody happens to hold.
+///
+/// Asked of **write** rather than read. Every built-in profile down to `player`
+/// reads everything, so reading is not what distinguishes anybody; what a
+/// caretaker has that an ordinary character does not is the reach to change
+/// something that is not theirs.
+pub fn looks_after_others(world: &World, who: Dbref) -> bool {
+    if who == Dbref::GOD {
+        return true;
+    }
+    matches!(
+        reach(world, who, Access::Write),
+        Scope::NotGods | Scope::Everything
+    )
+}
+
 pub fn priority(world: &World, actor: Dbref) -> u8 {
     if actor == Dbref::GOD {
         return 1;

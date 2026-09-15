@@ -285,6 +285,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.3 A sound can be described, and a description is a picture's alt text
 - [x] 40.5 The explorer's three checkmarks, and a tick that is not cut off
 - [x] 40.6 The explorer's ticks are filters, and two of them mean both
+- [x] 40.7 A wizard may ask for everything, which the gate had never let them
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4468,3 +4469,26 @@ the chore may outlive the reload that rebuilds it.
   they were already doing — and it sat under the cursor for exactly as long as
   they had not typed. The words are the box's label now, which is where a
   screen reader looks anyway.
+- 40.7: Asked whether the code or the profile was wrong, by a wizard who could
+  not untick their own name. The code. `may_see_everything` asked
+  `perm::may_moderate`, which is `@approve` — the permission for looking at
+  photographs waiting to be moderated — while the module's own header had said
+  since it was written that the walk belongs to "whoever may control other
+  people's things". The wizard profile says "May change anything that is not
+  God's" and does not carry `@approve`, so the one role the sentence describes
+  was the one it turned away.
+- 40.7: `perm::looks_after_others` asks the profile system its own question
+  instead: does this person's **write** reach go past their own things —
+  `Scope::NotGods` or `Scope::Everything`. God, admin and wizard yes; builder,
+  player and guest no.
+- 40.7: Write and not read, which looks like the closer fit and is not: every
+  built-in profile down to `player` has `read: Scope::Everything`, so gating on
+  reading would hand the walk to everybody. What a caretaker has that an
+  ordinary character does not is the reach to change something that is not
+  theirs.
+- 40.7: A test asserts the fixture has not drifted — that a wizard is *not* a
+  moderator — so the case this was reported for cannot quietly stop being the
+  case while the test goes on passing.
+- 40.7: Checked on a real server with a real wizard: unticking all three gives
+  eighteen rows including God, and `may_see_all` comes back true so the tick
+  is theirs to move.

@@ -199,8 +199,11 @@ together. Ticking both therefore asked for "every character, and also my
 things", which is not what two ticks look like they mean.
 
 Unticking everything is the one question that is a walk of the whole store, so
-it is the one somebody needs permission for. Without it the tick that would come
-off last is held down rather than hidden — a person who cannot widen the search
+it is the one somebody needs permission for: **whoever already looks after other
+people's things**, which is God, an admin and a wizard. Not whoever *reads*
+everything — every built-in profile down to `player` does, so that would hand
+the walk to all of them. Without the permission, the tick that would come off
+last is held down rather than hidden: a person who cannot widen the search
 should still be able to see that it is narrow, which a missing control cannot
 tell them.
 

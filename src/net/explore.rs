@@ -217,10 +217,24 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
 
 /// Whether somebody may ask for everything rather than only their own things.
 ///
-/// The same question the checkmark is hidden by, asked again on the way in.
+/// The same question the checkmark is held down by, asked again on the way in.
 /// A page can be made to send anything; what it may have is decided here.
+///
+/// **Whoever looks after other people's things**, which is what this file has
+/// said since it was written — and was not what it did. It asked
+/// [`crate::perm::may_moderate`], which is `@approve`, which is about
+/// photographs waiting for somebody to look at them. A wizard's profile says
+/// "May change anything that is not God's" and does not carry `@approve`, so
+/// the one role the sentence describes was the one it turned away. Reported by
+/// a wizard who could not untick their own name.
+///
+/// Not read scope, which would look like the closer fit and is not: every
+/// built-in profile down to `player` reads everything, so gating on it would
+/// hand the walk to everybody. The walk is the one unbounded question here,
+/// and what makes it somebody's to ask is that they are already responsible
+/// for more than their own corner.
 pub fn may_see_everything(world: &World, who: Dbref) -> bool {
-    who == Dbref::GOD || crate::perm::may_moderate(world, who)
+    crate::perm::looks_after_others(world, who)
 }
 
 /// Answer, without walking anything that does not have to be walked.
@@ -764,6 +778,57 @@ mod tests {
             answer.found
         );
         assert!(answer.found.iter().all(|one| one.kind == "player"));
+    }
+
+    #[test]
+    fn a_wizard_may_ask_for_everything() {
+        // Reported by a wizard who could not untick their own name. The gate
+        // was `@approve` — the permission for looking at photographs waiting
+        // to be moderated — and the wizard profile says "May change anything
+        // that is not God's" and does not carry it. The one role this file's
+        // own sentence describes was the one it turned away.
+        let (mut world, presence, _god) = world_with(2, 4);
+        let merlin = world.create(ObjType::Player, "Merlin", Dbref::NOTHING).unwrap();
+        world.set_owner(merlin, merlin).unwrap();
+        world.move_to(merlin, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut world, merlin, &["wizard".into()]).unwrap();
+        assert!(
+            !crate::perm::may_moderate(&world, merlin),
+            "the fixture has drifted: a wizard is not a moderator"
+        );
+
+        assert!(may_see_everything(&world, merlin));
+        let answer = ask(&world, &presence, merlin, &asking("", false, false, false), None);
+        assert!(
+            answer.found.iter().any(|one| one.dbref == Dbref::GOD),
+            "a wizard asking for everything did not get God: {:?}",
+            answer.found
+        );
+    }
+
+    #[test]
+    fn an_admin_may_too_and_a_builder_may_not() {
+        // The line is whether somebody's reach goes past their own things, and
+        // not whether they read everything: every built-in profile down to
+        // `player` reads everything, so that would hand the walk to all of
+        // them.
+        let (mut world, _presence, _god) = world_with(0, 0);
+        let mut made = |name: &str, profile: &str| {
+            let id = world.create(ObjType::Player, name, Dbref::NOTHING).unwrap();
+            world.set_owner(id, id).unwrap();
+            crate::perm::profile::assign(&mut world, id, &[profile.into()]).unwrap();
+            id
+        };
+        let boss = made("Boss", "admin");
+        let maker = made("Maker", "builder");
+        let ordinary = made("Ordinary", "player");
+        let visitor = made("Visitor", "guest");
+
+        assert!(may_see_everything(&world, boss), "an admin may not");
+        assert!(!may_see_everything(&world, maker), "a builder may");
+        assert!(!may_see_everything(&world, ordinary), "a player may");
+        assert!(!may_see_everything(&world, visitor), "a guest may");
+        assert!(may_see_everything(&world, Dbref::GOD), "God may not");
     }
 
     #[test]
