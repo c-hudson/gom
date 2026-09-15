@@ -24,6 +24,9 @@ pub struct Session {
     pub last_active: OffsetDateTime,
     /// Where they connected from. Copied to `_LAST_HOST` on connect.
     pub host: String,
+    /// How many commands have come in on this connection, which is the `Cmds`
+    /// column of a wizard's `who`.
+    pub commands: u64,
 }
 
 /// Every live connection, by player.
@@ -31,6 +34,10 @@ pub struct Session {
 pub struct Presence {
     sessions: HashMap<Dbref, Vec<Session>>,
     next_id: u64,
+    /// The most connections that have ever been open at once, which is the
+    /// `record` `who` reports. Like the rest of this, it is not in the
+    /// database: it is the record since the server started.
+    record: usize,
 }
 
 impl Presence {
@@ -53,7 +60,9 @@ impl Presence {
             connected_at: at,
             last_active: at,
             host: host.into(),
+            commands: 0,
         });
+        self.note_record();
     }
 
     /// Record a new connection, returning its id.
@@ -71,7 +80,9 @@ impl Presence {
             connected_at: at,
             last_active: at,
             host: host.into(),
+            commands: 0,
         });
+        self.note_record();
         id
     }
 
@@ -104,6 +115,32 @@ impl Presence {
         }
     }
 
+    /// Note that a player did something *on one connection*.
+    ///
+    /// Which is what `who` has always claimed to show: somebody typing at a
+    /// terminal is not made un-idle in the browser they left open yesterday.
+    /// A command with no connection behind it — a script's, or the page
+    /// acting on somebody's behalf — touches all of them, because there is no
+    /// one window it belongs to.
+    pub fn touch_session(&mut self, who: Dbref, id: u64) {
+        self.touch_session_at(who, id, OffsetDateTime::now_utc());
+    }
+
+    pub fn touch_session_at(&mut self, who: Dbref, id: u64, at: OffsetDateTime) {
+        if let Some(session) = self
+            .sessions
+            .get_mut(&who)
+            .and_then(|list| list.iter_mut().find(|s| s.id == id))
+        {
+            session.last_active = at;
+            session.commands += 1;
+        } else {
+            // A connection the gate has not told us about, or a command from
+            // nowhere. Better the whole player than nobody.
+            self.touch_at(who, at);
+        }
+    }
+
     pub fn is_connected(&self, who: Dbref) -> bool {
         self.sessions.contains_key(&who)
     }
@@ -124,6 +161,24 @@ impl Presence {
     #[allow(dead_code)]
     pub fn count(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// Every live connection, counted the way `who`'s last line counts them:
+    /// one per connection, so a character holding a terminal and a browser is
+    /// two.
+    pub fn live_connections(&self) -> usize {
+        self.sessions.values().map(Vec::len).sum()
+    }
+
+    /// The most connections ever open at once since the server started.
+    pub fn record(&self) -> usize {
+        self.record
+    }
+
+    /// Called after every connection is added, because a record is only ever
+    /// broken by somebody arriving.
+    fn note_record(&mut self) {
+        self.record = self.record.max(self.live_connections());
     }
 
     pub fn sessions_for(&self, who: Dbref) -> &[Session] {
@@ -180,13 +235,46 @@ impl Presence {
     }
 }
 
-/// Render a duration the way `who` shows it: `3d`, `4:05`, `42s`.
+/// Render a duration the way the desktop's idle badge shows it: `3d`, `4:05`,
+/// `42s`. Not what `who` prints — that column is TinyMUSH's to the character,
+/// which is what [`on_for`] and [`idle_for`] are for.
 pub fn brief_duration(d: Duration) -> String {
     let secs = d.whole_seconds().max(0);
     if secs >= 86_400 {
         format!("{}d", secs / 86_400)
     } else if secs >= 60 {
         format!("{}:{:02}", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// How long a connection has been open, in TinyMUSH's `On For` column.
+///
+/// `time_format_1`: hours and minutes, zero-padded, and the days in front of
+/// them only once there are any — `00:04`, `13:05`, `3d 04:11`.
+pub fn on_for(d: Duration) -> String {
+    let secs = d.whole_seconds().max(0);
+    let (days, hours, mins) = (secs / 86_400, (secs % 86_400) / 3600, (secs % 3600) / 60);
+    if days > 0 {
+        format!("{days}d {hours:02}:{mins:02}")
+    } else {
+        format!("{hours:02}:{mins:02}")
+    }
+}
+
+/// How long a connection has been quiet, in TinyMUSH's `Idle` column.
+///
+/// `time_format_2`: the largest unit that is not zero and nothing smaller, so
+/// the column stays inside its four characters — `45s`, `7m`, `2h`, `3d`.
+pub fn idle_for(d: Duration) -> String {
+    let secs = d.whole_seconds().max(0);
+    if secs >= 86_400 {
+        format!("{}d", secs / 86_400)
+    } else if secs >= 3_600 {
+        format!("{}h", secs / 3_600)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
     } else {
         format!("{secs}s")
     }
@@ -355,5 +443,46 @@ mod tests {
         assert_eq!(brief_duration(Duration::seconds(200_000)), "2d");
         // A clock that stepped backwards must not print a negative age.
         assert_eq!(brief_duration(Duration::seconds(-5)), "0s");
+    }
+
+    #[test]
+    fn on_for_reads_as_tinymush_writes_it() {
+        assert_eq!(on_for(Duration::seconds(0)), "00:00");
+        assert_eq!(on_for(Duration::seconds(59)), "00:00");
+        assert_eq!(on_for(Duration::seconds(245)), "00:04");
+        assert_eq!(on_for(Duration::seconds(3_600)), "01:00");
+        assert_eq!(on_for(Duration::seconds(47_100)), "13:05");
+        assert_eq!(on_for(Duration::seconds(86_400)), "1d 00:00");
+        assert_eq!(on_for(Duration::seconds(273_060)), "3d 03:51");
+        assert_eq!(on_for(Duration::seconds(-5)), "00:00");
+    }
+
+    #[test]
+    fn idle_reads_as_tinymush_writes_it() {
+        // One unit and never two, which is what keeps it inside four columns.
+        assert_eq!(idle_for(Duration::seconds(0)), "0s");
+        assert_eq!(idle_for(Duration::seconds(45)), "45s");
+        assert_eq!(idle_for(Duration::seconds(60)), "1m");
+        assert_eq!(idle_for(Duration::seconds(3_599)), "59m");
+        assert_eq!(idle_for(Duration::seconds(3_600)), "1h");
+        assert_eq!(idle_for(Duration::seconds(86_399)), "23h");
+        assert_eq!(idle_for(Duration::seconds(200_000)), "2d");
+        assert_eq!(idle_for(Duration::seconds(-5)), "0s");
+    }
+
+    #[test]
+    fn the_record_is_the_most_ever_on_at_once() {
+        let mut p = Presence::new();
+        assert_eq!(p.record(), 0);
+        let a = p.connect(ALICE, "here");
+        p.connect(BOB, "there");
+        assert_eq!((p.live_connections(), p.record()), (2, 2));
+        p.disconnect(ALICE, a);
+        // Everybody leaving does not unmake the record.
+        assert_eq!((p.live_connections(), p.record()), (1, 2));
+        // A second window is a second connection, and can break it.
+        p.connect(BOB, "second-window");
+        p.connect(BOB, "third-window");
+        assert_eq!((p.live_connections(), p.record()), (3, 3));
     }
 }

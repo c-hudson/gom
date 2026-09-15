@@ -266,6 +266,28 @@ pub struct Ctx<'a> {
     /// down a connection, and a command does not have one — it has an actor,
     /// who may be reading this at a terminal with nowhere to put a window.
     pub show_profiles: Option<String>,
+    /// Something to say once and take away again.
+    ///
+    /// For an answer that is worth seeing and not worth keeping — a walk that
+    /// could not be made, and nothing else yet. A refusal stays on the screen
+    /// until somebody presses OK, which is right when they have to know and
+    /// wrong when they have already found out by not moving.
+    ///
+    /// Recorded rather than shown, like the rest of these: a window belongs to
+    /// a connection and a command has none. Somebody at a terminal gets the
+    /// sentence as a line instead.
+    pub notice: Option<String>,
+    /// A picture the actor has asked to have described.
+    ///
+    /// Recorded rather than done, for the usual reason and one of its own: the
+    /// queue it goes into belongs to the hub, and the work at the far end of it
+    /// is a program that may think for a minute. A command that waited for that
+    /// would be holding the world while it did.
+    ///
+    /// Which picture it was travels with it so that what comes back can be
+    /// checked against what is there then — a minute is long enough for
+    /// somebody to have changed the picture.
+    pub caption_wanted: Option<(Dbref, crate::caption::Subject, String)>,
     /// What the actor did that belongs in the audit log.
     ///
     /// Recorded rather than done, like `boot` and the rest: the log is a file
@@ -316,6 +338,8 @@ impl<'a> Ctx<'a> {
             out: Output::new(),
             moved: None,
             show_profiles: None,
+            notice: None,
+            caption_wanted: None,
             remembered: Vec::new(),
         }
     }

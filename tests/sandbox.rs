@@ -145,6 +145,11 @@ fn a_guest_may_only_talk_and_move() {
     let mut guest = server.telnet();
     guest.banner();
     guest.send_slow("create Wanderer swordfish99");
+    // Two commands, because a new character already holds `player` and
+    // `@assign` adds rather than replaces. Making somebody a guest is taking
+    // away what they hold and giving them the one profile — which is what it
+    // always was, said out loud now instead of happening as a side effect.
+    says(&god.send("@deassign Wanderer = player"), "Wanderer");
     says(&god.send("@assign Wanderer = guest"), "guest");
 
     // Talking and moving: the two things a guest is for.

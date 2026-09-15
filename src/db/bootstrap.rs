@@ -307,6 +307,34 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // Wherever Connect Four is, rather than at a fixed address of its own.
+    //
+    // A new world has both in room 2. A world somebody has tidied has them in
+    // whatever they made to keep such things in — a folder called Apps, say —
+    // and a calculator that appeared in the lobby instead would be a thing they
+    // had to put away again. The two belong together, so one follows the other.
+    match existing(world, "calculator") {
+        Some(id) => {
+            if refresh(world, id, write_calculator) {
+                tracing::info!("the Calculator has been brought up to date");
+            }
+        }
+        None => {
+            let beside = existing(world, "connect-four")
+                .and_then(|game| world.get(game).map(|o| o.location))
+                .filter(|where_| world.exists(*where_))
+                .unwrap_or(Dbref::LIMBO);
+            if world.exists(beside)
+                && let Ok(id) = world.create(ObjType::Thing, "Calculator", god)
+            {
+                added += 1;
+                world.move_to(id, beside).expect("somewhere to put it");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "calculator");
+                write_calculator(world, id);
+            }
+        }
+    }
+
     // Beside the game, and for the same reason: a jukebox is somewhere you go
     // and stand, not something that follows you about on a shortcut bar.
     match existing(world, "sound-player") {
@@ -749,6 +777,294 @@ fn write_profile_folder(world: &mut World, id: Dbref) {
     stamp_script(world, id, "");
 }
 
+/// A calculator, written in GOMTalk like anything anybody else would build.
+///
+/// Four rows of keys drawn as coloured items on a dark ground, and the sum so
+/// far written across the top of the window. It keeps its whole state in four
+/// attributes and does its arithmetic with the language's own operators, so
+/// there is nothing in it a person could not have typed into the script editor
+/// themselves — which is the point of it being here.
+///
+/// The keys are panel *items* rather than buttons because a button in this
+/// window has two appearances, ordinary and dangerous, while an item can be any
+/// of the eleven colours and either shape. A keypad wants colour more than it
+/// wants anything else.
+fn write_calculator(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "A calculator. Double-click it for a keypad, or type CALC 12 * 8 from \
+         a terminal. It remembers what is on its display between uses, the way \
+         one left on a desk does.",
+    );
+    // What is on the display, as text rather than as a number: a number cannot
+    // hold "0." while somebody is halfway through typing "0.5", and cannot
+    // tell a fresh "0" from one they typed.
+    let _ = world.set_attr_internal(id, "SHOWN", "0");
+    // The number waiting on the other side of a pending operator.
+    let _ = world.set_attr_internal(id, "LEFT", "");
+    let _ = world.set_attr_internal(id, "OP", "");
+    // Whether the next digit starts a new number rather than being added to
+    // the end of the one showing. True after an operator or an equals.
+    let _ = world.set_attr_internal(id, "FRESH", "1");
+    // An operator pressed while another was still pending, held while the
+    // first sum is worked out. `send` queues rather than runs, so the new
+    // operator cannot simply be stored — the sum that has not happened yet
+    // would overwrite it.
+    let _ = world.set_attr_internal(id, "NEXTOP", "");
+    stamp_script(world, id, CALCULATOR);
+}
+
+/// The calculator, as a script somebody could have typed.
+pub const CALCULATOR: &str = r#"
+-- A calculator.
+--
+-- The display is the window's title, because a panel has nowhere else to put a
+-- line of its own and a calculator is mostly display.
+--
+-- Four things are remembered: SHOWN is what is on the display, LEFT is the
+-- number waiting on the other side of a pending operator, OP is that operator,
+-- and FRESH says whether the next digit starts a new number or joins the one
+-- already showing.
+
+on double_click
+  send "draw" to me
+end double_click
+
+on draw
+  put the SHOWN of me into shown
+  put the OP of me into op
+  put shown into reading
+  -- What is pending, shown beside the number, so somebody coming back to a
+  -- half-finished sum can see what it was waiting for.
+  if op is not "" then
+    -- Nothing typed since the operator was pressed: the left-hand side and the
+    -- operator, and a space where the next number goes. Showing SHOWN here
+    -- read as "12 + 12", because SHOWN is still the number that became the
+    -- left-hand side and has not been replaced yet.
+    put the LEFT of me && op into reading
+    if the FRESH of me is "0" then
+      put the LEFT of me && op && shown into reading
+    end if
+  end if
+
+  new panel "Calculator"
+  -- The read-out. It used to be the window's title, for want of anywhere else
+  -- to put a line -- which is a number in the one part of a window nobody
+  -- reads for one, and the one part that is not there at all when the window
+  -- is behind another.
+  display reading
+  arrange "thumbnails"
+  columns 4
+  choose "none"
+  shape "square"
+  -- A dark ground, so the keys are the only lit thing in the window.
+  ground "black"
+
+  -- The keypad, row by row. `add <key> <label>`: the key is what comes back
+  -- when it is pressed, and the label is what is written on it.
+  put "7 8 9 over 4 5 6 times 1 2 3 minus 0 dot equals plus" into keys
+  -- What is written on each one. A square wears its label on its face, which
+  -- is what tells a 7 from a 9; only a round counter wears it as a name.
+  put "7 8 9 / 4 5 6 * 1 2 3 - 0 . = +" into faces
+  repeat with i = 1 to 16
+    put word(i, keys) into k
+    add k word(i, faces)
+    -- Digits in one colour, the four operators in another, equals apart from
+    -- both: three jobs, three colours, and a keypad anybody has seen before.
+    if k is "over" or k is "times" or k is "minus" or k is "plus" then
+      colour "orange"
+    else
+      colour "blue"
+    end if
+    if k is "equals" then
+      colour "green"
+    end if
+  end repeat
+
+  -- Clearing is the one key that throws work away, so it is the one that is
+  -- drawn as something to be careful with.
+  danger "clear" "Clear"
+  show panel to the actor
+end draw
+
+on panel_open key
+  put the SHOWN of me into shown
+  put the FRESH of me into fresh
+
+  -- A digit. Single characters, so a plain `contains` on the ten of them is
+  -- exactly the right question.
+  if length(key) is 1 and "0123456789" contains key then
+    if fresh is "1" then
+      set the SHOWN of me to key
+      set the FRESH of me to "0"
+    else
+      if shown is "0" then
+        set the SHOWN of me to key
+      else
+        set the SHOWN of me to shown & key
+      end if
+    end if
+    send "draw" to me
+    exit panel_open
+  end if
+
+  if key is "dot" then
+    if fresh is "1" then
+      set the SHOWN of me to "0."
+      set the FRESH of me to "0"
+    else
+      -- A second point in one number is not a number.
+      if shown contains "." then
+        send "draw" to me
+        exit panel_open
+      end if
+      set the SHOWN of me to shown & "."
+    end if
+    send "draw" to me
+    exit panel_open
+  end if
+
+  if key is "clear" then
+    set the SHOWN of me to "0"
+    set the LEFT of me to ""
+    set the OP of me to ""
+    set the FRESH of me to "1"
+    send "draw" to me
+    exit panel_open
+  end if
+
+  if key is "equals" then
+    send "work" to me
+    exit panel_open
+  end if
+
+  -- One of the four operators. Pressing one while another is already pending
+  -- works the sum out first, so 2 + 3 + 4 adds up the way anybody expects
+  -- rather than forgetting the first half.
+  put "" into op
+  if key is "plus" then
+    put "+" into op
+  end if
+  if key is "minus" then
+    put "-" into op
+  end if
+  if key is "times" then
+    put "*" into op
+  end if
+  if key is "over" then
+    put "/" into op
+  end if
+  if op is "" then
+    exit panel_open
+  end if
+
+  if the OP of me is not "" and fresh is "0" then
+    send "work" to me
+    -- `send` queues rather than runs, so the operator cannot be stored here:
+    -- it would be overwritten by the sum that has not happened yet. It is
+    -- left for `work` to pick up.
+    set the NEXTOP of me to op
+    exit panel_open
+  end if
+  set the LEFT of me to the SHOWN of me
+  set the OP of me to op
+  set the FRESH of me to "1"
+  send "draw" to me
+end panel_open
+
+on work
+  put the OP of me into op
+  put number(the LEFT of me) into a
+  put number(the SHOWN of me) into b
+  put b into answer
+
+  if op is "/" and b is 0 then
+    -- Asked before it is done, because dividing by nothing stops a script
+    -- dead. A calculator that fell over would be a calculator somebody had to
+    -- be told about.
+    set the SHOWN of me to "0"
+    set the LEFT of me to ""
+    set the OP of me to ""
+    set the NEXTOP of me to ""
+    set the FRESH of me to "1"
+    tell the actor "Nothing divides by zero."
+    send "draw" to me
+    exit work
+  end if
+
+  if op is "+" then
+    put a + b into answer
+  end if
+  if op is "-" then
+    put a - b into answer
+  end if
+  if op is "*" then
+    put a * b into answer
+  end if
+  if op is "/" then
+    put a / b into answer
+  end if
+
+  -- Rounded, or a third shows as sixteen digits and the window is wider than
+  -- the screen. Ten places is more than a keypad this size can be asked for.
+  set the SHOWN of me to round(answer, 10) & ""
+  set the LEFT of me to ""
+  set the OP of me to the NEXTOP of me
+  set the NEXTOP of me to ""
+  -- A pending operator needs the answer kept as the left-hand side, which is
+  -- what makes 2 + 3 + 4 carry on rather than start again.
+  if the OP of me is not "" then
+    set the LEFT of me to the SHOWN of me
+  end if
+  set the FRESH of me to "1"
+  send "draw" to me
+end work
+
+-- The same sum from a terminal, where there is no window to press.
+on command_calc rest
+  put words(rest) into n
+  if n is 0 then
+    tell the actor "Calculator: it says" && the SHOWN of me & ". Try CALC 12 * 8."
+    exit command_calc
+  end if
+  if n is not 3 then
+    tell the actor "Say it as three words: CALC 12 * 8"
+    exit command_calc
+  end if
+  put number(word(1, rest)) into a
+  put word(2, rest) into op
+  put number(word(3, rest)) into b
+  if op is "/" and b is 0 then
+    tell the actor "Nothing divides by zero."
+    exit command_calc
+  end if
+  put "" into answer
+  if op is "+" then
+    put a + b into answer
+  end if
+  if op is "-" then
+    put a - b into answer
+  end if
+  if op is "*" then
+    put a * b into answer
+  end if
+  if op is "/" then
+    put a / b into answer
+  end if
+  if answer is "" then
+    tell the actor "I know + - * and /, and not" && op & "."
+    exit command_calc
+  end if
+  put round(answer, 10) & "" into answer
+  set the SHOWN of me to answer
+  set the LEFT of me to ""
+  set the OP of me to ""
+  set the FRESH of me to "1"
+  tell the actor word(1, rest) && op && word(3, rest) && "=" && answer
+end command_calc
+"#;
+
 /// Connect Four, written in GOMTalk like anything anybody else would build.
 ///
 /// The point of it is that it is not special. It stores its board in its own
@@ -767,9 +1083,11 @@ fn write_connect_four(world: &mut World, id: Dbref) {
         id,
         "DESC",
         "A game of Connect Four for two. Double-click it, pick somebody who is \
-         here, and they get to accept or decline. The board shows in a window \
-         for both players and in the room for everyone watching. From a \
-         terminal: CHALLENGE <name>, ACCEPT, and PLAY <column>.",
+         here, and they get to accept or decline. Double-click it again to see \
+         a challenge you have closed, or to withdraw one nobody has answered. \
+         The board shows in a window for both players and in the room for \
+         everyone watching. From a terminal: CHALLENGE <name>, ACCEPT, \
+         DECLINE, and PLAY <column>.",
     );
     let _ = world.set_attr_internal(id, "STATE", "idle");
     // A challenge waiting for an answer, kept apart from the game being
@@ -788,6 +1106,12 @@ fn write_connect_four(world: &mut World, id: Dbref) {
 pub const CONNECT_FOUR: &str = r#"
 
 on double_click
+  -- A question you have been asked comes before anything else here: closing
+  -- the window is not an answer, and this is the way back to one.
+  if the OFFERX of me is the actor then
+    send "ask" to me
+    exit double_click
+  end if
   if the STATE of me is "playing" then
     send "draw" to me
     exit double_click
@@ -796,8 +1120,44 @@ on double_click
 end double_click
 
 on challenge
+  -- An offer only stands while somebody can still answer it. This is written
+  -- out again in command_challenge below rather than shared, because `send`
+  -- queues an event instead of running it: a handler cannot ask another one a
+  -- question and read the answer.
+  put the OFFERO of me into asker
+  put the OFFERX of me into asked
+  if asked is not "" then
+    -- Both still at a keyboard, asked as two questions rather than one: a
+    -- bare `no` is an empty variable in GOMTalk and not the opposite of yes,
+    -- so this is written the way the language actually answers.
+    put 0 into here
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into here
+      end if
+    end if
+    if here is 0 then
+      set the OFFERO of me to ""
+      set the OFFERX of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      send "ask" to me
+      exit challenge
+    end if
+    if the actor is asker then
+      -- Asking again withdraws what nobody answered. Without this the only
+      -- way past a challenge somebody closed and forgot is a restart.
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge."
+      set the OFFERO of me to ""
+      set the OFFERX of me to ""
+    end if
+  end if
   if the OFFERX of me is not "" then
-    tell the actor "A challenge is already waiting to be answered."
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
     exit challenge
   end if
   put around(the actor) into everyone
@@ -830,11 +1190,7 @@ on panel_action pressed picked
     end if
     set the OFFERO of me to the actor
     set the OFFERX of me to word(1, picked)
-    new panel "Connect Four"
-    add "who" (name(the actor) && "has challenged you to Connect Four.")
-    button "accept" "Accept"
-    button "decline" "Decline"
-    show panel to word(1, picked)
+    send "ask" to me
     tell the actor "Challenge sent. Waiting for an answer."
     emit name(the actor) && "challenges" && name(word(1, picked)) && "to Connect Four."
     if the STATE of me is "playing" then
@@ -843,9 +1199,10 @@ on panel_action pressed picked
     exit panel_action
   end if
   if pressed is "decline" then
-    emit name(the actor) && "declines the game."
-    set the OFFERO of me to ""
-    set the OFFERX of me to ""
+    -- Through the same handler the typed word uses, so that a window left
+    -- open on a challenge that has since gone says so rather than declining
+    -- something nobody is offering.
+    send "refuse" to me
     if the STATE of me is "playing" then
       send "draw" to me
     end if
@@ -862,6 +1219,49 @@ on panel_action pressed picked
 
   exit panel_action
 end panel_action
+
+-- The question, asked. One handler for the first time and every time after,
+-- so a challenge somebody closed comes back exactly as it went out.
+on ask
+  put the OFFERO of me into asker
+  put the OFFERX of me into asked
+  if asked is "" then
+    exit ask
+  end if
+  new panel "Connect Four"
+  add "who" (name(asker) && "has challenged you to Connect Four.")
+  button "accept" "Accept"
+  button "decline" "Decline"
+  show panel to asked
+  -- And in words as well as in a window, because a window can be closed and
+  -- these two words are how it is answered without one.
+  tell asked name(asker) && "challenges you to Connect Four. Type ACCEPT to play, or DECLINE to refuse."
+end ask
+
+-- Refusing, from either end: the one who was asked declines, and the one who
+-- asked withdraws. Both leave nothing waiting.
+on refuse
+  put the OFFERO of me into asker
+  put the OFFERX of me into asked
+  if asked is "" then
+    tell the actor "There is no challenge waiting."
+    exit refuse
+  end if
+  if the actor is asked then
+    emit name(the actor) && "declines the game."
+    set the OFFERO of me to ""
+    set the OFFERX of me to ""
+    exit refuse
+  end if
+  if the actor is asker then
+    tell asked name(the actor) && "has withdrawn the challenge."
+    tell the actor "Challenge withdrawn."
+    set the OFFERO of me to ""
+    set the OFFERX of me to ""
+    exit refuse
+  end if
+  tell the actor "That challenge is not yours to answer."
+end refuse
 
 on panel_open place
   set the ASKED of me to number(place)
@@ -966,6 +1366,18 @@ on drop
 end drop
 
 on begin
+  -- A window outlives the question in it: a challenge can be withdrawn or
+  -- declined while somebody is still looking at the Accept button. Checked
+  -- here rather than only where ACCEPT is typed, so that both ways of
+  -- answering are held to it.
+  if the OFFERX of me is "" then
+    tell the actor "That challenge is no longer waiting."
+    exit begin
+  end if
+  if the actor is not the OFFERX of me then
+    tell the actor "That challenge is not yours to accept."
+    exit begin
+  end if
   set the PLAYO of me to the OFFERO of me
   set the PLAYX of me to the OFFERX of me
   set the OFFERO of me to ""
@@ -1060,6 +1472,12 @@ on draw
       arrange "thumbnails"
       columns 8
       choose "none"
+      -- A board rather than a grid of boxes: round pieces on a yellow ground,
+      -- with the empty squares showing through as holes. `ground` colours the
+      -- part of the window above the rule the buttons sit under, which is the
+      -- board and nothing else.
+      shape "round"
+      ground "yellow"
       repeat with r = 1 to 8
         repeat with c = 1 to 8
           put word((r - 1) * 8 + c, b) into ch
@@ -1067,6 +1485,16 @@ on draw
             put "" into ch
           end if
           add c ch
+          -- The colours of the game itself. The label stays what it was —
+          -- a coloured piece wears it as its name rather than across its
+          -- face, so a player who cannot tell red from yellow is still told
+          -- which is which.
+          if ch is "O" then
+            colour "red"
+          end if
+          if ch is "X" then
+            colour "blue"
+          end if
         end repeat
       end repeat
       repeat with i = 1 to words(win)
@@ -1089,8 +1517,41 @@ on command_challenge who
     tell the actor "Challenge whom? Try: challenge Ada"
     exit command_challenge
   end if
+  -- The same rule the double-click path uses, written out again for the same
+  -- reason: `send` queues, so there is no handler to ask.
+  put the OFFERO of me into asker
+  put the OFFERX of me into asked
+  if asked is not "" then
+    -- Both still at a keyboard, asked as two questions rather than one: a
+    -- bare `no` is an empty variable in GOMTalk and not the opposite of yes,
+    -- so this is written the way the language actually answers.
+    put 0 into here
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into here
+      end if
+    end if
+    if here is 0 then
+      set the OFFERO of me to ""
+      set the OFFERX of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      tell the actor name(asker) && "has challenged you. Type ACCEPT to play, or DECLINE to refuse."
+      send "ask" to me
+      exit command_challenge
+    end if
+    if the actor is asker then
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge."
+      set the OFFERO of me to ""
+      set the OFFERX of me to ""
+    end if
+  end if
   if the OFFERX of me is not "" then
-    tell the actor "A challenge is already waiting to be answered."
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
     exit command_challenge
   end if
   put around(the actor) into everyone
@@ -1109,14 +1570,18 @@ on command_challenge who
     tell the actor "You cannot play against yourself."
     exit command_challenge
   end if
-  if the connected of found is no then
+  put 0 into awake
+  if the connected of found then
+    put 1 into awake
+  end if
+  if awake is 0 then
     tell the actor name(found) && "is asleep."
     exit command_challenge
   end if
   set the OFFERO of me to the actor
   set the OFFERX of me to found
+  send "ask" to me
   tell the actor "Challenge sent. Waiting for an answer."
-  tell found name(the actor) && "challenges you to Connect Four. Type ACCEPT to play."
   emit name(the actor) && "challenges" && name(found) && "to Connect Four."
 end command_challenge
 
@@ -1131,6 +1596,14 @@ on command_accept ignored
   end if
   send "begin" to me
 end command_accept
+
+on command_decline ignored
+  send "refuse" to me
+end command_decline
+
+on command_withdraw ignored
+  send "refuse" to me
+end command_withdraw
 
 on command_play where
   if where is "" then
@@ -1238,6 +1711,86 @@ mod tests {
     }
 
     #[test]
+    fn the_calculator_reads_out_in_a_read_out_rather_than_in_its_title() {
+        // Reported: "The output seems to be displayed on the title bar, which
+        // isn't a very standard way of doing it." It was, for want of anywhere
+        // else to put a line — and a title is the one part of a window nobody
+        // reads for a number and the one part that is not there when the
+        // window is behind another.
+        assert!(
+            CALCULATOR.contains("display reading"),
+            "the calculator has no read-out"
+        );
+        assert!(
+            CALCULATOR.contains("new panel \"Calculator\""),
+            "the window is titled with something other than what it is"
+        );
+        assert!(
+            !CALCULATOR.contains("new panel \"Calculator: \""),
+            "the sum is still being written into the title bar"
+        );
+    }
+
+    #[test]
+    fn every_key_on_the_calculator_wears_its_own_face() {
+        // Reported: "just shows blue, green, and yellow squares. There are no
+        // numbers on each square." The page was hiding the label of anything
+        // coloured, which is right for a counter and wrong for a key — but a
+        // keypad whose two lists had drifted apart would look the same from
+        // the outside, so both halves are checked.
+        let keys: Vec<&str> = line_after(CALCULATOR, "into keys");
+        let faces: Vec<&str> = line_after(CALCULATOR, "into faces");
+        assert_eq!(keys.len(), 16, "sixteen keys: {keys:?}");
+        assert_eq!(
+            keys.len(),
+            faces.len(),
+            "a key with no face, or a face on no key: {keys:?} against {faces:?}"
+        );
+        for face in &faces {
+            assert!(!face.is_empty(), "a blank key: {faces:?}");
+        }
+        // The loop that draws them counts to that number and no other.
+        assert!(
+            CALCULATOR.contains("repeat with i = 1 to 16"),
+            "the keypad is drawn some number of times that is not sixteen"
+        );
+    }
+
+    /// The words inside the quoted string on the line that ends with `tail`.
+    fn line_after<'a>(script: &'a str, tail: &str) -> Vec<&'a str> {
+        let line = script
+            .lines()
+            .find(|l| l.trim_end().ends_with(tail))
+            .unwrap_or_else(|| panic!("no line ending in {tail:?}"));
+        let start = line.find('"').expect("a quoted list") + 1;
+        let rest = &line[start..];
+        let end = rest.find('"').expect("a closing quote");
+        rest[..end].split_whitespace().collect()
+    }
+
+    #[test]
+    fn the_calculator_never_divides_by_nothing() {
+        // Dividing by zero stops a script dead — not an error a handler can
+        // catch, the end of it. Both ways in ask first, and a calculator that
+        // fell over on a key anybody might press would be one nobody trusted.
+        let guards = CALCULATOR.matches("is \"/\" and b is 0").count();
+        assert_eq!(
+            guards, 2,
+            "the keypad and the typed command must each ask before dividing"
+        );
+    }
+
+    #[test]
+    fn the_calculator_is_coloured_and_says_which_keys_are_which() {
+        for said in ["ground \"black\"", "colour \"blue\"", "colour \"orange\"", "colour \"green\""] {
+            assert!(CALCULATOR.contains(said), "the keypad is missing {said}");
+        }
+        // Clear is the one key drawn as something to be careful with, and the
+        // only one that is a button rather than an item.
+        assert!(CALCULATOR.contains("danger \"clear\""));
+    }
+
+    #[test]
     fn the_game_is_in_room_two_and_belongs_to_nobody_in_particular() {
         // Where people arrive, rather than on everybody's desktop: a game is
         // somewhere you go.
@@ -1271,6 +1824,7 @@ mod tests {
     }
     use super::*;
 
+
     #[test]
     fn a_fresh_world_has_the_three_founding_objects_and_the_admin_tools() {
         // #0 #1 #2 are the world; the rest are the seeded shortcuts — Admin,
@@ -1284,10 +1838,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 12,
+            seeded, 13,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four and the Media Player"
+             Four, the Media Player and the Calculator"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -1864,17 +2418,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            12,
+            13,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
-             Media Approval, Profiles, All Profiles, Connect Four and the \
-             Sound Player"
+             Media Approval, Profiles, All Profiles, Connect Four, the \
+             Sound Player and the Calculator"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 12, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 13, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -1884,6 +2438,7 @@ mod tests {
             "Object Explorer",
             "Approval Gallery",
             "Connect Four",
+            "Calculator",
             "Media Player",
             "Media Approval",
             "Profiles",

@@ -47,6 +47,19 @@ impl Scope {
     }
 }
 
+/// Every reach there is, as the word on the wire and the words to read.
+///
+/// Here rather than in the page. The tokens are this enum's own spelling —
+/// `not_gods` is what `Scope::NotGods` serialises to — so a copy in the
+/// browser was a copy of a Rust enum's serialisation, kept in step by hand and
+/// silently wrong the day a variant was added.
+pub const SCOPES: &[(&str, &str)] = &[
+    ("nothing", "nothing"),
+    ("own", "their own things"),
+    ("not_gods", "everything but God\u{2019}s"),
+    ("everything", "everything"),
+];
+
 /// Which commands a profile may run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,13 +205,13 @@ pub fn builtin() -> Vec<Profile> {
             description: "May change anything that is not God's.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "goto", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown",
                 "@global", "@unglobal", "@teleport", "@tel",
-                "@upload", "@theme",
+                "@upload", "@theme", "@caption",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -212,11 +225,11 @@ pub fn builtin() -> Vec<Profile> {
             description: "May build, and change what they own.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "goto", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
-                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme",
+                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -229,13 +242,13 @@ pub fn builtin() -> Vec<Profile> {
             description: "An ordinary character.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
+                "move", "goto", "home", "enter", "in", "leave", "out", "quit", "say", "pose", "emote", "semipose", "whisper", "page", "p",
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@create", "@name", "@describe",
                 "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize",
                 // A player may already make things; refusing to let them give
                 // one a script would be an odd place to draw a line.
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
-                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme",
+                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -248,7 +261,7 @@ pub fn builtin() -> Vec<Profile> {
             description: "May talk and move about, and nothing else.".into(),
             commands: Commands::only([
                 "help", "?", "look", "l", "north", "south", "east", "west", "n", "s", "e", "w", "go",
-                "move", "home", "enter", "in", "leave", "out", "quit",
+                "move", "goto", "home", "enter", "in", "leave", "out", "quit",
                 "say", "pose", "emote", "semipose", "who", "wh",
                 "inventory", "i", "inv",
                 // How your own desktop looks is nobody else's business.
@@ -419,10 +432,13 @@ pub fn assigned(world: &World, who: Dbref) -> Vec<Profile> {
 }
 
 /// Set a character's profiles. Server-side only.
+///
+/// The **whole** list, replacing whatever was held. That is what the profile
+/// editor needs, since it applies one profile's holders against what they were
+/// — but it is a sharp thing to hand to a person typing, which is why
+/// [`grant`] and [`revoke`] exist and are what `@assign` and `@deassign` use.
 pub fn assign(world: &mut World, who: Dbref, names: &[String]) -> Result<(), String> {
-    let mut canonical: Vec<String> = names.iter().map(|n| canon(n)).filter(|n| !n.is_empty()).collect();
-    canonical.sort();
-    canonical.dedup();
+    let canonical = tidy(names);
 
     for name in &canonical {
         if get(world, name).is_none() {
@@ -432,6 +448,74 @@ pub fn assign(world: &mut World, who: Dbref, names: &[String]) -> Result<(), Str
     world
         .set_attr_internal(who, ASSIGNMENT_ATTR, canonical.join(" "))
         .map_err(|e| e.to_string())
+}
+
+/// Canonical, sorted, and each name once.
+///
+/// Sorted so that the stored order is the same however it was typed, and
+/// deduplicated because naming a profile twice is a person saying the same
+/// thing twice rather than asking for something impossible.
+fn tidy(names: &[String]) -> Vec<String> {
+    let mut canonical: Vec<String> =
+        names.iter().map(|n| canon(n)).filter(|n| !n.is_empty()).collect();
+    canonical.sort();
+    canonical.dedup();
+    canonical
+}
+
+/// Add profiles to what somebody already holds. What was actually added.
+///
+/// Every name must be a profile that exists — granting something that is not
+/// there is a typo, and the answer to a typo is to say so rather than to write
+/// it down. Names already held are not an error: asking for what is already
+/// true is a person making sure, and the answer is the list either way.
+///
+/// What it does **not** re-check is the names already held. A profile that has
+/// since been deleted leaves its name behind on everybody who held it —
+/// [`remove`] does not go looking for them, and [`assigned`] skips what it
+/// cannot find — so validating the whole list here would mean one deleted
+/// profile stopped a person from ever being granted another.
+pub fn grant(world: &mut World, who: Dbref, names: &[String]) -> Result<Vec<String>, String> {
+    let asked = tidy(names);
+    for name in &asked {
+        if get(world, name).is_none() {
+            return Err(format!("There is no profile called \"{name}\"."));
+        }
+    }
+    let mut held = assigned_names(world, who);
+    let added: Vec<String> = asked.into_iter().filter(|n| !held.contains(n)).collect();
+    if added.is_empty() {
+        return Ok(added);
+    }
+    held.extend(added.iter().cloned());
+    held.sort();
+    held.dedup();
+    world
+        .set_attr_internal(who, ASSIGNMENT_ATTR, held.join(" "))
+        .map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
+/// Take profiles away, leaving the rest alone. What was actually taken.
+///
+/// A name that is not held is not an error, for the same reason a duplicate is
+/// not: somebody making sure of something is not somebody making a mistake.
+///
+/// A name that is not a profile at all is not an error either, and here that is
+/// the point rather than a kindness. A deleted profile leaves its name behind
+/// on whoever held it, and this is the only way to sweep one up.
+pub fn revoke(world: &mut World, who: Dbref, names: &[String]) -> Result<Vec<String>, String> {
+    let asked = tidy(names);
+    let held = assigned_names(world, who);
+    let taken: Vec<String> = asked.into_iter().filter(|n| held.contains(n)).collect();
+    if taken.is_empty() {
+        return Ok(taken);
+    }
+    let kept: Vec<String> = held.into_iter().filter(|n| !taken.contains(n)).collect();
+    world
+        .set_attr_internal(who, ASSIGNMENT_ATTR, kept.join(" "))
+        .map_err(|e| e.to_string())?;
+    Ok(taken)
 }
 
 #[cfg(test)]
@@ -672,6 +756,68 @@ mod tests {
             &["Player".into(), "  player ".into(), "builder".into()],
         )
         .unwrap();
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
+    }
+
+    #[test]
+    fn granting_keeps_what_was_already_held() {
+        let mut w = world();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        assign(&mut w, alice, &["player".into()]).unwrap();
+
+        let added = grant(&mut w, alice, &["builder".into()]).unwrap();
+        assert_eq!(added, vec!["builder"]);
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
+
+        // Again, and the second time is nothing to do rather than an error.
+        let added = grant(&mut w, alice, &["builder".into(), "Builder".into()]).unwrap();
+        assert!(added.is_empty());
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
+    }
+
+    #[test]
+    fn granting_something_that_is_not_a_profile_writes_nothing() {
+        let mut w = world();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        // Refused whole: the real name beside it is not written either, or a
+        // typo in one word would half-do what was asked.
+        let err = grant(&mut w, alice, &["builder".into(), "archmage".into()]).unwrap_err();
+        assert!(err.contains("no profile called"), "{err}");
+        assert_eq!(assigned_names(&w, alice), vec!["player"]);
+    }
+
+    #[test]
+    fn revoking_leaves_everything_it_was_not_asked_about() {
+        let mut w = world();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        assign(&mut w, alice, &["builder".into(), "guest".into(), "player".into()]).unwrap();
+
+        let taken = revoke(&mut w, alice, &["guest".into()]).unwrap();
+        assert_eq!(taken, vec!["guest"]);
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
+
+        // Something not held is not an error, and takes nothing with it.
+        let taken = revoke(&mut w, alice, &["guest".into()]).unwrap();
+        assert!(taken.is_empty());
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
+    }
+
+    #[test]
+    fn a_name_left_behind_by_a_deleted_profile_blocks_nothing_and_can_be_swept_up() {
+        // `remove` does not go looking for the people holding it, so the name
+        // stays. Validating the whole list on every grant would mean one
+        // deleted profile stopped somebody being granted anything ever again.
+        let mut w = world();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        put(&mut w, &Profile::empty("courier")).unwrap();
+        assign(&mut w, alice, &["courier".into(), "player".into()]).unwrap();
+        remove(&mut w, "courier").unwrap();
+
+        grant(&mut w, alice, &["builder".into()]).unwrap();
+        assert_eq!(assigned_names(&w, alice), vec!["builder", "courier", "player"]);
+
+        let taken = revoke(&mut w, alice, &["courier".into()]).unwrap();
+        assert_eq!(taken, vec!["courier"]);
         assert_eq!(assigned_names(&w, alice), vec!["builder", "player"]);
     }
 

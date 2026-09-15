@@ -89,6 +89,184 @@ fn cookie(reply: &str) -> Option<String> {
         .map(|line| line.split_once(':').unwrap().1.trim().to_string())
 }
 
+/// One named cookie out of a reply that may be setting several.
+fn cookie_named(reply: &str, name: &str) -> Option<String> {
+    reply
+        .lines()
+        .filter(|line| line.to_lowercase().starts_with("set-cookie:"))
+        .map(|line| line.split_once(':').unwrap().1.trim().to_string())
+        .find(|value| value.starts_with(&format!("{name}=")))
+}
+
+/// A GET carrying cookies, which is how a browser comes back.
+fn get_with(port: u16, path: &str, cookies: &str) -> String {
+    request(
+        port,
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Cookie: {cookies}\r\n\r\n"
+        ),
+    )
+}
+
+/// A POST carrying cookies.
+fn post_with(port: u16, path: &str, body: &str, cookies: &str) -> String {
+    request(
+        port,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Cookie: {cookies}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    )
+}
+
+// ---- Remember me -------------------------------------------------------------
+//
+// Over plain HTTP, which is what these sockets are, so the cookie is the one
+// that carries no `Secure`. The name and the session are two cookies for a
+// reason: one says who you were last time and one says who you are, and only
+// the second is any use to anybody who steals it.
+
+const REMEMBERED: &str = "gom_name_http";
+
+#[test]
+fn a_name_is_remembered_when_the_box_is_ticked() {
+    let server = Server::start("remember-name");
+
+    // Nothing is remembered before anybody asks for it.
+    let first = get(server.port, "/");
+    assert!(!first.contains("value=\"God\""), "{first}");
+    assert!(!first.contains("checked"), "{first}");
+
+    let in_ = post(
+        server.port,
+        "/login",
+        &format!("name=God&password={GOD_PASSWORD}&remember=1"),
+    );
+    assert!(status(&in_).contains("303"), "{}", status(&in_));
+    let remembered = cookie_named(&in_, REMEMBERED).unwrap_or_else(|| panic!("no name cookie:\n{in_}"));
+    assert!(remembered.contains("God"), "{remembered}");
+    // A year, and no browser is asked to keep it a moment longer.
+    assert!(remembered.contains("Max-Age=31536000"), "{remembered}");
+    // The session is still the first cookie on the reply, and still the one
+    // that admits anybody.
+    assert!(cookie(&in_).unwrap().starts_with("gom_session"), "{in_}");
+
+    // Coming back: the name is in the box, the tick is set, and the cursor is
+    // in the password because that is all there is left to type.
+    let back = get_with(server.port, "/", "gom_name_http=God");
+    assert!(back.contains(r#"value="God""#), "{back}");
+    assert!(back.contains("checked"), "{back}");
+    assert!(back.contains(r#"current-password" required autofocus>"#), "{back}");
+    // And the password box is empty, which is the whole point of the feature
+    // having a name in it and nothing else.
+    let field = back
+        .lines()
+        .find(|l| l.contains("current-password"))
+        .expect("no password field");
+    assert!(!field.contains("value="), "{field}");
+    server.stop();
+}
+
+#[test]
+fn a_remembered_name_admits_nobody_on_its_own() {
+    // The name is a convenience and never a credential: the password is asked
+    // for every time, and a wrong one is refused however well the machine is
+    // known.
+    let server = Server::start("remember-not-a-key");
+
+    let wrong = post_with(
+        server.port,
+        "/login",
+        "name=God&password=notthepassword",
+        "gom_name_http=God",
+    );
+    assert!(status(&wrong).contains("401"), "{}", status(&wrong));
+    assert!(cookie_named(&wrong, "gom_session_http").is_none(), "{wrong}");
+    // Refused, and the name is still in the box for the next try.
+    assert!(wrong.contains(r#"value="God""#), "{wrong}");
+    assert!(wrong.contains("class=\"error\""), "{wrong}");
+    server.stop();
+}
+
+#[test]
+fn unticking_the_box_forgets_the_name() {
+    let server = Server::start("remember-forget");
+
+    let out = post_with(
+        server.port,
+        "/login",
+        &format!("name=God&password={GOD_PASSWORD}"),
+        "gom_name_http=God",
+    );
+    assert!(status(&out).contains("303"), "{}", status(&out));
+    let cleared = cookie_named(&out, REMEMBERED).unwrap_or_else(|| panic!("nothing forgot it:\n{out}"));
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    assert!(cleared.starts_with("gom_name_http=;"), "{cleared}");
+    server.stop();
+}
+
+#[test]
+fn a_login_that_remembers_nothing_says_nothing_about_it() {
+    // A browser with no remembered name is not handed a cookie to clear.
+    let server = Server::start("remember-quiet");
+    let in_ = post(
+        server.port,
+        "/login",
+        &format!("name=God&password={GOD_PASSWORD}"),
+    );
+    assert!(status(&in_).contains("303"), "{}", status(&in_));
+    assert!(cookie_named(&in_, REMEMBERED).is_none(), "{in_}");
+    server.stop();
+}
+
+#[test]
+fn a_guest_is_nobodys_remembered_name() {
+    let server = Server::start("remember-guest");
+    let in_ = post(server.port, "/guest", "");
+    assert!(status(&in_).contains("303"), "{}", status(&in_));
+    assert!(cookie_named(&in_, REMEMBERED).is_none(), "{in_}");
+    server.stop();
+}
+
+#[test]
+fn the_page_never_shows_the_marks_it_is_rendered_from() {
+    // The file on disk is a template. Both spellings of its address answer
+    // with the rendered page, because there is only one page.
+    let server = Server::start("remember-markers");
+    for path in ["/", "/login.html", "/?lost=1"] {
+        let page = get_with(server.port, path, "gom_name_http=God");
+        assert!(status(&page).contains("200"), "{path}: {}", status(&page));
+        assert!(page.contains(r#"value="God""#), "{path}: {page}");
+        for marker in ["<!-- NAME -->", "<!-- FOCUS -->", "<!-- REMEMBER -->", "<!-- ERROR -->"] {
+            assert!(!page.contains(marker), "{path} still carries {marker}:\n{page}");
+        }
+    }
+    server.stop();
+}
+
+#[test]
+fn a_name_in_a_hand_written_cookie_cannot_write_the_page() {
+    // The cookie is this server's, but nothing stops somebody writing their
+    // own — so what comes back out of one is escaped like any other text.
+    let server = Server::start("remember-injection");
+    let page = get_with(
+        server.port,
+        "/",
+        "gom_name_http=x%22%20onfocus%3D%22alert(1)",
+    );
+    assert!(!page.contains(r#"onfocus=""#), "{page}");
+    assert!(
+        page.contains(r#"value="x&quot; onfocus=&quot;alert(1)""#),
+        "{page}"
+    );
+    server.stop();
+}
+
 // ---- Coming back after the server has gone -----------------------------------
 //
 // A socket that will not open says nothing about why. The WebSocket API does

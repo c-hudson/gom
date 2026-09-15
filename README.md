@@ -281,13 +281,26 @@ thing in it could not really be tidied at all.
 
 Which *order* you like to read a room in stays yours, as do your windows: a
 window is something you opened, and two people looking at one lamp are looking
-at two windows.
+at two windows. The order is a choice from a list the server keeps — the same
+bargain as a theme — so the room arrives already in it rather than being sorted
+again in every browser looking at it.
+
+Where something *newly arrived* goes is worked out the same side of the socket
+as the arrangement it has to fit into: the first free slot, measured against
+what each icon actually covers rather than which slot it is nearest. It used to
+be worked out in the page, drawn there, and told to the room afterwards, which
+meant an icon appeared in the column and moved a moment later. The one thing a
+browser knows that the world cannot is how big its window is, so it says, once
+and again when it changes.
 
 Positions are shared and screens are not, so one is pulled onto the screen it
 is being drawn on — a thing at the edge of a wide window would be off the side
-of a narrow one, and an icon nobody can see is an icon nobody can drag back. A
-sweep every two minutes brings back anything that has ended up outside anyway,
-which a window made smaller can still manage.
+of a narrow one, and an icon nobody can see is an icon nobody can drag back.
+That half stays in the page and has to: it is about this window, this moment,
+and it deliberately tells nobody, so the narrowest screen in the room cannot
+rewrite the arrangement for everyone. A sweep every two minutes brings back
+anything that has ended up outside anyway, which a window made smaller can
+still manage.
 
 There is a little motion — a window arriving and leaving, and one travelling to
 the half of the screen it was thrown at — and all of it is inside
@@ -417,17 +430,30 @@ build. Double-click it, pick somebody who is in the room, and they get a window
 asking whether they want to play. Then **press the square you mean** — or the
 number under its column — and a disc falls down it. The window's title says
 whose turn it is, and says "your turn" to the one who has to move. The winning
-four are highlighted.
+four are ringed.
+
+It looks like the game: round red and blue pieces on a yellow board, with the
+empty squares showing through as holes. Every part of that is the script's
+doing rather than the page's — `shape "round"`, `ground "yellow"` and
+`colour "red"` are panel verbs anybody can use.
 
 **Restart** asks who to play next without ending what is going on: the offer is
 kept apart from the game, so a challenge that is declined costs nobody their
 board, and accepting one is the moment the old game ends.
 
-From a terminal it plays the same, with three words:
+A challenge that is never answered is nobody's dead end. Closing the window is
+not an answer, so the person who was asked can double-click the game to be
+asked again; the person who asked can challenge again, which withdraws the
+first and says so; and a challenge to or from somebody who has gone is in
+nobody's way. A window left open on a challenge that has since been withdrawn
+says so rather than starting a game between nobody.
+
+From a terminal it plays the same, with four words:
 
 ```
-challenge Ada      # ask somebody in the room
+challenge Ada      # ask somebody in the room, or withdraw and ask again
 accept             # answer one
+decline            # refuse one — or withdraw your own
 play 4             # drop a disc down column four
 ```
 
@@ -461,7 +487,8 @@ Approval Gallery uses, and it talks to the room with `emit`. `@program
 "Connect Four"` prints the whole thing; somebody who wants a different game can
 read this one and write theirs.
 
-Two things were added to make it possible, both general:
+What was added to make it possible is general, and none of it is about this
+game:
 
 * `columns 8` lays a panel's items out a fixed number to a row, rather than as
   many as fit. A gallery of pictures wants as many as fit; a board is eight
@@ -470,9 +497,76 @@ Two things were added to make it possible, both general:
   thing added. What "important" means is the script's business — the winning
   four, the row that just changed, the one that failed — and the page only
   knows to make it obvious.
+* `shape "round"` draws a panel's items as circles rather than boxes: a
+  counter, a token, a piece — a thing you would pick up. It is said once for
+  the panel, because it is a statement about the kind of window.
+* `colour "red"` paints the thing just added, and `colour 12 "red"` the
+  twelfth — the same two ways of naming one that `highlight` takes, and for
+  the same reason: a board's keys are shared on purpose, so counting is the
+  only way to say "that one".
+* `ground "yellow"` paints behind the items, which is the part of the window
+  above the rule the buttons sit under. The buttons keep the window's own
+  ground, being the window's furniture rather than the script's picture.
 * A panel with nothing to choose from answers a **single click on an item**.
   With no selection to make, a click has only one thing it could mean, and a
   board is a panel you press.
+
+Colours are **named**, and the names are the whole list: red, orange, yellow,
+green, blue, purple, pink, brown, grey, black and white. A script says `red`
+and the page decides what red is, which is what lets it be a red that reads on
+the dark theme as well as the light one — and it means nothing a script writes
+ever reaches a stylesheet. A coloured piece wears its label as its *name*
+rather than across its face, so a counter is a counter and a player who cannot
+tell red from yellow is still told which is which.
+
+## Calculator
+
+It sits wherever Connect Four sits — the same room in a new world, and whatever
+somebody made to keep such things in once they have tidied. A calculator that
+turned up in the lobby on its own would be a thing they had to put away again.
+
+Double-click it and a keypad opens: sixteen keys four to a row on a black
+ground, the digits blue, the four operators orange, equals green, and **Clear**
+below them as the one key drawn as something to be careful with. Above them is
+the read-out, which says `12 +` while it waits for the other number, `12 + 3`
+once you give it one, and `15` when you press equals.
+
+Operators chain. Pressing `+` while another sum is pending works that one out
+first, so 2 + 3 + 4 comes to 9 rather than to 7. Dividing by nothing says so and
+keeps going. A third comes out as 0.3333333333 rather than as sixteen digits.
+
+From a terminal, where there is no window to press, it takes three words:
+
+```
+calc 12 * 8        # 12 * 8 = 96
+calc 1 / 3         # 1 / 3 = 0.3333333333
+```
+
+Like Connect Four it is a script anybody could have written, and `@program
+Calculator` prints the whole of it. What the language gained for it was one
+builtin: `round(n)` and `round(n, places)`. Nothing else could shorten a number
+— there is no floor, no modulo, no way to cut a string — and a keypad that
+answers a third with 0.3333333333333333 is being honest and unreadable at the
+same time.
+
+The colours are the script's doing rather than the page's, and they are the
+reason the keys are panel *items* and not buttons: a button is either ordinary
+or dangerous, while an item can be any of the eleven named colours. Clear is
+the exception and stays a button, because `danger` is exactly what it is.
+
+Two things were added to panels for it, and neither is about calculators:
+
+* `display "12 + 3"` is a **read-out** above the items: what the panel says
+  now, as against the title, which says what it is. A score, a clock, a tally
+  and a total all want the same line — and a title is the one part of a window
+  nobody reads for a number, and the one part that is not there at all when the
+  window is behind another.
+* A coloured **square** now wears its label on its face. It used to be that
+  anything coloured hid its label and kept it as a name, which is right for a
+  counter — a disc with a letter printed across it is not a disc — and wrong
+  for every square: a keypad came out as sixteen blank tiles, each knowing
+  perfectly well that it was a 7. `shape` decides it now, so Connect Four's
+  pieces are unchanged and anything square says what it is.
 
 ## Two small applications
 
@@ -564,6 +658,15 @@ end panel_action
 ```
 
 The server says what is in a window; the page decides what that looks like.
+The line between them is worth stating exactly, because it is not "data on one
+side, drawing on the other": a *decision* belongs to the server even when its
+answer is a word the page will print, and a *measurement* belongs to the page
+even when the thing being measured came from the server. So the world decides
+which tabs a window has, what order a room reads in, where a newly arrived icon
+goes, what colour a piece is and how a timestamp reads; the page decides how
+many faces fit across a bar, where a shared position lands on this particular
+screen, and everything that has to answer a pointer before the next frame.
+
 Neither knows anything about the other's business — which is why the Approval
 Gallery is a script rather than a feature. It and the `Admin` shortcut that
 holds it are two ordinary objects a fresh world is born with, and God can read,
@@ -631,6 +734,34 @@ admin may touch everything except what God owns; a guest may only talk and move;
 anyone may always modify their own things. Profiles also carry the script
 priority, the outbound host list, and the whitelist and blacklist that decide who
 may make a character at all.
+
+Somebody holds as many as you give them, one at a time or several at once:
+
+```
+@assign Ada = builder           give her one, keeping what she holds
+@assign Ada = builder wizard    or several
+@deassign Ada = guest           take one away, leaving the rest alone
+```
+
+`@assign` **adds**. It used to state the whole list, which read like a grant and
+was a grant and a silent revocation: `@assign Ada=admin` followed by `@assign
+Ada=wizard` left her holding wizard alone. Rights are a union everywhere else
+here, so the command that adds to the union is the one that matches what a
+profile is — and `@deassign` is how the other direction is said out loud.
+
+Neither minds being told something twice. A profile named twice in one line, one
+somebody already holds, or one they were never given is a person making sure
+rather than a person making a mistake: nothing changes, and the answer is the
+list either way. Both always say back what is held when they are done.
+
+They are also the only way to sweep up a name left behind by `@delprofile`,
+which does not go looking for the people holding it. Such a name grants nothing
+— a profile that is not there cannot allow anything — and `@deassign` removes
+it.
+
+On the desktop the same two moves are a drag: a profile dragged from the
+Profiles folder onto somebody's window is `@assign`, and dragged off their
+window again is `@deassign`.
 
 ## Two processes, and restarting without dropping anybody
 
@@ -969,6 +1100,230 @@ version. A tool with no fingerprint at all predates this and is brought up to
 date once, on the reasoning that nothing could have edited it and also stopped
 the server writing a stamp — which costs an edit made before this existed, and
 from the next start is exact.
+
+## Colour in the text window
+
+A line from the world may carry the escape codes MUDs have used for colour since
+before any of this was a web page, and the page draws them rather than printing
+them. What is understood: bold, faint, italic, underline, blink and the four
+codes that turn them off again; reverse video; the eight standard and eight
+bright colours, foreground and background; 256-colour (`38;5;N`); and true
+colour (`38;2;R;G;B`). Anything else — cursor moves, screen clears — is dropped,
+because there is no cursor here to move.
+
+It is drawn out of DOM nodes, never by handing markup to `innerHTML`. What is
+being rendered is what one player typed at another, which is the least
+trustworthy text on the server, so there is nothing to sanitise rather than a
+sanitiser to trust.
+
+**Each theme says what the colours mean.** A span is given `var(--ansi-9)`
+rather than a fixed red, and the sixteen are defined once per theme. They have
+to be: ANSI was drawn up for a black screen and four of the five themes here are
+light. On paper, "white" is a mid grey and "bright white" is nearly black —
+because what a world means by those is "ordinary text" and "make this stand
+out", and on a pale page that is the other end of the scale from where the names
+point.
+
+Emoji and the rest of Unicode work: the output font stack names the three
+platform emoji fonts after the monospace ones, so ordinary letters still come
+from the font chosen for them and a character the mono font lacks gets a picture
+instead of a box.
+
+**Web addresses are clickable.** An `http://` or `https://` in a line becomes a
+link that opens in a new tab. Two schemes and no others: this text is whatever
+somebody in the room typed, and a pattern that took any scheme would take
+`javascript:`, which is not a link but code running in the reader's page. A
+bare `www.` is not linked either — turning somebody's sentence into a link they
+did not write is its own kind of wrong.
+
+The address is built from the characters shown, so the two can never disagree
+and a line cannot display one place and lead to another. Trailing punctuation
+belongs to the sentence: `https://example.com/page.` links without the full
+stop. A closing bracket is the exception, counted rather than trimmed, because
+`https://en.wikipedia.org/wiki/Foo_(bar)` ends in one that is part of the
+address.
+
+A link keeps whatever colour the world gave the line and underlines instead of
+recolouring, since the world decides how the world's own text looks. It opens
+in a new tab with `noopener`: losing the room you are standing in to a link
+somebody else typed would be the worst possible answer to a click.
+
+**Writing it.** Nobody can type an escape character, so colour is written `%x`
+and a letter — PennMUSH's scheme, which anybody who has built on a MUSH will
+know — and turned into escapes on the way out:
+
+```
+@describe here = A %xrred%xn door, and a %xh%xybrass%xn lamp.
+```
+
+`%xn` is back to normal, `%xh` is highlight, `%xu` `%xi` `%xf` are underline,
+inverse and flashing, and the eight colours are `%xr` `%xg` `%xy` `%xb` `%xm`
+`%xc` `%xw` `%xx` — in capitals for a background. There is no separate set for
+the bright eight because there never was one: `%xh%xr` is bright red, the way
+`ESC[1;31m` has always been. `%%` is a literal per cent, and anything else after
+a `%` is left alone, so "a 50% chance" is prose rather than markup.
+
+Every line that carries a colour ends with a reset. Without that, one person
+forgetting `%xn` would paint every line everyone saw afterwards — including
+lines that person did not write.
+
+The desktop's own panels show a description with the markup **stripped** rather
+than rendered, since there a `%xr` would be somebody's markup showing through
+the window furniture. The copy you edit keeps every character.
+
+## A description written from the picture
+
+Right-click a picture and choose **Generate description**, and a program looks
+at it and writes a paragraph or two. Over telnet the same thing is `@caption
+<object>`.
+
+**Every picture, wherever it is shown.** The portrait at the top of a
+properties window, the settings row holding a room's background, and the window
+that shows a picture full size all answer the same right-click, because they
+are all the same picture and it would be strange for one of them to know
+something the others did not.
+
+**Including the ones the server ships.** Every room dug without a picture is
+given one of the five built-in scenes, and those are files on this disk like
+any other. The question is not whether a picture was uploaded but whether this
+server can open it, so a room nobody has ever dropped a photograph on can still
+be described. What it cannot do is describe a picture on somebody else's
+machine: an attribute holding an `https://` address names bytes this server
+does not have, and offering would be an offer that failed a minute later.
+
+What comes back is a **draft**, not the description. It appears in the window
+you asked from, under the picture, with two answers — **Use this**, which copies it into `DESC` as though you had
+typed it, and **Discard**. A right-click should not be able to overwrite prose
+somebody wrote, so it doesn't.
+
+```
+@caption lamp              have its picture looked at, or show the draft
+@caption lamp=accept       keep it, as the description
+@caption lamp=discard      throw it away
+```
+
+Only somebody who controls the object may ask, since looking at a picture is
+real seconds of one machine's attention.
+
+**The server has no model in it.** It writes the picture somewhere and runs
+whatever program `[caption] command` names, and whatever that program prints is
+the draft. That keeps several gigabytes of weights and a large dependency tree
+out of the build, and leaves the choice of model where it belongs — llama.cpp
+with a small vision model, `ollama run`, or a script of your own. `gom.toml`
+carries a worked example of each — including the `--nowordwrap` that ollama
+needs, without which it re-wraps its own output by moving the cursor backwards
+and words come out half-repeated.
+
+**The opening is rewritten.** A model answers "The scene depicts a futuristic
+control room", which is a sentence about a picture rather than a description of
+a place. Twenty stock openings are recognised and traded for one of seven in the
+second person — "You see", "Before you is", "Laid out before you is" — chosen at
+random, so a house full of described rooms does not read like a form letter.
+Anything that does not begin with a stock phrase is left alone.
+
+**Which model matters more than anything else.** `llava` is the one most guides
+reach for and it is old: asked about a photograph of a television set, it
+answered with wood-framed portraits, a model Dalek and a white rug, none of
+which were in the picture. It is not a prompt problem — at a low temperature it
+gave the same wrong answer every time. `qwen2.5vl:3b` described the same picture
+correctly, is smaller (3.2 GB against 4.7) and fits a 6 GB card comfortably,
+at about twice the time: twenty seconds rather than ten. With no command configured the feature is off
+and says so rather than going quiet.
+
+One picture is looked at at a time — a machine has one model, and two at once
+finishes neither sooner — and a queue that is already full refuses rather than
+joining, because being told now is kinder than being told in ten minutes.
+Whatever is running is killed if it takes longer than `timeout_secs`, and again
+if the world is replaced under it, so a `@reload` cannot leave a model running
+for nobody.
+
+If the picture changes while the model is thinking, the description is thrown
+away rather than written onto the new one.
+
+## Walking there by pointing at it
+
+Double-click a room on the map and you walk to it, room by room. It is a real
+walk: every room on the way records the visit, and anybody standing in one sees
+you cross it. What you are shown is the room you asked for, not the four you
+went through to reach it — and you *are* shown it, in the text window, exactly
+as though you had walked there by typing. Arriving somewhere tells you where
+you are, however you asked to go.
+
+The way is worked out before you move, so a walk never gets halfway and stops.
+If there is no way — no door, a door you have not found, or a route that only
+runs through somewhere you have never been — a small window says **Something
+blocks the way** and takes itself away again after five seconds. You do not move.
+One sentence covers all three reasons on purpose: standing in a room, they do
+not look any different from each other.
+
+It will not take you through a room you have never visited. The map only draws
+where you have walked, and routing you through anywhere else would be the map
+answering with knowledge it does not admit to having.
+
+Opening a room — to give it a background picture, say — is still there on the
+right-click menu, the same one every object has. Over telnet the same thing is
+`goto <room>`.
+
+## Not being dragged along
+
+A terminal's "more" holds output back until you have read what is already
+there. That is right for a screen with no memory and wrong here: the browser
+keeps every line, and a room where people are talking is one where holding
+their words for a keypress means answering a minute after you were asked.
+
+So nothing is ever withheld. What stops is the *following* — the window's habit
+of staying stuck to the newest line. Once a screenful has gone past faster than
+anyone could read it, the view stays where it is and a bar appears saying how
+many lines are waiting below. Press it, or scroll back to the bottom yourself,
+and it follows again. A screenful is measured from the window's own height,
+because the window is resizable.
+
+## Keys
+
+`@bind` lists what the world window answers to, and `@bind <action>=<key>`
+moves one:
+
+| | |
+|---|---|
+| `history-back` | `ArrowUp` — the command before this one |
+| `history-forward` | `ArrowDown` — the command after it |
+| `catch-up` | `End` — jump to the newest line |
+| `focus-input` | `Escape` — put the cursor back in the typing box |
+
+A key is named the way a browser names it. Enter is deliberately not on the
+list: bound to something unreachable, it would take away the means of typing
+the command that put it back. A key already spoken for is refused rather than
+shared, so swapping two means clearing one first.
+
+The keys that edit text keep first claim on themselves. `End` means the end of
+the line you are typing, and only means the end of the log once there is no
+line left to go to the end of — the same bargain the arrow keys already make
+with the command history.
+
+## Tidying up after a destroyed room
+
+Destroying a room is quick. Finding everything that still names it is not: a
+dbref can be written down anywhere — in a player's map, in an object's home —
+and the only way to find every one is to walk the whole store. That walk holds
+the single world lock, so on a large world it would be a fraction of a second
+in which nobody can type.
+
+So it is written down instead of done. A **chore** records what is owed and
+about which dbref, and a background task gives it a slice of a few thousand
+objects at a time, letting go of the world in between. There are two so far:
+take the room off every player's map, and send anything that called it home to
+the default home. The list lives on the master room, so it survives a restart
+— a server that stops halfway through simply starts that chore again, which is
+safe because doing one twice changes nothing.
+
+Until the chores about a dbref are finished, that number is **withheld** — but
+only from the kinds of object it would be unsafe for. A dead room's number is
+dangerous as a room, because somebody's map still holds it and a new room would
+silently appear as somewhere they had been; it is harmless as a rock, and a
+rock may have it at once. Each chore says which types it is unsafe for, so the
+next one — about a destroyed character, whose belongings still name them as
+their owner — will withhold the number from characters and say nothing about
+rooms.
 
 ## Room art
 

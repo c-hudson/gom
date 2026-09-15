@@ -22,6 +22,7 @@ use super::attr::{self, AttrError};
 use super::blob::{BlobHash, Blobs};
 use super::change::{ChangeRecord, Lsn, Op};
 use super::object::{Attr, AttrFlags, Dbref, FlagSet, ObjType, Object, canon_attr_name};
+use super::upkeep;
 
 /// Why a change to the world was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -567,7 +568,7 @@ impl World {
             self.check_player_name_free(&name)?;
         }
 
-        let id = self.allocate();
+        let id = self.allocate(otype);
         let mut obj = Object::new(id, otype, name.clone(), owner);
         obj.attrs = attr::defaults_for(otype, owner);
 
@@ -614,18 +615,20 @@ impl World {
         let own_exits = obj.exits.clone();
         let name = obj.name.clone();
 
-        // Anything that called this home is homeless from now on, and this is
-        // settled *before* anyone is evacuated: someone whose home is the room
-        // being destroyed would otherwise be sent to the very room that is
-        // disappearing, and left standing in a place that no longer exists.
-        if otype == ObjType::Room {
-            let orphans: Vec<Dbref> = self.iter().filter(|o| o.home == id).map(|o| o.id).collect();
-            for orphan in orphans {
-                self.set_home(orphan, Dbref::NOTHING)?;
-            }
-        }
-
-        // Then evacuate, so nothing is ever momentarily homeless.
+        // Anything that called this home has to be sent somewhere else, and
+        // this used to be settled here by walking the entire store looking for
+        // `home == id`. That is unbounded work holding the one world lock — at
+        // a million objects it is a fraction of a second in which nobody can
+        // type — so it is written down as a chore and swept later instead.
+        //
+        // What could not wait is the reason the scan came first: someone whose
+        // home is the room being destroyed would otherwise be evacuated *to*
+        // it, since it still exists at this moment. That is bounded by what is
+        // standing in the room rather than by the size of the world, and it is
+        // handled one evacuee at a time by `refuge_from` below.
+        //
+        // Evacuate before the walls come down, so nothing is ever momentarily
+        // homeless.
         let refuge_is_usable = self
             .get(location)
             .is_some_and(|l| l.otype.is_container() && l.id != id);
@@ -633,7 +636,7 @@ impl World {
             let dest = if refuge_is_usable {
                 location
             } else {
-                self.home_or_limbo(item)
+                self.refuge_from(item, id)
             };
             // Belt and braces: whatever is being destroyed is never a refuge.
             let dest = if dest == id { Dbref::NOTHING } else { dest };
@@ -658,7 +661,36 @@ impl World {
             self.players.remove(&name.to_lowercase());
         }
         self.remove_object(id);
+
+        // What is left to tidy, written down rather than done. Here rather than
+        // at the call sites so that every way a room can die is covered — the
+        // `@destroy` command, and the rollback when a dig fails halfway — and
+        // so the chores are recorded in the same breath as the destruction.
+        //
+        // Not on the replay path: a journal replays `Op::Destroy` through
+        // `apply`, and the attribute write these make is a recorded change in
+        // its own right, so a replayed world arrives with the same queue rather
+        // than with two copies of it.
+        if otype == ObjType::Room {
+            upkeep::after_destroying_room(self, id);
+        }
         Ok(())
+    }
+
+    /// Where something standing in a room being destroyed should go.
+    ///
+    /// [`Self::home_or_limbo`] with one room ruled out. The room is still in
+    /// the store while its contents are being evacuated — it has to be, or
+    /// there would be nothing to take them out of — so asking the ordinary way
+    /// would send anybody who lives here straight back into the room that is
+    /// disappearing. Limbo is always an answer because Limbo cannot be
+    /// destroyed.
+    fn refuge_from(&self, item: Dbref, doomed: Dbref) -> Dbref {
+        let home = self.get(item).map_or(Dbref::NOTHING, |o| o.home);
+        if home == doomed {
+            return Dbref::LIMBO;
+        }
+        self.home_or_limbo(item)
     }
 
     /// Put an object back exactly as it was.
@@ -953,14 +985,39 @@ impl World {
     }
 
     /// Reserve a dbref, reusing a destroyed one when available.
-    fn allocate(&mut self) -> Dbref {
-        match self.free.pop() {
-            Some(slot) => Dbref(slot as i64),
-            None => {
+    /// Take a dbref for a new object of this type.
+    ///
+    /// The type is asked for because a freed dbref is not equally safe to hand
+    /// back out for everything. A destroyed room's number is still written down
+    /// in players' maps and in objects' homes until the sweep in
+    /// [`upkeep`](super::upkeep) has been through, and handing it to a new
+    /// *room* in the meantime would make those references quietly true again
+    /// about the wrong place. Handing it to a thing is harmless, and waiting
+    /// for that would be holding numbers back for no reason — so each chore
+    /// says which types it is unsafe for, and this skips the slots that say so.
+    ///
+    /// The masks are read from the queue rather than kept in a field beside
+    /// `free`. There are a handful of chores at a time and creating an object
+    /// is not a tight loop, and an index kept in two places is an index that
+    /// can come back disagreeing with itself — which is the argument the
+    /// `owned` index makes for going the other way, and it is a different
+    /// argument because that one answers a question asked constantly.
+    fn allocate(&mut self, otype: ObjType) -> Dbref {
+        let mut held = Vec::new();
+        let id = loop {
+            let Some(slot) = self.free.pop() else {
                 self.objects.push(None);
-                Dbref((self.objects.len() - 1) as i64)
+                break Dbref((self.objects.len() - 1) as i64);
+            };
+            if upkeep::may_reuse(self, Dbref(slot as i64), otype) {
+                break Dbref(slot as i64);
             }
-        }
+            held.push(slot);
+        };
+        // Back on the pile, so a number withheld from a room is still there for
+        // the next thing that asks.
+        self.free.extend(held);
+        id
     }
 
     /// Unlink an object from whatever currently holds it, leaving it nowhere.
@@ -1315,8 +1372,13 @@ mod tests {
         w.move_to(alice, hall).unwrap();
 
         w.destroy(cottage).unwrap();
-        // The stale home reference is cleared rather than left dangling.
-        assert_eq!(w.get(alice).unwrap().home, Dbref::NOTHING);
+        // The stale reference is left standing for the upkeep sweep to tidy —
+        // clearing it here meant walking the whole store while holding the
+        // world. What matters at this moment is that it cannot strand anybody,
+        // and it cannot, because nothing trusts `home` without asking whether
+        // it is still a room.
+        assert_eq!(w.get(alice).unwrap().home, cottage);
+        assert_eq!(w.home_or_limbo(alice), Dbref::LIMBO);
         w.destroy(hall).unwrap();
         assert_eq!(w.get(alice).unwrap().location, Dbref::LIMBO);
     }
@@ -1367,6 +1429,132 @@ mod tests {
             );
             assert!(w.exists(id));
         }
+    }
+
+    #[test]
+    fn somebody_who_lived_in_the_room_being_destroyed_is_not_sent_into_it() {
+        // The room still exists while its contents are being carried out of it
+        // — it has to, or there would be nothing to carry them out of — so
+        // asking for somebody's home the ordinary way would answer with the
+        // room that is disappearing. This used to be prevented by clearing
+        // every home in the world first, which is a walk of the whole store;
+        // now it is prevented one evacuee at a time, which is a walk of the
+        // room.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, cottage).unwrap();
+        w.move_to(alice, cottage).unwrap();
+
+        w.destroy(cottage).unwrap();
+        assert_eq!(
+            w.get(alice).unwrap().location,
+            Dbref::LIMBO,
+            "she was left standing in a room that no longer exists, or nowhere"
+        );
+    }
+
+    #[test]
+    fn a_destroyed_room_leaves_its_tidying_written_down() {
+        // Written down rather than done: finding every reference to a dbref is
+        // a walk of the whole store, and doing it here would be a walk holding
+        // the one world lock.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        let alice = w.create(ObjType::Player, "Alice", Dbref::GOD).unwrap();
+        w.set_home(alice, cottage).unwrap();
+        w.move_to(alice, Dbref::LIMBO).unwrap();
+
+        w.destroy(cottage).unwrap();
+        assert_eq!(
+            w.get(alice).unwrap().home,
+            cottage,
+            "the store was walked after all"
+        );
+
+        let owed = upkeep::chores(&w);
+        assert!(
+            owed.iter().any(|c| c.about == cottage && c.kind == upkeep::Kind::Rehome),
+            "nobody was left to send her home again: {owed:?}"
+        );
+        assert!(
+            owed.iter().any(|c| c.about == cottage && c.kind == upkeep::Kind::ForgetVisits),
+            "nobody was left to take it off anybody's map: {owed:?}"
+        );
+    }
+
+    #[test]
+    fn destroying_a_thing_leaves_nothing_to_tidy() {
+        // Chores hold a dbref back, so raising one nobody needs is a number
+        // withdrawn from circulation for no reason. Only a room's number is
+        // written down anywhere else.
+        let mut w = bootstrapped();
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        w.destroy(rock).unwrap();
+        assert!(upkeep::chores(&w).is_empty());
+    }
+
+    #[test]
+    fn a_dbref_still_being_tidied_is_not_handed_out_as_a_room() {
+        // The whole reason for withholding. Somebody's map holds the number of
+        // a room they walked into; until the sweep has taken it out again, a
+        // *new* room with that number would silently appear on their map as
+        // somewhere they had been.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        w.destroy(cottage).unwrap();
+
+        let rebuilt = w.create(ObjType::Room, "New Cottage", Dbref::GOD).unwrap();
+        assert_ne!(rebuilt, cottage, "the number was handed straight back");
+    }
+
+    #[test]
+    fn but_it_may_still_be_handed_out_as_a_thing() {
+        // The other half, and the reason a chore names the types it is unsafe
+        // for rather than the machinery assuming all of them. Nothing about a
+        // dead room's number is dangerous to a rock, and holding it back until
+        // the sweep finished would be a number withdrawn for nothing.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        w.destroy(cottage).unwrap();
+
+        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        assert_eq!(rock, cottage, "a number safe to reuse was held back anyway");
+    }
+
+    #[test]
+    fn a_dbref_comes_free_once_the_last_chore_about_it_is_done() {
+        // Held by the union of what is owed about it, so one chore finishing
+        // is not enough and the last one is.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        w.destroy(cottage).unwrap();
+
+        let owed = upkeep::chores(&w);
+        assert_eq!(owed.len(), 2, "{owed:?}");
+        upkeep::done(&mut w, &owed[0]);
+        let held = w.create(ObjType::Room, "Too Soon", Dbref::GOD).unwrap();
+        assert_ne!(held, cottage, "one chore left was not enough to hold it");
+
+        upkeep::done(&mut w, &owed[1]);
+        let rebuilt = w.create(ObjType::Room, "New Cottage", Dbref::GOD).unwrap();
+        assert_eq!(rebuilt, cottage, "the number never came back");
+    }
+
+    #[test]
+    fn a_number_held_back_from_a_room_is_still_there_for_the_next_room() {
+        // Skipped, not dropped. A withheld slot goes back on the pile, or
+        // every destroyed room would cost the world a dbref for good.
+        let mut w = bootstrapped();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        w.destroy(cottage).unwrap();
+        w.create(ObjType::Room, "Elsewhere", Dbref::GOD).unwrap();
+
+        for chore in upkeep::chores(&w) {
+            upkeep::done(&mut w, &chore);
+        }
+        let rebuilt = w.create(ObjType::Room, "New Cottage", Dbref::GOD).unwrap();
+        assert_eq!(rebuilt, cottage, "the held number was thrown away rather than skipped");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::{Command, Ctx, CmdError, CmdResult, fail, look};
 use crate::history::Kind;
 use crate::db::object::{Dbref, ObjType};
 use crate::db::world::World;
-use crate::session::brief_duration;
+use crate::session::{idle_for, on_for};
 
 pub static COMMANDS: &[Command] = &[
     Command {
@@ -169,55 +169,97 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let filter = args.trim().to_lowercase();
     let connected = ctx.presence.connected();
 
+    // TinyMUSH's WHO has two shapes, and which one you get is a permission:
+    // `Doing` for everybody, and `Room  Cmds  Host` for a wizard. The
+    // permission here is `@hosts` — "may this person be shown where somebody
+    // connected from" — because that is exactly what the third column is, and
+    // the profile system exists so that who-may-do-what is configuration
+    // rather than code.
+    let wizard = crate::perm::may_see_hosts(ctx.world, ctx.actor);
+
     // A row per *connection*, not per player. Somebody logged in from a
     // terminal and a browser is one character in two places, and a list that
     // showed them once could not say that the browser has been idle for an
-    // hour while the terminal is being typed at.
+    // hour while the terminal is being typed at. TinyMUSH walks its descriptor
+    // list for the same reason.
     let mut rows: Vec<String> = Vec::new();
-    let mut people = 0usize;
-    let mut connections = 0usize;
+    let mut count = 0usize;
     for who in connected {
         let Some(obj) = ctx.world.get(who) else {
             continue;
         };
-        if !filter.is_empty() && !obj.name.to_lowercase().starts_with(&filter) {
+        // Somebody hidden is not on the list and is not in the count either —
+        // a WHO that said "3 players" and named two would be a worse secret
+        // than none. A wizard sees them, with a `D` against the row.
+        let hidden = obj.has_flag("DARK");
+        if hidden && !wizard {
             continue;
         }
-        let name = obj.name.clone();
-        people += 1;
+        let matched = filter.is_empty() || obj.name.to_lowercase().starts_with(&filter);
+        // Sixteen characters of name and no more, the width of the column:
+        // TinyMUSH cuts a longer one off rather than pushing `On For` along.
+        let name: String = obj.name.chars().take(NAME_WIDTH).collect();
+        let room = obj.location.as_i64();
         for session in ctx.presence.sessions_for(who) {
+            // Counted before the name filter, the way TinyMUSH counts: the
+            // last line says how many people are logged in, not how many rows
+            // it printed, so `who al` narrows the list and leaves it alone.
+            count += 1;
+            if !matched {
+                continue;
+            }
             let (online, idle) = ctx.presence.session_times(session);
-            rows.push(format!(
-                "{name:<20} {:>8} {:>6}",
-                brief_duration(online),
-                brief_duration(idle)
-            ));
-            connections += 1;
+            let (online, idle) = (on_for(online), idle_for(idle));
+            rows.push(if wizard {
+                // `D` for somebody hidden. TinyMUSH puts three more letters in
+                // this column — auto-dark, unfindable, suspect — and GOM has
+                // no such flags, so the column is one letter wide in practice
+                // and three wide on the page, which is what keeps `Room`
+                // underneath its heading.
+                let flags = if hidden { "D" } else { "" };
+                // And the column after the command count is TinyMUSH's for
+                // what it knows about the *site* — forbidden, registration,
+                // suspect, guest. GOM classifies no sites, so it is blank and
+                // still three wide, because `Host` is written above it.
+                format!(
+                    "{name:<NAME_WIDTH$}{online:>9} {idle:>4}{flags:<3}#{room:<6}{:>5}{:>3}{:<25}",
+                    session.commands, "", session.host
+                )
+            } else {
+                // Two spaces after `Idle` and then the DOING, which is where a
+                // wizard's WHO puts its flags column. Nothing sets a DOING
+                // here yet, so what follows the spaces is empty — and the
+                // spaces stay, because the row is the format rather than what
+                // happens to be in it today.
+                format!("{name:<NAME_WIDTH$}{online:>9} {idle:>4}  ")
+            });
         }
     }
 
-    ctx.reply(format!(
-        "{:<20} {:>8} {:>6}",
-        "Player Name", "On For", "Idle"
-    ));
+    // The header is one literal string in TinyMUSH with the tail chosen from
+    // who is asking. The space before `Doing` is the narrower of two: a
+    // wizard, who gets a flags column, is given the wider tail instead.
+    ctx.reply(if wizard {
+        "Player Name        On For Idle   Room    Cmds   Host".to_string()
+    } else {
+        "Player Name        On For Idle  Doing".to_string()
+    });
     for row in rows {
         ctx.reply(row);
     }
-    // Both numbers when they differ, because the rows and the count would
-    // otherwise disagree and leave somebody counting.
-    ctx.reply(if connections == people {
-        match people {
-            1 => "1 player connected.".to_string(),
-            n => format!("{n} players connected."),
-        }
-    } else {
-        format!(
-            "{connections} connections from {people} player{}.",
-            if people == 1 { "" } else { "s" }
-        )
-    });
+
+    // `record` is the high-water mark since the server started, and there is
+    // no ceiling on connections here, so the maximum is "no".
+    ctx.reply(format!(
+        "{count} Player{}logged in, {} record, no maximum.",
+        if count == 1 { " " } else { "s " },
+        ctx.presence.record()
+    ));
     Ok(())
 }
+
+/// The width of the `Player Name` column, and so the longest name `who` shows.
+const NAME_WIDTH: usize = 16;
 
 /// Everyone who can hear what is said in a room.
 ///
@@ -452,6 +494,23 @@ mod tests {
     // ---- who ----
 
     #[test]
+    fn who_is_laid_out_the_way_tinymush_lays_it_out() {
+        // The header is TinyMUSH's literal string, and the columns underneath
+        // are its `%-16s%9s %4s  %s`: sixteen for the name, nine for `On For`
+        // right against its heading, a space, four for `Idle`, then the two
+        // spaces before a DOING.
+        let (mut w, p, alice, _, _) = scene();
+        let out = run(&mut w, &p, alice, "who");
+        let lines = out.lines_for(alice);
+        assert_eq!(lines[0], "Player Name        On For Idle  Doing");
+        let row = lines.iter().find(|l| l.starts_with("Alice")).unwrap();
+        assert_eq!(*row, "Alice               00:00   0s  ");
+        // The heading and the figure under it end in the same column.
+        assert_eq!(lines[0].find("On For").unwrap() + 6, row.find("00:00").unwrap() + 5);
+        assert_eq!(lines[0].find("Idle").unwrap() + 4, row.find("0s").unwrap() + 2);
+    }
+
+    #[test]
     fn who_lists_everyone_connected() {
         let (mut w, p, alice, _, _) = scene();
         let out = run(&mut w, &p, alice, "who");
@@ -460,17 +519,42 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("God")), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("Alice")), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("Bob")), "{lines:?}");
-        assert_eq!(lines.last().unwrap(), &"3 players connected.");
+        assert_eq!(
+            lines.last().unwrap(),
+            &"3 Players logged in, 3 record, no maximum."
+        );
     }
 
     #[test]
-    fn who_omits_the_disconnected() {
+    fn a_long_name_is_cut_to_the_width_of_the_column() {
+        // TinyMUSH's trimmed_name(): sixteen characters, and the rest of the
+        // row keeps its place rather than being pushed along by one name.
+        let (mut w, p, alice, _, _) = scene();
+        let long = w
+            .create(ObjType::Player, "Bartholomew_Constantine", Dbref::GOD)
+            .unwrap();
+        let mut p = p;
+        p.connect(long, "10.0.0.3");
+        let out = run(&mut w, &p, alice, "who");
+        let lines = out.lines_for(alice);
+        let row = lines.iter().find(|l| l.starts_with("Barth")).unwrap();
+        assert_eq!(*row, "Bartholomew_Cons    00:00   0s  ");
+        // Cut, not wrapped and not allowed to push `On For` along.
+        assert!(!row.contains("tantine"), "{row}");
+    }
+
+    #[test]
+    fn who_omits_the_disconnected_but_remembers_the_record() {
         let (mut w, p, alice, bob, _) = scene();
         let mut p = p;
         p.disconnect_all(bob);
         let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
         assert!(!lines.contains("Bob"), "{lines}");
-        assert!(lines.contains("2 players connected."), "{lines}");
+        // Three were on at once earlier, and the record says so.
+        assert!(
+            lines.contains("2 Players logged in, 3 record, no maximum."),
+            "{lines}"
+        );
     }
 
     #[test]
@@ -479,7 +563,13 @@ mod tests {
         let lines = run(&mut w, &p, alice, "who al").lines_for(alice).join("\n");
         assert!(lines.contains("Alice"), "{lines}");
         assert!(!lines.contains("Bob"), "{lines}");
-        assert!(lines.contains("1 player connected."), "{lines}");
+        // The count is of everybody logged in, not of the rows just printed —
+        // TinyMUSH counts each connection before it looks at the name it was
+        // asked about.
+        assert!(
+            lines.contains("3 Players logged in, 3 record, no maximum."),
+            "{lines}"
+        );
     }
 
     #[test]
@@ -488,7 +578,111 @@ mod tests {
         let empty = Presence::new();
         let out = run(&mut w, &empty, alice, "who");
         let lines = out.lines_for(alice);
-        assert_eq!(lines.last().unwrap(), &"0 players connected.");
+        assert_eq!(
+            lines.last().unwrap(),
+            &"0 Players logged in, 0 record, no maximum."
+        );
+    }
+
+    #[test]
+    fn one_player_is_singular() {
+        // "1 Player logged in", not "1 Players" — the plural and the space
+        // after it are one and the same choice in TinyMUSH.
+        let (mut w, _, alice, _, _) = scene();
+        let mut p = Presence::new();
+        p.connect(alice, "10.0.0.1");
+        let out = run(&mut w, &p, alice, "who");
+        let lines = out.lines_for(alice);
+        assert_eq!(
+            lines.last().unwrap(),
+            &"1 Player logged in, 1 record, no maximum."
+        );
+    }
+
+    // ---- The wizard's WHO ----
+    //
+    // TinyMUSH prints two different lists and chooses between them by
+    // permission. God and admin hold every command, `@hosts` among them, so
+    // they get the wider one; a builder does not.
+
+    /// The column a heading starts in, so a row can be held to it.
+    fn column_of(header: &str, heading: &str) -> usize {
+        header.find(heading).unwrap_or_else(|| panic!("no {heading} in {header:?}"))
+    }
+
+    #[test]
+    fn a_wizard_is_shown_the_room_the_count_and_the_host() {
+        let (mut w, p, _, _, _) = scene();
+        let out = run(&mut w, &p, Dbref::GOD, "who");
+        let lines = out.lines_for(Dbref::GOD);
+        assert_eq!(lines[0], "Player Name        On For Idle   Room    Cmds   Host");
+
+        let row = lines.iter().find(|l| l.starts_with("God")).unwrap();
+        // Each value under the heading that names it: the dbref begins where
+        // `Room` begins, the count ends where `Cmds` ends, and the address
+        // begins where `Host` does.
+        assert_eq!(row.find('#').unwrap(), column_of(lines[0], "Room"));
+        assert_eq!(row.find("console").unwrap(), column_of(lines[0], "Host"));
+        assert!(row.contains(&format!("#{}", Dbref::LIMBO.as_i64())), "{row}");
+        // Trimmed of the padding `%-25s` leaves behind, the row ends with it.
+        assert_eq!(row.trim_end(), format!("{}console", &row[..row.find("console").unwrap()]));
+    }
+
+    #[test]
+    fn an_ordinary_list_says_nothing_about_where_anybody_is() {
+        // The narrower list is not the wider one with columns hidden: an
+        // address is a permission, and a room is not on it either.
+        let (mut w, p, alice, _, _) = scene();
+        let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
+        assert!(lines.contains("Doing"), "{lines}");
+        assert!(!lines.contains("Host"), "{lines}");
+        assert!(!lines.contains("10.0.0."), "an address reached a builder: {lines}");
+        assert!(!lines.contains("console"), "{lines}");
+    }
+
+    #[test]
+    fn the_command_count_is_this_connection_and_not_this_person() {
+        let (mut w, p, alice, _, _) = scene();
+        let mut p = p;
+        let second = p.connect(alice, "second-window");
+        p.touch_session(alice, second);
+        p.touch_session(alice, second);
+
+        let out = run(&mut w, &p, Dbref::GOD, "who");
+        let lines = out.lines_for(Dbref::GOD);
+        let counts: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.starts_with("Alice"))
+            .map(|l| l.split_whitespace().last().unwrap())
+            .collect();
+        // Two windows, and the typing happened in one of them.
+        assert_eq!(counts, vec!["10.0.0.1", "second-window"], "{lines:?}");
+        // `contains`, not `ends_with`: the host column is padded to its
+        // twenty-five characters like TinyMUSH's, so the row ends in spaces.
+        let busy = lines.iter().find(|l| l.contains("second-window")).unwrap();
+        let quiet = lines.iter().find(|l| l.contains("10.0.0.1")).unwrap();
+        assert!(busy.contains("    2"), "{busy}");
+        assert!(quiet.contains("    0"), "{quiet}");
+    }
+
+    #[test]
+    fn somebody_hidden_is_off_the_list_and_out_of_the_count() {
+        let (mut w, p, alice, bob, _) = scene();
+        let mut flags = w.get(bob).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(bob, flags).unwrap();
+
+        // Not named, and not counted either — a list that said three and
+        // named two would be a worse secret than none.
+        let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
+        assert!(!lines.contains("Bob"), "{lines}");
+        assert!(lines.contains("2 Players logged in"), "{lines}");
+
+        // A wizard sees them, with the letter TinyMUSH marks them with.
+        let seen = run(&mut w, &p, Dbref::GOD, "who").lines_for(Dbref::GOD).join("\n");
+        assert!(seen.contains("3 Players logged in"), "{seen}");
+        let row = seen.lines().find(|l| l.starts_with("Bob")).expect("{seen}");
+        assert!(row.contains("D  #"), "no D against a hidden row: {row}");
     }
 
     #[test]
@@ -502,18 +696,12 @@ mod tests {
         p.connect(alice, "second-window");
         let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
         assert_eq!(lines.matches("Alice").count(), 2, "{lines}");
-        // Both numbers, because the rows and a single count would otherwise
-        // disagree and leave somebody counting.
-        assert!(lines.contains("4 connections from 3 players."), "{lines}");
-    }
-
-    #[test]
-    fn who_says_players_plainly_when_nobody_has_two_windows() {
-        // The ordinary case should not be made to read like the unusual one.
-        let (mut w, p, alice, _, _) = scene();
-        let lines = run(&mut w, &p, alice, "who").lines_for(alice).join("\n");
-        assert!(lines.contains("3 players connected."), "{lines}");
-        assert!(!lines.contains("connections from"), "{lines}");
+        // And counted per connection too, which is what makes the rows and
+        // the last line agree.
+        assert!(
+            lines.contains("4 Players logged in, 4 record, no maximum."),
+            "{lines}"
+        );
     }
 
     // ---- listeners ----

@@ -11,6 +11,7 @@
 //!   called anything its owner likes, but `north` and `n` are silently added
 //!   back whenever it is named, so the grid stays navigable by direction.
 
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use super::object::{Dbref, ObjType};
@@ -41,6 +42,22 @@ impl Direction {
             Direction::South => "south",
             Direction::East => "east",
             Direction::West => "west",
+        }
+    }
+
+    /// The direction as an exit is *named*, with a capital.
+    ///
+    /// Separate from [`Self::name`] on purpose, and the two must not be merged.
+    /// `name` is the word on the wire — the map sends it, and the page builds
+    /// a class out of it — so it is lowercase and has to stay lowercase.
+    /// This is a name somebody reads at the bottom of a room description,
+    /// where "North" sits beside "Oak Door" and "north" does not.
+    pub fn proper(self) -> &'static str {
+        match self {
+            Direction::North => "North",
+            Direction::South => "South",
+            Direction::East => "East",
+            Direction::West => "West",
         }
     }
 
@@ -267,6 +284,114 @@ pub fn neighbours(world: &World, room: Dbref) -> Vec<(Direction, Dbref)> {
         .collect()
 }
 
+/// The exits to take to walk from one room to another, if there is a way.
+///
+/// Breadth-first, so what comes back is one of the shortest ways rather than
+/// the first one stumbled on — somebody who asked to be taken somewhere did
+/// not ask for the scenic route.
+///
+/// **Only through rooms in `known`.** The map draws the rooms somebody has
+/// walked into and nothing else, so being taken through a room they have never
+/// seen would be the map answering a question with knowledge it does not admit
+/// to having. The destination must be known too; the start need not be, since
+/// standing somewhere is knowing about it.
+///
+/// **Never through a hidden door.** A `DARK` exit gets no button on the map
+/// (see `net::map`) and it gets no route through it either. A door somebody
+/// has not found is not a door they can be walked through.
+///
+/// `None` means there is no way. An empty `Vec` means they are already there.
+pub fn route(world: &World, from: Dbref, to: Dbref, known: &[Dbref]) -> Option<Vec<Dbref>> {
+    if from == to {
+        return Some(Vec::new());
+    }
+    if !world.is_type(to, ObjType::Room) || !known.contains(&to) {
+        return None;
+    }
+
+    // The exit taken to reach each room, and where it was taken from, so the
+    // way back can be walked once the destination is found.
+    let mut came_by: HashMap<Dbref, (Dbref, Dbref)> = HashMap::new();
+    let mut queue: VecDeque<Dbref> = VecDeque::new();
+    queue.push_back(from);
+
+    while let Some(here) = queue.pop_front() {
+        for dir in Direction::ALL {
+            let Some(exit) = exit_in_direction(world, here, dir) else {
+                continue;
+            };
+            let Some(door) = world.get(exit) else { continue };
+            if door.has_flag("DARK") {
+                continue;
+            }
+            let next = door.destination;
+            if next == from || came_by.contains_key(&next) {
+                continue;
+            }
+            if !world.is_type(next, ObjType::Room) {
+                continue;
+            }
+            // The far side has to be somewhere they have been — except that
+            // the destination itself was checked above, and is by definition.
+            if !known.contains(&next) {
+                continue;
+            }
+            came_by.insert(next, (here, exit));
+            if next == to {
+                let mut way = Vec::new();
+                let mut at = to;
+                while at != from {
+                    let (before, exit) = came_by[&at];
+                    way.push(exit);
+                    at = before;
+                }
+                way.reverse();
+                return Some(way);
+            }
+            queue.push_back(next);
+        }
+    }
+    None
+}
+
+/// Give every exit in the world a capital letter to start with.
+///
+/// Run at every boot, like the other passes that catch a world up with what
+/// the server has since decided — seeding profiles, filling in attributes
+/// added to the registry. A world dug before exits were named this way has
+/// hundreds of doors called `north`, and they are read in a list at the foot
+/// of every room description where the lower case is the odd one out.
+///
+/// Only the first letter, and only when it is not already a capital. `oak
+/// door` becomes `Oak door` and not `Oak Door`: what somebody typed after the
+/// first letter is theirs, and a pass that tidied their capitals for them
+/// would be a pass that argued with them every time the server started.
+///
+/// Nothing else changes. Typing is matched without regard to case
+/// ([`Object::matches_name`]), so `north` still opens the north door, and the
+/// cardinal aliases are untouched.
+pub fn capitalise_exits(world: &mut World) -> usize {
+    let wanted: Vec<(Dbref, String)> = world
+        .iter()
+        .filter(|o| o.otype == ObjType::Exit)
+        .filter_map(|o| {
+            let mut letters = o.name.chars();
+            let first = letters.next()?;
+            if !first.is_lowercase() {
+                return None;
+            }
+            let capital: String = first.to_uppercase().chain(letters).collect();
+            Some((o.id, capital))
+        })
+        .collect();
+
+    let changed = wanted.len();
+    for (exit, name) in wanted {
+        let _ = world.set_name(exit, name);
+    }
+    changed
+}
+
 /// Add the cardinal aliases an exit must answer to, if they are missing.
 ///
 /// This is the whole grid-navigability rule, and it is deliberately a pure
@@ -318,7 +443,7 @@ pub fn open_exit(
         return Err(GridError::AlreadyLinked { room: from, dir });
     }
 
-    let exit = world.create(ObjType::Exit, dir.name(), owner)?;
+    let exit = world.create(ObjType::Exit, dir.proper(), owner)?;
     world.set_aliases(exit, vec![dir.abbrev().to_string()])?;
     world.move_to(exit, from)?;
     world.set_destination(exit, to)?;
@@ -394,6 +519,161 @@ pub fn dig(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dug_exit_is_named_with_a_capital() {
+        let (w, _hall, _) = corridor();
+        let door = exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        assert_eq!(w.get(door).unwrap().name, "North");
+    }
+
+    #[test]
+    fn a_capital_does_not_stop_anybody_typing_it_in_lower_case() {
+        // The whole reason this is safe to change. Names are matched without
+        // regard to case, and the single letter is still an alias.
+        let (w, _hall, _) = corridor();
+        let door = w.get(exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap()).unwrap();
+        for typed in ["north", "North", "NORTH", "n", "N"] {
+            assert!(door.matches_name(typed), "{typed:?} no longer opens the door");
+        }
+    }
+
+    #[test]
+    fn a_world_dug_before_this_gets_its_capitals_at_the_next_start() {
+        let (mut w, hall, _) = corridor();
+        // Put them back the way an older server would have left them.
+        for room in [Dbref::LIMBO, hall] {
+            for dir in Direction::ALL {
+                if let Some(door) = exit_in_direction(&w, room, dir) {
+                    w.set_name(door, dir.name()).unwrap();
+                }
+            }
+        }
+        assert!(capitalise_exits(&mut w) >= 2, "nothing was found to fix");
+        let door = exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        assert_eq!(w.get(door).unwrap().name, "North");
+
+        // Run at every boot, so running it twice must find nothing to do.
+        assert_eq!(capitalise_exits(&mut w), 0, "it changes something every start");
+    }
+
+    #[test]
+    fn only_the_first_letter_is_anybody_elses_business() {
+        // `oak door` becomes `Oak door`, not `Oak Door`. What somebody typed
+        // after the first letter is theirs, and a pass that tidied their
+        // capitals would argue with them every time the server started.
+        let (mut w, hall, _) = corridor();
+        let door = exit_in_direction(&w, hall, Direction::South).unwrap();
+        w.set_name(door, "oak door").unwrap();
+        capitalise_exits(&mut w);
+        assert_eq!(w.get(door).unwrap().name, "Oak door");
+    }
+
+    #[test]
+    fn the_word_on_the_wire_is_still_lower_case() {
+        // The map sends `north` and the page builds `map-way-north` out of it.
+        // A capital there would be a road that stopped being drawn.
+        for dir in Direction::ALL {
+            assert_eq!(dir.name(), dir.name().to_lowercase());
+            assert_ne!(dir.proper(), dir.name(), "{dir:?} lost its capital");
+            assert!(dir.proper().eq_ignore_ascii_case(dir.name()));
+        }
+    }
+
+
+    /// Limbo, a hall north of it, a gallery north of that.
+    fn corridor() -> (World, Dbref, Dbref) {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let hall = dig(&mut w, Dbref::LIMBO, Direction::North, "Hall", Dbref::GOD).unwrap();
+        let gallery = dig(&mut w, hall, Direction::North, "Gallery", Dbref::GOD).unwrap();
+        (w, hall, gallery)
+    }
+
+    #[test]
+    fn a_way_across_two_rooms_is_two_doors() {
+        let (w, hall, gallery) = corridor();
+        let known = vec![Dbref::LIMBO, hall, gallery];
+        let way = route(&w, Dbref::LIMBO, gallery, &known).expect("no way to the gallery");
+        assert_eq!(way.len(), 2, "the way is not two doors: {way:?}");
+        // And each one is a door out of the room before it.
+        assert_eq!(w.get(way[0]).unwrap().destination, hall);
+        assert_eq!(w.get(way[1]).unwrap().destination, gallery);
+    }
+
+    #[test]
+    fn being_there_already_is_no_distance_at_all() {
+        let (w, hall, _) = corridor();
+        assert_eq!(route(&w, hall, hall, &[hall]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn there_is_no_way_through_a_room_nobody_has_been_to() {
+        // The map draws where somebody has walked and nothing else. Being
+        // taken through a room they have never seen would be the map answering
+        // with knowledge it does not admit to having.
+        let (w, _hall, gallery) = corridor();
+        let known = vec![Dbref::LIMBO, gallery];
+        assert_eq!(
+            route(&w, Dbref::LIMBO, gallery, &known),
+            None,
+            "it routed through the hall, which has never been visited"
+        );
+    }
+
+    #[test]
+    fn there_is_no_way_to_a_room_nobody_has_been_to() {
+        let (w, hall, gallery) = corridor();
+        assert_eq!(route(&w, Dbref::LIMBO, gallery, &[Dbref::LIMBO, hall]), None);
+    }
+
+    #[test]
+    fn a_hidden_door_is_not_a_way_through() {
+        // It gets no button on the map either. A door somebody has not found
+        // is not a door they can be walked through.
+        let (mut w, hall, gallery) = corridor();
+        let known = vec![Dbref::LIMBO, hall, gallery];
+        assert!(route(&w, Dbref::LIMBO, gallery, &known).is_some());
+
+        let door = exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
+        let mut flags = w.get(door).unwrap().flags;
+        flags.set("DARK").unwrap();
+        w.set_flags(door, flags).unwrap();
+        assert_eq!(
+            route(&w, Dbref::LIMBO, gallery, &known),
+            None,
+            "it walked through a door nobody can see"
+        );
+    }
+
+    #[test]
+    fn the_way_found_is_the_short_one() {
+        // Two ways round a square: the answer should be the two-door one, not
+        // whichever was stumbled on first.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let north = dig(&mut w, Dbref::LIMBO, Direction::North, "North", Dbref::GOD).unwrap();
+        let east = dig(&mut w, Dbref::LIMBO, Direction::East, "East", Dbref::GOD).unwrap();
+        let far = dig(&mut w, north, Direction::East, "Far", Dbref::GOD).unwrap();
+        link(&mut w, east, far, Direction::North, Dbref::GOD).unwrap();
+        let known = vec![Dbref::LIMBO, north, east, far];
+
+        let way = route(&w, Dbref::LIMBO, far, &known).expect("no way round");
+        assert_eq!(way.len(), 2, "it went the long way: {way:?}");
+    }
+
+    #[test]
+    fn two_rooms_side_by_side_with_no_door_have_no_way_between_them() {
+        // The map is drawn from coordinates, so two squares can be next to one
+        // another on it with nothing joining them. That is the commonest
+        // reason a double-click cannot take somebody anywhere.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let lonely = w.create(ObjType::Room, "Lonely", Dbref::GOD).unwrap();
+        set_coords(&mut w, lonely, Coords { x: 1, y: 0, plane: 0 }).unwrap();
+        assert_eq!(route(&w, Dbref::LIMBO, lonely, &[Dbref::LIMBO, lonely]), None);
+    }
+
     use crate::db::bootstrap::bootstrap;
 
     fn world() -> World {

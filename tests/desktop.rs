@@ -400,17 +400,14 @@ fn a_crowded_room_folds_the_latecomers_into_one_icon() {
     // new view, so sampling the first one that has a crowd in it would be
     // measuring the room half-full.
     let people = |room: &Value| {
-        let individual = room["contents"]
-            .as_array()
-            .map(|c| c.iter().filter(|o| o["kind"] == "player").count())
-            .unwrap_or(0);
+        let here = room["people"].as_array().map(Vec::len).unwrap_or(0);
         let folded = room["crowd"]["count"].as_u64().unwrap_or(0) as usize;
-        (individual, folded)
+        (here, folded)
     };
     desktop.command("look");
     let mut room = desktop.next_of("room", Duration::from_secs(10));
     let deadline = Instant::now() + Duration::from_secs(20);
-    while people(&room).0 + people(&room).1 < 9 && Instant::now() < deadline {
+    while people(&room).0 < 9 && Instant::now() < deadline {
         desktop.command("look");
         room = desktop.next_of("room", Duration::from_secs(5));
     }
@@ -421,21 +418,24 @@ fn a_crowded_room_folds_the_latecomers_into_one_icon() {
         "nine people in a room and nobody was folded together: {room}"
     );
 
-    let (individual, folded_count) = people(&room);
+    let (here, folded_count) = people(&room);
+    // Everybody is in the room's list of people whether they were folded or
+    // not: the strip shows as many faces as fit and counts the rest, and how
+    // many fit is a question about the width of a window.
+    assert_eq!(here, 9, "somebody went missing from the room: {room}");
+    // Four of the others are folded. The viewer never is — being folded into a
+    // crowd you are looking at from the outside would be a strange thing to
+    // see — so five are left standing on their own.
     assert_eq!(
-        individual + folded_count,
-        9,
-        "people went missing between the icons and the crowd: {room}"
+        here - folded_count,
+        5,
+        "expected four others plus yourself: {room}"
     );
-    // Four of the others keep their own icons. The viewer always keeps theirs
-    // as well — being folded into a crowd you are looking at from the outside
-    // would be a strange thing to see — which is why this is five and not four.
-    assert_eq!(individual, 5, "expected four others plus yourself: {room}");
     assert!(
-        room["contents"]
+        room["people"]
             .as_array()
             .is_some_and(|c| c.iter().any(|o| o["is_self"] == true)),
-        "the viewer was folded into the crowd: {room}"
+        "the viewer is not in the room at all: {room}"
     );
 
     // The crowd icon carries four faces: the most recent arrivals within it.
@@ -488,7 +488,7 @@ fn a_script_can_open_a_window_and_hear_what_was_pressed() {
         desktop.command("look");
         desktop.next_of("room", Duration::from_secs(10))
     };
-    let ledger = room["contents"]
+    let ledger = room["things"]
         .as_array()
         .and_then(|c| {
             c.iter()
@@ -824,7 +824,7 @@ fn a_scripted_object_can_still_be_asked_what_it_is() {
 
     desktop.command("look");
     let room = desktop.next_of("room", Duration::from_secs(10));
-    let bell = room["contents"]
+    let bell = room["things"]
         .as_array()
         .and_then(|c| {
             c.iter()
@@ -894,7 +894,7 @@ fn telling_an_object_to_be_a_folder_takes_the_click_from_its_script() {
 
     desktop.command("look");
     let room = desktop.next_of("room", Duration::from_secs(10));
-    let chest = room["contents"]
+    let chest = room["things"]
         .as_array()
         .and_then(|c| {
             c.iter()
@@ -1334,7 +1334,7 @@ fn a_script_survives_the_way_the_editor_saves_it() {
     desktop.command("drop Bell");
     desktop.command("look");
     let room = desktop.room_named("Limbo", Duration::from_secs(10));
-    let bell = room["contents"]
+    let bell = room["things"]
         .as_array()
         .and_then(|c| {
             c.iter()

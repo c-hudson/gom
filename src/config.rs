@@ -20,6 +20,7 @@ pub struct Config {
     pub script: Script,
     pub web: Web,
     pub world: World,
+    pub caption: Caption,
 }
 
 /// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
@@ -164,6 +165,69 @@ impl Default for Db {
 /// A script's per-tick statement budget is `11 - priority`, so priority 1 runs
 /// ten statements per tick and priority 10 runs one. These values bound the
 /// aggregate so that scripts can never starve interactive play.
+/// How to have a picture looked at and described.
+///
+/// Nothing here is a model. The server writes the picture somewhere and runs a
+/// program; whatever that program prints is the description. Which program is
+/// entirely the operator's business — a llama.cpp build with a vision model,
+/// `ollama run`, a shell script — and an empty `command` means the feature is
+/// switched off, which is how it ships.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Caption {
+    /// The program to run. Empty turns the feature off.
+    pub command: String,
+    /// Its arguments. `{image}` becomes the path to the picture and `{prompt}`
+    /// becomes the prompt below; anything else is passed as written.
+    pub args: Vec<String>,
+    /// What to ask for. A paragraph or two is what the window has room for.
+    pub prompt: String,
+    /// How long to let it think before giving up and killing it.
+    pub timeout_secs: u64,
+    /// The most of an answer to keep.
+    pub max_chars: usize,
+}
+
+impl Default for Caption {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            args: vec![
+                "--image".into(),
+                "{image}".into(),
+                "-p".into(),
+                "{prompt}".into(),
+            ],
+            // Every clause here was put in by watching a model answer without
+            // it. "Only what is visible" is the one that matters most: asked
+            // openly, a model will tell you what a place is *for*, which is
+            // where the inventing starts. The other two stop it opening with
+            // "This image depicts" or talking about itself.
+            prompt: "Describe this scene in one or two short paragraphs, as a \
+                     description somebody would read on entering the place. \
+                     Describe only what is visible. Do not mention that this is \
+                     a picture or a photograph, and do not use the first person."
+                .into(),
+            timeout_secs: 180,
+            max_chars: 1200,
+        }
+    }
+}
+
+impl Caption {
+    /// The settings the runner wants, which are these with the seconds turned
+    /// into a duration.
+    pub fn settings(&self) -> crate::caption::Settings {
+        crate::caption::Settings {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            prompt: self.prompt.clone(),
+            timeout: std::time::Duration::from_secs(self.timeout_secs.max(1)),
+            max_chars: self.max_chars,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Script {
@@ -368,6 +432,24 @@ impl Config {
             self.db.snapshot_hour
         );
         anyhow::ensure!(self.script.tick_ms > 0, "script.tick_ms must be > 0");
+        if !self.caption.command.trim().is_empty() {
+            anyhow::ensure!(
+                self.caption.timeout_secs > 0,
+                "caption.timeout_secs must be > 0"
+            );
+            anyhow::ensure!(
+                self.caption.max_chars > 0,
+                "caption.max_chars must be > 0"
+            );
+            // A program that is never told which picture to look at is a
+            // misconfiguration worth finding at startup rather than at the
+            // first right-click, when somebody is waiting on it.
+            anyhow::ensure!(
+                self.caption.args.iter().any(|a| a.contains("{image}")),
+                "caption.args never mentions {{image}}, so the program would \
+                 never be told which picture to describe"
+            );
+        }
         anyhow::ensure!(
             self.tls.cert.is_some() == self.tls.key.is_some(),
             "tls.cert and tls.key go together: name both, or neither and let \

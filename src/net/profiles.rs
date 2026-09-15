@@ -85,6 +85,11 @@ pub struct Change {
     pub write: String,
     #[serde(default)]
     pub delete: String,
+    /// Zero means "whatever it was", not "the fastest there is".
+    ///
+    /// A page with an empty box used to send the default itself, which was the
+    /// number 5 written down in a second place. An absent field is now the
+    /// absence of a choice, and the profile keeps the priority it had.
     #[serde(default)]
     pub priority: u8,
     #[serde(default)]
@@ -177,6 +182,13 @@ pub fn event(world: &World, who: Dbref, chosen: &str) -> serde_json::Value {
         "mine": editing,
         "profiles": listed,
         "chosen": profile.map(|p| p.name.clone()).unwrap_or_default(),
+        // The reaches a profile can be given, each with the words for it. The
+        // page used to hold this list, which meant holding this enum's own
+        // serialised spelling.
+        "scopes": crate::perm::profile::SCOPES
+            .iter()
+            .map(|(value, words)| json!({ "value": value, "words": words }))
+            .collect::<Vec<_>>(),
     });
 
     if let Some(p) = profile {
@@ -331,7 +343,12 @@ pub fn apply(world: &mut World, who: Dbref, name: &str, change: &Change) -> Resu
         // Clamped rather than refused. The page holds it to the same range, so
         // anything outside it is a bug rather than a choice, and a profile that
         // would not save because of one would be a profile nobody could fix.
-        priority: change.priority.clamp(1, 10),
+        // Nothing at all keeps what it had, which is what an empty box means.
+        priority: if change.priority == 0 {
+            had.priority
+        } else {
+            change.priority.clamp(1, 10)
+        },
         net_hosts: words(&change.hosts),
         can_create_character: change.make_characters,
         login_allow: words(&change.allow),
@@ -476,6 +493,37 @@ mod tests {
                 .iter()
                 .any(|c| c["granted"] == true)
         );
+    }
+
+    #[test]
+    fn an_empty_priority_keeps_the_one_it_had() {
+        // The page used to fill an empty box with the number 5, which is the
+        // default written down in a second place — and a page that guessed
+        // wrong would quietly re-rank a profile nobody meant to touch.
+        let (mut world, _ada, _bob) = scene();
+        let before = profile::get(&world, "builder").expect("a builder profile");
+        let change = Change {
+            all: false,
+            commands: vec!["look".into()],
+            holders: Vec::new(),
+            read: String::new(),
+            write: String::new(),
+            delete: String::new(),
+            priority: 0,
+            hosts: String::new(),
+            allow: String::new(),
+            deny: String::new(),
+            make_characters: before.can_create_character,
+            description: String::new(),
+        };
+        apply(&mut world, Dbref::GOD, "builder", &change).expect("it should apply");
+        let after = profile::get(&world, "builder").expect("still there");
+        assert_eq!(after.priority, before.priority);
+
+        // And a number that is there is still taken, and still clamped.
+        let asked = Change { priority: 99, ..change };
+        apply(&mut world, Dbref::GOD, "builder", &asked).expect("it should apply");
+        assert_eq!(profile::get(&world, "builder").unwrap().priority, 10);
     }
 
     #[test]

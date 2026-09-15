@@ -384,7 +384,10 @@ mod tests {
         let (mut w, alice, _) = scene();
         let seen = run(&mut w, alice, "look");
         assert!(
-            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("north")),
+            // Capitalised, which is how an exit is named now — it is read in
+            // a list at the foot of every room description, beside names like
+            // "Oak Door", where a lower case one was the odd one out.
+            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("North")),
             "{seen:?}"
         );
     }
@@ -567,7 +570,7 @@ mod tests {
         let exit = grid::exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
         w.set_attr(exit, "DESC", "An arch of pale stone.", Dbref::GOD).unwrap();
         let seen = run(&mut w, alice, "look north");
-        assert_eq!(seen, vec!["north", "An arch of pale stone."]);
+        assert_eq!(seen, vec!["North", "An arch of pale stone."]);
     }
 
     // ---- The step's own requirement: walking the grid describes each room ----
@@ -580,7 +583,7 @@ mod tests {
         assert_eq!(seen[0], "Great Hall", "{seen:?}");
         assert_eq!(seen[1], "A long hall of grey stone.", "{seen:?}");
         assert!(
-            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("south")),
+            seen.iter().any(|l| l.starts_with("Obvious exits:") && l.contains("South")),
             "{seen:?}"
         );
 

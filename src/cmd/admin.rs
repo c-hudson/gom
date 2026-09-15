@@ -34,8 +34,14 @@ pub static COMMANDS: &[Command] = &[
     Command {
         name: "@assign",
         aliases: &[],
-        help: "@assign <player>=<profile> [profile…] — set who holds what.",
+        help: "@assign <player>=<profile> [profile…] — give somebody a profile,                keeping the ones they already hold.",
         handler: cmd_assign,
+    },
+    Command {
+        name: "@deassign",
+        aliases: &["@unassign"],
+        help: "@deassign <player>=<profile> [profile…] — take a profile away,                leaving the ones you did not name alone.",
+        handler: cmd_deassign,
     },
     Command {
         name: "@password",
@@ -90,6 +96,12 @@ pub static COMMANDS: &[Command] = &[
         aliases: &[],
         help: "@find [word] — everything you own, or those whose name has that in it.",
         handler: cmd_find,
+    },
+    Command {
+        name: "@bind",
+        aliases: &[],
+        help: "@bind — which key does what. @bind <action>=<key> to move one.",
+        handler: cmd_bind,
     },
     Command {
         name: "@theme",
@@ -358,31 +370,92 @@ fn cmd_delprofile(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     Ok(())
 }
 
+/// Give somebody a profile, keeping what they already hold.
+///
+/// It used to state the whole list, which is what the layer beneath it still
+/// does and what the profile editor needs. As something to type it was a trap:
+/// `@assign Ada=admin` and then `@assign Ada=wizard` reads like two grants and
+/// was one grant and one silent revocation. Rights are a union everywhere else
+/// in this server — `perm::may_run` asks every profile somebody holds — so a
+/// command that added to the union is the one that matches what a profile is.
+///
+/// Several at once still works, and now means several added. A name said twice,
+/// or a profile somebody already holds, is not an error: asking for what is
+/// already true is somebody making sure, and the answer is the list either way.
 fn cmd_assign(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     only_god(ctx)?;
     let (who, names) =
         split_eq(args).ok_or(CmdError::NeedsArgument("@assign <player>=<profile> [profile…]"))?;
+    let asked = words(names);
+    if asked.is_empty() {
+        // It used to clear everything, which is a thing worth having and not a
+        // thing worth doing by leaving a line unfinished.
+        return Err(fail(
+            "Which profile? @deassign takes them away, one or several at a time.",
+        ));
+    }
 
-    let target = ctx
-        .world
+    let target = player_named(ctx, who)?;
+    let added = profile::grant(ctx.world, target, &asked).map_err(fail)?;
+    let name = ctx.world.expect(target)?.name.clone();
+    if added.is_empty() {
+        ctx.reply(format!("{name} already holds {}.", asked.join(" ")));
+    }
+    ctx.reply(holding(ctx, target, &name));
+    Ok(())
+}
+
+/// Take a profile away, leaving the ones you did not name alone.
+///
+/// The other half of `@assign`, and the reason that one could stop replacing:
+/// between them every list is reachable one profile at a time, which is how
+/// somebody actually works — "she needs building too" is a sentence about one
+/// profile, not about the set of them.
+fn cmd_deassign(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    let (who, names) = split_eq(args)
+        .ok_or(CmdError::NeedsArgument("@deassign <player>=<profile> [profile…]"))?;
+    let asked = words(names);
+    if asked.is_empty() {
+        return Err(fail("Which profile?"));
+    }
+
+    let target = player_named(ctx, who)?;
+    let taken = profile::revoke(ctx.world, target, &asked).map_err(fail)?;
+    let name = ctx.world.expect(target)?.name.clone();
+    if taken.is_empty() {
+        // Not an error. Somebody making sure a profile is gone is not somebody
+        // making a mistake, and the answer they want is the list.
+        ctx.reply(format!("{name} does not hold {}.", asked.join(" ")));
+    }
+    ctx.reply(holding(ctx, target, &name));
+    Ok(())
+}
+
+/// The player that name means, however it was said.
+fn player_named(ctx: &mut Ctx<'_>, who: &str) -> Result<Dbref, CmdError> {
+    ctx.world
         .player_by_name(who)
         .or_else(|| look::resolve(ctx.world, ctx.actor, who))
         .filter(|t| ctx.world.is_type(*t, ObjType::Player))
-        .ok_or_else(|| fail(format!("There is no player called \"{who}\".")))?;
+        .ok_or_else(|| fail(format!("There is no player called \"{who}\".")))
+}
 
-    profile::assign(ctx.world, target, &words(names)).map_err(fail)?;
-
-    let name = ctx.world.expect(target)?.name.clone();
+/// What somebody holds, said the same way whichever command asked.
+///
+/// Always said, even when nothing changed, because the whole of what went wrong
+/// with the old `@assign` was that the list it left behind was not the list the
+/// person thought they had asked for.
+fn holding(ctx: &Ctx<'_>, target: Dbref, name: &str) -> String {
     let held = profile::assigned_names(ctx.world, target);
-    ctx.reply(format!(
+    format!(
         "{name} now holds: {}",
         if held.is_empty() {
             "(nothing)".to_string()
         } else {
             held.join(" ")
         }
-    ));
-    Ok(())
+    )
 }
 
 /// Something the actor owns, wherever it is.
@@ -469,7 +542,7 @@ fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // however you got there. Without these a teleport was invisible to any
     // script watching the room, left no mark on the map's fog, and did not
     // count as having arrived when icons were sorted by arrival.
-    crate::cmd::movement::mark_visited(ctx.world, id, destination);
+    crate::db::visits::mark(ctx.world, id, destination);
     let _ = ctx
         .world
         .set_attr_internal(id, "_ARRIVED", crate::cmd::movement::now());
@@ -798,6 +871,42 @@ fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 /// A command rather than something only the browser can do, so a person at a
 /// terminal can set the theme their browser will use the next time they open
 /// one — and so there is one path for the change however it was asked for.
+fn cmd_bind(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let args = args.trim();
+    if args.is_empty() {
+        ctx.reply("Keys in the world window:");
+        let bound = crate::keys::bindings(ctx.world, ctx.actor);
+        for action in crate::keys::ACTIONS {
+            let key = bound
+                .iter()
+                .find(|(name, _)| *name == action.name)
+                .map(|(_, key)| key.as_str())
+                .unwrap_or(action.default);
+            let moved = if key == action.default { "" } else { " (moved)" };
+            // Both columns padded, so the dashes line up however long a key's
+            // name happens to be — `End` and `ArrowDown` in one list is
+            // otherwise a ragged edge down the middle of it.
+            ctx.reply(format!(
+                "  {:<16} {:<18} — {}",
+                action.name,
+                format!("{key}{moved}"),
+                action.doc
+            ));
+        }
+        ctx.reply("@bind <action>=<key> to move one, @bind <action>= to put it back.");
+        ctx.reply("A key is named the way a browser names it: ArrowUp, End, Escape, F2.");
+        return Ok(());
+    }
+
+    // The empty right-hand side is the whole point of `split_eq` here: it is
+    // how somebody says "put this one back", so it has to survive being split.
+    let (action, key) = split_eq(args).ok_or(CmdError::NeedsArgument("@bind <action>=<key>"))?;
+    let actor = ctx.actor;
+    let said = crate::keys::bind(ctx.world, actor, action, key).map_err(fail)?;
+    ctx.reply(said);
+    Ok(())
+}
+
 fn cmd_theme(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let themes = crate::db::attr::THEMES;
     let wanted = args.trim().to_lowercase();
@@ -1463,6 +1572,7 @@ mod tests {
     #[test]
     fn assigning_changes_what_a_character_may_do() {
         let (mut w, p, alice) = scene();
+        run(&mut w, &p, Dbref::GOD, "@deassign Alice=admin");
         run(&mut w, &p, Dbref::GOD, "@assign Alice=guest");
         assert_eq!(profile::assigned_names(&w, alice), vec!["guest"]);
 
@@ -1472,11 +1582,91 @@ mod tests {
     }
 
     #[test]
+    fn a_second_assign_adds_rather_than_replacing() {
+        // Reported: "I assigned my character admin and then the wizard profile
+        // and the profile removed the admin profile." Two grants read as two
+        // grants, and rights are a union everywhere else in this server.
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, Dbref::GOD, "@deassign Alice=admin");
+        run(&mut w, &p, Dbref::GOD, "@assign Alice=admin");
+        let reply = said(&mut w, &p, Dbref::GOD, "@assign Alice=wizard");
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin", "wizard"]);
+        assert!(reply.contains("admin wizard"), "{reply}");
+    }
+
+    #[test]
     fn several_profiles_can_be_held_at_once() {
         let (mut w, p, alice) = scene();
         let reply = said(&mut w, &p, Dbref::GOD, "@assign Alice=guest builder");
-        assert!(reply.contains("builder guest"), "{reply}");
+        assert!(reply.contains("admin builder guest"), "{reply}");
         assert!(crate::perm::may_run(&w, alice, "@dig"));
+    }
+
+    #[test]
+    fn a_profile_said_twice_is_somebody_making_sure() {
+        // Not an error either way round: saying the same thing twice in one
+        // line, or saying again what is already true.
+        let (mut w, p, alice) = scene();
+        let reply = said(&mut w, &p, Dbref::GOD, "@assign Alice=builder builder");
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin", "builder"]);
+        assert!(!reply.contains("no profile"), "{reply}");
+
+        let again = said(&mut w, &p, Dbref::GOD, "@assign Alice=builder");
+        assert!(again.contains("already holds builder"), "{again}");
+        assert!(again.contains("admin builder"), "{again}");
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin", "builder"]);
+    }
+
+    #[test]
+    fn deassigning_takes_one_away_and_leaves_the_rest() {
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, Dbref::GOD, "@assign Alice=builder guest");
+        let reply = said(&mut w, &p, Dbref::GOD, "@deassign Alice=guest");
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin", "builder"]);
+        assert!(reply.contains("admin builder"), "{reply}");
+
+        // Several at once, and the ones not named are not touched.
+        run(&mut w, &p, Dbref::GOD, "@deassign Alice=builder admin");
+        assert!(profile::assigned_names(&w, alice).is_empty());
+    }
+
+    #[test]
+    fn taking_away_what_is_not_held_says_so_rather_than_failing() {
+        let (mut w, p, alice) = scene();
+        let reply = said(&mut w, &p, Dbref::GOD, "@deassign Alice=guest");
+        assert!(reply.contains("does not hold guest"), "{reply}");
+        assert!(reply.contains("admin"), "the list was not said back: {reply}");
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin"]);
+    }
+
+    #[test]
+    fn a_deleted_profile_leaves_a_name_that_can_still_be_swept_up() {
+        // `@delprofile` does not go looking for the people holding it, so the
+        // name stays on them. `@assign` must not choke on it — one deleted
+        // profile would otherwise stop somebody being granted anything ever
+        // again — and `@deassign` is the only way to sweep it up.
+        let (mut w, p, alice) = scene();
+        run(&mut w, &p, Dbref::GOD, "@newprofile courier");
+        run(&mut w, &p, Dbref::GOD, "@assign Alice=courier");
+        run(&mut w, &p, Dbref::GOD, "@delprofile courier");
+        assert!(profile::assigned_names(&w, alice).contains(&"courier".to_string()));
+
+        let reply = said(&mut w, &p, Dbref::GOD, "@assign Alice=builder");
+        assert!(reply.contains("builder"), "a dead name blocked a grant: {reply}");
+
+        run(&mut w, &p, Dbref::GOD, "@deassign Alice=courier");
+        assert!(!profile::assigned_names(&w, alice).contains(&"courier".to_string()));
+    }
+
+    #[test]
+    fn a_line_with_no_profile_on_it_asks_which_rather_than_clearing() {
+        // It used to clear everything, which is a thing worth having and not a
+        // thing worth doing by leaving a line unfinished.
+        let (mut w, p, alice) = scene();
+        assert!(said(&mut w, &p, Dbref::GOD, "@assign Alice=").contains("Which profile?"));
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin"]);
+        assert!(said(&mut w, &p, Dbref::GOD, "@deassign Alice=").contains("Which profile?"));
+        assert_eq!(profile::assigned_names(&w, alice), vec!["admin"]);
     }
 
     #[test]
@@ -1716,7 +1906,7 @@ mod tests {
         let hall = w.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
         said(&mut w, &p, admin, "@teleport Hall");
 
-        let visited = crate::cmd::movement::visited(&w, admin);
+        let visited = crate::db::visits::of(&w, admin);
         assert!(visited.contains(&hall), "the map's fog did not learn the room");
         assert!(
             !w.attr_value(admin, "_ARRIVED").unwrap_or_default().is_empty(),

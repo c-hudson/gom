@@ -64,6 +64,32 @@ pub enum ClientMessage {
     /// icon at once and twenty messages for one gesture would be twenty
     /// pushes of the room back to everybody standing in it.
     PlaceIcons { at: Vec<IconAt> },
+    /// Change a character's name, and the other names it answers to.
+    ///
+    /// Structured rather than the text of `@name`, which takes them together
+    /// separated by semicolons: composing that line meant the page had to know
+    /// that omitting the aliases clears them and that a name may not hold a
+    /// semicolon, which is a fact about a command and not about a name.
+    SetName {
+        dbref: i64,
+        name: String,
+        #[serde(default)]
+        aliases: Vec<String>,
+    },
+    /// Change your own password.
+    ///
+    /// For the same reason: `@password old=new` splits on the first `=`, so
+    /// the page refused a password containing one — a rule about the shape of
+    /// a command, enforced in a browser.
+    SetPassword { old: String, new: String },
+    /// How big this browser's window is, in the pixels it draws with.
+    ///
+    /// Not a preference and not saved: it is what the server needs in order to
+    /// decide where a newly arrived icon goes, which used to be worked out in
+    /// the page because that is where the number was. Sent when the desktop
+    /// opens and when the window is resized, and held only for as long as the
+    /// connection is.
+    Screen { w: i64, h: i64 },
     /// An icon dragged onto an open folder window.
     ///
     /// Two objects, and the person doing it has to control both of them: what

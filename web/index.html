@@ -91,6 +91,10 @@
               aria-label="Minimize the world window">–</button>
     </div>
     <div id="output" role="log" aria-live="polite"></div>
+    <!-- Shown only when the window has stopped following the newest line,
+         which it does when a burst arrives faster than anybody could read it.
+         Nothing is ever held back — see `catchUp` in app.js. -->
+    <button id="more" type="button" hidden></button>
   </section>
 
   <!-- Two lines rather than one. A textarea, so Enter has to be spelled out:

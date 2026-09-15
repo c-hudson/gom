@@ -14,7 +14,7 @@ use crate::cmd::Output;
 use crate::db::object::{Dbref, ObjType, canon_attr_name};
 use crate::db::world::World;
 use crate::lang::net::{self, Fetcher, Method, Request, RequestId};
-use crate::net::panel::{Button, Draft, Item, Layout, Select};
+use crate::net::panel::{Button, Draft, Item, Layout, Select, Shape};
 use crate::lang::value::Value;
 use crate::lang::vm::Host;
 
@@ -299,6 +299,26 @@ impl<'a> WorldHost<'a> {
             })
     }
 
+    /// Read a colour name, or say what the names are.
+    ///
+    /// A named colour and never CSS: what a script asks for is `red`, and what
+    /// red looks like is the page's business — which is what lets the dark
+    /// theme pick a red that can be read on it.
+    fn colour_named(word: &str) -> Result<&'static str, String> {
+        if word.trim().is_empty() {
+            return Err(format!(
+                "which colour? One of: {}.",
+                crate::net::panel::COLOURS.join(", ")
+            ));
+        }
+        crate::net::panel::colour(word).ok_or_else(|| {
+            format!(
+                "I do not know the colour \"{word}\". One of: {}.",
+                crate::net::panel::COLOURS.join(", ")
+            )
+        })
+    }
+
     /// The object a panel item names, if it names one at all.
     ///
     /// Nearly [`resolve`], but it will not read a **bare number** as a dbref.
@@ -376,6 +396,7 @@ impl<'a> WorldHost<'a> {
                 },
                 sub: Self::text_of(args, 2),
                 mark: false,
+                colour: String::new(),
             });
         }
 
@@ -393,6 +414,7 @@ impl<'a> WorldHost<'a> {
             image: String::new(),
             sub: Self::text_of(args, 2),
             mark: false,
+            colour: String::new(),
         })
     }
 
@@ -884,6 +906,61 @@ impl Host for WorldHost<'_> {
                 }
                 Ok(Value::Nothing)
             }
+            "shape" => {
+                let word = Self::text_of(args, 0);
+                let shape = Shape::parse(&word).ok_or_else(|| {
+                    format!(
+                        "I do not know the shape \"{word}\". Try \"round\" or \"square\"."
+                    )
+                })?;
+                self.draft_mut()?.shape = shape;
+                Ok(Value::Nothing)
+            }
+            // A read-out above the items: what the panel says *now*, as
+            // against the title, which says what it is.
+            //
+            // The calculator put its running sum in the title for want of
+            // anywhere to put it, and that is a number in the one part of a
+            // window nobody reads for one — and the one part that is not there
+            // when the window is behind another. A score, a clock, a tally and
+            // a total all want the same line.
+            "display" => {
+                self.draft_mut()?.display = Self::text_of(args, 0);
+                Ok(Value::Nothing)
+            }
+            // The colour behind the things in a panel, which is the part of
+            // the window above the buttons. `ground` because that is what this
+            // codebase has always called the thing a picture stands on.
+            "ground" | "background" => {
+                let word = Self::text_of(args, 0);
+                let named = Self::colour_named(&word)?;
+                self.draft_mut()?.ground = named.to_string();
+                Ok(Value::Nothing)
+            }
+            // `colour "red"` paints the thing just added, which is what a loop
+            // drawing a board wants; `colour 12 "red"` paints the twelfth,
+            // told apart the way `highlight` tells them apart. By number and
+            // not by key, and for the same reason: a board's keys are shared
+            // on purpose, so counting is the only way to name one square.
+            "colour" | "color" => {
+                let (at, word) = match args.first() {
+                    Some(Value::Number(n)) => (Some(*n as i64), Self::text_of(args, 1)),
+                    _ => (None, Self::text_of(args, 0)),
+                };
+                let named = Self::colour_named(&word)?;
+                let items = &mut self.draft_mut()?.items;
+                let target = match at {
+                    Some(n) => usize::try_from(n - 1).ok().and_then(|i| items.get_mut(i)),
+                    None => items.last_mut(),
+                };
+                // Silent when there is nothing there, like `highlight`: a
+                // script colouring what it has just added should not be
+                // stopped because a square it never added is not there.
+                if let Some(item) = target {
+                    item.colour = named.to_string();
+                }
+                Ok(Value::Nothing)
+            }
             "button" | "danger" => {
                 let key = Self::text_of(args, 0);
                 if key.trim().is_empty() {
@@ -1004,6 +1081,28 @@ impl Host for WorldHost<'_> {
             "upper" => Ok(Value::text(Self::text_of(args, 0).to_uppercase())),
             "lower" => Ok(Value::text(Self::text_of(args, 0).to_lowercase())),
             "trim" => Ok(Value::text(Self::text_of(args, 0).trim().to_string())),
+            // `round(x)` to a whole number, `round(x, 2)` to two places.
+            //
+            // Added for the calculator, which without it showed a third as
+            // 0.3333333333333333 — an honest answer and a poor one to read off
+            // a keypad. Nothing else in the language could shorten it: there is
+            // no floor, no modulo and no way to cut a string.
+            //
+            // Ten places at most, because a double has about fifteen digits in
+            // it and asking for more would be inventing some.
+            "round" => {
+                let n = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                let places = args
+                    .get(1)
+                    .and_then(Value::as_number)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 10.0) as u32;
+                let scale = 10f64.powi(places as i32);
+                let rounded = (n * scale).round() / scale;
+                // `-0` is a real f64 and prints as "-0", which is not a number
+                // anybody means.
+                Ok(Value::Number(if rounded == 0.0 { 0.0 } else { rounded }))
+            }
             "name" => {
                 let who = args.first().and_then(|v| self.resolve(v));
                 Ok(match who.and_then(|w| self.world.get(w)) {
@@ -2078,6 +2177,52 @@ say it"#).unwrap(),
     }
 
     #[test]
+    fn a_script_can_give_its_panel_a_read_out() {
+        // The title is what the window is; the read-out is what it says now.
+        // The calculator had only the first and was putting a running sum in
+        // it, which is a number in the one part of a window nobody reads for
+        // one — and the one part that is gone when the window is behind
+        // another.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Calculator"
+            display "12 + 3"
+            add "7" "7"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+
+        let panel = shown[0].draft.clone().finish("c1");
+        assert_eq!(panel.title, "Calculator");
+        assert_eq!(panel.display, "12 + 3");
+    }
+
+    #[test]
+    fn a_read_out_can_be_anything_a_script_can_say() {
+        // A number is a number, not a string, and a script that had to turn one
+        // into text before it could show it would be a script with a `& ""` in
+        // it for no reason anybody could explain.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Score"
+            display 42
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        assert_eq!(shown[0].draft.clone().finish("s").display, "42");
+    }
+
+    #[test]
     fn a_half_built_panel_survives_between_ticks() {
         // The reason drafts are held outside the host: a script gets a handful
         // of statements a tick, and describing a window takes more than that.
@@ -2238,6 +2383,106 @@ say it"#).unwrap(),
         assert_eq!(items[0].key, "red");
         assert_eq!(items[0].sub, "like a postbox");
         assert_eq!(items[1].label, "Blue");
+    }
+
+    #[test]
+    fn a_script_can_say_what_shape_its_panel_is_and_what_colour() {
+        // The three things a script may say about how a panel looks, all by
+        // name: a shape, a colour behind everything, and a colour for one
+        // thing. What any of them look like is the page's business.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Connect Four"
+            shape "round"
+            ground "yellow"
+            add 1 "O"
+            colour "red"
+            add 2 "X"
+            colour "yellow"
+            add 3 ""
+            colour 1 "blue"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+
+        let draft = &shown[0].draft;
+        assert_eq!(draft.shape, Shape::Round);
+        assert_eq!(draft.ground, "yellow");
+        // `colour` with no number paints the thing just added, and with one
+        // paints that one — so the first is blue by the time it is shown.
+        assert_eq!(draft.items[0].colour, "blue");
+        assert_eq!(draft.items[1].colour, "yellow");
+        assert_eq!(draft.items[2].colour, "");
+    }
+
+    #[test]
+    fn a_colour_is_one_of_the_names_and_not_a_piece_of_css() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let refused = run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"P\"\nadd 1 \"O\"\ncolour \"#bada55; position: fixed\"",
+        )
+        .unwrap_err();
+        assert!(refused.contains("I do not know the colour"), "{refused}");
+        // And the refusal says what the names are, because a list of eleven
+        // words is more use than being told the one you tried is wrong.
+        assert!(refused.contains("yellow"), "{refused}");
+
+        let wrong_shape = run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"P\"\nshape \"trapezoid\"",
+        )
+        .unwrap_err();
+        assert!(wrong_shape.contains("round"), "{wrong_shape}");
+    }
+
+    #[test]
+    fn grey_is_spelled_either_way_and_case_is_nobodys_business() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "P"
+            ground "GRAY"
+            add 1 "x"
+            colour "Red"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        assert_eq!(shown[0].draft.ground, "grey");
+        assert_eq!(shown[0].draft.items[0].colour, "red");
+    }
+
+    #[test]
+    fn colouring_a_square_that_is_not_there_is_quietly_nothing() {
+        // Like `highlight`: a script painting a board should not be stopped
+        // because one square of it was never added.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "P"
+            colour "red"
+            add 1 "x"
+            colour 99 "blue"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        assert_eq!(shown[0].draft.items[0].colour, "");
     }
 
     #[test]

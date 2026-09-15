@@ -10,7 +10,7 @@ use time::format_description::well_known::Rfc3339;
 use super::{Command, Ctx, CmdError, CmdResult, fail, look};
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType};
-use crate::db::world::World;
+use crate::db::visits;
 
 /// The cardinal directions are registered as commands even though naming an
 /// exit already walks you through it. Without them, `north` in a room with no
@@ -40,6 +40,12 @@ pub static COMMANDS: &[Command] = &[
         aliases: &["w"],
         help: "west — go west.",
         handler: |ctx, _| go_direction(ctx, Direction::West),
+    },
+    Command {
+        name: "goto",
+        aliases: &[],
+        help: "goto <room> — walk the whole way there, if you know a way.",
+        handler: cmd_goto,
     },
     Command {
         name: "go",
@@ -123,49 +129,76 @@ fn cmd_go(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     Ok(())
 }
 
+/// Walk all the way to a room, by the shortest way you know.
+///
+/// What the map's double-click sends. Every step is a real step: each room
+/// passed through sees somebody come and go, each is recorded as visited, and
+/// anybody standing in one of them watches them pass. What it is not is a
+/// teleport — somewhere there is no way to is somewhere this will not take you.
+///
+/// The way is worked out **before anybody moves**. A walk that got halfway and
+/// stopped would leave somebody in a room they never chose, holding the blame
+/// for a door they could not have known was shut.
+fn cmd_goto(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let args = args.trim();
+    if args.is_empty() {
+        return Err(CmdError::NeedsArgument("goto <room>"));
+    }
+    let here = ctx.location();
+    let known = crate::db::visits::of(ctx.world, ctx.actor);
+
+    // By dbref, which is what a square on the map carries; or by name, which
+    // finds what is in the room with you — so a typed `goto` usually names a
+    // room by its number, and the map always does.
+    let target = match args.trim_start_matches('#').parse::<i64>() {
+        Ok(number) => Dbref(number),
+        Err(_) => super::look::resolve(ctx.world, ctx.actor, args)
+            .ok_or_else(|| fail(format!("You know of no \"{args}\".")))?,
+    };
+
+    if !ctx.world.is_type(target, ObjType::Room) {
+        return Err(fail("That is not a place you can walk to."));
+    }
+    if target == here {
+        return Err(fail("You are already there."));
+    }
+    // Somewhere they have never been is somewhere they do not know the way to
+    // — and the map does not draw it either, so this is unreachable from a
+    // double-click and reachable by typing.
+    if !known.contains(&target) {
+        return Err(fail("You do not know the way there."));
+    }
+
+    let Some(way) = grid::route(ctx.world, here, target, &known) else {
+        // A notice rather than a refusal, because it is the map's double-click
+        // this answers and the answer is already obvious: they did not move.
+        // A window that had to be dismissed would be asking them to confirm
+        // something they can see for themselves.
+        //
+        // One sentence for every reason, on purpose: a door that is not there,
+        // a door that is hidden, a way that only runs through somewhere they
+        // have not been. Standing in a room, none of those look any different
+        // from one another.
+        ctx.notice = Some("Something blocks the way.".to_string());
+        return Ok(());
+    };
+
+    for exit in way {
+        // Announced in each room as it is passed through, so somebody standing
+        // in one sees a person cross it rather than nothing at all.
+        step(ctx, exit)?;
+    }
+    // One look, at the end, rather than one for every room walked through.
+    look::show_room(ctx, target);
+    Ok(())
+}
+
 fn cmd_home(ctx: &mut Ctx<'_>, _: &str) -> CmdResult {
     let actor = ctx.actor;
     send_home(ctx, actor)?;
     let here = ctx.location();
     look::show_room(ctx, here);
     Ok(())
-}
-
-/// Rooms a player has entered, as the map's fog of war reads them.
-pub fn visited(world: &World, player: Dbref) -> Vec<Dbref> {
-    world
-        .attr_value(player, "_VISITED")
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter_map(|t| t.parse().ok())
-        .collect()
-}
-
-/// Consumed by the map's fog of war in step 3.7.
-#[allow(dead_code)]
-pub fn has_visited(world: &World, player: Dbref, room: Dbref) -> bool {
-    visited(world, player).contains(&room)
-}
-
-/// Record that a player has been somewhere.
-///
-/// Server-maintained, so this goes through the internal attribute path: a
-/// player cannot grant themselves a map of rooms they have never seen.
-pub fn mark_visited(world: &mut World, player: Dbref, room: Dbref) {
-    if !world.is_type(player, ObjType::Player) || !world.is_type(room, ObjType::Room) {
-        return;
-    }
-    let mut seen = visited(world, player);
-    if seen.contains(&room) {
-        return;
-    }
-    seen.push(room);
-    let joined = seen
-        .iter()
-        .map(|d| d.as_i64().to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let _ = world.set_attr_internal(player, "_VISITED", joined);
 }
 
 /// The moment, as the world writes moments down.
@@ -238,7 +271,7 @@ fn cmd_leave(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
 
     let actor = ctx.actor;
     ctx.world.move_to(actor, out)?;
-    mark_visited(ctx.world, actor, out);
+    visits::mark(ctx.world, actor, out);
     let _ = ctx.world.set_attr_internal(actor, "_ARRIVED", now());
     ctx.out
         .to_room(ctx.world, out, &[actor], format!("{actor_name} climbs out of {name}."));
@@ -253,6 +286,21 @@ fn cmd_leave(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
 /// departure before the room being entered hears the arrival — so a player
 /// watching both never sees someone arrive before they left.
 pub fn go(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
+    let destination = step(ctx, exit)?;
+    // Arriving somewhere shows you where you are.
+    look::show_room(ctx, destination);
+    Ok(destination)
+}
+
+/// One step through one door, without looking around at the end of it.
+///
+/// Split out of [`go`] for the walk that crosses several rooms: every room
+/// passed through should hear somebody come and go, and the person walking
+/// should be shown one room rather than five. Everything else — the order the
+/// two rooms are told in, the visit being recorded, the arrival being stamped
+/// — is the same either way, which is the reason it is one function and not
+/// two that have to be kept agreeing.
+pub fn step(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
     let exit_obj = ctx.world.expect(exit)?;
     if exit_obj.otype != ObjType::Exit {
         return Err(fail("That is not somewhere you can go."));
@@ -273,7 +321,7 @@ pub fn go(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
     ctx.announce(format!("{actor_name} leaves."));
 
     ctx.world.move_to(ctx.actor, destination)?;
-    mark_visited(ctx.world, ctx.actor, destination);
+    visits::mark(ctx.world, ctx.actor, destination);
     let stamp = now();
     let _ = ctx.world.set_attr_internal(ctx.actor, "_ARRIVED", &stamp);
 
@@ -285,9 +333,6 @@ pub fn go(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
         &[actor],
         format!("{actor_name} arrives."),
     );
-
-    // Arriving somewhere shows you where you are.
-    look::show_room(ctx, destination);
 
     ctx.moved = Some((exit, destination));
     Ok(destination)
@@ -311,7 +356,7 @@ pub fn send_home(ctx: &mut Ctx<'_>, who: Dbref) -> CmdResult {
     ctx.out
         .to_room(ctx.world, origin, &[who], format!("{name} goes home."));
     ctx.world.move_to(who, home)?;
-    mark_visited(ctx.world, who, home);
+    visits::mark(ctx.world, who, home);
     ctx.out
         .to_room(ctx.world, home, &[who], format!("{name} arrives."));
     Ok(())
@@ -353,10 +398,113 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn a_double_click_on_the_map_walks_the_whole_way() {
+        // Every room is passed through for real: each is recorded as visited,
+        // which is what the map draws from, and anybody standing in one sees
+        // somebody cross it.
+        let (mut w, alice, hall) = scene();
+        let gallery = grid::dig(&mut w, hall, Direction::North, "Gallery", Dbref::GOD).unwrap();
+        visits::mark(&mut w, alice, hall);
+        visits::mark(&mut w, alice, gallery);
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), &format!("goto #{}", gallery.as_i64()));
+        assert!(ctx.notice.is_none(), "it said something blocked the way");
+        assert_eq!(w.get(alice).unwrap().location, gallery);
+    }
+
+    #[test]
+    fn a_walk_ends_by_showing_you_where_you_have_arrived() {
+        // Reported as: double-clicking the map moved the map and said nothing,
+        // while the arrow button an inch above it described the room. Arriving
+        // somewhere shows you where you are, however you got there — and the
+        // walk had it right all along; the page was hushing it.
+        let (mut w, alice, hall) = scene();
+        let gallery = grid::dig(&mut w, hall, Direction::North, "Gallery", Dbref::GOD).unwrap();
+        visits::mark(&mut w, alice, hall);
+        visits::mark(&mut w, alice, gallery);
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), &format!("goto #{}", gallery.as_i64()));
+        let said = ctx
+            .out
+            .lines_for(alice)
+            .join("\n");
+        assert!(
+            said.contains("Gallery"),
+            "nobody was shown where they had arrived: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_walk_with_no_way_says_so_and_does_not_move_anybody() {
+        // The sentence the map's double-click is built around, and the half
+        // that matters more: nobody is left standing somewhere they did not
+        // choose because a walk got part of the way.
+        let (mut w, alice, _) = scene();
+        let island = w.create(ObjType::Room, "Island", Dbref::GOD).unwrap();
+        grid::set_coords(&mut w, island, grid::Coords { x: 4, y: 4, plane: 0 }).unwrap();
+        visits::mark(&mut w, alice, island);
+        let before = w.get(alice).unwrap().location;
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), &format!("goto #{}", island.as_i64()));
+        assert_eq!(
+            ctx.notice.as_deref(),
+            Some("Something blocks the way."),
+            "nothing was said about the way being blocked"
+        );
+        assert_eq!(w.get(alice).unwrap().location, before, "they were moved anyway");
+    }
+
+    #[test]
+    fn nobody_is_walked_somewhere_they_have_never_been() {
+        // The map does not draw it, so this is unreachable from a double-click
+        // and reachable by typing.
+        let (mut w, alice, hall) = scene();
+        let before = w.get(alice).unwrap().location;
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), &format!("goto #{}", hall.as_i64()));
+        assert_eq!(w.get(alice).unwrap().location, before);
+    }
+
+    #[test]
+    fn walking_a_long_way_shows_one_room_and_not_every_room() {
+        // Five rooms walked is one description to read, not five. The rooms in
+        // between still hear somebody pass; it is the walker who is spared.
+        let (mut w, alice, hall) = scene();
+        let gallery = grid::dig(&mut w, hall, Direction::North, "Gallery", Dbref::GOD).unwrap();
+        visits::mark(&mut w, alice, hall);
+        visits::mark(&mut w, alice, gallery);
+
+        let presence = Presence::new();
+        let mut ctx = Ctx::new(&mut w, &presence, alice);
+        crate::cmd::dispatch(&mut ctx, crate::cmd::commands(), &format!("goto #{}", gallery.as_i64()));
+        let mine: Vec<&str> = ctx
+            .out
+            .deliveries()
+            .iter()
+            .filter(|d| d.to == alice)
+            .map(|d| d.text.as_str())
+            .collect();
+        let rooms = mine.iter().filter(|line| line.contains("Gallery") || line.contains("Hall")).count();
+        assert!(
+            rooms <= 2,
+            "the walker was shown every room they walked through: {mine:?}"
+        );
+    }
+
     use crate::session::Presence;
     use crate::cmd::Output;
     use crate::db::bootstrap::bootstrap;
     use crate::db::grid::{self, Direction};
+    use crate::db::world::World;
 
     fn scene() -> (World, Dbref, Dbref) {
         let mut w = World::new();
@@ -423,9 +571,9 @@ mod tests {
     #[test]
     fn walking_records_the_room_for_the_map() {
         let (mut w, alice, hall) = scene();
-        assert!(!has_visited(&w, alice, hall));
+        assert!(!visits::has(&w, alice, hall));
         walk(&mut w, alice, Direction::North);
-        assert!(has_visited(&w, alice, hall));
+        assert!(visits::has(&w, alice, hall));
     }
 
     #[test]
@@ -434,15 +582,7 @@ mod tests {
         walk(&mut w, alice, Direction::North);
         walk(&mut w, alice, Direction::South);
         walk(&mut w, alice, Direction::North);
-        assert_eq!(visited(&w, alice), vec![hall, Dbref::LIMBO]);
-    }
-
-    #[test]
-    fn the_visited_set_is_not_writable_by_a_player() {
-        let (mut w, alice, hall) = scene();
-        // Otherwise a player could hand themselves a map of the whole world.
-        assert!(w.set_attr(alice, "_VISITED", "0 1 2 3", Dbref::GOD).is_err());
-        assert!(!has_visited(&w, alice, hall));
+        assert_eq!(visits::of(&w, alice), vec![hall, Dbref::LIMBO]);
     }
 
     #[test]
@@ -615,14 +755,6 @@ mod tests {
             }
         }
         assert!(!table.is_empty());
-    }
-
-    #[test]
-    fn only_players_accumulate_a_visited_set() {
-        let (mut w, _, hall) = scene();
-        let rock = w.create(ObjType::Thing, "Rock", Dbref::GOD).unwrap();
-        mark_visited(&mut w, rock, hall);
-        assert!(visited(&w, rock).is_empty());
     }
 
     // ---- Getting inside things ---------------------------------------------

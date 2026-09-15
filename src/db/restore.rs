@@ -359,6 +359,30 @@ mod tests {
     }
 
     #[test]
+    fn replaying_a_destruction_does_not_owe_the_tidying_twice() {
+        // `destroy` raises the chores, and replay does not call `destroy` — it
+        // applies the ops it recorded, and the attribute write the chores went
+        // into is one of them. So a replayed world arrives with the queue it
+        // had rather than with two copies of it. Worth pinning because the
+        // failure is invisible: a doubled queue still works, it just sweeps
+        // everything twice and holds every dbref twice as long.
+        let dir = TempDir::new("replay-chores");
+        let mut original = running_world(&dir);
+        snapshot::write(&original, &dir.0.join("snapshot")).unwrap();
+
+        let mut journal = Journal::open(dir.0.join("journal"), false).unwrap();
+        let cottage = original.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        original.destroy(cottage).unwrap();
+        journal.write(&original.take_pending()).unwrap();
+
+        let owed = crate::db::upkeep::chores(&original);
+        assert_eq!(owed.len(), 2, "{owed:?}");
+
+        let (loaded, _) = load(&dir.0).unwrap();
+        assert_eq!(crate::db::upkeep::chores(&loaded), owed);
+    }
+
+    #[test]
     fn changes_already_in_the_snapshot_are_not_applied_twice() {
         let dir = TempDir::new("nodouble");
         let original = running_world(&dir);

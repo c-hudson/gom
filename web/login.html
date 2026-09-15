@@ -15,14 +15,23 @@
 
   <!-- ERROR -->
 
+  <!-- Three markers the server fills in, and it always fills them in: this
+       page is rendered rather than served as a file. NAME is either the
+       remembered name or the autofocus that belongs on an empty box, FOCUS is
+       the autofocus moved down to the password when there is a name already,
+       and REMEMBER is the tick. -->
   <form method="post" action="/login" autocomplete="on">
     <label>
       Name
-      <input name="name" autocomplete="username" autofocus required>
+      <input name="name" autocomplete="username" required<!-- NAME -->>
     </label>
     <label>
       Password
-      <input name="password" type="password" autocomplete="current-password" required>
+      <input name="password" type="password" autocomplete="current-password" required<!-- FOCUS -->>
+    </label>
+    <label class="splash-remember">
+      <input type="checkbox" name="remember" value="1"<!-- REMEMBER -->>
+      Remember my name
     </label>
     <button type="submit">Connect</button>
   </form>

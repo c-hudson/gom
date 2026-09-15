@@ -129,6 +129,14 @@ pub struct Hub {
     /// means you may open a socket, presence means you are in the world.
     /// How far the map reaches, from configuration.
     map_radius: i32,
+    /// Where somebody goes when the room they called home is destroyed.
+    ///
+    /// The `[world]` section has named this since the configuration was
+    /// written and nothing read it; the upkeep sweep is the first thing that
+    /// does. It is Limbo by default, which is what a character has always been
+    /// given at creation, so a server that never touched the setting sees no
+    /// change.
+    default_home: Dbref,
     /// Where changes are written, once one has been opened.
     journal: Option<Journal>,
     /// Where what people *did* is written, once one has been opened.
@@ -143,6 +151,19 @@ pub struct Hub {
     scripts: script::Scripts,
     /// How scripts reach outside, once a runner has been started for them.
     fetcher: Option<Fetcher>,
+    /// Pictures waiting to be looked at, and the descriptions that come back.
+    ///
+    /// Beside the fetcher because it is the same problem: work that takes far
+    /// longer than a tick and must not be waited for while the world is held.
+    captioner: Option<crate::caption::Captioner>,
+    /// Where the pictures this server ships itself are kept.
+    ///
+    /// The web root, and it is here for one reason: a room given one of the
+    /// built-in scenes when it was dug has a picture like any other, and the
+    /// only thing standing between it and a description was that nothing in
+    /// the world knew where that file was. Held beside the captioner because
+    /// the captioner is the only thing that asks.
+    art: Option<std::path::PathBuf>,
     /// How much each object's scripts have said. Cleared when nothing is
     /// running, so an object gets its allowance back once it is quiet.
     spoken: HashMap<Dbref, usize>,
@@ -191,6 +212,16 @@ pub struct Hub {
     /// means by it and also what stops a fast typist from setting a dozen
     /// walks going at once.
     searches: HashMap<u64, InFlight>,
+    /// How far the upkeep sweep has got through the chore it is on.
+    ///
+    /// In memory and nowhere else. What the world *owes* is written down, on
+    /// the master room, and outlives any number of restarts; how far a walk of
+    /// the store has got is worth nothing by comparison and would cost a
+    /// journal record every couple of milliseconds to keep. A server that stops
+    /// halfway through starts that chore again from the top, which is free
+    /// because a chore can be done twice without harm — and has to be, since
+    /// it is done a slice at a time and the world changes in between.
+    swept: usize,
     /// Set when `@reload` has been run and this world is to be replaced.
     ///
     /// A flag rather than an action: the process is ended by whoever is
@@ -216,6 +247,14 @@ pub struct Hub {
     /// made or destroyed with one rule, instead of every command having to
     /// remember to announce what it changed.
     last_view: HashMap<(u64, &'static str), u64>,
+    /// How big each browser's window is, for the connections that have said.
+    ///
+    /// Held rather than saved: it is not a preference, it is a fact about a
+    /// window that will be a different size tomorrow, and the only thing that
+    /// wants it is deciding where a newly arrived icon goes. A connection that
+    /// has never said — a terminal, or a browser that has not got there yet —
+    /// simply is not in here, and the default is used.
+    screens: HashMap<u64, crate::net::view::Desk>,
     /// Panels being built by scripts, one per object.
     ///
     /// Held here rather than on the host because a host is made fresh every
@@ -271,23 +310,29 @@ fn now() -> String {
 }
 
 impl Hub {
-    /// A hub with the default map radius. Used by tests; the server passes the
-    /// configured one through [`Hub::with_map_radius`].
+    /// A hub with the built-in world settings. Used by tests; the server passes
+    /// the configured ones through [`Hub::with_settings`].
     #[allow(dead_code)]
     pub fn new(world: World) -> Self {
-        Hub::with_map_radius(world, crate::config::World::default().map_radius)
+        Hub::with_settings(world, &crate::config::World::default())
     }
 
-    pub fn with_map_radius(world: World, map_radius: i32) -> Self {
+    /// The whole `[world]` section rather than one value out of it, so that the
+    /// next setting the server has to know about is not a third parameter and a
+    /// fourth call site.
+    pub fn with_settings(world: World, settings: &crate::config::World) -> Self {
         Hub {
             world,
             presence: Presence::new(),
-            map_radius,
+            map_radius: settings.map_radius,
+            default_home: Dbref(settings.default_home),
             journal: None,
             history: None,
             scheduler: Scheduler::default(),
             scripts: script::Scripts::new(),
             fetcher: None,
+            captioner: None,
+            art: None,
             spoken: HashMap::new(),
             gate: None,
             stages: HashMap::new(),
@@ -295,9 +340,11 @@ impl Hub {
             playing: HashMap::new(),
             reviewing: HashMap::new(),
             searches: HashMap::new(),
+            swept: 0,
             restart_wanted: None,
             live: std::collections::HashSet::new(),
             last_view: HashMap::new(),
+            screens: HashMap::new(),
             panel_drafts: HashMap::new(),
             open_panels: HashMap::new(),
         }
@@ -439,6 +486,23 @@ impl Hub {
                 // Same reasoning: the page tells somebody how long a password
                 // must be, and should be told rather than deciding for itself.
                 "password_min": crate::db::password::MIN_LENGTH,
+                // How far a picture may be zoomed, from the registry that
+                // refuses anything outside it. The picture editor's slider and
+                // its wheel used to carry their own pair of numbers.
+                "zoom": {
+                    "least": crate::db::attr::zoom_range().0,
+                    "most": crate::db::attr::zoom_range().1,
+                },
+                // The lattice icons sit on. Where a newly arrived one goes is
+                // worked out here, and the page pulls a position onto its own
+                // screen before drawing it — two halves reading two copies of
+                // these numbers would put a thing in two places.
+                "grid": {
+                    "step": crate::net::view::GRID_STEP,
+                    "top": crate::net::view::GRID_TOP,
+                    "left": crate::net::view::GRID_LEFT,
+                    "bottom": crate::net::view::GRID_BOTTOM,
+                },
             })),
         });
     }
@@ -493,6 +557,11 @@ impl Hub {
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
             ClientMessage::PlaceIcons { at } => self.place_icons(who, &at),
+            ClientMessage::Screen { w, h } => self.screen_is(session, w, h),
+            ClientMessage::SetName { dbref, name, aliases } => {
+                self.set_name(who, Dbref::new(dbref), &name, aliases)
+            }
+            ClientMessage::SetPassword { old, new } => self.set_password(who, &old, &new),
             ClientMessage::PutIn { dbref, into } => {
                 self.put_in(who, Dbref::new(dbref), Dbref::new(into))
             }
@@ -936,6 +1005,38 @@ impl Hub {
         working
     }
 
+    /// Give the upkeep sweep one slice. Whether there is more to do.
+    ///
+    /// The same shape as [`Hub::carry_on_searching`] and for the same reason:
+    /// the work is a walk of the whole store, the walk holds the one world
+    /// lock, and a walk that ran to the end would be a fraction of a second in
+    /// which nobody on the server could type. So it is done a few thousand
+    /// objects at a time, and the caller lets go of the lock in between.
+    ///
+    /// One chore at a time rather than a slice each. They are independent, so
+    /// the order does not matter, and finishing the oldest first means a
+    /// withheld dbref comes free as early as it can.
+    pub fn carry_on_tidying(&mut self) -> bool {
+        let Some(chore) = crate::db::upkeep::chores(&self.world).into_iter().next() else {
+            self.swept = 0;
+            return false;
+        };
+        let from = self.swept;
+        let default_home = self.default_home;
+        match crate::db::upkeep::slice(&mut self.world, &chore, from, default_home) {
+            crate::db::upkeep::Progress::More(next) => {
+                self.swept = next;
+            }
+            crate::db::upkeep::Progress::Done => {
+                crate::db::upkeep::done(&mut self.world, &chore);
+                // The next chore starts at the top of the store, not where this
+                // one stopped.
+                self.swept = 0;
+            }
+        }
+        true
+    }
+
     /// Push what a search has found so far to the connection that asked.
     fn report_search(
         &mut self,
@@ -962,6 +1063,16 @@ impl Hub {
                 })
             })
             .collect();
+        // How many were found and whether the walk has finished, in the words
+        // the window shows. Assembled here because every part of it — the
+        // count, the cap, how far the walk has got — is this half's, and the
+        // page was reassembling them into a sentence.
+        let counted = format!("{}{}", rows.len(), if answer.capped { "+" } else { "" });
+        let tally = if done {
+            format!("{counted} found")
+        } else {
+            format!("{counted} found · searching {}…", answer.looked)
+        };
         let event = serde_json::json!({
             "type": "explorer",
             "open": open,
@@ -969,6 +1080,7 @@ impl Hub {
             "rows": rows,
             "looked": answer.looked,
             "capped": answer.capped,
+            "tally": tally,
             // Sent every time rather than once at login: the page hides the
             // checkmark on it, and a profile can be changed under somebody
             // while they are connected.
@@ -1588,6 +1700,7 @@ impl Hub {
 
     fn forget_views(&mut self, session_id: u64) {
         self.last_view.retain(|(id, _), _| *id != session_id);
+        self.screens.remove(&session_id);
     }
 
     /// Route everything a command produced to the connections that should see it.
@@ -1663,11 +1776,18 @@ impl Hub {
     }
 
     /// Send one line to one connection, if it is still there.
+    ///
+    /// The last place a line is a line before it is bytes on a socket, and so
+    /// the one place colour is turned from what somebody typed into what a
+    /// terminal understands. Doing it here rather than where each message is
+    /// composed means every one of them is covered — a room description, a
+    /// pose, a script's output, an error — and that none of them has to
+    /// remember to.
     fn send_text_to_session(&self, session: u64, text: &str) {
         if self.live.contains(&session) {
             self.to_gate(ToGate::Send {
                 session,
-                wire: Wire::Text(text.to_string()),
+                wire: Wire::Text(crate::colour::to_ansi(text)),
             });
         }
     }
@@ -1924,7 +2044,7 @@ impl Hub {
             let _ = self.world.move_to(who, home);
         }
         let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
-        cmd::movement::mark_visited(&mut self.world, who, here);
+        crate::db::visits::mark(&mut self.world, who, here);
     }
 
     /// Force the next `push_views` to resend, whatever it last sent.
@@ -2274,6 +2394,7 @@ impl Hub {
                 };
                 serde_json::json!({
                     "at": entry.at,
+                    "when": crate::history::short_when(&entry.at),
                     "text": text,
                     "group": group,
                 })
@@ -2303,6 +2424,18 @@ impl Hub {
             // there, rather than showing three that quietly do nothing.
             "full": full,
             "kept_days": crate::history::KEEP_DAYS,
+            // What this list is and how far back it goes, in a sentence. The
+            // page used to choose between three of them from `full` and
+            // `kept_days` — which is this permission, read a second time by
+            // somebody who could only guess at what it meant.
+            "about": if full {
+                format!(
+                    "Speech and connections are kept for {} days.",
+                    crate::history::KEEP_DAYS
+                )
+            } else {
+                format!("You may see when {name} was connected, and no more.")
+            },
             "entries": lines,
         })
     }
@@ -2349,8 +2482,10 @@ impl Hub {
             if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
                 continue;
             }
+            let at = record.ts.format(&Rfc3339).unwrap_or_default();
             lines.push(serde_json::json!({
-                "at": record.ts.format(&Rfc3339).unwrap_or_default(),
+                "when": crate::history::short_when(&at),
+                "at": at,
                 "text": text,
                 "group": crate::history::Group::Objects,
             }));
@@ -2365,6 +2500,7 @@ impl Hub {
             );
             lines.extend(written.into_iter().map(|deed| {
                 serde_json::json!({
+                    "when": crate::history::short_when(&deed.at),
                     "at": deed.at,
                     "text": deed.text,
                     "group": crate::history::Group::Objects,
@@ -2388,6 +2524,7 @@ impl Hub {
             // to the beginning of the world — nothing here is pruned, because
             // nothing here was written for this.
             "kept_days": serde_json::Value::Null,
+            "about": "What has come and gone here, as far back as this world goes.",
             "entries": lines,
         })
     }
@@ -2412,8 +2549,10 @@ impl Hub {
             if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
                 continue;
             }
+            let at = record.ts.format(&Rfc3339).unwrap_or_default();
             deeds.push(serde_json::json!({
-                "at": record.ts.format(&Rfc3339).unwrap_or_default(),
+                "when": crate::history::short_when(&at),
+                "at": at,
                 "text": text,
                 "group": crate::history::Group::Objects,
             }));
@@ -2432,6 +2571,7 @@ impl Hub {
             );
             deeds.extend(written.into_iter().map(|deed| {
                 serde_json::json!({
+                    "when": crate::history::short_when(&deed.at),
                     "at": deed.at,
                     "text": deed.text,
                     "group": crate::history::Group::Objects,
@@ -2537,12 +2677,17 @@ impl Hub {
         quiet: bool,
         origin: Option<u64>,
     ) {
-        self.presence.touch(who);
+        // The connection it came in on, where there is one: `who` counts
+        // commands and measures idleness per window, not per person.
+        match origin {
+            Some(session) => self.presence.touch_session(who, session),
+            None => self.presence.touch(who),
+        }
         // So the change log says who did each thing, not merely what was done.
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, remembered, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2586,6 +2731,8 @@ impl Hub {
                 ctx.leaving,
                 refused,
                 ctx.show_profiles.clone(),
+                ctx.notice.clone(),
+                ctx.caption_wanted.clone(),
                 std::mem::take(&mut ctx.remembered),
                 outcome,
             )
@@ -2657,6 +2804,26 @@ impl Hub {
         if let (Some(name), Some(session)) = (wanted_profiles, origin) {
             self.profiles(session, who, "open", &name, None);
         }
+        // Said once and taken away again: a window for the connection that
+        // asked, and the same sentence in words for everybody.
+        //
+        // Both, the way `show_dialog` does it and for the same reason — a
+        // terminal has nowhere to put a window and drops the event, so a
+        // notice sent only as one goes quiet exactly where it is most needed.
+        // On a desktop the line is no loss either: the window says it now and
+        // the log still says it in ten minutes.
+        if let Some(text) = notice_wanted {
+            if let Some(session) = origin {
+                self.send_event(session, notice(&text));
+            }
+            self.send_text(who, &text);
+        }
+        // The queue is the hub's, so the asking happens here rather than in the
+        // handler that decided to ask — the same arrangement `@boot` and
+        // `@reload` already use.
+        if let Some((about, subject, name)) = wanted_caption {
+            self.want_caption(who, about, subject, name);
+        }
 
         // Whatever the command did, the room may now want to answer it.
         if let Some((exit, to)) = moved {
@@ -2688,6 +2855,93 @@ impl Hub {
     ///
     /// Only what is in the room, and only what they can see. An object
     /// somewhere else is not on this desktop to be arranged.
+    /// Rename something from the box in its window.
+    ///
+    /// The same code the `@name` command runs, given the name and the aliases
+    /// as themselves rather than as a line of text with semicolons in it. The
+    /// page used to compose that line, which meant refusing a name containing
+    /// a semicolon and remembering to send the aliases back or lose them.
+    fn set_name(
+        &mut self,
+        who: Dbref,
+        target: Dbref,
+        name: &str,
+        aliases: Vec<String>,
+    ) -> Option<serde_json::Value> {
+        self.world.set_actor(who);
+        match crate::cmd::build::rename(&mut self.world, who, target, name, aliases) {
+            Ok(_) => {
+                // The window is rebuilt from the world, so whoever is looking
+                // at it sees the new name without asking again.
+                self.push_views();
+                crate::net::view::object_event(&self.world, &self.presence, who, target)
+            }
+            Err(why) => Some(dialog("", &why)),
+        }
+    }
+
+    /// Change your own password, from the form in your own window.
+    ///
+    /// Your own and nobody else's: the message carries no dbref, so there is
+    /// nothing to check and nothing to get wrong. `@password` is the same two
+    /// steps — the old one is verified before the new one is written — and
+    /// they are the same two calls here rather than the same line of text
+    /// assembled in a browser and split apart again.
+    fn set_password(&mut self, who: Dbref, old: &str, new: &str) -> Option<serde_json::Value> {
+        if !perm::may_run(&self.world, who, "@password") {
+            return Some(dialog("", "You may not change a password."));
+        }
+        if crate::db::password::verify(&self.world, who, old).is_err() {
+            return Some(dialog("", "That is not your current password."));
+        }
+        self.world.set_actor(who);
+        match crate::db::password::set_password(&mut self.world, who, new) {
+            Ok(()) => Some(dialog("", "Your password is changed.")),
+            Err(why) => Some(dialog("", &why.to_string())),
+        }
+    }
+
+    /// Remember how big a browser's window is.
+    ///
+    /// Clamped to something a window could plausibly be. It arrives from a
+    /// page, so it is not to be believed — and a number of a million would
+    /// make the lattice claim a million slots, which is a long loop looking
+    /// for a free one.
+    fn screen_is(&mut self, session: u64, w: i64, h: i64) -> Option<serde_json::Value> {
+        let desk = crate::net::view::Desk {
+            width: w.clamp(320, 8192),
+            height: h.clamp(240, 8192),
+        };
+        self.screens.insert(session, desk);
+        None
+    }
+
+    /// The biggest desktop anybody standing here is looking at.
+    ///
+    /// Biggest, because a position lands on every screen in the room: a small
+    /// window pulls anything off its edge back on before it draws it, and the
+    /// other way round would put everything in a pile in the corner for the
+    /// people with room to spare. Nobody here with a screen — everyone at a
+    /// terminal, say — and it is the default.
+    fn desk_in(&self, room: Dbref) -> crate::net::view::Desk {
+        let mut biggest = crate::net::view::Desk::default();
+        let mut said = false;
+        for who in self.presence.connected() {
+            if self.world.get(who).map(|o| o.location) != Some(room) {
+                continue;
+            }
+            for session in self.presence.sessions_for(who) {
+                if let Some(desk) = self.screens.get(&session.id)
+                    && (!said || desk.slots() > biggest.slots())
+                {
+                    biggest = *desk;
+                    said = true;
+                }
+            }
+        }
+        biggest
+    }
+
     fn place_icons(&mut self, who: Dbref, at: &[crate::net::ws::IconAt]) -> Option<serde_json::Value> {
         let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
         if !here.is_valid() {
@@ -2926,6 +3180,162 @@ impl Hub {
         self.fetcher = Some(fetcher);
     }
 
+    /// Attach the captioner, and say where the server's own pictures live.
+    ///
+    /// The two together because a picture reaches the program at the far end
+    /// one of two ways — out of the blob store, or off the disk the page is
+    /// served from — and a captioner that knew only the first would refuse
+    /// every room that had never had a picture dropped on it.
+    pub fn attach_captioner(
+        &mut self,
+        captioner: crate::caption::Captioner,
+        art: std::path::PathBuf,
+    ) {
+        self.captioner = Some(captioner);
+        self.art = Some(art);
+    }
+
+    /// Ask for a picture to be described, if there is room in the queue.
+    ///
+    /// Called from where a command's wishes are read out, not from the command
+    /// itself — the queue is the hub's, and a handler that reached into it
+    /// would be holding the world while it did.
+    fn want_caption(
+        &mut self,
+        who: Dbref,
+        about: Dbref,
+        subject: crate::caption::Subject,
+        name: String,
+    ) {
+        let Some(captioner) = self.captioner.as_ref() else {
+            self.send_text(who, "Nobody has told this server how to look at a picture.");
+            return;
+        };
+        let image = match &subject {
+            crate::caption::Subject::Uploaded(hash) => {
+                let Some(blobs) = self.world.blobs() else {
+                    self.send_text(who, "There is nowhere to read the picture from.");
+                    return;
+                };
+                blobs.path_of(hash)
+            }
+            crate::caption::Subject::Shipped(url) => {
+                let Some(art) = self.art.as_ref() else {
+                    self.send_text(who, "There is nowhere to read the picture from.");
+                    return;
+                };
+                // Through the same gate every request for a file goes through,
+                // rather than a second reading of the same string. `subject_of`
+                // has already said this is one of ours; this says what it is
+                // called, and refuses anything that tries to leave the root.
+                let Some(path) = crate::net::http::safe_path(url) else {
+                    self.send_text(who, &format!("{name}'s picture cannot be found."));
+                    return;
+                };
+                art.join(path)
+            }
+        };
+        let media_type = self
+            .world
+            .attr_value(about, "_PIC_TYPE")
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let request = crate::caption::Request {
+            about,
+            image,
+            subject,
+            who,
+            name,
+            media_type,
+        };
+        if !captioner.send(request) {
+            // Bounded on purpose. Being told now is kinder than being put at
+            // the end of a queue that is already minutes long.
+            self.send_text(
+                who,
+                "Too many pictures are waiting to be looked at. Try again shortly.",
+            );
+        }
+    }
+
+    /// Hand a finished description to whatever windows are open on it.
+    ///
+    /// Every connection this person holds, because they may have the object
+    /// open on two of them and a description that appeared on one would be a
+    /// window that had quietly gone stale on the other. A connection with no
+    /// window for it drops this, which costs nothing.
+    fn push_caption(&mut self, who: Dbref, about: Dbref, said: &str) {
+        let event = serde_json::json!({
+            "type": "caption",
+            "dbref": about.as_i64(),
+            "text": said,
+        });
+        for session in self.presence.sessions_for(who) {
+            self.to_gate(ToGate::Send {
+                session: session.id,
+                wire: Wire::Event(event.clone()),
+            });
+        }
+    }
+
+    /// Take in whatever has been described since the last tick.
+    fn take_captions(&mut self) {
+        let Some(captioner) = self.captioner.as_mut() else {
+            return;
+        };
+        for answer in captioner.drain() {
+            match answer.result {
+                Ok(said) => {
+                    // The picture may have been replaced while the model was
+                    // thinking. A description of what used to be there is worse
+                    // than none, so it is dropped rather than written down.
+                    //
+                    // Asked the same way the question was asked in the first
+                    // place, so a picture swapped for one of the other kind
+                    // — a scene the server ships for one somebody uploaded —
+                    // counts as changed like any other.
+                    let still = crate::caption::subject_of(&self.world, answer.about);
+                    if still.as_ref() != Some(&answer.subject) {
+                        tracing::debug!(
+                            about = %answer.about,
+                            "a description arrived for a picture that had changed"
+                        );
+                        self.send_text(
+                            answer.who,
+                            &format!("{}'s picture changed while it was being looked at.", answer.name),
+                        );
+                        continue;
+                    }
+                    let _ = self.world.set_attr_internal(answer.about, "_CAPTION", &said);
+                    // Sent to the window rather than left to be asked for.
+                    //
+                    // The page used to ask again every few seconds until one
+                    // turned up, because an object window is something a
+                    // desktop requests and never something the server sends.
+                    // But a whole window is what came back, so the window was
+                    // torn down and rebuilt under somebody watching it — three
+                    // or four times before the description even existed. This
+                    // carries the words and nothing else, so the page can put
+                    // them into a window that never moves.
+                    self.push_caption(answer.who, answer.about, &said);
+                    self.send_text(
+                        answer.who,
+                        &format!(
+                            "A description of {} is ready. @caption {}=accept to keep it.",
+                            answer.name, answer.about
+                        ),
+                    );
+                }
+                Err(why) => {
+                    // The window is waiting on this too; without it the
+                    // "writing a description" line sits there for ever.
+                    self.push_caption(answer.who, answer.about, "");
+                    self.send_text(answer.who, &why);
+                }
+            }
+        }
+    }
+
     /// Give every waiting script a slice, and send out whatever they said.
     pub fn run_scripts(&mut self) {
         // Answers from outside first, so a script that has been waiting gets
@@ -2939,6 +3349,11 @@ impl Hub {
                 }
             }
         }
+
+        // And descriptions, which arrive the same way and for the same reason.
+        // Not gated on there being a script running: a caption is something a
+        // person asked for, and the scheduler being idle is the ordinary case.
+        self.take_captions();
 
         if self.scheduler.is_empty() {
             // Nothing running, so everyone starts again with a clean slate.
@@ -3238,6 +3653,7 @@ impl Hub {
     /// comparison is what makes this cheap enough to run unconditionally:
     /// a room full of people talking produces no view traffic at all.
     pub fn push_views(&mut self) {
+        self.place_newcomers();
         let configured = self.map_radius;
         for who in self.presence.connected() {
             if let Some(room) = view::room_event(&self.world, &self.presence, who) {
@@ -3254,6 +3670,33 @@ impl Hub {
             // it and everyone else does not.
             self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world, who));
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
+        }
+    }
+
+    /// Give anything newly arrived in an occupied room a place on the desktop.
+    ///
+    /// Before the views are built, so the position travels with the room that
+    /// needed it: this used to be the page's, which meant an icon appeared in
+    /// the column, was moved a moment later by a message the page sent itself,
+    /// and appeared again where it belonged.
+    ///
+    /// Once per room rather than once per person in it — the arrangement is
+    /// the room's, and doing it per viewer would be the same work as many
+    /// times as there are people standing there.
+    fn place_newcomers(&mut self) {
+        let mut rooms: Vec<Dbref> = self
+            .presence
+            .connected()
+            .iter()
+            .filter_map(|who| self.world.get(*who).map(|o| o.location))
+            .filter(|room| room.is_valid())
+            .collect();
+        rooms.sort();
+        rooms.dedup();
+
+        for room in rooms {
+            let desk = self.desk_in(room);
+            view::place_newcomers(&mut self.world, room, desk);
         }
     }
 
@@ -3547,6 +3990,22 @@ pub fn dialog(title: &str, text: &str) -> serde_json::Value {
         "type": "dialog",
         "title": title,
         "text": text,
+    })
+}
+
+/// How long a notice stays up before taking itself away.
+///
+/// Long enough to read a short sentence twice, which is what somebody does
+/// when a thing they asked for did not happen.
+const NOTICE_SECONDS: u64 = 5;
+
+/// The same window, told to go away again by itself.
+pub fn notice(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "dialog",
+        "title": "",
+        "text": text,
+        "seconds": NOTICE_SECONDS,
     })
 }
 
@@ -4103,6 +4562,58 @@ mod tests {
     }
 
     #[test]
+    fn a_history_says_what_it_is_and_how_far_back_it_goes() {
+        // Three sentences, chosen from how much this viewer may see and how
+        // long anything is kept — both of which are decided here. The page
+        // used to read the permission a second time to pick between them.
+        let (mut h, _dir) = hub_with_history("about");
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.log_in(ada, "203.0.113.4");
+
+        let hers = h.history_event(ada, ada, &ask_everything());
+        assert_eq!(
+            hers["about"],
+            format!("Speech and connections are kept for {} days.", crate::history::KEEP_DAYS)
+        );
+
+        let theirs = h.history_event(bob, ada, &ask_everything());
+        assert_eq!(
+            theirs["about"],
+            "You may see when Ada was connected, and no more."
+        );
+
+        // A place keeps a different kind of history and says so: nothing about
+        // it was written for this, so nothing about it is thrown away.
+        let here = h.history_event(Dbref::GOD, Dbref::LIMBO, &ask_everything());
+        assert_eq!(
+            here["about"],
+            "What has come and gone here, as far back as this world goes."
+        );
+        assert!(here["kept_days"].is_null());
+    }
+
+    #[test]
+    fn every_line_of_a_history_carries_the_time_as_it_reads() {
+        // RFC 3339 to sort by and a short form to show, both from the half
+        // that wrote the stamp. The page used to cut one out of the other by
+        // character offset.
+        let (mut h, _dir) = hub_with_history("when");
+        let ada = a_player(&mut h, "Ada");
+        h.log_in(ada, "203.0.113.4");
+        h.run_command(ada, "say hello");
+
+        let event = h.history_event(ada, ada, &ask_everything());
+        let entries = event["entries"].as_array().expect("no entries");
+        assert!(!entries.is_empty());
+        for line in entries {
+            let at = line["at"].as_str().unwrap_or_default();
+            assert_eq!(line["when"], crate::history::short_when(at), "{line}");
+            assert!(line["when"].as_str().unwrap_or_default().contains(':'), "{line}");
+        }
+    }
+
+    #[test]
     fn a_stranger_gets_the_times_and_not_the_address() {
         // And not by hiding it in the page: the payload never contains it.
         // Whether somebody was on is public — `who` has shown that since
@@ -4499,6 +5010,237 @@ mod tests {
             text.is_empty(),
             "it was said twice, once in each place: {text:?}"
         );
+    }
+
+    #[test]
+    fn a_scene_the_server_ships_is_handed_over_by_a_path_on_this_disk() {
+        // The blob store knows where a hash lives; nothing knew where the
+        // server's own pictures lived, which is the whole reason a room that
+        // had never had a photograph dropped on it could not be described.
+        let (mut h, mut rx) = wired();
+        let library = h
+            .world
+            .create(crate::db::object::ObjType::Room, "Library", Dbref::GOD)
+            .unwrap();
+        h.world
+            .set_attr_internal(library, "BACKGROUND", "/assets/backgrounds/library.jpg")
+            .unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        let (captioner, mut requests, _answers) = crate::caption::Captioner::new();
+        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        h.input(3, &format!("@caption #{}", library.as_i64()));
+
+        let asked = requests.try_recv().expect("nothing was sent off to be looked at");
+        assert_eq!(
+            asked.image,
+            std::path::PathBuf::from("web/assets/backgrounds/library.jpg"),
+            "the picture was looked for somewhere other than where it is"
+        );
+        assert!(
+            asked.image.exists(),
+            "{:?} is not a file, so the program would be handed nothing",
+            asked.image
+        );
+        assert_eq!(
+            asked.subject,
+            crate::caption::Subject::Shipped("/assets/backgrounds/library.jpg".to_string())
+        );
+    }
+
+    #[test]
+    fn a_description_that_comes_back_lands_on_the_object() {
+        // The answer arrives long after the command that asked for it, through
+        // a channel, and is taken in on the script tick along with everything
+        // else from outside.
+        let (mut h, mut rx) = wired();
+        let lamp = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Lamp", Dbref::GOD)
+            .unwrap();
+        let hash = crate::db::blob::BlobHash::of(b"a photograph");
+        h.world.set_attr_internal(lamp, "_PIC_FULL", hash.as_str()).unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        let (captioner, _requests, answers) = crate::caption::Captioner::new();
+        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        answers
+            .send(crate::caption::Answer {
+                about: lamp,
+                subject: crate::caption::Subject::Uploaded(hash.clone()),
+                who: Dbref::GOD,
+                name: "Lamp".to_string(),
+                result: Ok("A dented brass lamp.".to_string()),
+            })
+            .unwrap();
+        h.run_scripts();
+
+        assert_eq!(h.world.attr_value(lamp, "_CAPTION"), Some("A dented brass lamp."));
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("is ready"), "nobody was told: {said:?}");
+    }
+
+    #[test]
+    fn a_description_of_a_picture_that_has_since_changed_is_thrown_away() {
+        // A minute is long enough for somebody to have dropped a different
+        // photograph on the lamp. A description of the one that used to be
+        // there is worse than none at all, because nothing about it would look
+        // wrong.
+        let (mut h, mut rx) = wired();
+        let lamp = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Lamp", Dbref::GOD)
+            .unwrap();
+        let old = crate::db::blob::BlobHash::of(b"the first photograph");
+        let new = crate::db::blob::BlobHash::of(b"the one they swapped in");
+        h.world.set_attr_internal(lamp, "_PIC_FULL", new.as_str()).unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        let (captioner, _requests, answers) = crate::caption::Captioner::new();
+        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        answers
+            .send(crate::caption::Answer {
+                about: lamp,
+                subject: crate::caption::Subject::Uploaded(old),
+                who: Dbref::GOD,
+                name: "Lamp".to_string(),
+                result: Ok("A description of what used to be there.".to_string()),
+            })
+            .unwrap();
+        h.run_scripts();
+
+        assert_eq!(
+            h.world.attr_value(lamp, "_CAPTION").unwrap_or_default(),
+            "",
+            "a description of the old picture was written on the new one"
+        );
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("changed while"), "nobody was told why: {said:?}");
+    }
+
+    #[test]
+    fn a_failure_reaches_the_person_who_asked_and_leaves_no_draft() {
+        let (mut h, mut rx) = wired();
+        let lamp = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Lamp", Dbref::GOD)
+            .unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        let (captioner, _requests, answers) = crate::caption::Captioner::new();
+        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        answers
+            .send(crate::caption::Answer {
+                about: lamp,
+                subject: crate::caption::Subject::Uploaded(crate::db::blob::BlobHash::of(b"x")),
+                who: Dbref::GOD,
+                name: "Lamp".to_string(),
+                result: Err("the describer ended with 1".to_string()),
+            })
+            .unwrap();
+        h.run_scripts();
+
+        assert_eq!(h.world.attr_value(lamp, "_CAPTION").unwrap_or_default(), "");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("ended with 1"), "the reason was swallowed: {said:?}");
+    }
+
+    #[test]
+    fn asking_with_nothing_configured_is_answered_rather_than_ignored() {
+        // A hub with no captioner attached is what a test world is, and what a
+        // server whose operator has not set one up would be. Silence would look
+        // exactly like a model thinking.
+        let (mut h, mut rx) = wired();
+        let lamp = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Lamp", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(lamp, Dbref::LIMBO).unwrap();
+        let hash = crate::db::blob::BlobHash::of(b"a photograph");
+        h.world.set_attr_internal(lamp, "_PIC_FULL", hash.as_str()).unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        h.input(3, &format!("@caption #{}", lamp.as_i64()));
+        let said = lines(&mut rx).join("\n");
+        assert!(
+            said.contains("how to look at a picture"),
+            "asking went nowhere and said nothing: {said:?}"
+        );
+    }
+
+    #[test]
+    fn colour_somebody_wrote_reaches_the_socket_as_escapes() {
+        // Written as `%xr` because there is no key for an escape character and
+        // a database full of control bytes is one nobody can read. Turned into
+        // the real thing on the way out, at the last place a line is a line.
+        let (mut h, mut rx) = wired();
+        h.world
+            .set_attr_internal(Dbref::LIMBO, "DESC", "A %xrred%xn door.")
+            .unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        h.input(3, "look");
+        let said = lines(&mut rx).join("\n");
+        assert!(
+            said.contains("\x1b[31mred\x1b[0m"),
+            "the description arrived without its colour: {said:?}"
+        );
+        assert!(!said.contains("%xr"), "the markup arrived as markup: {said:?}");
+    }
+
+    #[test]
+    fn a_colour_nobody_closed_does_not_run_into_the_next_line() {
+        // The reason every line ends reset. One person forgetting `%xn` in a
+        // description would otherwise paint everything anybody saw after it,
+        // including lines that person did not write.
+        let (mut h, mut rx) = wired();
+        h.world
+            .set_attr_internal(Dbref::LIMBO, "DESC", "%xrRed and never closed.")
+            .unwrap();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        h.input(3, "look");
+        let said = lines(&mut rx);
+        let coloured: Vec<&String> = said.iter().filter(|l| l.contains('\x1b')).collect();
+        assert!(!coloured.is_empty(), "nothing was coloured at all: {said:?}");
+        for line in coloured {
+            assert!(
+                line.ends_with("\x1b[0m"),
+                "a line left a colour open behind it: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_desktop_is_shown_a_description_without_the_markup_in_it() {
+        // The text window renders colour; the panels draw a description as
+        // part of a window, where a bare `%xr` would be somebody's markup
+        // showing through the furniture.
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let here = h.world.get(ada).unwrap().location;
+        h.world
+            .set_attr_internal(here, "DESC", "A %xrred%xn door.")
+            .unwrap();
+
+        let room = crate::net::view::room_event(&h.world, &h.presence, ada)
+            .expect("no room to look at");
+        let desc = room["desc"].as_str().unwrap_or_default();
+        assert_eq!(desc, "A red door.", "the desktop was shown {desc:?}");
     }
 
     #[test]
@@ -4994,7 +5736,7 @@ mod tests {
         let mut h = hub();
         let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
         h.log_in(alice, "10.0.0.1");
-        assert!(cmd::movement::has_visited(&h.world, alice, Dbref::LIMBO));
+        assert!(crate::db::visits::has(&h.world, alice, Dbref::LIMBO));
     }
 
     #[test]
@@ -5171,7 +5913,7 @@ mod tests {
         s.write_all(b"north\r\n").await.unwrap();
         let seen = read_available(&mut s).await;
         assert!(seen.contains("Great Hall"), "{seen}");
-        assert!(seen.contains("Obvious exits: south"), "{seen}");
+        assert!(seen.contains("Obvious exits: South"), "{seen}");
     }
 
     #[tokio::test]
@@ -5815,15 +6557,22 @@ mod tests {
         let rooms = ws.drain_of_type("room").await;
         assert_eq!(rooms.len(), 1, "{rooms:?}");
         assert_eq!(rooms[0]["name"], "Limbo");
-        // God is standing there and gets an icon, flagged as the viewer. Found
-        // by name rather than by position: the room also holds whatever has
-        // been seeded into it, and which of them comes first is not the point.
-        let contents = rooms[0]["contents"].as_array().unwrap();
-        let god = contents
+        // God is standing there and is one of the room's people, flagged as
+        // the viewer. Found by name rather than by position: the room also
+        // holds whatever has been seeded into it, and which of them comes
+        // first is not the point.
+        let people = rooms[0]["people"].as_array().unwrap();
+        let god = people
             .iter()
             .find(|c| c["name"] == "God")
-            .unwrap_or_else(|| panic!("God is not in the room: {contents:?}"));
+            .unwrap_or_else(|| panic!("God is not in the room: {people:?}"));
         assert_eq!(god["is_self"], true);
+        // And the things are a list of their own, with nobody in it.
+        let things = rooms[0]["things"].as_array().unwrap();
+        assert!(
+            things.iter().all(|c| c["kind"] != "player"),
+            "somebody is drawn as furniture: {things:?}"
+        );
     }
 
     #[tokio::test]
@@ -5878,7 +6627,7 @@ mod tests {
         let rooms = ws.drain_of_type("room").await;
         let names: Vec<String> = rooms
             .last()
-            .expect("the room should have been redrawn")["contents"]
+            .expect("the room should have been redrawn")["people"]
             .as_array()
             .unwrap()
             .iter()
@@ -5891,9 +6640,9 @@ mod tests {
         drop(telnet);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let rooms = ws.drain_of_type("room").await;
-        let contents = rooms
+        let here = rooms
             .last()
-            .expect("the room should have been redrawn on her leaving")["contents"]
+            .expect("the room should have been redrawn on her leaving")["people"]
             .as_array()
             .unwrap()
             .clone();
@@ -5902,8 +6651,8 @@ mod tests {
         // — but a desktop that drew everybody who had ever stood here would be
         // a room that looked busy and was empty.
         assert!(
-            !contents.iter().any(|c| c["name"] == "Alice"),
-            "she is still drawn after closing her window: {contents:?}"
+            !here.iter().any(|c| c["name"] == "Alice"),
+            "she is still drawn after closing her window: {here:?}"
         );
     }
 
@@ -6472,7 +7221,7 @@ mod tests {
         for viewer in [ada, bob] {
             let room = view::room_view(&h.world, &h.presence, viewer).expect("a room");
             let icon = room
-                .contents
+                .things
                 .iter()
                 .find(|c| c.dbref == lamp.as_i64())
                 .expect("the lamp");
@@ -6515,16 +7264,214 @@ mod tests {
         let (mut h, ada, _bob) = two_owners();
         let lamp = thing(&mut h, "Lamp", ada);
         let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
-        let icon = room.contents.iter().find(|c| c.dbref == lamp.as_i64()).unwrap();
+        let icon = room.things.iter().find(|c| c.dbref == lamp.as_i64()).unwrap();
         assert!(icon.at.is_none(), "an unplaced thing claims a place");
 
-        // And clearing one is saying so, which is how sorting puts everything
-        // back into the flow for everybody at once.
+        // And clearing is saying so, which is how sorting puts everything back
+        // into the flow for everybody at once. Everything, which is what the
+        // gesture sends: a room with some things placed and one without is a
+        // room with a newcomer in it, and a newcomer is given a slot.
+        let here: Vec<Dbref> = h
+            .world
+            .get(Dbref::LIMBO)
+            .unwrap()
+            .contents
+            .iter()
+            .copied()
+            .filter(|id| h.world.is_type(*id, ObjType::Thing))
+            .collect();
         h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 10, y: 10 }]);
-        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: -1, y: -1 }]);
+        let clearing: Vec<crate::net::ws::IconAt> = here
+            .iter()
+            .map(|id| crate::net::ws::IconAt { dbref: id.as_i64(), x: -1, y: -1 })
+            .collect();
+        h.place_icons(ada, &clearing);
         let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
-        let icon = room.contents.iter().find(|c| c.dbref == lamp.as_i64()).unwrap();
-        assert!(icon.at.is_none(), "clearing a place left one behind");
+        assert!(
+            room.things.iter().all(|c| c.at.is_none()),
+            "clearing left a place behind: {:?}",
+            room.things
+        );
+    }
+
+    #[test]
+    fn a_name_and_its_other_names_travel_as_themselves() {
+        // The page used to build `@name #42=name;alias;alias`, which meant it
+        // had to know that omitting the aliases clears them and that a name
+        // may therefore not contain a semicolon. Neither is true of a name.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        h.world.set_aliases(lamp, vec!["lantern".into()]).unwrap();
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::SetName {
+                dbref: lamp.as_i64(),
+                name: "Brass Lamp".into(),
+                aliases: vec!["lantern".into()],
+            },
+        );
+        let object = h.world.get(lamp).unwrap();
+        assert_eq!(object.name, "Brass Lamp");
+        assert_eq!(object.aliases, vec!["lantern".to_string()]);
+
+        // A name with a semicolon in it is now simply a name.
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::SetName {
+                dbref: lamp.as_i64(),
+                name: "Salt; Pepper".into(),
+                aliases: Vec::new(),
+            },
+        );
+        let object = h.world.get(lamp).unwrap();
+        assert_eq!(object.name, "Salt; Pepper");
+        assert!(object.aliases.is_empty(), "the aliases were not cleared");
+    }
+
+    #[test]
+    fn renaming_somebody_elses_thing_is_refused_wherever_it_is_asked_from() {
+        // The window's box goes through the same check the command does. A
+        // structured message must not be a way round a permission.
+        let (mut h, ada, bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        h.browser_opened(2, bob, "10.0.0.2", &Config::default());
+
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::SetName {
+                dbref: lamp.as_i64(),
+                name: "Bob's Lamp".into(),
+                aliases: Vec::new(),
+            },
+        );
+        assert_eq!(h.world.get(lamp).unwrap().name, "Lamp");
+    }
+
+    #[test]
+    fn a_password_is_changed_without_being_written_into_a_command() {
+        // `@password old=new` splits on the first `=`, so the page refused a
+        // password holding one. Sent as two fields, a password may hold
+        // whatever somebody chose to type.
+        let (mut h, ada, _bob) = two_owners();
+        crate::db::password::set_password(&mut h.world, ada, "hunter2000").unwrap();
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+
+        // The wrong current password changes nothing.
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::SetPassword {
+                old: "not it".into(),
+                new: "a=b c=d".into(),
+            },
+        );
+        assert!(crate::db::password::verify(&h.world, ada, "hunter2000").is_ok());
+
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::SetPassword {
+                old: "hunter2000".into(),
+                new: "a=b c=d".into(),
+            },
+        );
+        assert!(
+            crate::db::password::verify(&h.world, ada, "a=b c=d").is_ok(),
+            "a password with an = in it was refused or mangled"
+        );
+    }
+
+    #[test]
+    fn the_room_is_laid_out_on_the_biggest_screen_anybody_here_has() {
+        // A position lands on every screen in the room. A small window pulls
+        // anything off its edge back on before drawing it; the other way round
+        // would put everything in a pile in the corner for the people with
+        // room to spare.
+        let (mut h, ada, bob) = two_owners();
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(2, bob, "10.0.0.2", &Config::default());
+
+        // Nobody has said, so the default stands.
+        assert_eq!(h.desk_in(Dbref::LIMBO), view::Desk::default());
+
+        h.act(1, crate::net::ws::ClientMessage::Screen { w: 800, h: 600 });
+        assert_eq!(
+            h.desk_in(Dbref::LIMBO),
+            view::Desk { width: 800, height: 600 }
+        );
+        h.act(2, crate::net::ws::ClientMessage::Screen { w: 2560, h: 1440 });
+        assert_eq!(
+            h.desk_in(Dbref::LIMBO),
+            view::Desk { width: 2560, height: 1440 },
+            "the smaller window decided for everybody"
+        );
+
+        // A number from a page is not to be believed.
+        h.act(2, crate::net::ws::ClientMessage::Screen { w: 9_000_000, h: 1 });
+        let desk = h.desk_in(Dbref::LIMBO);
+        assert!(desk.width <= 8192 && desk.height >= 240, "{desk:?}");
+
+        // And a connection that goes away takes its screen with it.
+        h.closed(1);
+        h.closed(2);
+        assert_eq!(h.desk_in(Dbref::LIMBO), view::Desk::default());
+    }
+
+    #[test]
+    fn something_new_in_a_tidied_room_is_given_a_place_of_its_own() {
+        // The page used to do this on the way to drawing: work out the free
+        // slot, draw the icon there, and tell the room afterwards. Done here
+        // the position arrives *with* the room, so nothing is ever drawn in
+        // the corner and moved a moment later.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 300, y: 120 }]);
+
+        let chair = thing(&mut h, "Chair", ada);
+        h.push_views();
+        let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
+        let icon = room.things.iter().find(|c| c.dbref == chair.as_i64()).unwrap();
+        let at = icon.at.expect("the newcomer was left in the column");
+        // On the lattice, in the first column that has room — the room holds
+        // whatever was seeded into it as well, and those are newcomers too.
+        assert_eq!(at.x, view::GRID_LEFT);
+        assert_eq!((at.y - view::GRID_TOP) % view::GRID_STEP, 0, "off the grid: {at:?}");
+        // And nothing is on top of anything else.
+        let places: Vec<(i64, i64)> = room
+            .things
+            .iter()
+            .filter_map(|c| c.at.map(|p| (p.x, p.y)))
+            .collect();
+        let mut seen = places.clone();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), places.len(), "two things in one place: {places:?}");
+
+        // And it does not land on top of what was already there.
+        let lamp_at = room
+            .things
+            .iter()
+            .find(|c| c.dbref == lamp.as_i64())
+            .and_then(|c| c.at)
+            .expect("the lamp lost its place");
+        assert_eq!((lamp_at.x, lamp_at.y), (300, 120));
+    }
+
+    #[test]
+    fn an_untidied_room_is_left_as_a_column() {
+        // With nothing placed, the icon column *is* the arrangement: it
+        // neither overlaps nor needs help, and giving the first arrival a grid
+        // position would quietly turn every room into a placed one.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        h.push_views();
+        let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
+        assert!(
+            room.things.iter().all(|c| c.at.is_none()),
+            "an untidy room was tidied for somebody: {:?}",
+            room.things
+        );
+        let _ = lamp;
     }
 
     #[test]
@@ -7064,6 +8011,63 @@ mod tests {
     }
 
     #[test]
+    fn the_board_is_round_red_and_blue_pieces_on_a_yellow_ground() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+
+        let board = &watch.boards[&20];
+        assert_eq!(board["shape"], "round", "{board}");
+        assert_eq!(board["ground"], "yellow", "{board}");
+
+        let items = board["items"].as_array().expect("a board");
+        assert_eq!(items.len(), 64);
+        // O is red and X is blue. The letter stays on the piece as its name,
+        // for anybody who cannot see the colour.
+        let coloured: Vec<(&str, &str)> = items
+            .iter()
+            .filter(|i| i.get("colour").is_some())
+            .map(|i| {
+                (
+                    i["label"].as_str().unwrap_or_default(),
+                    i["colour"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(coloured, vec![("X", "blue"), ("O", "red")], "{board}");
+        // And an empty square says nothing about colour at all, so the page
+        // draws it as a hole rather than as a piece of some third colour.
+        let empty = items.iter().find(|i| i["label"] == "").expect("{board}");
+        assert!(empty.get("colour").is_none(), "{empty}");
+    }
+
+    #[test]
+    fn the_winning_four_are_still_marked_under_their_colour() {
+        // The ring and the colour are different things, so a piece that won
+        // does not have to stop being red to say so.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
+        for column in ["1", "2", "3"] {
+            play(&mut h, &mut rx, &mut watch, 20, column);
+            play(&mut h, &mut rx, &mut watch, 21, column);
+        }
+        play(&mut h, &mut rx, &mut watch, 20, "4");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "over");
+
+        let board = &watch.boards[&20];
+        let won: Vec<&serde_json::Value> = board["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i.get("mark").is_some())
+            .collect();
+        assert_eq!(won.len(), 4, "{board}");
+        assert!(won.iter().all(|i| i["colour"] == "red"), "{board}");
+    }
+
+    #[test]
     fn the_challenge_shows_words_rather_than_a_portrait() {
         // A row built from a person carries that person's picture, which is
         // right for a gallery and wrong for a question: what is being asked is
@@ -7500,31 +8504,174 @@ mod tests {
     }
 
     #[test]
-    fn one_challenge_at_a_time() {
+    fn one_challenge_at_a_time_and_it_is_not_a_stranger_who_clears_it() {
+        // An offer stands against everybody but the two people in it: a third
+        // person cannot replace a question somebody is still being asked.
         let (mut h, mut rx, game, ada, bob) = a_game();
-        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
-        let id = watch.id(20);
-        press(&mut h, 20, &id, "restart", &[]);
-        absorb(&mut rx, &mut watch);
-        let chooser = watch.id(20);
-        press(&mut h, 20, &chooser, "challenge", &[&bob.to_string()]);
-        absorb(&mut rx, &mut watch);
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
+        let mut watch = Watch::default();
+        while rx.try_recv().is_ok() {}
 
-        // Sending the challenge redraws the board, so Restart is there again.
-        // Pressing it while an offer is out says so rather than replacing it,
-        // which would leave the first person answering a question that had
-        // been withdrawn.
+        typed(&mut h, ada, 20, "challenge Bob");
         watch.said.clear();
-        let board = watch.id(20);
-        press(&mut h, 20, &board, "restart", &[]);
+        typed(&mut h, cara, 22, "challenge Ada");
         absorb(&mut rx, &mut watch);
         assert!(
-            watch.said.contains("already waiting"),
-            "a second challenge was allowed: {}",
+            watch.said.contains("still waiting to be answered"),
+            "a stranger replaced somebody else's challenge: {}",
             watch.said
         );
         assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
-        let _ = ada;
+    }
+
+    // ---- A challenge nobody answered ----
+    //
+    // Closing a window is not an answer, and it used to be a dead end: the
+    // offer stayed in the book for ever, the person who sent it could not send
+    // another, and the person who closed it had no way back to the question.
+    // There are three ways out of it now, and this is all of them.
+
+    #[test]
+    fn a_challenge_whose_window_was_closed_can_be_opened_again() {
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+
+        // Bob closes the window without answering, which the server does not
+        // tell the game about — backing out of a panel is nobody's event.
+        let asked = watch.id(21);
+        h.act(21, crate::net::ws::ClientMessage::PanelAction {
+            id: asked,
+            button: crate::net::panel::CANCEL.to_string(),
+            selection: vec![],
+        });
+        settle(&mut h);
+        while rx.try_recv().is_ok() {}
+        watch.boards.clear();
+
+        // Double-clicking the game asks him again, rather than offering him a
+        // chooser he is not free to use.
+        h.double_clicked(bob, game);
+        settle(&mut h);
+        absorb(&mut rx, &mut watch);
+        let again = &watch.boards[&21];
+        let buttons: Vec<String> = again["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["key"].as_str().unwrap().to_string())
+            .collect();
+        assert!(buttons.contains(&"accept".to_string()), "{again}");
+        assert!(buttons.contains(&"decline".to_string()), "{again}");
+
+        // And it is the real question: accepting it starts the game.
+        let id = watch.id(21);
+        press(&mut h, 21, &id, "accept", &[]);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+    }
+
+    #[test]
+    fn asking_again_withdraws_a_challenge_nobody_answered() {
+        // The way out for the person who sent it. Without this, one closed
+        // window stops them ever challenging anybody again.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        watch.said.clear();
+
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("withdrawn"), "{}", watch.said);
+        // Withdrawn and sent again, both, so asking twice is not a way of
+        // ending up with nothing.
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+
+        // And somebody else can be challenged now, which is the whole point.
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
+        typed(&mut h, ada, 20, "challenge Cara");
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), cara.to_string());
+    }
+
+    #[test]
+    fn a_withdrawn_challenge_cannot_be_accepted_from_a_window_left_open() {
+        // The reason the old rule refused a second challenge: a stale Accept
+        // button. It is refused where the game begins instead, so the button
+        // can go on existing without starting a game between nobody.
+        let (mut h, mut rx, game, ada, _bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        let stale = watch.id(21);
+
+        typed(&mut h, ada, 20, "withdraw");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), "");
+        // Bob is told, rather than left holding a question nobody is asking.
+        assert!(watch.said.contains("has withdrawn the challenge"), "{}", watch.said);
+
+        watch.said.clear();
+        press(&mut h, 21, &stale, "accept", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "idle");
+        assert!(watch.said.contains("no longer waiting"), "{}", watch.said);
+    }
+
+    #[test]
+    fn a_challenge_can_be_refused_by_typing() {
+        // The other half of ACCEPT, which never existed: from a terminal there
+        // was no way to say no at all.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let _ = bob;
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        watch.said.clear();
+        typed(&mut h, bob, 21, "decline");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("declines the game"), "{}", watch.said);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), "");
+
+        // And it is not a word a bystander can answer with.
+        typed(&mut h, ada, 20, "challenge Bob");
+        watch.said.clear();
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
+        typed(&mut h, cara, 22, "decline");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.said.contains("not yours to answer"), "{}", watch.said);
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+    }
+
+    #[test]
+    fn a_challenge_to_somebody_who_has_gone_is_in_nobodys_way() {
+        // Somebody who is not there cannot answer, so their challenge stops
+        // being a challenge rather than becoming a lock on the game.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
+        let mut watch = Watch::default();
+        while rx.try_recv().is_ok() {}
+
+        typed(&mut h, ada, 20, "challenge Bob");
+        assert_eq!(h.world.attr_value(game, "OFFERX").unwrap_or_default(), bob.to_string());
+        h.closed(21);
+        settle(&mut h);
+
+        typed(&mut h, cara, 22, "challenge Ada");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(
+            h.world.attr_value(game, "OFFERX").unwrap_or_default(),
+            ada.to_string(),
+            "a challenge to somebody who had gone was still in the way: {}",
+            watch.said
+        );
     }
 
     #[test]
@@ -8327,6 +9474,31 @@ mod tests {
     }
 
     #[test]
+    fn the_search_counts_itself_in_words() {
+        // The count, the cap and how far the walk has got are all this half's,
+        // and the page was putting them back together into a sentence.
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+        h.act(
+            5,
+            crate::net::ws::ClientMessage::Explore {
+                query: String::new(),
+                people: true,
+                objects: false,
+                connected: true,
+                all: false,
+                open: true,
+            },
+        );
+        let events = drain_events(&mut rx);
+        let answer = events.iter().find(|e| e["type"] == "explorer").unwrap();
+        let rows = answer["rows"].as_array().unwrap().len();
+        assert_eq!(answer["tally"], format!("{rows} found"));
+        assert_eq!(answer["done"], true, "a finished search should not say it is still going");
+    }
+
+    #[test]
     fn a_search_does_not_take_a_persons_word_for_what_they_may_see() {
         // The checkmark is hidden for anybody who cannot control other
         // people's things — and a hidden checkmark is not a permission, since
@@ -8421,6 +9593,56 @@ mod tests {
         if let Some(last) = events.iter().rev().find(|e| e["type"] == "explorer") {
             assert_eq!(last["done"], true, "the last word was not that it finished");
         }
+    }
+
+    #[test]
+    fn the_tidying_a_destroyed_room_leaves_gets_done_a_slice_at_a_time() {
+        // What `run_upkeep` drives, driven by hand: slices until there is
+        // nothing owed, and then it says so rather than spinning.
+        let (mut h, _rx) = wired();
+        let cottage = h
+            .world
+            .create(crate::db::object::ObjType::Room, "Cottage", Dbref::GOD)
+            .unwrap();
+        let alice = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Alice", Dbref::GOD)
+            .unwrap();
+        h.world.set_home(alice, cottage).unwrap();
+        crate::db::visits::mark(&mut h.world, alice, cottage);
+        h.world.move_to(alice, Dbref::LIMBO).unwrap();
+
+        h.world.destroy(cottage).unwrap();
+        assert!(!crate::db::upkeep::chores(&h.world).is_empty());
+
+        let mut slices = 0;
+        while h.carry_on_tidying() {
+            slices += 1;
+            assert!(slices < 200, "the tidying of a tiny world would not finish");
+        }
+
+        assert!(
+            crate::db::upkeep::chores(&h.world).is_empty(),
+            "a finished chore was left on the list, holding its dbref for ever"
+        );
+        assert!(crate::db::visits::of(&h.world, alice).is_empty());
+        assert_eq!(h.world.get(alice).unwrap().home, h.default_home);
+
+        // And the number is free again, which is the point of finishing.
+        let rebuilt = h
+            .world
+            .create(crate::db::object::ObjType::Room, "New Cottage", Dbref::GOD)
+            .unwrap();
+        assert_eq!(rebuilt, cottage);
+    }
+
+    #[test]
+    fn with_nothing_owed_the_sweep_says_so_rather_than_working() {
+        // `run_upkeep` waits half a second on this answer. Getting it wrong
+        // would be a task spinning on an empty list for the life of the
+        // server, which is most of the life of the server.
+        let (mut h, _rx) = wired();
+        assert!(!h.carry_on_tidying());
     }
 
     #[test]
@@ -9775,17 +10997,19 @@ mod tests {
         assert!(!members.is_empty(), "{crowd:?}");
         assert!(faces.len() <= 4, "{faces:?}");
 
-        // God keeps his own icon, and nobody is in both places.
-        let shown: Vec<&str> = room["contents"]
+        // Everybody is in the room's list of people, folded or not: the fold
+        // is the server's advice about who matters most, and how many faces
+        // fit on the bar is a question about pixels.
+        let here: Vec<&str> = room["people"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|c| c["name"].as_str())
             .collect();
-        assert!(shown.contains(&"God"), "{shown:?}");
+        assert!(here.contains(&"God"), "{here:?}");
         for member in members {
             let name = member["name"].as_str().unwrap();
-            assert!(!shown.contains(&name), "{name} is in both");
+            assert!(here.contains(&name), "{name} was folded out of the room");
         }
     }
 

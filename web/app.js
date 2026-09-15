@@ -26,6 +26,7 @@ function makeApp(ctx, saved) {
   "use strict";
 
   const output = document.getElementById("output");
+  const moreBar = document.getElementById("more");
   const form = document.getElementById("inputbar");
   const input = document.getElementById("input");
   const desktop = document.getElementById("desktop");
@@ -109,20 +110,470 @@ function makeApp(ctx, saved) {
   let historyAt = 0;
 
   // ---- The text window ----
+  //
+  // ## Not being dragged along
+  //
+  // A terminal's "more" holds output back until somebody has read what is
+  // already there. That is the right answer on a screen with no memory and the
+  // wrong one here: a browser keeps every line, so nothing is ever lost by
+  // scrolling past, and a room where people are talking is a room where
+  // holding their words for a keypress means answering a question a minute
+  // after it was asked.
+  //
+  // So nothing is ever withheld. What stops is the *following* — the window's
+  // habit of staying stuck to the newest line. Once a screenful has gone by
+  // faster than anybody could have read it, the view stays where it is and a
+  // bar appears saying how many lines are waiting below. The text is all
+  // there, in order, the moment it arrives; what the bar buys is that the
+  // sentence somebody was halfway through reading does not leave.
+  //
+  // Following resumes the moment the bar is pressed, or the moment somebody
+  // scrolls back to the bottom themselves, because arriving at the end is the
+  // same statement as pressing it.
+
+  /** Near enough to the bottom to count as being at it. */
+  const AT_BOTTOM = 40;
+
+  /**
+   * Lines that may arrive at once before the window stops following.
+   *
+   * A screenful, worked out from the window's own height rather than fixed,
+   * because the window is resizable and a number that suited it at one size
+   * would be either meaningless or maddening at another. Never fewer than
+   * eight: a window dragged down to two lines tall should not stop following
+   * every time somebody speaks twice.
+   */
+  function screenful() {
+    const line = parseFloat(getComputedStyle(output).lineHeight) || 18;
+    return Math.max(8, Math.floor(output.clientHeight / line));
+  }
+
+  /** Whether the window is still stuck to the newest line. */
+  let following = true;
+  /** Lines that have arrived since it stopped, or since the last catch-up. */
+  let waiting = 0;
 
   /** Add one line, keeping the view pinned to the newest unless scrolled up. */
   function write(text, kind) {
     // Someone reading back through the log should not be yanked to the bottom
     // every time somebody else speaks.
     const atBottom =
-      output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+      output.scrollHeight - output.scrollTop - output.clientHeight < AT_BOTTOM;
 
     const line = document.createElement("div");
     if (kind) line.className = "line-" + kind;
-    line.textContent = text;
+    paintAnsi(line, text);
     output.appendChild(line);
 
-    if (atBottom) output.scrollTop = output.scrollHeight;
+    // Scrolled away by hand: that is a decision, and it is the same one the
+    // bar is for, so it counts the same way.
+    if (!atBottom) following = false;
+
+    if (following) {
+      waiting += 1;
+      if (waiting >= screenful()) {
+        // A burst. Stop where the eye is rather than at the end of it.
+        following = false;
+      } else {
+        output.scrollTop = output.scrollHeight;
+        waiting = 0;
+      }
+    } else {
+      waiting += 1;
+    }
+    showWaiting();
+  }
+
+  /** Say how many lines are below, or take the bar away. */
+  function showWaiting() {
+    if (!moreBar) return;
+    if (following || waiting === 0) {
+      moreBar.hidden = true;
+      return;
+    }
+    moreBar.hidden = false;
+    moreBar.textContent =
+      waiting === 1 ? "1 new line below" : waiting + " new lines below";
+  }
+
+  /** Follow the newest line again, and go to it. */
+  function catchUp() {
+    following = true;
+    waiting = 0;
+    output.scrollTop = output.scrollHeight;
+    showWaiting();
+  }
+
+  if (moreBar) bind(moreBar, "click", catchUp);
+
+  // Scrolling back to the bottom by hand says the same thing as pressing the
+  // bar, so it does the same thing. Without this the bar would sit there
+  // claiming lines were waiting while somebody looked straight at them.
+  bind(output, "scroll", function () {
+    const atBottom =
+      output.scrollHeight - output.scrollTop - output.clientHeight < AT_BOTTOM;
+    if (atBottom && !following) catchUp();
+  });
+
+  // ---- Colour, as a terminal means it ----
+  //
+  // A line arrives as the world wrote it, which may carry the escape sequences
+  // every MUD has used for colour since before any of this was a web page. The
+  // page draws them rather than printing them, because `[1;31m` in the middle
+  // of a sentence is not a colour, it is a fault.
+  //
+  // **Built out of nodes, not out of markup.** Every other renderer of this
+  // sort turns a line into a string of `<span>`s and hands it to `innerHTML`,
+  // and then needs a sanitiser standing behind it for ever. What is being
+  // rendered here is *what one player typed at another* — the least trustworthy
+  // text on the server — so there is nothing to sanitise: `createElement` and
+  // `textContent` cannot express a tag however the text is spelled. This is
+  // also the rule the rest of this file already keeps.
+  //
+  // **Colours are CSS variables, not fixed values.** A palette entry is emitted
+  // as `var(--ansi-9)` rather than as the red it currently resolves to, so the
+  // five themes can each say what red means on their own ground — which they
+  // must, because four of the five are light and ANSI was designed for a black
+  // screen. See the palettes in the stylesheet.
+  //
+  // What is understood: bold, faint, italic, underline, blink and their four
+  // "off" partners; reverse video; the eight standard and eight bright colours
+  // in both foreground and background; 256-colour (`38;5;N`); and true colour
+  // (`38;2;R;G;B`). Every other CSI sequence — cursor moves, screen clears — is
+  // dropped, because there is no cursor here to move and no screen to clear.
+
+  /** Any CSI sequence: `ESC [` parameters, then one letter that names it. */
+  const CSI = /\x1b\[([0-9;?]*)([\x40-\x7e])/g;
+
+  /** The eight levels an xterm 256-colour cube is built from. */
+  const CUBE = [0, 95, 135, 175, 215, 255];
+
+  /** A fresh, unstyled state. */
+  function plainInk() {
+    return {
+      fg: null,
+      bg: null,
+      bold: false,
+      faint: false,
+      italic: false,
+      underline: false,
+      blink: false,
+      reverse: false,
+    };
+  }
+
+  /**
+   * A web address in a line of text.
+   *
+   * `http://` and `https://` and nothing else. Not because other schemes do not
+   * exist, but because this text is written by whoever is in the room: a
+   * pattern loose enough to catch `www.` and bare hostnames is a pattern that
+   * turns somebody's sentence into a link they did not write, and one that
+   * took any scheme would take `javascript:`, which is a link that runs code
+   * in the reader's page. Two schemes, both spelled out, and a person who
+   * wants a third can say it in full and be read.
+   *
+   * The run stops at whitespace and at the handful of characters that end a
+   * sentence rather than an address — see [`trimTail`], which has the harder
+   * half of the job.
+   */
+  const WEB_ADDRESS = /https?:\/\/[^\s<>"'`\u0000-\u001f]+/g;
+
+  /**
+   * How much of a matched address is really the address.
+   *
+   * "Look at https://example.com/page." ends in a full stop that belongs to
+   * the sentence, and "(see https://example.com/a_(b))" ends in a bracket that
+   * belongs to the address. So closing brackets are counted rather than
+   * trimmed: one is dropped only when there is no opener inside the address to
+   * match it, which is the rule every other linkifier arrived at too.
+   *
+   * Everything else in the trailing set is punctuation that ends prose and
+   * never ends a URL anybody meant to type.
+   */
+  function trimTail(url) {
+    let end = url.length;
+    while (end > 0) {
+      const ch = url[end - 1];
+      if (".,;:!?'\"".indexOf(ch) !== -1) {
+        end -= 1;
+        continue;
+      }
+      if (ch === ")" || ch === "]" || ch === "}") {
+        const open = { ")": "(", "]": "[", "}": "{" }[ch];
+        const inside = url.slice(0, end);
+        let depth = 0;
+        for (const c of inside) {
+          if (c === open) depth += 1;
+          else if (c === ch) depth -= 1;
+        }
+        // Balanced, so the bracket is part of the address: Wikipedia and
+        // Microsoft both publish URLs like that.
+        if (depth >= 0) break;
+        end -= 1;
+        continue;
+      }
+      break;
+    }
+    return url.slice(0, end);
+  }
+
+  /**
+   * Put `text` into `target`, with any web addresses in it made clickable.
+   *
+   * The link's address is built from the text it shows, which is the property
+   * worth stating: they cannot disagree, so a line can never show one place
+   * and lead somewhere else. Nothing here ever takes an address from anywhere
+   * but the characters on the screen.
+   *
+   * `noopener` because a page opened from here must not get a handle on this
+   * one, and a new tab because losing the room you are standing in to a link
+   * somebody else typed would be the worst possible answer to a click.
+   */
+  function withLinks(target, text) {
+    if (!text) return;
+    // The overwhelmingly common case: no address, one text node, exactly what
+    // this cost before links existed.
+    if (text.indexOf("://") === -1) {
+      target.appendChild(document.createTextNode(text));
+      return;
+    }
+    let at = 0;
+    let found;
+    WEB_ADDRESS.lastIndex = 0;
+    while ((found = WEB_ADDRESS.exec(text)) !== null) {
+      const whole = found[0];
+      const url = trimTail(whole);
+      // A scheme with nothing behind it — somebody typing `http://` in a
+      // sentence about addresses. Left as the text it is.
+      if (url.indexOf("://") + 3 >= url.length) continue;
+      if (found.index > at) {
+        target.appendChild(document.createTextNode(text.slice(at, found.index)));
+      }
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "line-link";
+      target.appendChild(link);
+      at = found.index + url.length;
+      // The pattern ran past the end of the address, so the next match has to
+      // start where the address actually stopped rather than where it matched.
+      WEB_ADDRESS.lastIndex = at;
+    }
+    if (at < text.length) {
+      target.appendChild(document.createTextNode(text.slice(at)));
+    }
+  }
+
+  /**
+   * Draw `text` into `line`, obeying the colour codes in it.
+   *
+   * One pass: walk the escape sequences, and everything between two of them is
+   * a run drawn in whatever state the last one left behind.
+   */
+  function paintAnsi(line, text) {
+    // The overwhelmingly common case, and worth its own exit: a line with no
+    // escape in it is one run, exactly as before any of this existed.
+    if (text.indexOf("\x1b") === -1) {
+      withLinks(line, text);
+      return;
+    }
+
+    const ink = plainInk();
+    let at = 0;
+    let found;
+    CSI.lastIndex = 0;
+    while ((found = CSI.exec(text)) !== null) {
+      if (found.index > at) {
+        paintRun(line, text.slice(at, found.index), ink);
+      }
+      // `m` is the one that means colour. Everything else addresses a screen
+      // this is not, so it is swallowed rather than shown.
+      if (found[2] === "m") {
+        applySgr(ink, found[1]);
+      }
+      at = found.index + found[0].length;
+    }
+    if (at < text.length) {
+      paintRun(line, text.slice(at), ink);
+    }
+  }
+
+  /**
+   * One run of text in one state.
+   *
+   * Text with nothing on it is a bare text node rather than an empty span, so
+   * an ordinary line costs exactly what it used to and a page full of them is
+   * not a page full of wrappers.
+   */
+  function paintRun(line, text, ink) {
+    if (!text) return;
+    const dressed =
+      ink.fg !== null ||
+      ink.bg !== null ||
+      ink.bold ||
+      ink.faint ||
+      ink.italic ||
+      ink.underline ||
+      ink.blink ||
+      ink.reverse;
+    if (!dressed) {
+      withLinks(line, text);
+      return;
+    }
+
+    const span = document.createElement("span");
+    // Inside the run, so an address the world coloured keeps the colour it was
+    // given. A link split down the middle by a colour code is not found, which
+    // is the price of painting a run at a time and is not worth a second pass
+    // over the whole line to fix.
+    withLinks(span, text);
+
+    // Reverse video swaps the two colours, and it has to be done here rather
+    // than when the code arrives: either side may still be "whatever the
+    // window uses", and what that is cannot be known until it is drawn. Not a
+    // CSS `filter: invert()`, which inverts each channel separately — that is
+    // a different operation and it is only right when the ground is black.
+    let fg = ink.fg === null ? null : colourOf(ink.fg);
+    let bg = ink.bg === null ? null : colourOf(ink.bg);
+    if (ink.reverse) {
+      const wasFg = fg === null ? "var(--ink)" : fg;
+      const wasBg = bg === null ? "var(--ansi-ground)" : bg;
+      fg = wasBg;
+      bg = wasFg;
+    }
+    if (fg !== null) span.style.color = fg;
+    if (bg !== null) span.style.backgroundColor = bg;
+
+    const marks = [];
+    if (ink.bold) marks.push("ansi-bold");
+    if (ink.faint) marks.push("ansi-faint");
+    if (ink.italic) marks.push("ansi-italic");
+    if (ink.underline) marks.push("ansi-underline");
+    if (ink.blink) marks.push("ansi-blink");
+    if (marks.length) span.className = marks.join(" ");
+
+    line.appendChild(span);
+  }
+
+  /** A colour held in the state, as CSS. */
+  function colourOf(colour) {
+    if (typeof colour === "number") return "var(--ansi-" + colour + ")";
+    return "rgb(" + colour[0] + "," + colour[1] + "," + colour[2] + ")";
+  }
+
+  /** The RGB an xterm 256-colour number means, for the 240 above the palette. */
+  function colour256(n) {
+    // The first sixteen are the palette itself, so they stay palette entries
+    // and keep following the theme.
+    if (n < 16) return n;
+    if (n < 232) {
+      const at = n - 16;
+      return [
+        CUBE[Math.floor(at / 36)],
+        CUBE[Math.floor((at % 36) / 6)],
+        CUBE[at % 6],
+      ];
+    }
+    // Twenty-four greys, starting at 8 and climbing by 10.
+    const grey = (n - 232) * 10 + 8;
+    return [grey, grey, grey];
+  }
+
+  /**
+   * Apply one `m` sequence to the state.
+   *
+   * `ESC[m` with nothing in it means `ESC[0m`; a terminal reads a missing
+   * number as a zero, and a world that writes the short form means the reset.
+   */
+  function applySgr(ink, params) {
+    const codes = (params === "" ? "0" : params)
+      .split(";")
+      .map(function (part) {
+        return part === "" ? 0 : parseInt(part, 10);
+      });
+
+    for (let i = 0; i < codes.length; i++) {
+      const code = codes[i];
+      if (Number.isNaN(code)) continue;
+
+      if (code === 0) {
+        Object.assign(ink, plainInk());
+      } else if (code === 1) {
+        ink.bold = true;
+        // Bold has meant "brighter" since terminals had eight colours and no
+        // bold font to give it, and MUDs have written it that way ever since:
+        // `1;31` is how a world asks for bright red. So bold lifts a standard
+        // colour to its bright partner, and leaves everything else alone.
+        if (typeof ink.fg === "number" && ink.fg < 8) ink.fg += 8;
+      } else if (code === 2) {
+        ink.faint = true;
+      } else if (code === 3) {
+        ink.italic = true;
+      } else if (code === 4) {
+        ink.underline = true;
+      } else if (code === 5 || code === 6) {
+        ink.blink = true;
+      } else if (code === 7) {
+        ink.reverse = true;
+      } else if (code === 22) {
+        // The partner of 1 and 2 together, which is what the standard says it
+        // is. Without these four a world that turns bold off goes on shouting
+        // to the end of the line.
+        ink.bold = false;
+        ink.faint = false;
+      } else if (code === 23) {
+        ink.italic = false;
+      } else if (code === 24) {
+        ink.underline = false;
+      } else if (code === 25) {
+        ink.blink = false;
+      } else if (code === 27) {
+        ink.reverse = false;
+      } else if (code >= 30 && code <= 37) {
+        ink.fg = ink.bold ? code - 30 + 8 : code - 30;
+      } else if (code === 38 || code === 48) {
+        const extended = readExtended(codes, i);
+        if (extended) {
+          if (code === 38) ink.fg = extended.colour;
+          else ink.bg = extended.colour;
+          i = extended.at;
+        }
+      } else if (code === 39) {
+        ink.fg = null;
+      } else if (code >= 40 && code <= 47) {
+        ink.bg = code - 40;
+      } else if (code === 49) {
+        ink.bg = null;
+      } else if (code >= 90 && code <= 97) {
+        ink.fg = code - 90 + 8;
+      } else if (code >= 100 && code <= 107) {
+        ink.bg = code - 100 + 8;
+      }
+    }
+  }
+
+  /**
+   * The colour a `38`/`48` introduces, and the last index it used.
+   *
+   * Returns nothing when the numbers that should follow are not there, which
+   * leaves the colour alone rather than guessing at one: a truncated sequence
+   * is a line that was cut short, and inventing a colour for it would paint
+   * the rest of the line something nobody asked for.
+   */
+  function readExtended(codes, i) {
+    if (codes[i + 1] === 5 && codes.length > i + 2) {
+      return { colour: colour256(codes[i + 2]), at: i + 2 };
+    }
+    if (codes[i + 1] === 2 && codes.length > i + 4) {
+      return {
+        colour: [codes[i + 2], codes[i + 3], codes[i + 4]],
+        at: i + 4,
+      };
+    }
+    return null;
   }
 
   // ---- Size and state of the text window ----
@@ -149,7 +600,28 @@ function makeApp(ctx, saved) {
    * on the next screen. Somebody who resizes it gets a number instead, kept in
    * `pinnedWidth`, and that is theirs until they change it.
    */
-  const PINNED_WIDTH = "90%";
+  /**
+   * How wide the pinned window is, when nobody has said otherwise.
+   *
+   * All but ten pixels of the room it is given. The desktop's grid already
+   * keeps a column down the left for the icons, so "all of it" starts where
+   * the icons end; the ten is the gap between the two, which is the only part
+   * this has to say out loud.
+   *
+   * It was nine tenths of the screen, measured from the left edge rather than
+   * from the icons — so on a wide screen it ran under them and on a narrow one
+   * it left a stripe of room showing for no reason.
+   */
+  const PINNED_WIDTH = "calc(100% - 10px)";
+
+  /**
+   * How far below the map's bottom edge the pinned window starts.
+   *
+   * Seventeen rather than the ten it began as, and not for a reason anybody
+   * can derive: ten was a guess and looked tight against the map's rounded
+   * corner. This is what it was set to after looking at it.
+   */
+  const BELOW_MAP = 17;
 
   /**
    * The most of the screen this window may take when it has to be made to fit.
@@ -233,6 +705,32 @@ function makeApp(ctx, saved) {
    * the font it actually found. So it is measured once it is on screen and
    * handed back as a number the stylesheet can subtract.
    */
+  /**
+   * How tall the pinned window is: from ten pixels under the map to the input.
+   *
+   * Measured rather than written down, because the map's height is not a
+   * number anybody controls — it follows its own width, and that follows the
+   * panel. A fraction of the screen was what this used to be, which on a short
+   * screen ran up behind the map and on a tall one left a band of room nobody
+   * asked for.
+   *
+   * Only while the map is in its corner. Carried off somewhere else it is no
+   * longer the thing the window has to stay clear of, and the old fraction is
+   * the better answer.
+   */
+  function pinnedHeight() {
+    const fallback = "38vh";
+    if (geometry.mapAt) return fallback;
+    const map = mapPanel.getBoundingClientRect();
+    if (map.height <= 0) return fallback;
+    const below = form.offsetHeight || 0;
+    const tall = window.innerHeight - below - map.bottom - BELOW_MAP;
+    // Never so short that there is nowhere to read, and never so tall that it
+    // swallows the room behind it.
+    const most = window.innerHeight * MAX_HEIGHT_FRACTION;
+    return Math.round(Math.max(MIN_HEIGHT, Math.min(tall, most))) + "px";
+  }
+
   function measureInput() {
     const tall = form.offsetHeight;
     if (tall > 0) desktop.style.setProperty("--input-height", tall + "px");
@@ -244,8 +742,12 @@ function makeApp(ctx, saved) {
   // some of the surface behind. These must agree with the ZOOM attribute's own
   // range, which is what actually refuses a bad value — a slider is a
   // convenience, not a rule.
-  const ZOOM_LEAST = 25;
-  const ZOOM_MOST = 400;
+  // How far a picture may be zoomed. Overwritten by the `hello` that arrives
+  // a moment later: the registry is what refuses a number outside the range,
+  // so it is what says where the slider ends. These two are what a wheel does
+  // before the world has said hello, and nothing else.
+  let zoomLeast = 25;
+  let zoomMost = 400;
 
   const geometry = {
     height: null,
@@ -270,11 +772,6 @@ function makeApp(ctx, saved) {
     // Null means "wherever the layout puts you", which is where they start.
     textAt: null,
     mapAt: null,
-    /// How icons are laid out: "default", "name", "arrival" or "grid".
-    ///
-    /// Still yours: which *order* you like to read a room in is a preference,
-    /// where each thing sits is the room's.
-    arrange: "default",
     /// Where windows have been put and how big they were made, by key.
     ///
     /// Windows stay yours. A window is something you opened, and two people
@@ -312,7 +809,6 @@ function makeApp(ctx, saved) {
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
-    if (typeof saved.arrange === "string") geometry.arrange = saved.arrange;
     if (saved.windows && typeof saved.windows === "object") {
       geometry.windows = saved.windows;
     }
@@ -358,6 +854,52 @@ function makeApp(ctx, saved) {
     }
   }
 
+  /**
+   * The order the server is laying the room's things out in.
+   *
+   * Held only so the Arrange menu can tick the one in force. The sorting
+   * itself is the server's: it knows the names, the arrival times and this
+   * preference, and it was sending a list for the page to reorder.
+   */
+  function applyArrange(how) {
+    if (typeof how !== "string") return;
+    arrange = how;
+  }
+
+  /**
+   * Which key does what, as the server last said.
+   *
+   * Filled in from the prefs message, and holding the defaults until one
+   * arrives so that a page which has only just opened still answers to the
+   * arrow keys. The server sends the whole set rather than the changes, so
+   * there is no merging to do and no second copy of the defaults to drift.
+   */
+  const keys = {
+    "history-back": "ArrowUp",
+    "history-forward": "ArrowDown",
+    "catch-up": "End",
+    "focus-input": "Escape",
+  };
+
+  /** Whether this keystroke is the one bound to `action`. */
+  function bound(event, action) {
+    // Plain keys only. A binding is one key's name, so a keystroke carrying a
+    // modifier is not that key however much the letter matches — otherwise
+    // Ctrl+E would be End, and every editing shortcut the browser has would
+    // start doing something else as well.
+    if (event.ctrlKey || event.metaKey || event.altKey) return false;
+    return event.key === keys[action];
+  }
+
+  function applyKeys(bindings) {
+    if (!bindings || typeof bindings !== "object") return;
+    for (const action of Object.keys(keys)) {
+      if (typeof bindings[action] === "string" && bindings[action]) {
+        keys[action] = bindings[action];
+      }
+    }
+  }
+
   function applySavedPrefs(ui) {
     if (!ui || typeof ui !== "object") return;
     if (typeof ui.height === "number") geometry.height = ui.height;
@@ -373,7 +915,6 @@ function makeApp(ctx, saved) {
     // is the two coming apart. So it goes back to being pinned, which is where
     // it started and is well defined.
     if (!geometry.pinned && !geometry.textAt) geometry.pinned = true;
-    if (typeof ui.arrange === "string") geometry.arrange = ui.arrange;
     // The column is already on screen by the time these arrive.
     if (lastContents) drawIcons(lastContents);
     applyGeometry();
@@ -448,6 +989,7 @@ function makeApp(ctx, saved) {
         geometry.pinnedWidth ? geometry.pinnedWidth + "px" : PINNED_WIDTH
       );
       measureInput();
+      style.setProperty("--text-height", pinnedHeight());
     } else if (floating) {
       // Out of the grid there is no row to take a size from, so it carries its
       // own. Minimised, it is only as tall as its bar.
@@ -842,7 +1384,32 @@ function makeApp(ctx, saved) {
 
   // A window sized on a large screen must not swallow a small one — and a
   // browser made narrower must not leave it hanging off the side.
+  /**
+   * Tell the server how big this window is.
+   *
+   * The one thing the browser knows that the world cannot: where a newly
+   * arrived icon goes is worked out where the arrangement lives, and the
+   * lattice it is worked out on is as wide as the screen it is drawn on.
+   *
+   * Debounced like a layout, and for the same reason: dragging a window edge
+   * fires this on every frame, and a message per pixel would be a message per
+   * pixel for a number that matters to nobody until something new arrives.
+   */
+  let screenSoon = null;
+  let screenSaid = "";
+  function tellScreen() {
+    if (screenSoon) stop(screenSoon);
+    screenSoon = after(400, function () {
+      screenSoon = null;
+      const said = window.innerWidth + "x" + window.innerHeight;
+      if (said === screenSaid) return;
+      screenSaid = said;
+      send({ type: "screen", w: window.innerWidth, h: window.innerHeight });
+    });
+  }
+
   bind(window, "resize", function () {
+    tellScreen();
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
     if (geometry.height !== null && geometry.height > ceiling) {
       geometry.height = Math.round(ceiling);
@@ -992,6 +1559,14 @@ function makeApp(ctx, saved) {
         if (typeof message.password_min === "number") {
           passwordMin = message.password_min;
         }
+        if (message.zoom) {
+          zoomLeast = message.zoom.least;
+          zoomMost = message.zoom.most;
+        }
+        if (message.grid) GRID = message.grid;
+        // How big this window is, so the server can work out where something
+        // newly arrived belongs. Sent again whenever it changes.
+        tellScreen();
         if (message.upload) {
           // Taken from the server rather than assumed, so the size this page
           // shrinks a picture to fit is the size the server will actually take.
@@ -1019,6 +1594,9 @@ function makeApp(ctx, saved) {
       case "editor":
         openEditor(message);
         break;
+      case "caption":
+        showCaption(message);
+        break;
       case "explorer":
         showExplorer(message);
         break;
@@ -1037,6 +1615,8 @@ function makeApp(ctx, saved) {
       case "prefs":
         applySavedPrefs(message.ui);
         applyTheme(message.theme);
+        applyArrange(message.arrange);
+        applyKeys(message.keys);
         break;
       case "pong":
         break;
@@ -1071,7 +1651,7 @@ function makeApp(ctx, saved) {
     // plain ground and the picture arrives underneath a moment later.
     showBackdrop(view);
 
-    drawIcons(view.contents);
+    drawIcons(view.things);
   }
 
   // ---- Who is here, on the title bar ----
@@ -1085,17 +1665,16 @@ function makeApp(ctx, saved) {
   // minimises the window. A span here would drag the window about and
   // minimise it when double-clicked.
 
-  /** Everyone standing here, newest arrival first. */
+  /**
+   * Everyone standing here, newest arrival first.
+   *
+   * As the server sent them. This used to be assembled here — the players
+   * picked out of one list, plus the ones the crowd had folded away, sorted by
+   * a comparator that also had to agree with the icon column's. A room arrives
+   * as two lists now, people and things, because they are drawn in two places.
+   */
   function whoIsHere(view) {
-    if (!view) return [];
-    const people = (view.contents || []).filter(function (c) {
-      return c.kind === "player";
-    });
-    // A crowded room has already had most of its people folded out of
-    // `contents` and into the crowd. Reading both keeps this strip agreeing
-    // with the count on the map about who is present.
-    if (view.crowd && view.crowd.members) people.push(...view.crowd.members);
-    return people.sort(newestFirst);
+    return (view && view.people) || [];
   }
 
   /** One face. */
@@ -1265,42 +1844,6 @@ function makeApp(ctx, saved) {
   /** The last set the server sent, so the column can be redrawn without it. */
   let lastContents = null;
 
-  /**
-   * The order icons are laid out in when nobody has moved them.
-   *
-   * "default" is the order the server sent, which is by dbref — the order they
-   * came into existence. That is not an order anybody chose, which is why the
-   * others are on offer.
-   */
-  function arranged(contents) {
-    const list = contents.slice();
-    if (geometry.arrange === "name") {
-      list.sort(function (a, b) {
-        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-      });
-    } else if (geometry.arrange === "arrival") {
-      list.sort(newestFirst);
-    }
-    return list;
-  }
-
-  /**
-   * Newest first, and anything that has never moved sorts last rather than
-   * pretending to have arrived at the dawn of the world.
-   *
-   * Lifted out of `arranged` when the title bar wanted the same order: two
-   * copies of a comparator are two chances for the icon column and the faces
-   * above it to disagree about who arrived when.
-   */
-  function newestFirst(a, b) {
-    const at = a.arrived || "";
-    const bt = b.arrived || "";
-    if (at === bt) return a.dbref - b.dbref;
-    if (!at) return 1;
-    if (!bt) return -1;
-    return bt < at ? -1 : 1;
-  }
-
   // ---- Where things sit, for everybody ----
   //
   // A desktop position used to be yours alone, kept in your own layout. It is
@@ -1412,7 +1955,12 @@ function makeApp(ctx, saved) {
    * snapping was the only thing that knew about it — and stopped being fine
    * the moment somebody else arrived and needed a slot of their own.
    */
-  const GRID = { step: 96, top: 90, left: 20, bottom: 140 };
+  // The lattice icons snap to, as the server draws it. Overwritten by the
+  // `hello` that arrives before any room does: where a *newly arrived* icon
+  // goes is decided there now, and two halves working from two copies of these
+  // numbers would put things in two different places. These are what the
+  // spacing is before the world has said, and nothing else.
+  let GRID = { step: 96, top: 90, left: 20, bottom: 140 };
 
   function perColumn() {
     return Math.max(
@@ -1427,6 +1975,27 @@ function makeApp(ctx, saved) {
     return {
       x: GRID.left + Math.floor(index / down) * GRID.step,
       y: GRID.top + (index % down) * GRID.step,
+    };
+  }
+
+  /**
+   * The nearest place on the lattice to where something was dropped.
+   *
+   * Every icon lands on the grid, whether it was put there by the Arrange menu
+   * or by hand. Dropped where the pointer stopped, two icons side by side sat
+   * a few pixels out from each other and the desktop looked like a shelf
+   * somebody had knocked — and the nudge needed to straighten one was smaller
+   * than the drag that starts a move.
+   *
+   * Clamped to the first slot rather than allowed to go negative: the column
+   * of icons starts where it starts, and behind it is the edge of the screen.
+   */
+  function nearestSlot(x, y) {
+    const across = Math.max(0, Math.round((x - GRID.left) / GRID.step));
+    const down = Math.max(0, Math.round((y - GRID.top) / GRID.step));
+    return {
+      x: GRID.left + across * GRID.step,
+      y: GRID.top + down * GRID.step,
     };
   }
 
@@ -1460,19 +2029,6 @@ function makeApp(ctx, saved) {
     );
   }
 
-  /**
-   * Where the room currently says each icon is.
-   *
-   * Read from the last room rather than kept, because the room is the record.
-   * Two copies of one answer would disagree the first time a push was missed.
-   */
-  function placedNow() {
-    const at = {};
-    for (const entry of lastContents || []) {
-      if (entry.at) at[entry.dbref] = entry.at;
-    }
-    return at;
-  }
 
   /**
    * Remember where a window was put and how big it was made.
@@ -1641,89 +2197,24 @@ function makeApp(ctx, saved) {
     );
   }
 
+
   /**
-   * Give an icon nobody has placed a slot of its own.
+   * The things in the room, in the order the server put them in.
    *
-   * Somebody who connects after the icons have been arranged has no position,
-   * so their icon fell back into the column — which is in the same corner the
-   * grid starts in, underneath the icons already there. A desktop that had
-   * been tidied got untidy again every time anybody arrived.
-   *
-   * Only once something *has* been placed: with an empty layout the column is
-   * the arrangement, and it neither overlaps nor needs help.
+   * Things only, and already sorted: who is standing here is drawn on the
+   * world window's title bar, and which order a room reads in is a preference
+   * the server holds and can therefore apply on the way out. The page used to
+   * filter the people out of one list and sort what was left.
    */
-  function placeNewcomers(entries) {
-    const placed = placedNow();
-    if (!Object.keys(placed).length) return;
-
-    const sizeOf = {};
-    for (const entry of entries) sizeOf[entry.dbref] = entry.size || 64;
-
-    // Where things already are, as the space they actually take up — not as
-    // the grid slot they happen to be nearest.
-    //
-    // Asking for the nearest slot was wrong in both directions. An icon
-    // dragged *between* slots claimed one and covered as many as four, so the
-    // ones beside it still read as free. And an icon dragged below the last
-    // row had no nearest slot at all: the answer was "not on the grid", which
-    // was then treated as "taking up no room", and the next thing to arrive
-    // was put straight on top of it. Dropping something while your own icon
-    // sat low on the desktop did exactly that, every time.
-    const boxes = [];
-    for (const key of Object.keys(placed)) {
-      boxes.push(iconBox(onScreen(placed[key], sizeOf[key]), sizeOf[key]));
-    }
-
-    const most = slotCount();
-    const fresh = [];
-    for (const entry of entries) {
-      if (placed[entry.dbref]) continue;
-      const size = sizeOf[entry.dbref];
-      // The first slot whose space is genuinely clear, which is the nearest
-      // one to where the grid starts — so a hole left by somebody who has
-      // gone is filled before the arrangement grows.
-      let slot = 0;
-      let at = slotAt(slot);
-      // Bounded by how many slots there are *plus* how many are being placed,
-      // rather than by the slot count alone. Stopping at the count left every
-      // icon past it holding the same position — which is stacking, the very
-      // thing this loop exists to avoid — where carrying on gives each one a
-      // place of its own, off the side of a full desktop.
-      const limit = most + entries.length;
-      while (slot < limit && boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
-        slot++;
-        at = slotAt(slot);
-      }
-      boxes.push(iconBox(at, size));
-      // Put there *now*, not when the room says so.
-      //
-      // Placed icons are positioned and unplaced ones are laid out by the icon
-      // column, and the two know nothing about each other — so an icon waiting
-      // for its position to come back from the server sits in the column,
-      // underneath whatever is already placed over that corner of the screen.
-      // A round trip is not long, but arriving is exactly when it happens: your
-      // own icon is new to every room you walk into.
-      entry.at = { x: at.x, y: at.y };
-      fresh.push({ dbref: entry.dbref, x: at.x, y: at.y });
-    }
-    // Told to the room, which sends it back and draws it. One extra turn, and
-    // in exchange there is one record of where things are rather than one per
-    // person looking.
-    reportPlaces(fresh);
-  }
-
-  function drawIcons(contents) {
-    // Things only. Who is standing here is drawn on the world window's title
-    // bar, and drawing them twice made the busiest part of the screen the one
-    // with the least in it that you could pick up and move.
-    lastContents = contents.filter(function (entry) {
-      return entry.kind !== "player";
-    });
-    const order = arranged(lastContents);
-    placeNewcomers(order);
-    spreadOut(order);
+  function drawIcons(things) {
+    lastContents = things || [];
+    // Nothing is placed here any more. Where something newly arrived belongs
+    // is the room's business and is settled before the room is sent, so an
+    // icon arrives with its position rather than being drawn in the column,
+    // moved by a message this page sent itself, and drawn again.
+    spreadOut(lastContents);
     icons.replaceChildren();
-    for (const entry of order) {
+    for (const entry of lastContents) {
       icons.appendChild(makeIcon(entry));
     }
   }
@@ -1891,10 +2382,12 @@ function makeApp(ctx, saved) {
       }
       // Told to the room, so it lands in the same place on every screen in it.
       // Pulled onto this screen first, so a thing cannot be pushed somewhere
-      // it can be seen from here and nowhere else.
+      // it can be seen from here and nowhere else — and onto the lattice, so
+      // that where it lands is a slot rather than wherever a hand stopped.
       const box = cell.getBoundingClientRect();
       const at = onScreen({ x: box.left, y: box.top }, cell.dataset.size);
-      reportPlaces([{ dbref: Number(dbref), x: at.x, y: at.y }]);
+      const slot = onScreen(nearestSlot(at.x, at.y), cell.dataset.size);
+      reportPlaces([{ dbref: Number(dbref), x: slot.x, y: slot.y }]);
     };
     cell.addEventListener("pointerup", drop);
     cell.addEventListener("pointercancel", drop);
@@ -1974,6 +2467,16 @@ function makeApp(ctx, saved) {
   // browser will not give us the event we lose nothing: the icons still drag,
   // and everything here can be reached by dragging them by hand.
 
+  /**
+   * The order the server is laying this room's things out in.
+   *
+   * Only so the menu can tick the one in force — the sorting is done before
+   * the room is sent. It arrives with the rest of the preferences, and is a
+   * choice from a list the server keeps rather than part of the layout blob,
+   * which the server stores and never reads.
+   */
+  let arrange = "default";
+
   const ARRANGEMENTS = [
     { key: "name", label: "Sort alphabetically" },
     { key: "arrival", label: "Sort by arrival time" },
@@ -1992,10 +2495,13 @@ function makeApp(ctx, saved) {
   function arrangeIcons(how) {
     if (how === "grid") {
       // Positions of its own, so it stays put rather than reflowing.
-      if (lastContents) snapToGrid(arranged(lastContents));
+      if (lastContents) snapToGrid(lastContents);
     } else {
-      geometry.arrange = how;
-      saveGeometry();
+      // Written to the character, the way the theme is: the server sorts the
+      // room on the way out, so the order it should use is something it has to
+      // know. The room comes back sorted a moment later and redraws itself.
+      arrange = how;
+      send({ type: "cmd", line: "@set me/ARRANGE=" + how, quiet: true });
       // Sorting puts everything back in the flow, which for a shared desktop
       // means telling the room to forget where things were rather than this
       // browser forgetting its own copy. `-1` is how the world spells "nobody
@@ -2081,7 +2587,7 @@ function makeApp(ctx, saved) {
     return ARRANGEMENTS.map(function (item) {
       return {
         label: item.label,
-        current: item.key === geometry.arrange && item.key !== "grid",
+        current: item.key === arrange && item.key !== "grid",
         run: function () {
           arrangeIcons(item.key);
         },
@@ -2199,23 +2705,55 @@ function makeApp(ctx, saved) {
     const name = field.dataset.attribute;
     const dbref = Number(field.dataset.dbref);
     if (!name || !field.dataset.editable) return [];
-    return [
+    // Which window it opens in comes with the attribute. The page used to
+    // decide, from its own list of which attributes describe a picture — a
+    // list that had to be kept in step with the registry by hand.
+    const opens = field.dataset.opens || "value";
+    const items = [
       {
         label: "Edit " + name,
         run: function () {
-          send({ type: "edit", dbref: dbref, kind: editorKindFor(name), what: name });
+          send({ type: "edit", dbref: dbref, kind: opens, what: name });
         },
       },
     ];
+    // Only on a picture, and only on one there is something to look at. The
+    // command is what does the work, so a terminal can ask for this too — the
+    // menu item is a way of typing it, not a second way of doing it.
+    if (opens === "picture" && field.dataset.described) {
+      items.push({
+        label: "Generate description",
+        run: function () {
+          send({ type: "cmd", line: "@caption #" + dbref, quiet: true });
+          // Said in the window at once, and replaced in the window when the
+          // words arrive. Nothing is asked for again and nothing is rebuilt:
+          // a window that tore itself down every few seconds while somebody
+          // waited was the whole of what was wrong with the first version.
+          sayCaptionIsComing(dbref);
+        },
+      });
+    }
+    return items;
   }
 
-  /** Attributes the picture editor is the right window for. */
-  const PICTURE_ATTRS = ["PICTURE", "ICON", "BACKGROUND", "ZOOM", "FOCUS_X", "FOCUS_Y"];
 
-  function editorKindFor(name) {
-    if (name === "SCRIPT") return "script";
-    if (PICTURE_ATTRS.indexOf(name) !== -1) return "picture";
-    return "value";
+  /**
+   * Whether any window is open on this object.
+   *
+   * A window's key carries the view it was opened as — `object:picture:7`,
+   * `object:properties:7` — and the caller here does not know which of those
+   * it is looking at, only which object. Asked by the dbref on the end rather
+   * than by building a key, because the alternative is knowing what the server
+   * decided to open it as.
+   */
+  function windowOpenFor(dbref) {
+    const tail = ":" + dbref;
+    for (const key of windows.keys()) {
+      if (typeof key === "string" && key.startsWith("object:") && key.endsWith(tail)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Double-clicking an object opens it, as on a desktop. */
@@ -2893,16 +3431,6 @@ function makeApp(ctx, saved) {
     return svg;
   }
 
-  /**
-   * How close and how far a map may be zoomed.
-   *
-   * The same two numbers the world holds, kept here so a button can be greyed
-   * out rather than pressed and refused. The world clamps regardless — this is
-   * what the page shows, not what it decides.
-   */
-  const MAP_CLOSEST = 1;
-  const MAP_FURTHEST = 5;
-
   function drawMap(view) {
     mapPanel.replaceChildren();
 
@@ -2953,7 +3481,7 @@ function makeApp(ctx, saved) {
     // Out one side of the name and in the other, which is the arrangement
     // every zoom control has: less on the left, more on the right, and the
     // thing being zoomed between them.
-    const zoomButton = function (mark, step, title) {
+    const zoomButton = function (mark, step, title, room) {
       const zoom = document.createElement("button");
       zoom.type = "button";
       zoom.className = "map-zoom";
@@ -2962,17 +3490,19 @@ function makeApp(ctx, saved) {
       zoom.setAttribute("aria-label", title);
       const wanted = view.radius + step;
       // Nothing beyond the ends. A control that is there and refuses is a
-      // control that has to be explained.
-      zoom.disabled = wanted < MAP_CLOSEST || wanted > MAP_FURTHEST;
+      // control that has to be explained. How far a map goes is the world's
+      // number, and the map says whether there is any left rather than making
+      // the page keep both ends of the range to compare against.
+      zoom.disabled = !room;
       zoom.addEventListener("click", function () {
         send({ type: "map_zoom", radius: wanted });
       });
       return zoom;
     };
 
-    heading.appendChild(zoomButton("\u2212", 1, "Show more, smaller"));
+    heading.appendChild(zoomButton("\u2212", 1, "Show more, smaller", view.can_further));
     heading.appendChild(label);
-    heading.appendChild(zoomButton("+", -1, "Show less, larger"));
+    heading.appendChild(zoomButton("+", -1, "Show less, larger", view.can_closer));
     // The pin sits out at the edge rather than in the row, so the three in the
     // middle stay centred on the map however wide the name happens to be.
     heading.appendChild(mapPin);
@@ -3074,13 +3604,20 @@ function makeApp(ctx, saved) {
     send({ type: "cmd", line: button.dataset.dir });
   });
 
-  // Double-clicking a room on the map opens it, the same way double-clicking
-  // anything else does. That is also how a room gets a background picture:
-  // the window that opens is a drop target like any other.
+  // Double-clicking a room on the map walks you there.
+  //
+  // It used to open the room, which is what double-clicking does everywhere
+  // else on this desktop — but a map is not a list of things, it is a picture
+  // of where you are, and the thing you want from a place you can see is to
+  // go to it. Opening one is still a right-click away, on the same menu every
+  // object has, and that is also how a room gets a background picture.
+  //
+  // The walking is the server's: `goto` works out the way before anybody
+  // moves, and refuses rather than getting halfway. The page only asks.
   bind(mapPanel, "dblclick", function (event) {
     const square = event.target.closest(".map-cell");
     if (!square || !square.dataset.dbref) return;
-    send({ type: "open", dbref: Number(square.dataset.dbref) });
+    walkTo(Number(square.dataset.dbref));
   });
 
   bind(mapPanel, "keydown", function (event) {
@@ -3088,8 +3625,23 @@ function makeApp(ctx, saved) {
     const square = event.target.closest(".map-cell");
     if (!square || !square.dataset.dbref) return;
     event.preventDefault();
-    send({ type: "open", dbref: Number(square.dataset.dbref) });
+    walkTo(Number(square.dataset.dbref));
   });
+
+  /** Ask to be walked to a room. */
+  function walkTo(dbref) {
+    // Out loud, like the arrow buttons beside it and like typing `north`.
+    //
+    // It used to go `quiet`, which hushes everything a command says to the
+    // person who sent it — right for a line the page sends on its own behalf,
+    // such as saving a field, and wrong for this, because arriving somewhere
+    // shows you where you are and that is the one thing that was being thrown
+    // away. Walking across the map moved the map and said nothing, while the
+    // arrow above it described the room. The refusals come back the same way
+    // too: "You do not know the way there." belongs where "You cannot go that
+    // way." already was.
+    send({ type: "cmd", line: "goto #" + dbref });
+  }
 
   // ---- Editors ----
   //
@@ -3325,7 +3877,7 @@ function makeApp(ctx, saved) {
     stage.addEventListener(
       "wheel",
       function (event) {
-        frame.zoom = clamp(frame.zoom - event.deltaY / 10, ZOOM_LEAST, ZOOM_MOST);
+        frame.zoom = clamp(frame.zoom - event.deltaY / 10, zoomLeast, zoomMost);
         redraw();
         // Only once it is doing something: a wheel over a window that is not
         // zooming should still scroll the window.
@@ -3341,11 +3893,11 @@ function makeApp(ctx, saved) {
     // everybody and is hard to be precise with.
     slider = document.createElement("input");
     slider.type = "range";
-    slider.min = ZOOM_LEAST;
-    slider.max = ZOOM_MOST;
+    slider.min = zoomLeast;
+    slider.max = zoomMost;
     slider.setAttribute("aria-label", "Zoom");
     slider.addEventListener("input", function () {
-      frame.zoom = clamp(slider.value, ZOOM_LEAST, ZOOM_MOST);
+      frame.zoom = clamp(slider.value, zoomLeast, zoomMost);
       redraw();
     });
     controls.appendChild(slider);
@@ -3599,6 +4151,87 @@ function makeApp(ctx, saved) {
     }
     status.textContent =
       "Saved " + lines.length + (lines.length === 1 ? " line." : " lines.");
+  }
+
+  /**
+   * A description a machine wrote, and the two answers to it.
+   *
+   * Paragraphs rather than one block of text: what comes back is prose with
+   * blank lines in it, and running that together would make it read worse than
+   * it is. Both buttons send the command that does the work, so a terminal has
+   * the same two answers by typing them.
+   */
+  function captionDraft(dbref, said) {
+    const block = document.createElement("div");
+    block.className = "detail-caption";
+
+    const what = document.createElement("p");
+    what.className = "detail-caption-what";
+    what.textContent = "Written from the picture:";
+    block.appendChild(what);
+
+    for (const paragraph of said.split(/\n\s*\n/)) {
+      const text = paragraph.trim();
+      if (!text) continue;
+      const line = document.createElement("p");
+      line.className = "detail-caption-text";
+      line.textContent = text;
+      block.appendChild(line);
+    }
+
+    const answers = document.createElement("div");
+    answers.className = "detail-caption-answers";
+    const answer = function (label, verb, className) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = label;
+      bind(button, "click", function () {
+        send({ type: "cmd", line: "@caption #" + dbref + "=" + verb, quiet: true });
+        // Straight back for the window, the way saving an attribute already
+        // does: what is drawn next should be what the world actually did.
+        after(120, function () {
+          send({ type: "open", dbref: dbref });
+        });
+      });
+      return button;
+    };
+    answers.appendChild(answer("Use this", "accept", "panel-button"));
+    answers.appendChild(answer("Discard", "discard", "panel-button panel-cancel"));
+    block.appendChild(answers);
+    return block;
+  }
+
+  /** Every open window's place for a description of this object. */
+  function captionSlots(dbref) {
+    return document.querySelectorAll('[data-caption-for="' + Number(dbref) + '"]');
+  }
+
+  /** Say one is being written, where the answer will appear. */
+  function sayCaptionIsComing(dbref) {
+    for (const slot of captionSlots(dbref)) {
+      slot.replaceChildren();
+      const waiting = document.createElement("p");
+      waiting.className = "detail-caption-waiting";
+      waiting.textContent = "Looking at the picture\u2026";
+      slot.appendChild(waiting);
+    }
+  }
+
+  /**
+   * A description has been written, or has failed to be.
+   *
+   * Put into the window that is already open rather than arriving as a new
+   * one. Empty text means it did not work — the reason went to the log — and
+   * clears the waiting line, which would otherwise sit there for ever.
+   */
+  function showCaption(message) {
+    const dbref = Number(message.dbref);
+    const said = message.text || "";
+    for (const slot of captionSlots(dbref)) {
+      slot.replaceChildren();
+      if (said) slot.appendChild(captionDraft(dbref, said));
+    }
   }
 
   /** A line of explanation inside a window. */
@@ -4073,9 +4706,32 @@ function makeApp(ctx, saved) {
           image.className = "detail-art";
           image.setAttribute("role", "img");
           image.setAttribute("aria-label", view.name);
+          // The same right-click the portrait answers. This window is where
+          // somebody looking at a picture actually is, so it is the first place
+          // they try to ask for anything about it — and until this was here
+          // the browser's own menu came up instead.
+          image.dataset.dbref = view.dbref;
+          image.dataset.attribute = view.picture_attr || "PICTURE";
+          image.dataset.opens = "picture";
+          if (view.describable) image.dataset.described = "1";
+          if (view.mine) {
+            image.dataset.editable = "1";
+            image.title = "Right-click to adjust the zoom and centring, or to \
+have a description written";
+          }
           showWhole(image, view.picture);
           sizeToPicture(image, view.picture);
           made.body.appendChild(image);
+          // Where a description lands if one is asked for from here. Empty it
+          // draws as nothing at all, so the window is still a picture and
+          // nothing else until there is something to decide about — and
+          // without it the menu item above would be a gesture with no answer
+          // anywhere near where it was made.
+          const waiting = document.createElement("div");
+          waiting.className = "detail-caption-slot";
+          waiting.dataset.captionFor = view.dbref;
+          if (view.caption) waiting.appendChild(captionDraft(view.dbref, view.caption));
+          made.body.appendChild(waiting);
         } else {
           made.body.appendChild(describe(view));
         }
@@ -4136,29 +4792,16 @@ function makeApp(ctx, saved) {
   // Inventory first, because it is where the window opens: the row reads left
   // to right in the order somebody meets it.
 
-  const PERSON_PANES = [
-    { key: "contents", label: "Inventory" },
-    { key: "properties", label: "Properties" },
-    { key: "profiles", label: "Profiles" },
-    { key: "history", label: "History" },
-  ];
-
   /**
-   * The same window for a place, with what only fits a person left out.
+   * Which row of tabs this window gets, as the object described itself.
    *
-   * No profiles: a room is not allowed to do anything, so there is nothing to
-   * list. And "Contents" rather than "Inventory", because a room does not
-   * carry what is in it — people are standing in it.
+   * The page used to keep both lists and choose between them by looking at
+   * which kind of window it was drawing. Which tabs a thing has is a question
+   * about the thing — a place holds no profiles, and does not carry what is in
+   * it — so it is answered where the rest of that is known.
    */
-  const ROOM_PANES = [
-    { key: "contents", label: "Contents" },
-    { key: "properties", label: "Properties" },
-    { key: "history", label: "History" },
-  ];
-
-  /** Which row of icons this kind of thing gets. */
   function panesFor(view) {
-    return view.view === "room" ? ROOM_PANES : PERSON_PANES;
+    return view.panes || [];
   }
 
   /**
@@ -4551,7 +5194,10 @@ function makeApp(ctx, saved) {
         line.className = "person-line person-line-" + (row.group || "other");
         const when = document.createElement("span");
         when.className = "person-when";
-        when.textContent = shortWhen(row.at);
+        // As the server wrote it. The page used to cut the day and the time
+        // out of the full stamp by character offset, which is a second place
+        // that knew the shape of a timestamp the log writes.
+        when.textContent = row.when || row.at;
         when.title = row.at;
         const what = document.createElement("span");
         what.className = "person-what";
@@ -4559,38 +5205,14 @@ function makeApp(ctx, saved) {
         line.append(when, what);
         list.appendChild(line);
       }
-      if (foot) {
-        // Two halves with two different reaches, said plainly rather than left
-        // to look like an empty week: what was said is kept for a few days and
-        // then thrown away, and what was done to objects is in the change log
-        // and goes back to the beginning of the world.
-        // A place remembers as far back as the change log goes, which is to
-        // the beginning of the world — nothing about it was written for this,
-        // so nothing about it is thrown away.
-        if (view.kept_days === null || view.kept_days === undefined) {
-          foot.textContent = "What has come and gone here, as far back as this world goes.";
-        } else {
-          foot.textContent = view.full
-            ? "Speech and connections are kept for " + view.kept_days + " days."
-            : "You may see when " + view.name + " was connected, and no more.";
-        }
-      }
+      // What this list is and how far back it goes. Said by the half that
+      // decided both: how long anything is kept, and how much of it this
+      // person may see. The page used to pick between three sentences by
+      // reading a permission flag and a number of days.
+      if (foot) foot.textContent = view.about || "";
     }
   }
 
-  /**
-   * A timestamp somebody can read at a glance.
-   *
-   * The whole of it is on the row's title, so the exact moment is one hover
-   * away — but a column of forty full RFC 3339 stamps is a column nobody reads.
-   */
-  function shortWhen(at) {
-    if (typeof at !== "string") return "";
-    const day = at.slice(5, 10).replace("-", "/");
-    const time = at.slice(11, 16);
-    if (!day || !time) return at;
-    return day + " " + time;
-  }
 
   // ---- Saying one thing ----
   //
@@ -4635,6 +5257,19 @@ function makeApp(ctx, saved) {
     ok.addEventListener("click", made.close);
     row.appendChild(ok);
     made.body.appendChild(row);
+
+    // Told how long to stay, for an answer worth seeing and not worth keeping:
+    // a walk that could not be made says so and then gets out of the way.
+    // Nothing is lost by it going — the reason it appeared is that something
+    // did not happen, and that is still true afterwards.
+    if (typeof message.seconds === "number" && message.seconds > 0) {
+      after(message.seconds * 1000, function () {
+        // Only if it is still the window this was about. Anything else has
+        // replaced it, and taking that away would be taking away somebody
+        // else's message.
+        if (windows.get(DIALOG) === made.panel) made.close();
+      });
+    }
 
     // Announced rather than merely drawn, so a screen reader says it instead
     // of leaving somebody to notice a window has appeared.
@@ -4871,10 +5506,9 @@ function makeApp(ctx, saved) {
       for (const one of rows) parts.list.appendChild(explorerRow(one));
     }
 
-    const counted = rows.length + (view.capped ? "+" : "");
-    parts.foot.textContent = view.done
-      ? counted + " found"
-      : counted + " found · searching " + (view.looked || 0) + "…";
+    // How many, and whether the walk is still going: the count, the cap and
+    // how far it has got are all the server's, so the sentence is too.
+    parts.foot.textContent = view.tally || "";
   }
 
   function explorerNote(text) {
@@ -5257,7 +5891,9 @@ function makeApp(ctx, saved) {
           read: settings.read || "",
           write: settings.write || "",
           delete: settings["delete"] || "",
-          priority: Number(settings.priority) || 5,
+          // Nothing rather than a default of its own: an empty box is the
+          // absence of a choice, and the profile keeps the priority it had.
+          priority: Number(settings.priority) || 0,
           hosts: settings.hosts || "",
           allow: settings.allow || "",
           deny: settings.deny || "",
@@ -5424,13 +6060,6 @@ function makeApp(ctx, saved) {
     }
   }
 
-  const PROFILE_SCOPES = [
-    ["nothing", "nothing"],
-    ["own", "their own things"],
-    ["not_gods", "everything but God’s"],
-    ["everything", "everything"],
-  ];
-
   function drawProfileSettings(parts, view, draft, locked) {
     const wrap = document.createElement("div");
     wrap.className = "profiles-settings";
@@ -5460,11 +6089,14 @@ function makeApp(ctx, saved) {
       const pick = document.createElement("select");
       pick.disabled = locked;
       pick.dataset.setting = key;
-      for (const [value, words] of PROFILE_SCOPES) {
+      // The reaches, as the server names them. Their wire values are a Rust
+      // enum's own spelling, so a list here was a copy of something this page
+      // has no way to check it still agrees with.
+      for (const scope of view.scopes || []) {
         const choice = document.createElement("option");
-        choice.value = value;
-        choice.textContent = words;
-        choice.selected = settings[key] === value;
+        choice.value = scope.value;
+        choice.textContent = scope.words;
+        choice.selected = settings[key] === scope.value;
         pick.appendChild(choice);
       }
       line(label, pick);
@@ -5556,26 +6188,6 @@ function makeApp(ctx, saved) {
   /** The pending "did it actually start?" check. */
   let tubeWatch = null;
 
-  /**
-   * The video a link names, if it names one.
-   *
-   * Strict about the identifier rather than trusting the address it came from:
-   * whatever is written in a playlist ends up inside a request to somebody
-   * else's site, and eleven characters of a known alphabet is the whole of
-   * what a video is called.
-   */
-  function youtubeId(url) {
-    const text = String(url || "");
-    let found = "";
-    const short = text.match(/^https?:\/\/(?:www\.)?youtu\.be\/([^?&/]+)/i);
-    const watch = text.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch\?(?:.*&)?v=([^&]+)/i);
-    const embed = text.match(/^https?:\/\/(?:www\.)?youtube\.com\/(?:embed|shorts|live)\/([^?&/]+)/i);
-    if (short) found = short[1];
-    else if (watch) found = watch[1];
-    else if (embed) found = embed[1];
-    if (!found) return "";
-    return /^[A-Za-z0-9_-]{6,20}$/.test(found) ? found : "";
-  }
 
   /** Fetch their player, once, the first time one is actually wanted. */
   function loadYouTube() {
@@ -5697,11 +6309,6 @@ function makeApp(ctx, saved) {
   let hlsPlaying = null;
   let hlsFor = "";
 
-  function isHls(url) {
-    if (typeof url !== "string") return false;
-    return /\.m3u8(\?|#|$)/i.test(url.split("#")[0]);
-  }
-
   /** Whether this browser needs help with one. */
   function needsHls() {
     return !videoBox.canPlayType("application/vnd.apple.mpegurl");
@@ -5765,13 +6372,6 @@ function makeApp(ctx, saved) {
   /** Where their player last said it was, because asking returns a promise. */
   let vimeoAt = 0;
 
-  function vimeoId(url) {
-    if (typeof url !== "string") return "";
-    const found =
-      url.match(/player\.vimeo\.com\/video\/(\d+)/i) ||
-      url.match(/vimeo\.com\/(?:channels\/[\w-]+\/)?(\d+)/i);
-    return found ? found[1] : "";
-  }
 
   function loadVimeo() {
     if (vimeoPlayer || document.getElementById("vimeo-api")) return;
@@ -5847,26 +6447,37 @@ function makeApp(ctx, saved) {
   }
 
   /** Whether what is playing is something to look at. */
-  function watchable(track) {
-    if (!track) return false;
-    // Either the server said so — it stored the file and knows its type — or
-    // the address ends in something only a picture ends in. The server has
-    // nothing to go on for a written URL but the text of it, so that half is
-    // worked out here.
-    return (
-      !!track.video ||
-      !!youtubeId(track.src) ||
-      !!vimeoId(track.src) ||
-      isHls(track.src) ||
-      looksWatchable(track.src)
-    );
+  /**
+   * What kind of thing a track is, as the server read it.
+   *
+   * `youtube`, `vimeo`, `hls`, `video` or `audio`. The page used to work this
+   * out itself with four families of regular expression over the same text —
+   * and the comment on the one it kept conceded the point: the server has
+   * nothing to go on for a written address but its text, and neither has the
+   * page. Only one of them needs to know.
+   */
+  function kindOf(track) {
+    return (track && track.kind) || "audio";
   }
 
-  /** Whether a written address looks like something with a picture in it. */
-  function looksWatchable(url) {
-    if (typeof url !== "string") return false;
-    const path = url.split("?")[0].split("#")[0].toLowerCase();
-    return /\.(mp4|webm|ogv|m4v|mov)$/.test(path);
+  /** The id inside a YouTube address, or nothing if it is not one. */
+  function youtubeId(track) {
+    return kindOf(track) === "youtube" ? track.id || "" : "";
+  }
+
+  /** The same for Vimeo. */
+  function vimeoId(track) {
+    return kindOf(track) === "vimeo" ? track.id || "" : "";
+  }
+
+  /** A live stream, which needs a player a browser may not have. */
+  function isHls(track) {
+    return kindOf(track) === "hls";
+  }
+
+  /** Whether there is anything to look at, as opposed to only to hear. */
+  function watchable(track) {
+    return !!track && kindOf(track) !== "audio";
   }
 
   /**
@@ -6004,7 +6615,7 @@ function makeApp(ctx, saved) {
     if (!wanted) return;
     // Sixteen by nine unless our own element has read a real shape, which it
     // only has for something it is playing itself.
-    const ours = videoBox && videoBox.videoWidth > 0 && !youtubeId(track.src);
+    const ours = videoBox && videoBox.videoWidth > 0 && !youtubeId(track);
     sizeToStage(stage, ours ? videoBox.videoWidth : 16, ours ? videoBox.videoHeight : 9);
     dressStage(panel, track);
   }
@@ -6025,7 +6636,7 @@ function makeApp(ctx, saved) {
   function dressStage(panel, track) {
     const poster = panel.querySelector(".media-poster");
     if (!poster) return;
-    const video = youtubeId(track.src);
+    const video = youtubeId(track);
     // Only while there is nothing over it. Once the picture is playing the
     // screen covers the stage, and a poster underneath is bytes fetched for
     // something nobody can see.
@@ -6047,8 +6658,8 @@ function makeApp(ctx, saved) {
    */
   function screenHasSomething(track) {
     if (!track) return false;
-    if (youtubeId(track.src)) return !!tubePlayer;
-    if (vimeoId(track.src)) return !!vimeoPlayer;
+    if (youtubeId(track)) return !!tubePlayer;
+    if (vimeoId(track)) return !!vimeoPlayer;
     return !!(videoBox && videoBox.src);
   }
 
@@ -6076,7 +6687,7 @@ function makeApp(ctx, saved) {
     // A live stream is a playlist of pieces rather than a file, and how it is
     // handed to the element depends on the browser — so that path says whether
     // it is ready rather than assuming it.
-    if (isHls(want)) {
+    if (isHls(track)) {
       if (!followHls(want)) return;
     } else {
       stopHls();
@@ -6115,11 +6726,11 @@ function makeApp(ctx, saved) {
   function startWhereWeStand() {
     const track = playingTrack();
     if (!track) return;
-    if (youtubeId(track.src)) {
+    if (youtubeId(track)) {
       if (tubePlayer && tubeReady && tubePlayer.playVideo) tubePlayer.playVideo();
       return;
     }
-    if (vimeoId(track.src)) {
+    if (vimeoId(track)) {
       if (vimeoPlayer && vimeoReady && vimeoPlayer.play) {
         vimeoPlayer.play().catch(function () {});
       }
@@ -6147,8 +6758,8 @@ function makeApp(ctx, saved) {
    */
   function showAStill(track) {
     if (!track || !videoBox) return;
-    if (youtubeId(track.src) || vimeoId(track.src)) return;
-    if (!watchable(track) || isHls(track.src)) return;
+    if (youtubeId(track) || vimeoId(track)) return;
+    if (!watchable(track) || isHls(track)) return;
     const want = new URL(track.src, location.href).href;
     if (videoBox.src !== want) videoBox.src = want;
   }
@@ -6290,7 +6901,7 @@ function makeApp(ctx, saved) {
   /** Whether what is playing is a YouTube link, and which video. */
   function tubeNow() {
     const track = playingTrack();
-    return track ? youtubeId(track.src) : "";
+    return track ? youtubeId(track) : "";
   }
 
   /** How long the track is, once whoever is playing it has found out. */
@@ -6323,7 +6934,7 @@ function makeApp(ctx, saved) {
     // Something with a picture that a browser will play for us: our own
     // element, which plays the sound along with it. Before the YouTube check
     // because it is a different kind of source, not a different provider.
-    if (!youtubeId(track.src) && !vimeoId(track.src) && watchable(track)) {
+    if (!youtubeId(track) && !vimeoId(track) && watchable(track)) {
       if (!jukebox.paused) jukebox.pause();
       stopTube();
       stopVimeo();
@@ -6332,7 +6943,7 @@ function makeApp(ctx, saved) {
       return;
     }
     stopVideo();
-    const onVimeo = vimeoId(track.src);
+    const onVimeo = vimeoId(track);
     if (onVimeo) {
       if (!jukebox.paused) jukebox.pause();
       stopTube();
@@ -6343,7 +6954,7 @@ function makeApp(ctx, saved) {
     stopVimeo();
     // One at a time, whichever it is. Two players both believing they are the
     // one playing is two songs at once.
-    const video = youtubeId(track.src);
+    const video = youtubeId(track);
     if (video) {
       if (!jukebox.paused) jukebox.pause();
       followTube(video, soundShouldBe());
@@ -6400,7 +7011,7 @@ function makeApp(ctx, saved) {
     // reported rather than asked for when it is wanted. Corrected by seeking,
     // like YouTube and for the same reason.
     const track = playingTrack();
-    if (track && vimeoId(track.src)) {
+    if (track && vimeoId(track)) {
       if (!vimeoPlayer || !vimeoReady) return;
       if (Math.abs(vimeoAt - soundShouldBe()) > 1.5) {
         vimeoPlayer.setCurrentTime(Math.max(0, soundShouldBe())).catch(function () {});
@@ -6440,7 +7051,7 @@ function makeApp(ctx, saved) {
    */
   function ourPlayer() {
     const track = playingTrack();
-    if (!track || youtubeId(track.src) || vimeoId(track.src)) return null;
+    if (!track || youtubeId(track) || vimeoId(track)) return null;
     return watchable(track) ? videoBox : jukebox;
   }
 
@@ -6812,6 +7423,23 @@ function makeApp(ctx, saved) {
     return wrap;
   }
 
+  /**
+   * The class for a colour a script named, or nothing.
+   *
+   * The *names* are the server's business: it holds the list, it refuses
+   * anything not on it, and it normalises what it does accept — so a copy of
+   * the list here would be a second place to keep it in step, and the page
+   * would be checking something that has already been checked.
+   *
+   * What is left is the page's own business and stays: a class name is
+   * lowercase letters and nothing else. That is not a list of colours, it is
+   * the shape of a class, and it is what keeps text from a script out of the
+   * stylesheet however the list grows.
+   */
+  function colourClass(prefix, name) {
+    return /^[a-z]+$/.test(String(name || "")) ? prefix + name : "";
+  }
+
   function openPanel(view) {
     const chosen = new Set();
 
@@ -6827,6 +7455,20 @@ function makeApp(ctx, saved) {
 
     opening.set(made.key, view);
 
+    // What the panel says now, above what it is made of. A title says what a
+    // window *is*; a read-out says what it currently reads, and a window behind
+    // another one has no title showing at all.
+    if (view.display) {
+      const readout = document.createElement("div");
+      readout.className = "panel-display";
+      readout.textContent = view.display;
+      // Read out as one thing when it changes, rather than letter by letter as
+      // a keypad is pressed.
+      readout.setAttribute("role", "status");
+      readout.setAttribute("aria-live", "polite");
+      made.body.appendChild(readout);
+    }
+
     const items = document.createElement("div");
     items.className =
       view.layout === "thumbnails" ? "panel-thumbnails" : "panel-list";
@@ -6837,6 +7479,13 @@ function makeApp(ctx, saved) {
       items.classList.add("panel-grid");
       items.style.gridTemplateColumns = "repeat(" + view.columns + ", 1fr)";
     }
+    // Round things are a board of counters rather than a list of boxes, and
+    // the colour behind them belongs to the items alone: the buttons keep the
+    // window's own ground, being the window's furniture and not the script's
+    // picture.
+    if (view.shape === "round") items.classList.add("panel-round");
+    const ground = colourClass("panel-ground-", view.ground);
+    if (ground) items.classList.add(ground);
 
     for (const entry of view.items || []) {
       const cell = document.createElement("div");
@@ -6851,9 +7500,30 @@ function makeApp(ctx, saved) {
         cell.appendChild(art);
       }
       if (entry.mark) cell.classList.add("marked");
+      const colour = colourClass("panel-colour-", entry.colour);
+      if (colour) {
+        cell.classList.add("panel-coloured", colour);
+      }
       const label = document.createElement("span");
       label.className = "panel-label";
       label.textContent = entry.label;
+      // A *round* coloured thing wears its label as its name rather than
+      // across its face: a counter with a letter printed on it is not a
+      // counter. The name still reaches anybody who cannot see the colour — a
+      // screen reader, or a pointer resting on it — which is the whole reason
+      // the script still says what the piece is.
+      //
+      // Shape decides it, not colour, and that is the correction. The rule
+      // used to be "coloured means unlabelled", which is true of a disc and
+      // false of every square: a keypad came out as sixteen blank tiles, each
+      // knowing perfectly well that it was a 7. A square is a box, and a box
+      // with something written on it is the ordinary case — a key, a tile, a
+      // swatch with its name on it.
+      if (colour && entry.label && view.shape === "round") {
+        cell.setAttribute("aria-label", entry.label);
+        cell.title = entry.label;
+        label.classList.add("panel-label-quiet");
+      }
       cell.appendChild(label);
       if (entry.sub) {
         const sub = document.createElement("span");
@@ -6956,12 +7626,25 @@ function makeApp(ctx, saved) {
       shown.className = "detail-portrait";
       shown.setAttribute("role", "img");
       shown.setAttribute("aria-label", view.name);
-      shown.dataset.attribute = "PICTURE";
+      // Which attribute this is comes from the server. A room wears its
+      // picture as `BACKGROUND` and everything else as `PICTURE`, and saying
+      // `PICTURE` for both meant a room's right-click offered to edit an
+      // attribute the room does not have.
+      shown.dataset.attribute = view.picture_attr || "PICTURE";
       shown.dataset.dbref = view.dbref;
+      shown.dataset.opens = "picture";
+      if (view.describable) {
+        // Only a picture with bytes of its own can be handed to something that
+        // looks at pictures. One that shipped with the server is a URL and
+        // nothing else, and offering to describe it would be an offer that
+        // failed when taken up.
+        shown.dataset.described = "1";
+      }
       if (view.mine) {
         shown.dataset.editable = "1";
         shown.tabIndex = 0;
-        shown.title = "Right-click to adjust the zoom and centring";
+        shown.title = "Right-click to adjust the zoom and centring, or to \
+have a description written";
       }
       paint(shown, art, view);
 
@@ -6997,6 +7680,21 @@ function makeApp(ctx, saved) {
       desc.textContent = view.desc;
       words.appendChild(desc);
     }
+
+    // A description written from the picture, waiting to be decided about.
+    //
+    // Under the description it would replace rather than beside it, so the two
+    // can be read one after the other — which is the decision being asked for.
+    // Only sent to somebody who may change the object, so its being here at all
+    // means they are the person who can answer.
+    // Always here, even when empty: it is where a description lands when one
+    // arrives, and something that has to be created first is something that
+    // cannot be filled without rebuilding the window around it.
+    const slot = document.createElement("div");
+    slot.className = "detail-caption-slot";
+    slot.dataset.captionFor = view.dbref;
+    if (view.caption) slot.appendChild(captionDraft(view.dbref, view.caption));
+    words.appendChild(slot);
 
     // What this person is allowed to do, named rather than described. Sent
     // only to the person themselves and to anybody who may look at profiles at
@@ -7050,10 +7748,20 @@ function makeApp(ctx, saved) {
       wrap.appendChild(heading2(view.mine ? "Settings" : "Details"));
       const table = document.createElement("dl");
       table.className = "detail-attrs";
+      // Most of what an object has is nothing. A thing fresh out of `@create`
+      // carries ten settings and six of them are empty — the two failure
+      // messages, the two other people see, the long text, and who may see it
+      // — so the list somebody reads to find `DESC` is mostly rows saying "—".
+      // They are hidden rather than dropped: an empty setting is still a
+      // setting, and somebody who wants to write one has to be able to find it.
+      let empties = 0;
       for (const attribute of view.attributes) {
+        const bare = !String(attribute.value || "").trim();
+        if (bare) empties += 1;
         const name = document.createElement("dt");
         name.textContent = attribute.name;
         if (attribute.about) name.title = attribute.about;
+        if (bare) name.classList.add("attr-empty");
 
         const value = document.createElement("dd");
         // What a right-click needs to know, on the row rather than in a
@@ -7061,6 +7769,16 @@ function makeApp(ctx, saved) {
         // change it — which the server has already decided.
         value.dataset.attribute = attribute.name;
         value.dataset.dbref = view.dbref;
+        // And which window it opens in, which the server also decides: a
+        // script wants the script editor, anything describing a picture wants
+        // the picture editor, and everything else wants a box.
+        value.dataset.opens = attribute.opens || "value";
+        // And whether there is a picture behind it worth handing to something
+        // that looks at pictures. A room wears its scene as a setting rather
+        // than as a portrait, and the row for it offered to edit the address
+        // and nothing else — while the same picture at the top of the same
+        // window offered to have it described.
+        if (attribute.described) value.dataset.described = "1";
         if (attribute.editable) {
           value.dataset.editable = "1";
           value.appendChild(editorFor(view.dbref, attribute));
@@ -7073,7 +7791,13 @@ function makeApp(ctx, saved) {
           value.textContent = attribute.value || "—";
           value.classList.add("detail-fixed");
         }
+        if (bare) value.classList.add("attr-empty");
         table.append(name, value);
+      }
+      // Only when there is something to show. A checkbox that reveals nothing
+      // is a control that has to be tried before it can be understood.
+      if (empties > 0) {
+        wrap.appendChild(emptyAttributesToggle(table, empties));
       }
       wrap.appendChild(table);
     }
@@ -7082,22 +7806,42 @@ function makeApp(ctx, saved) {
   }
 
   /**
+   * The checkbox that brings the empty settings back.
+   *
+   * Off when the window opens, every time. It is a way of looking at
+   * something rather than a setting of its own, and one that remembered
+   * itself would be a fourth thing to explain in a window that is already a
+   * list of things to explain.
+   */
+  function emptyAttributesToggle(table, empties) {
+    const row = document.createElement("label");
+    row.className = "detail-attrs-toggle";
+
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    bind(box, "change", function () {
+      table.classList.toggle("showing-empty", box.checked);
+    });
+
+    const said = document.createElement("span");
+    said.textContent =
+      empties === 1 ? "Show 1 empty setting" : "Show " + empties + " empty settings";
+
+    row.append(box, said);
+    return row;
+  }
+
+  /**
    * The name of a thing, and a way to change it.
    *
-   * Sends `@name`, which is what a person would type — the same path, the same
-   * permission check, the same refusals. Two things it has to get right that
-   * are not obvious:
-   *
-   * The **aliases go with it.** `@name` takes a name and its aliases together
-   * and omitting the aliases clears them, which is the only way to clear them
-   * and must stay so. Sending the name alone would take a lamp that answered
-   * to `lantern` and leave it answering to nothing, silently, as a side effect
-   * of correcting a typo.
-   *
-   * And a name **may contain a semicolon**, which `@name` reads as the start
-   * of the aliases. There is no way to escape one, so a name with a semicolon
-   * in it cannot be sent through this command — refused here, where the reason
-   * can be given, rather than sent and quietly cut in half.
+   * The name and the other names it answers to travel as themselves. They used
+   * to be assembled into the line a person would type, which is the same path
+   * and the same permission check — and which put two facts about a *command*
+   * in the browser: that the two are separated by semicolons and that leaving
+   * the aliases out clears them, so the page had to send them back every time
+   * or silently take a lamp that answered to `lantern` and leave it answering
+   * to nothing. A name with a semicolon in it had to be refused for the same
+   * reason, and now needs no rule at all.
    */
   function nameField(view) {
     const row = document.createElement("div");
@@ -7124,22 +7868,22 @@ function makeApp(ctx, saved) {
         field.value = last;
         return;
       }
-      if (wanted.indexOf(";") !== -1) {
-        write("A name cannot contain a semicolon.", "error");
-        field.value = last;
-        return;
-      }
       last = wanted;
-      const spec = (view.aliases || []).length
-        ? wanted + ";" + view.aliases.join(";")
-        : wanted;
-      send({ type: "cmd", quiet: true, line: "@name #" + view.dbref + "=" + spec });
-      // Asked for again, so the window shows the name the world actually took
-      // — which is not always the one that was typed at it. A player name
-      // already in use is refused, and the field must not go on showing it.
-      after(120, function () {
-        send({ type: "open", dbref: view.dbref });
+      // The name and the other names it answers to, as themselves. This used
+      // to be a line of command text built here — which meant knowing
+      // that they are separated by semicolons, that leaving the aliases out
+      // clears them, and therefore that a name may not contain one. None of
+      // that is a fact about a name.
+      send({
+        type: "set_name",
+        dbref: view.dbref,
+        name: wanted,
+        aliases: view.aliases || [],
       });
+      // The answer is the window again, so it shows the name the world
+      // actually took — which is not always the one that was typed at it. A
+      // player name already in use is refused, and the field must not go on
+      // showing it.
     };
 
     field.addEventListener("change", save);
@@ -7193,10 +7937,10 @@ function makeApp(ctx, saved) {
       const old = fields.old.value;
       const fresh = fields.fresh.value;
 
-      // `@password old=new` is split on the first = and both halves are
-      // trimmed, so a password holding either would be silently changed into a
-      // different one — which is a lockout, not a cosmetic problem. Refused
-      // here, with the reason, rather than discovered at the next login.
+      // Typed twice and not the same is a slip, and saying so here saves a
+      // round trip to be told what the page can already see. How long a
+      // password must be comes from the server, which is the half that
+      // refuses a short one.
       if (fresh !== fields.again.value) {
         write("Those two are not the same password.", "error");
         return;
@@ -7205,16 +7949,11 @@ function makeApp(ctx, saved) {
         write("A password must be at least " + passwordMin + " characters.", "error");
         return;
       }
-      if (old.indexOf("=") !== -1 || fresh.indexOf("=") !== -1) {
-        write("A password cannot contain an = sign.", "error");
-        return;
-      }
-      if (fresh !== fresh.trim() || old !== old.trim()) {
-        write("A password cannot begin or end with a space.", "error");
-        return;
-      }
-
-      send({ type: "cmd", line: "@password " + old + "=" + fresh });
+      // The two of them, as themselves. The line this replaced was split on
+      // its first `=` and both halves trimmed, so the page refused a password
+      // holding either — a rule about the shape of a command, enforced in a
+      // browser against a password nobody else was ever going to read.
+      send({ type: "set_password", old: old, new: fresh });
       // Emptied at once. The world window will say whether it worked.
       fields.old.value = "";
       fields.fresh.value = "";
@@ -7412,16 +8151,44 @@ function makeApp(ctx, saved) {
     // that holds two lines, Up means "the line above" whenever there is one —
     // so history is only reached from the top of what has been typed, which is
     // where somebody pressing Up for an old command already is.
-    if (event.key === "ArrowUp" && historyAt > 0 && atEdge(input, "start")) {
+    if (bound(event, "history-back") && historyAt > 0 && atEdge(input, "start")) {
       event.preventDefault();
       historyAt -= 1;
       input.value = history[historyAt];
       growInput();
-    } else if (event.key === "ArrowDown" && atEdge(input, "end")) {
+    } else if (bound(event, "history-forward") && atEdge(input, "end")) {
       event.preventDefault();
       historyAt = Math.min(historyAt + 1, history.length);
       input.value = historyAt === history.length ? "" : history[historyAt];
       growInput();
+    } else if (bound(event, "catch-up") && !following && atEdge(input, "end")) {
+      // The same bargain the arrows make: the key belongs to the text first.
+      // End on its default binding means "the end of this line" to anybody
+      // typing, and only means "the end of the log" once there is no line
+      // left to go to the end of.
+      event.preventDefault();
+      catchUp();
+    }
+  });
+
+  // The two that work from anywhere, because the thing they do is not about
+  // the typing box. Bound on the window rather than the box so that somebody
+  // who has clicked on the map or an icon can still reach them.
+  bind(window, "keydown", function (event) {
+    if (event.target === input) return;
+    if (bound(event, "catch-up") && !following) {
+      event.preventDefault();
+      catchUp();
+      return;
+    }
+    if (bound(event, "focus-input")) {
+      // Not while a menu is open: Escape closes that, and the handler for it
+      // sits beside this one. Taking the key here as well would shut the menu
+      // and move the cursor in one press, which is two answers to one
+      // question.
+      if (openMenu) return;
+      event.preventDefault();
+      input.focus();
     }
   });
 

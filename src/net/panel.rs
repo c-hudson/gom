@@ -45,6 +45,53 @@ impl Layout {
     }
 }
 
+/// The shape of the things in a panel.
+///
+/// A property of the panel and not of each thing in it, because it is a
+/// statement about the *kind* of window: a board of discs is a board of discs,
+/// and a script that had to say so sixty-four times would say it wrong once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    /// Rectangles with a corner radius, like every other window furniture.
+    #[default]
+    Square,
+    /// Circles. A counter, a token, a piece — a thing you would pick up.
+    Round,
+}
+
+impl Shape {
+    pub fn parse(word: &str) -> Option<Shape> {
+        match word.trim().to_lowercase().as_str() {
+            "round" | "circle" | "circles" | "disc" | "discs" => Some(Shape::Round),
+            "square" | "squares" | "box" | "boxes" => Some(Shape::Square),
+            _ => None,
+        }
+    }
+}
+
+/// The colours a script may name.
+///
+/// A short list of *names*, not CSS. Two reasons, and the second is the one
+/// that matters: a name is something the page can render its own way — a red
+/// that is legible on the light theme and on the dark one — and text from a
+/// script that reached a stylesheet would be a script writing CSS into
+/// somebody else's browser.
+pub const COLOURS: &[&str] = &[
+    "red", "orange", "yellow", "green", "blue", "purple", "pink", "brown", "grey", "black",
+    "white",
+];
+
+/// Read a colour name, in either spelling of grey and in any case.
+///
+/// The answer is one of [`COLOURS`] — a `&'static str` rather than the text
+/// that was handed in, so what leaves here is always one of ours.
+pub fn colour(word: &str) -> Option<&'static str> {
+    let word = word.trim().to_lowercase();
+    let word = if word == "gray" { "grey".to_string() } else { word };
+    COLOURS.iter().copied().find(|known| *known == word)
+}
+
 /// How many items may be picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +134,12 @@ pub struct Item {
     /// The page only knows to make it obvious.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mark: bool,
+    /// What colour to draw it, by name. Empty for the window's own.
+    ///
+    /// One of [`COLOURS`] and nothing else, which is checked where it is set
+    /// rather than trusted here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub colour: String,
 }
 
 /// One button along the bottom.
@@ -124,8 +177,32 @@ pub struct Panel {
     /// columns however wide the window is, or they are not a board.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub columns: u32,
+    /// The shape of the items. Squares unless a script says otherwise.
+    #[serde(default, skip_serializing_if = "is_square")]
+    pub shape: Shape,
+    /// A colour behind the items, by name. Empty for the window's own.
+    ///
+    /// Behind the *items*, which is the part of the window above the rule the
+    /// buttons sit under — the buttons keep the window's own ground, because
+    /// they are the window's furniture rather than the script's picture.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ground: String,
+    /// A read-out above the items: the panel's current value, in large type.
+    ///
+    /// A title says what a window *is* and does not change; this says what it
+    /// says *now*. The calculator put its running sum in the title for want of
+    /// anywhere else, which is a read-out in the one part of a window nobody
+    /// reads for a number and the one part that is not there when the window
+    /// is behind another. A score, a clock, a tally and a total all want the
+    /// same thing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
+}
+
+fn is_square(shape: &Shape) -> bool {
+    *shape == Shape::Square
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -151,6 +228,9 @@ pub struct Draft {
     pub layout: Layout,
     pub select: Select,
     pub columns: u32,
+    pub shape: Shape,
+    pub ground: String,
+    pub display: String,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
 }
@@ -205,6 +285,9 @@ impl Draft {
             layout: self.layout,
             select: self.select,
             columns: self.columns,
+            shape: self.shape,
+            ground: self.ground,
+            display: self.display,
             items: self.items,
             buttons: self.buttons,
         }
@@ -234,6 +317,7 @@ mod tests {
             image: String::new(),
             sub: String::new(),
             mark: false,
+            colour: String::new(),
         }
     }
 
@@ -244,6 +328,26 @@ mod tests {
         assert_eq!(json["type"], "panel");
         assert_eq!(json["id"], "g1");
         assert_eq!(json["title"], "Approval Gallery");
+    }
+
+    #[test]
+    fn a_panel_with_a_read_out_carries_it_and_one_without_says_nothing() {
+        // A title says what a window is; a read-out says what it reads now.
+        // Absent rather than empty when there is none, so a list or a gallery
+        // does not carry a field it will never use.
+        let plain = Draft::new("Gallery").finish("g1");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("display").is_none(), "{json}");
+
+        let mut draft = Draft::new("Calculator");
+        draft.display = "12 + 3".to_string();
+        let panel = draft.finish("c1");
+        assert_eq!(panel.display, "12 + 3");
+        assert_eq!(
+            serde_json::to_value(&panel).unwrap()["display"],
+            "12 + 3",
+            "the read-out did not reach the page"
+        );
     }
 
     #[test]
@@ -352,6 +456,57 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_is_read_by_name_and_only_by_name() {
+        assert_eq!(colour("red"), Some("red"));
+        assert_eq!(colour("  YELLOW "), Some("yellow"));
+        // Both spellings, one answer, so what leaves here is always ours.
+        assert_eq!(colour("gray"), Some("grey"));
+        assert_eq!(colour("grey"), Some("grey"));
+        assert_eq!(colour("#bada55"), None);
+        assert_eq!(colour("red; position: fixed"), None);
+        assert_eq!(colour(""), None);
+    }
+
+    #[test]
+    fn a_shape_is_read_the_way_somebody_would_say_it() {
+        assert_eq!(Shape::parse("round"), Some(Shape::Round));
+        assert_eq!(Shape::parse("Discs"), Some(Shape::Round));
+        assert_eq!(Shape::parse("square"), Some(Shape::Square));
+        assert_eq!(Shape::parse("hexagon"), None);
+        assert_eq!(Shape::default(), Shape::Square);
+    }
+
+    #[test]
+    fn a_panel_that_says_nothing_about_how_it_looks_sends_nothing() {
+        // The wire stays what it was for every panel written before any of
+        // this existed: no shape, no ground, no colour.
+        let mut draft = Draft::new("Plain");
+        draft.add_item(item("one")).unwrap();
+        let json = serde_json::to_string(&draft.finish("p1")).unwrap();
+        assert!(!json.contains("shape"), "{json}");
+        assert!(!json.contains("ground"), "{json}");
+        assert!(!json.contains("colour"), "{json}");
+    }
+
+    #[test]
+    fn a_board_carries_its_shape_its_ground_and_its_pieces() {
+        let mut draft = Draft::new("Connect Four");
+        draft.shape = Shape::Round;
+        draft.ground = "yellow".into();
+        let mut piece = item("1");
+        piece.colour = "red".into();
+        draft.add_item(piece).unwrap();
+
+        let sent = draft.finish("p1");
+        let json = serde_json::to_string(&sent).unwrap();
+        assert!(json.contains(r#""shape":"round""#), "{json}");
+        assert!(json.contains(r#""ground":"yellow""#), "{json}");
+        assert!(json.contains(r#""colour":"red""#), "{json}");
+        let back: Panel = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, sent);
+    }
+
+    #[test]
     fn a_panel_survives_a_trip_through_json() {
         let mut draft = Draft::new("Approval Gallery");
         draft.layout = Layout::Thumbnails;
@@ -363,6 +518,7 @@ mod tests {
                 image: "/picture/42/thumb".into(),
                 sub: "by Ada".into(),
                 mark: false,
+                colour: "red".into(),
             })
             .unwrap();
         draft

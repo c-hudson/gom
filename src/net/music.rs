@@ -256,6 +256,129 @@ pub fn playable_url(line: &str) -> bool {
     lowered.starts_with("https://") || lowered.starts_with("http://")
 }
 
+/// What a track is, and the id inside it where there is one.
+///
+/// `youtube`, `vimeo`, `hls`, `video` or `audio`. The page used to work this
+/// out with four families of regular expression over the same text this half
+/// already has — and the comment on the one it kept said as much: "the server
+/// has nothing to go on for a written URL but the text of it". Neither has the
+/// page, and only one of them needs to know.
+///
+/// `video` says the *stored file* is something to look at, which is decided
+/// from its bytes on upload. A written address has only its own text to go on,
+/// which is what the rest of this reads.
+pub fn kind_of(src: &str, video: bool) -> (&'static str, String) {
+    if let Some(id) = youtube_id(src) {
+        return ("youtube", id);
+    }
+    if let Some(id) = vimeo_id(src) {
+        return ("vimeo", id);
+    }
+    if is_hls(src) {
+        return ("hls", String::new());
+    }
+    if video || looks_watchable(src) {
+        return ("video", String::new());
+    }
+    ("audio", String::new())
+}
+
+/// Split a web address into its host and the rest.
+///
+/// The host is lowered because a host is not case-sensitive; the path is not,
+/// because a YouTube id is eleven characters of exactly one case.
+fn split_url(url: &str) -> Option<(String, &str)> {
+    let text = url.trim();
+    let at = text.find("://")?;
+    let scheme = &text[..at];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let rest = &text[at + 3..];
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    Some((host.to_lowercase(), path))
+}
+
+/// The part of a path before any query or fragment.
+fn bare(path: &str) -> &str {
+    path.split(['?', '#']).next().unwrap_or(path)
+}
+
+/// A YouTube video id, if this address names one.
+///
+/// The three spellings people actually paste: the short link, a watch page,
+/// and the embed, shorts and live paths. Held to what an id can be made of, so
+/// that a link ending in something else cannot become part of a URL this page
+/// then loads.
+fn youtube_id(url: &str) -> Option<String> {
+    let (host, path) = split_url(url)?;
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let found = if host == "youtu.be" {
+        bare(path).split('/').next().unwrap_or_default().to_string()
+    } else if host == "youtube.com" || host == "m.youtube.com" {
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        match bare(first) {
+            "watch" => path
+                .split_once('?')
+                .map(|(_, query)| query)
+                .unwrap_or_default()
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("v="))
+                .unwrap_or_default()
+                .to_string(),
+            "embed" | "shorts" | "live" => {
+                bare(rest).split('/').next().unwrap_or_default().to_string()
+            }
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+
+    let ok = (6..=20).contains(&found.chars().count())
+        && found
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    ok.then_some(found)
+}
+
+/// A Vimeo video id, if this address names one.
+///
+/// By host rather than by looking for the word anywhere in the text, which is
+/// what the page did: an address that merely mentioned vimeo.com would have
+/// been read as a Vimeo film.
+fn vimeo_id(url: &str) -> Option<String> {
+    let (host, path) = split_url(url)?;
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let path = bare(path);
+    let digits = if host == "player.vimeo.com" {
+        path.strip_prefix("video/")?
+    } else if host == "vimeo.com" {
+        path.strip_prefix("channels/")
+            .and_then(|rest| rest.split_once('/'))
+            .map_or(path, |(_, id)| id)
+    } else {
+        return None;
+    };
+    let digits = digits.split('/').next().unwrap_or_default();
+    (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+        .then(|| digits.to_string())
+}
+
+/// A live stream: a playlist a browser follows rather than a file it fetches.
+fn is_hls(url: &str) -> bool {
+    let text = url.split('#').next().unwrap_or(url);
+    bare(text).to_lowercase().ends_with(".m3u8")
+}
+
+/// Whether a written address looks like something with a picture in it.
+fn looks_watchable(url: &str) -> bool {
+    let path = bare(url).to_lowercase();
+    [".mp4", ".webm", ".ogv", ".m4v", ".mov"]
+        .iter()
+        .any(|end| path.ends_with(end))
+}
+
 /// A name for a URL nobody gave a name to: the last part of the path.
 fn pretty_url(url: &str) -> String {
     let after = url.split("://").nth(1).unwrap_or(url);
@@ -282,12 +405,18 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
     let entries: Vec<serde_json::Value> = list
         .iter()
         .map(|track| {
+            // What kind of thing it is, worked out from the same text the page
+            // was working it out from — and the id inside it, so the page can
+            // build the embed without parsing the address again.
+            let (kind, id) = kind_of(&track.src, track.video);
             json!({
                 "src": track.src,
                 "name": track.name,
                 "dbref": track.dbref.map(|d| d.as_i64()),
                 "waiting": track.waiting,
                 "video": track.video,
+                "kind": kind,
+                "id": id,
             })
         })
         .collect();
@@ -311,6 +440,57 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_youtube_link_is_read_the_three_ways_people_paste_one() {
+        for url in [
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://youtube.com/shorts/dQw4w9WgXcQ",
+            "https://youtube.com/live/dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?t=42",
+        ] {
+            assert_eq!(kind_of(url, false), ("youtube", "dQw4w9WgXcQ".into()), "{url}");
+        }
+        // An id is held to what an id is made of, so nothing else can become
+        // part of an address the page then loads.
+        assert_eq!(kind_of("https://youtu.be/../../etc", false).0, "audio");
+        assert_eq!(kind_of("https://youtu.be/short", false).0, "audio");
+    }
+
+    #[test]
+    fn a_vimeo_link_is_read_by_its_host_and_not_by_the_word() {
+        assert_eq!(kind_of("https://vimeo.com/123456", false), ("vimeo", "123456".into()));
+        assert_eq!(
+            kind_of("https://vimeo.com/channels/staffpicks/987654", false),
+            ("vimeo", "987654".into())
+        );
+        assert_eq!(
+            kind_of("https://player.vimeo.com/video/555", false),
+            ("vimeo", "555".into())
+        );
+        // The page looked for the word anywhere in the text, so an address
+        // that merely mentioned it was read as a film.
+        assert_eq!(kind_of("https://example.com/vimeo.com/123", false).0, "audio");
+    }
+
+    #[test]
+    fn everything_else_is_a_stream_a_film_or_a_song() {
+        assert_eq!(kind_of("https://example.com/live/x.m3u8", false).0, "hls");
+        assert_eq!(kind_of("https://example.com/live/x.M3U8?t=1", false).0, "hls");
+        assert_eq!(kind_of("https://example.com/a.mp4", false).0, "video");
+        assert_eq!(kind_of("https://example.com/a.MOV?x=1", false).0, "video");
+        assert_eq!(kind_of("https://example.com/a.mp3", false).0, "audio");
+        // A stored file says what it is from its own bytes, which beats
+        // guessing from a name that need not have one.
+        assert_eq!(kind_of("/sound/42", true).0, "video");
+        assert_eq!(kind_of("/sound/42", false).0, "audio");
+        // Nothing that is not a web address is any of them.
+        assert_eq!(kind_of("javascript:alert(1)", false).0, "audio");
+        assert_eq!(kind_of("", false).0, "audio");
+    }
     use super::*;
     use crate::db::bootstrap::bootstrap;
 

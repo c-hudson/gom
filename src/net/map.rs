@@ -6,14 +6,15 @@
 //! not on their map, however close it is and however plainly its door is
 //! visible from where they stand.
 //!
-//! That fog is the player's `_VISITED` set, which only the server writes.
+//! That fog is the player's `_VISITED` set, kept by [`crate::db::visits`] and
+//! written only by the server.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::cmd::movement;
 use crate::db::grid::{self, Coords, Direction};
 use crate::db::object::{Dbref, ObjType};
+use crate::db::visits;
 use crate::db::world::World;
 use crate::session::Presence;
 
@@ -73,6 +74,14 @@ pub struct MapView {
     /// Directions that can actually be walked from here. The page draws a
     /// button for each, and for no others.
     pub buttons: Vec<&'static str>,
+    /// Whether there is anywhere left to zoom in the two directions.
+    ///
+    /// Sent rather than worked out from the radius, so that how far a map goes
+    /// is written down once. The page used to hold both ends of the range and
+    /// compare them itself, which is the sort of copy that is right until the
+    /// day one of them is changed.
+    pub can_closer: bool,
+    pub can_further: bool,
 }
 
 /// The closest and furthest a map may be zoomed.
@@ -199,10 +208,12 @@ pub fn map_view(
             radius,
             cells: Vec::new(),
             buttons: exits_of(world, here),
+            can_closer: radius > CLOSEST,
+            can_further: radius < FURTHEST,
         });
     }
 
-    let visited = movement::visited(world, viewer);
+    let visited = visits::of(world, viewer);
 
     // Every room this player has been to on the floor above and the floor
     // below, by where it sits. Gathered once rather than looked up per square:
@@ -270,6 +281,8 @@ pub fn map_view(
         radius,
         cells,
         buttons: exits_of(world, here),
+        can_closer: radius > CLOSEST,
+        can_further: radius < FURTHEST,
     })
 }
 
@@ -309,7 +322,7 @@ mod tests {
         crate::perm::profile::assign(&mut w, alice, &["builder".into()]).unwrap();
         w.set_home(alice, Dbref::LIMBO).unwrap();
         w.move_to(alice, Dbref::LIMBO).unwrap();
-        movement::mark_visited(&mut w, alice, Dbref::LIMBO);
+        visits::mark(&mut w, alice, Dbref::LIMBO);
         (w, alice)
     }
 
@@ -475,6 +488,31 @@ mod tests {
     }
 
     #[test]
+    fn the_map_says_whether_there_is_any_zoom_left() {
+        // Rather than sending the radius and leaving the page to hold both
+        // ends of the range and work it out — which was two numbers written
+        // down in a second place, right up until one of them changed.
+        let (mut w, alice) = scene();
+        let p = Presence::new();
+
+        let middle = map_view(&w, &p, alice, 3).unwrap();
+        assert!(middle.can_closer && middle.can_further);
+
+        let closest = map_view(&w, &p, alice, CLOSEST).unwrap();
+        assert!(!closest.can_closer, "it says you can zoom past the end");
+        assert!(closest.can_further);
+
+        let furthest = map_view(&w, &p, alice, FURTHEST).unwrap();
+        assert!(furthest.can_closer);
+        assert!(!furthest.can_further, "it says you can zoom past the end");
+
+        // And a viewer who is nowhere gets the same answer, because the
+        // buttons are drawn for them too.
+        w.move_to(alice, Dbref::NOTHING).unwrap();
+        assert!(map_view(&w, &p, alice, CLOSEST).is_none());
+    }
+
+    #[test]
     fn zooming_changes_how_much_is_drawn_and_nothing_else() {
         // The panel is a fixed width, so fewer squares across it is a bigger
         // room — which is the whole of what zooming can mean here.
@@ -556,7 +594,7 @@ mod tests {
         let square = before.cells.iter().find(|c| c.here).unwrap();
         assert!(!square.up, "a room nobody has been to is already on the map");
 
-        movement::mark_visited(&mut w, alice, attic);
+        visits::mark(&mut w, alice, attic);
         let after = map_view(&w, &Presence::new(), alice, 3).unwrap();
         let square = after.cells.iter().find(|c| c.here).unwrap();
         assert!(square.up, "the floor above is not marked");
@@ -568,7 +606,7 @@ mod tests {
         let (mut w, alice) = scene();
         let upstairs = w.create(ObjType::Room, "Upstairs", Dbref::GOD).unwrap();
         grid::set_coords(&mut w, upstairs, Coords { x: 0, y: 0, plane: 1 }).unwrap();
-        movement::mark_visited(&mut w, alice, upstairs);
+        visits::mark(&mut w, alice, upstairs);
 
         // Visited, at the same x and y, and still not on this plane's map.
         let v = map_view(&w, &Presence::new(), alice, 3).unwrap();

@@ -4,7 +4,9 @@
 //! GUI to web browsers, with telnet, TLS-telnet, HTTP and HTTPS all multiplexed
 //! onto a single port.
 
+mod caption;
 mod cmd;
+mod colour;
 mod config;
 mod db;
 mod exe;
@@ -12,6 +14,7 @@ mod history;
 mod lang;
 mod media;
 mod ipc;
+mod keys;
 mod net;
 mod perm;
 mod session;
@@ -783,10 +786,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
     // attaching here covers both rather than only the path that was tested.
     world.attach_blobs(crate::db::blob::Blobs::new(config.blob_dir()));
 
-    let hub: net::Shared = Arc::new(Mutex::new(Hub::with_map_radius(
-        world,
-        config.world.map_radius,
-    )));
+    let hub: net::Shared = Arc::new(Mutex::new(Hub::with_settings(world, &config.world)));
     let config = Arc::new(config);
 
     {
@@ -835,11 +835,30 @@ async fn run_world(args: WorldArgs) -> Result<()> {
         tokio::spawn(crate::lang::net::run(requests, answers, limits));
         hub.lock().expect("hub lock").attach_fetcher(fetcher);
     }
+    // Pictures being looked at, if the operator has said what to look at them
+    // with. Attached either way, so that asking when nothing is configured is
+    // answered with a sentence rather than with silence.
+    {
+        let (captioner, requests, answers) = crate::caption::Captioner::new();
+        tokio::spawn(crate::caption::run(
+            requests,
+            answers,
+            config.caption.settings(),
+            config.db.dir.join("scratch"),
+        ));
+        hub.lock()
+            .expect("hub lock")
+            .attach_captioner(captioner, config.web.root.clone());
+    }
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
     // Its own task rather than a turn inside the script ticker: a hundred
     // milliseconds between slices would make a walk of a large world take
     // minutes, and searching is something somebody is sitting and waiting for.
     let searcher = tokio::spawn(run_searches(Arc::clone(&hub)));
+    // And its own again rather than a turn inside the searcher, because the two
+    // want opposite things when the server is busy: a search has somebody
+    // sitting waiting for it, and the tidying has nobody at all.
+    let tidier = tokio::spawn(run_upkeep(Arc::clone(&hub)));
 
     // Two ways this ends, and both are orderly. The socket closing is the
     // ordinary one — the gate has gone, or is replacing this world. SIGTERM is
@@ -861,6 +880,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
     dumper.abort();
     ticker.abort();
     searcher.abort();
+    tidier.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -1098,6 +1118,30 @@ async fn run_scripts(hub: net::Shared, tick_ms: u64) {
     }
 }
 
+/// Give the world's own tidying a slice, letting go of the lock between each.
+///
+/// The same shape as [`run_searches`], and for the same reason — a walk of the
+/// whole store must not be a moment in which nobody can type. What differs is
+/// what happens when there is nothing to do, which is the ordinary case here
+/// rather than the exception: nobody destroys a room most seconds. So it waits
+/// longer between looks than a search does, since a chore that starts a second
+/// late costs nothing and a search that does is somebody watching a blank
+/// window.
+async fn run_upkeep(hub: net::Shared) {
+    const IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+    loop {
+        let working = {
+            let Ok(mut hub) = hub.lock() else { break };
+            hub.carry_on_tidying()
+        };
+        if working {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(IDLE).await;
+        }
+    }
+}
+
 /// Give every unfinished search a slice, letting go of the lock between each.
 ///
 /// The one place in the server that deliberately does a piece of work and then
@@ -1249,6 +1293,13 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         let filled = db::attr::apply_missing_defaults(world);
         if filled > 0 {
             tracing::info!(added = filled, "filled in attributes this world predates");
+        }
+        // And a capital letter on every door. A world dug before exits were
+        // named this way has hundreds called `north`, listed at the foot of
+        // every room description where the lower case is the odd one out.
+        let capitalised = db::grid::capitalise_exits(world);
+        if capitalised > 0 {
+            tracing::info!(exits = capitalised, "gave the exits their capitals");
         }
         return Ok(());
     }

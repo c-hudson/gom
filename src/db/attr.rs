@@ -69,6 +69,18 @@ pub enum AttrKind {
 /// is told about — and three copies of it would eventually be two.
 pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
 
+/// The orders a desktop can lay its icons out in.
+///
+/// Here for the same reason [`THEMES`] is: the settings window offers this
+/// list, the desktop's own Arrange menu offers it, and the server sorts by it.
+/// Three copies of it would eventually be two — and the page used to hold the
+/// only one, sorting a list the server had just built.
+///
+/// `default` is the order the server sends, which is by dbref: the order things
+/// came into existence. That is not an order anybody chose, which is why the
+/// others are on offer.
+pub const ARRANGEMENTS: &[&str] = &["default", "name", "arrival"];
+
 /// What an object's window shows when it is opened.
 ///
 /// `auto` is the default and has to be: every object in every world gets this
@@ -275,6 +287,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               else's business — pick it here or with @theme.",
     },
     AttrSpec {
+        name: "ARRANGE",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Enum(ARRANGEMENTS),
+        default: "default",
+        internal: false,
+        doc: "The order this character's desktop lays out the things in a room: \
+              default, name or arrival. The desktop's own Arrange menu sets it.",
+    },
+    AttrSpec {
         name: "VIEW",
         // Things only. A player is a person and opening one shows who they
         // are; a room will want its own list of views one day, and inventing
@@ -385,6 +406,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
     // has looked at it yet"; a degraded few seconds of audio says less than the
     // filename does, and costs a transcoder to make. A sound that has not been
     // approved simply does not play.
+    AttrSpec {
+        name: "_CAPTION",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Text,
+        default: "",
+        internal: true,
+        doc: "A description written by looking at the picture, waiting for \
+              somebody to accept it into DESC or throw it away.",
+    },
     AttrSpec {
         name: "_SND_FULL",
         applies_to: applies::TANGIBLE,
@@ -507,6 +537,25 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         default: "",
         internal: true,
         doc: "Rooms this character has entered. The map shows only these.",
+    },
+    AttrSpec {
+        name: "_CHORES",
+        applies_to: applies::ROOM,
+        kind: AttrKind::Text,
+        default: "",
+        internal: true,
+        doc: "Tidying the world owes itself, one chore to a line. Kept on the \
+              master room, because it belongs to the world rather than to any \
+              object in it.",
+    },
+    AttrSpec {
+        name: "_KEYS",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "Keys this character has moved, as action=key pairs. Only the \
+              ones they have changed; the rest are the defaults.",
     },
     AttrSpec {
         name: "_MAP_RADIUS",
@@ -667,8 +716,42 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
 /// would have been forty-one edits to say one thing about three of them.
 pub const SET_BY_TOOL: &[&str] = &["ICON", "PICTURE", "ZOOM", "FOCUS_X", "FOCUS_Y"];
 
+/// How far a picture may be zoomed, as the registry has it.
+///
+/// Asked of the spec rather than written down again: the settings table, the
+/// picture editor's slider and its wheel all clamp to this, and the one place
+/// that decides is the same place that refuses a number outside it.
+pub fn zoom_range() -> (i64, i64) {
+    match spec("ZOOM").map(|s| s.kind) {
+        Some(AttrKind::Int { min, max }) => (min, max),
+        // The spec is in this file and is an Int; this arm exists so that
+        // changing it to something else is a wrong answer rather than a panic.
+        _ => (0, 0),
+    }
+}
+
 pub fn set_by_tool(name: &str) -> bool {
     SET_BY_TOOL.contains(&name)
+}
+
+/// Which window opens when somebody asks to change this attribute.
+///
+/// Three, and the page can draw all three: the script editor for a script, the
+/// picture editor for anything that describes a picture, and the plain value
+/// editor for everything else. Said here rather than in the page, where it was
+/// a fourth list of picture attributes kept in step with this file by hand.
+///
+/// `BACKGROUND` belongs with the picture attributes here and not in
+/// [`SET_BY_TOOL`]: a room's background is *chosen* with the picture editor,
+/// and it still keeps a row in the settings table, which is what that list is
+/// about.
+pub fn editor_window(name: &str) -> &'static str {
+    match name {
+        "SCRIPT" => "script",
+        "BACKGROUND" => "picture",
+        other if set_by_tool(other) => "picture",
+        _ => "value",
+    }
 }
 
 /// Give every object the registry attributes it does not yet have.

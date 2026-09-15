@@ -54,6 +54,28 @@ use crate::db::object::Dbref;
 /// thing that quietly comes into existence because nobody chose otherwise.
 pub const KEEP_DAYS: i64 = 7;
 
+/// A timestamp as a reader wants it: `09/13 14:03`.
+///
+/// The log keeps RFC 3339 in UTC because it sorts as text, and what sorts is
+/// not what reads. The page used to cut this out of the full stamp by
+/// character offset — which worked, and which is a second place that knows the
+/// shape of a timestamp this file writes.
+///
+/// Anything that is not one of ours comes back whole rather than sliced into
+/// something that looks like a date and is not.
+pub fn short_when(at: &str) -> String {
+    let bytes = at.as_bytes();
+    let looks_right = bytes.len() >= 16
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':';
+    if !looks_right {
+        return at.to_string();
+    }
+    format!("{}/{} {}", &at[5..7], &at[8..10], &at[11..16])
+}
+
 /// The kind of thing that happened.
 ///
 /// A closed set, because it is what the filter checkboxes are made of. Kinds
@@ -538,6 +560,22 @@ pub fn describe_change(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_timestamp_reads_as_a_day_and_a_time() {
+        // The log keeps RFC 3339 because it sorts as text. What sorts is not
+        // what reads, and the page used to cut this out by character offset.
+        assert_eq!(short_when("2026-09-13T14:03:22Z"), "09/13 14:03");
+        assert_eq!(
+            short_when("2026-01-02T00:00:00.123456789Z"),
+            "01/02 00:00"
+        );
+        // Anything that is not one of ours comes back whole rather than
+        // sliced into something that looks like a date and is not.
+        assert_eq!(short_when(""), "");
+        assert_eq!(short_when("yesterday"), "yesterday");
+        assert_eq!(short_when("2026-09-13"), "2026-09-13");
+    }
     use super::*;
     use time::Month;
 

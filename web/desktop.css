@@ -118,6 +118,21 @@
   --map-gutter: 8px;
   --map-mortar: 2px;
   --map-door: 7px;
+  /* How wide a road to somewhere you have not been is drawn. Narrower than
+     the door it comes out of, because that is the whole of what is left to
+     tell it apart from a road you have walked: it is eight pixels long, and a
+     dash or a fade over eight pixels is a smudge. A track at half the width
+     still reads as a track. */
+  --map-track: 4px;
+  /* How deep the band down each side of the map is — the strip the arrow for
+     that way out is drawn in the middle of, and the whole of which walks you
+     that way. It is the arrow's own depth, so the band is exactly the room the
+     picture already took and the map loses nothing to it.
+
+     Layout, so it is said here with the rest of the measurements. The arrows'
+     two colours, `--map-go` and `--map-go-edge`, are appearance and sit with
+     the themes. */
+  --map-go-band: 8px;
   /* How long one stone is along a wall. The wall is drawn as a course of these
      with a joint between each, which is the whole of the detail.
      
@@ -138,6 +153,41 @@
   --bar-height: 1.75rem;
   --face-big: calc(var(--bar-height) * 2);
   --face-small: var(--bar-height);
+  /* ---- The terminal palette ----
+   *
+   * Sixteen colours and the ground they sit on, because a line from the world
+   * may carry the escape codes every MUD has used for colour since before any
+   * of this was a web page. The page draws them (see `paintAnsi`), and it emits
+   * `var(--ansi-9)` rather than a fixed red, so what red *means* is a thing
+   * each theme answers for itself.
+   *
+   * Which it has to. ANSI was drawn up for a black screen, and only one of the
+   * five themes here has one — see the note on paper's set for what that costs.
+   *
+   * Aqua's is an ordinary dark-terminal palette with one change: black is
+   * lifted off true black. A true `30` would be invisible against this panel,
+   * and a colour nobody can see is not a colour, it is a line gone missing.
+   *
+   * The ground is the panel colour with the alpha taken out. It exists for
+   * reverse video, which needs something solid to swap *in* as a foreground —
+   * a translucent one would show the room through the letters. */
+  --ansi-0: #3b4048;
+  --ansi-1: #ff6b6b;
+  --ansi-2: #5fd97a;
+  --ansi-3: #e3c26d;
+  --ansi-4: #6ba6ff;
+  --ansi-5: #d98ae0;
+  --ansi-6: #5fd3d9;
+  --ansi-7: #d6d4dc;
+  --ansi-8: #6b7280;
+  --ansi-9: #ff9e9e;
+  --ansi-10: #96eaa6;
+  --ansi-11: #f3e2a3;
+  --ansi-12: #a3c9ff;
+  --ansi-13: #eeb9f2;
+  --ansi-14: #a0e9ec;
+  --ansi-15: #ffffff;
+  --ansi-ground: #1a1c24;
 }
 
 
@@ -229,6 +279,28 @@ html, body {
 }
 
 .splash input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* The remembered name sits with the two fields it is about rather than under
+ * the button, because what it remembers is the field above it — and never the
+ * one below, which is empty every time. A box and its words on one line, so
+ * the label reads as a sentence and the whole of it is clickable. */
+.splash-remember {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1.1rem;
+  cursor: pointer;
+}
+
+/* Every other field on this page is a block filling the width. A tick is not
+ * a field, and left alone it would be one. */
+.splash-remember input {
+  display: inline-block;
+  width: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
 
 .splash button {
   width: 100%;
@@ -628,6 +700,16 @@ html, body {
   gap: var(--map-gutter);
   width: 100%;
   aspect-ratio: 1;
+  /* The map ends where the grass does. A road out of a room at the edge has
+     nowhere on the map to go, and without this it carries on over the panel
+     behind — a dark mark lying on the chrome, which reads as something
+     spilled rather than as a road. Cut off at the edge it reads as what it is:
+     a road leading off the map.
+
+     Nothing else is lost to it. The square you are standing on is always the
+     middle one — the map is drawn around you — so the accent ring it wears
+     never comes near this. */
+  overflow: hidden;
   background-color: var(--map-grass);
   background-image: url("/assets/map/grass.webp");
   background-size: cover;
@@ -766,25 +848,41 @@ html, body {
   background: color-mix(in srgb, var(--accent) 26%, var(--map-floor));
 }
 
-/* A way out you have not taken. Drawn faintly and broken, so a path that stops
-   because there is nothing beyond it and one that stops because you have not
-   been beyond it do not look the same — only one of them is worth walking
-   down. */
+/* A way out you have not taken — the road to it, and not the room.
+ *
+ * A road you have walked is drawn in halves, one by each of the two rooms, and
+ * the halves meet in the middle of the gutter. A road to a room that is not on
+ * the map has nobody to draw the other half, so half was all there was: a
+ * four-pixel nub at a little over half strength, stopping in mid-air beside
+ * the wall. Dig a room and the arrow for it appeared in the margin and
+ * this did not, which is what it looked like when nothing had happened.
+ *
+ * So it runs the whole gutter, to the edge of the square the room stands on.
+ * That is what makes it a road *to* somewhere rather than a mark on a wall: it
+ * arrives at one particular blank square, and that square stays blank until
+ * the day you walk in and the room is yours to see.
+ *
+ * Solid, and narrower than a road you know, rather than faint and broken.
+ * Both of the old signals were being spent on eight pixels of gutter, where a
+ * dash is one dash and a fade is a smudge; width survives at that size and
+ * still says the two are not the same thing. */
 .map-way-unknown {
-  background: repeating-linear-gradient(
-    var(--map-path) 0 2px,
-    transparent 2px 4px
-  );
-  opacity: 0.55;
+  background: var(--map-path);
+}
+.map-way-north.map-way-unknown,
+.map-way-south.map-way-unknown {
+  width: var(--map-track);
+  height: calc(var(--map-gutter) + var(--map-mortar));
 }
 .map-way-east.map-way-unknown,
 .map-way-west.map-way-unknown {
-  background: repeating-linear-gradient(
-    90deg,
-    var(--map-path) 0 2px,
-    transparent 2px 4px
-  );
+  width: calc(var(--map-gutter) + var(--map-mortar));
+  height: var(--map-track);
 }
+.map-way-north.map-way-unknown { top: calc(0px - var(--map-gutter)); }
+.map-way-south.map-way-unknown { bottom: calc(0px - var(--map-gutter)); }
+.map-way-east.map-way-unknown { right: calc(0px - var(--map-gutter)); }
+.map-way-west.map-way-unknown { left: calc(0px - var(--map-gutter)); }
 
 /* A floor above or below. Not a way out — planes are separate grids and no
    amount of walking north reaches one — so it is a mark in the corner of the
@@ -835,46 +933,104 @@ html, body {
  * cannot see it. Narrow, because these sit in the margin around the map and
  * the map is what somebody came to look at.
  *
+ * The arrow is what you look at; what you press is the whole of that side.
+ *
+ * Two things made the old button hard to hit, either of them enough on its
+ * own. It was the size of its own triangle — some forty square pixels, an
+ * 11×8 box with half of it cut away by `clip-path`, which clips what a pointer
+ * can reach as well as what the eye can see. And it lay *under* the map: a
+ * room is `position: relative` and comes after these in the markup, so it
+ * painted, and took the pointer, over whatever of an arrow was beneath it.
+ * North and south are beneath a room for all but their topmost two pixels, and
+ * a triangle two pixels from its point is three pixels wide — so all that
+ * could really be pressed was a nub at the very top of the map. Nor could more
+ * than the nub be seen, which is why north and south looked like slivers while
+ * east and west, which sit clear of the grid out in the margin, looked like
+ * arrows.
+ *
+ * So the button is a band running the length of the side it points to, the
+ * triangle is drawn in the middle of it by `::before` and takes the cut with
+ * it, and `z-index` hands the band back the ground it is drawn on.
+ *
+ * North and south take the full width and east and west the height between
+ * them, so each corner belongs to one side rather than to whichever of the two
+ * happened to be drawn last. The sideways bands sit entirely in the margin;
+ * the other two lie over the top and bottom rows of squares by the few pixels
+ * the arrows themselves always did, which costs those rooms a sliver of their
+ * height to click on and is the trade being made.
+ *
  * Cut from a plain box with `clip-path`, and edged with `drop-shadow` — which
  * follows the *clipped* shape rather than the box, and is the only way to put
  * a line around a triangle without drawing the triangle twice. Two of them,
  * because one is too faint to read against a light floor. */
 .map-go {
   position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
   border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.map-go::before {
+  content: "";
   background: var(--map-go);
   filter:
     drop-shadow(0 0 0.6px var(--map-go-edge))
     drop-shadow(0 0 0.6px var(--map-go-edge));
-  cursor: pointer;
 }
 
-.map-go:hover { background: color-mix(in srgb, var(--map-go) 70%, white); }
+/* Lit from anywhere on the band, which is how the band says how far it
+   reaches. */
+.map-go:hover::before { background: color-mix(in srgb, var(--map-go) 70%, white); }
+
+/* The ring goes round the band rather than round the arrow, because the band
+   is the button and the ring is what says so. Round the arrow it said the
+   opposite — and said it to nobody, since an outline is painted outside the
+   box and `clip-path` had already thrown that away. Turned inwards, so the
+   ring on a band at the edge of the panel stays inside it. */
 .map-go:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 
 .map-go-n,
 .map-go-s {
-  width: 11px;
-  height: 8px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  height: var(--map-go-band);
 }
-.map-go-e,
-.map-go-w {
-  width: 8px;
-  height: 11px;
-  top: 50%;
-  transform: translateY(-50%);
+.map-go-n::before,
+.map-go-s::before {
+  width: 11px;
+  height: var(--map-go-band);
 }
 
-.map-go-n { top: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
-.map-go-s { bottom: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); }
-.map-go-e { right: 0; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-.map-go-w { left: 0; clip-path: polygon(100% 0, 100% 100%, 0 50%); }
+.map-go-e,
+.map-go-w {
+  top: var(--map-go-band);
+  bottom: var(--map-go-band);
+  width: var(--map-go-band);
+}
+.map-go-e::before,
+.map-go-w::before {
+  width: var(--map-go-band);
+  height: 11px;
+}
+
+.map-go-n { top: 0; }
+.map-go-s { bottom: 0; }
+.map-go-e { right: 0; }
+.map-go-w { left: 0; }
+
+.map-go-n::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.map-go-s::before { clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.map-go-e::before { clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.map-go-w::before { clip-path: polygon(100% 0, 100% 100%, 0 50%); }
+
 #textwindow {
   grid-area: text;
   display: flex;
@@ -917,8 +1073,31 @@ html, body {
 #textwindow-grip:hover,
 #desktop.resizing #textwindow-grip { border-color: var(--accent); }
 
+/* Pinned, the mark goes.
+ *
+ * A bracket in the corner says "this window is yours to size", and pinned it is
+ * not: the layout decides where it starts and stops, all but its width, and a
+ * mark promising the rest is a mark that lies about three of the four edges.
+ * The corner still works — the width is still somebody's to set, and the
+ * detail windows have carried four working grips and no marks since they were
+ * written, which is the same bargain — but nothing draws attention to it while
+ * the window is not the sort of thing you size.
+ *
+ * The cursor stops lying with it. `nwse` is two directions and only one of them
+ * moves while pinned, so it says `ew`, which is what the drag actually does.
+ *
+ * The other three corners need no rule: they are `display: none` unless the
+ * window is floating, which is the same thing said one step earlier. */
+#desktop.text-pinned #textwindow-grip,
+#desktop.text-pinned #textwindow-grip:hover,
+#desktop.text-pinned.resizing #textwindow-grip {
+  border-color: transparent;
+  cursor: ew-resize;
+}
+
 /* While dragging, the pointer must not select text under it. */
 #desktop.resizing { user-select: none; cursor: nwse-resize; }
+#desktop.resizing.text-pinned { cursor: ew-resize; }
 
 /* A folder an icon is about to be dropped into. The same outline a picture
    being dropped on something gets, for the same reason: it has to read at a
@@ -941,6 +1120,18 @@ html, body {
  * moment, because otherwise a window that opened behind another looks like
  * nothing happened at all. Everything else stays instant. */
 @media (prefers-reduced-motion: no-preference) {
+  /* SGR 5, which MUDs do use. Slow, and it fades rather than snapping: a hard
+     on-and-off at the rate a real terminal blinks at is unreadable, and the
+     point of the code is to draw the eye to the words rather than to stop them
+     being words. */
+  .ansi-blink {
+    animation: ansi-blink 1.4s ease-in-out infinite;
+  }
+
+  @keyframes ansi-blink {
+    50% { opacity: 0.25; }
+  }
+
   .detail {
     animation: window-in 0.12s ease-out;
   }
@@ -1345,9 +1536,20 @@ html, body {
   min-height: 0;
   overflow-y: auto;
   padding: 0.5rem 0.7rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* The monospace stack, and then the three fonts that hold emoji — one per
+     platform, none of which is monospaced and none of which needs to be. A
+     stack without them does not fall back to a picture of the character, it
+     falls back to a box, because the mono fonts genuinely do not have the
+     glyph. Named after the mono fonts rather than before them so that ordinary
+     letters still come from the one chosen for them. */
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace,
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
   font-size: 13.5px;
   white-space: pre-wrap;
+  /* Anywhere, because a MUD writes tables and rules out of punctuation and a
+     long one must not push the window wide. It breaks between characters, not
+     inside one: a family of four is several code points joined by zero-width
+     joiners, and no browser breaks a line in the middle of that. */
   overflow-wrap: anywhere;
 
   /* The browser's own scrollbar is an opaque strip down the side of a window
@@ -1376,6 +1578,128 @@ html, body {
    through this too.
    Fifteen to sit alongside what Firefox calls `auto`, less an inset of four,
    so the mark itself is seven and the gutter around it is empty. */
+/* An attribute nobody has written anything into. Hidden until the checkbox
+   below the heading says otherwise — most of what an object has is nothing,
+   and a list that is mostly em dashes is a list nobody reads to the end of. */
+.detail-attrs .attr-empty { display: none; }
+.detail-attrs.showing-empty .attr-empty { display: revert; }
+
+/* The checkbox itself. Quiet, and above the table rather than in it: it is a
+   way of looking at the list and not a row of it. */
+.detail-attrs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: -0.2rem 0 0.4rem;
+  font-size: 0.75rem;
+  color: var(--ink-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.detail-attrs-toggle input { cursor: pointer; }
+
+/* Where a description lands. Empty until there is one, and it takes no room
+   while it is: a slot that pushed the window about as it filled and emptied
+   would be its own kind of flicker. */
+.detail-caption-slot:empty { display: none; }
+
+/* While one is being written. The words replace this in place when they
+   arrive — nothing is asked for again and no window is rebuilt. */
+.detail-caption-waiting {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+  font-style: italic;
+}
+
+/* A description written from the picture, waiting to be decided about.
+ *
+ * Set off from the description above it by a rule and a tint rather than by a
+ * box, because it is not a separate thing in the window — it is the same thing
+ * offered in a different wording, and it goes away as soon as somebody says
+ * which they want. Mixed into the ground rather than the panel, which has alpha
+ * in it: prose over a photograph with nothing solid behind it is prose nobody
+ * reads. */
+.detail-caption {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.7rem;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: color-mix(in srgb, var(--accent) 8%, var(--ansi-ground));
+}
+
+.detail-caption-what {
+  margin: 0 0 0.35rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.detail-caption-text {
+  margin: 0 0 0.5rem;
+  white-space: pre-wrap;
+}
+
+.detail-caption-answers {
+  display: flex;
+  gap: 0.4rem;
+}
+
+/* The bar that says the window has stopped following.
+ *
+ * Over the foot of the output rather than under it, because it appears and
+ * disappears and a window whose text jumped a line every time it did would be
+ * worse than the problem. Full width, so it reads as a rule across the bottom
+ * of what is being read rather than as a button floating on it — which is
+ * what it is: the line between what has been read and what has not. */
+#more {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  z-index: 2;
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  padding: 0.25rem 0.6rem;
+  border: none;
+  border-top: 1px solid var(--accent);
+  border-radius: 0 0 var(--radius) var(--radius);
+  /* Mixed into the *ground* rather than into `--panel`, which has alpha in it
+     — a bar mixed from a translucent colour is a translucent bar, and the
+     lines it is covering read straight through the words on it. `--ansi-ground`
+     is the panel's colour with the alpha taken out, which is exactly what is
+     wanted: this sits over text, so it has to be something and not a tint. */
+  background: color-mix(in srgb, var(--accent) 22%, var(--ansi-ground));
+  color: var(--ink);
+  cursor: pointer;
+  text-align: center;
+}
+
+#more:hover { background: color-mix(in srgb, var(--accent) 34%, var(--ansi-ground)); }
+#more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---- What a colour code turns into ----
+ *
+ * The colours themselves are inline on the span, because they are a value out
+ * of the palette or a number the world chose, and neither is a class. What is
+ * left is the handful of things that are not colours at all. */
+.ansi-bold { font-weight: 700; }
+/* Faint is the one SGR code with no good answer on a translucent panel: the
+   usual trick is a darker grey, and here the ground is a photograph. Opacity
+   dims it against whatever is actually behind it, which is the nearest thing
+   to what the code means. */
+.ansi-faint { opacity: 0.65; }
+.ansi-italic { font-style: italic; }
+.ansi-underline { text-decoration: underline; }
+
+/* Blink has no rule of its own here: it is motion, and motion on this page is
+   something added for people who have not asked for less of it, never
+   something taken away from those who have. The rule is in the guarded block
+   further down. Somebody who has asked for less simply reads the words. */
+
 #output::-webkit-scrollbar { width: 15px; }
 #output::-webkit-scrollbar-track,
 #output::-webkit-scrollbar-corner { background: transparent; }
@@ -1421,6 +1745,35 @@ html, body {
 
 .line-system { color: var(--accent); }
 .line-error  { color: var(--error); }
+
+/* A web address somebody typed into the room.
+ *
+ * It keeps whatever colour the line already had rather than taking the accent,
+ * and that is deliberate: the world colours its own output, and a link that
+ * repainted itself would be the page overruling the world about how its text
+ * looks. The underline is what says it is a link, and the pointer confirms it
+ * to anybody who goes near.
+ *
+ * Underlined a little away from the text, because these are monospace and a
+ * line drawn through the descender of a `p` in a URL full of them is a line
+ * nobody can read the address under. */
+.line-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  /* An address is one thing, and a window this narrow will break it anyway —
+     but it breaks where it has to rather than at a space that is not there. */
+  overflow-wrap: anywhere;
+}
+
+.line-link:hover,
+.line-link:focus-visible { color: var(--accent); }
+
+.line-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 
 /* A control offered inside a line of output — a reload after the desktop has
  * been rebuilt, and nothing else so far. Sized to the text it sits in rather
@@ -2031,6 +2384,145 @@ html, body {
   font-weight: 700;
 }
 
+/* ---- What a script may say about how its panel looks ----
+ *
+ * Two things, and both by name: the shape of the items, and a colour — for
+ * one item, or behind all of them. The script says "red"; what red *is* is
+ * decided here, once, so that it can be a red that reads on both themes and
+ * so that nothing a script writes ever reaches the stylesheet.
+ */
+
+/* A board of counters. Round, and the ground shows through the gaps between
+   them the way it shows through the holes in the real thing. */
+.panel-round .panel-item {
+  border-radius: 50%;
+  border-color: transparent;
+  /* Empty is a hole in the board, not a square of window. */
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
+  box-shadow: inset 0 2px 3px rgb(0 0 0 / 35%);
+}
+
+.panel-round .panel-item:hover {
+  background: color-mix(in srgb, var(--ink) 34%, transparent);
+  border-color: transparent;
+  box-shadow:
+    inset 0 2px 3px rgb(0 0 0 / 35%),
+    0 0 0 2px var(--accent);
+}
+
+/* The colour a script named. After `.marked` and at the same weight, so a
+   piece that is one of the winning four keeps its own colour and takes the
+   ring instead. */
+.panel-item.panel-colour-red { background: #c62828; }
+.panel-item.panel-colour-orange { background: #ef6c00; }
+.panel-item.panel-colour-yellow { background: #f9c216; }
+.panel-item.panel-colour-green { background: #2e7d32; }
+.panel-item.panel-colour-blue { background: #1565c0; }
+.panel-item.panel-colour-purple { background: #6a1b9a; }
+.panel-item.panel-colour-pink { background: #d81b8a; }
+.panel-item.panel-colour-brown { background: #6d4c41; }
+.panel-item.panel-colour-grey { background: #78909c; }
+.panel-item.panel-colour-black { background: #1c1c1c; }
+.panel-item.panel-colour-white { background: #f4f4f4; }
+
+/* What colour the writing on a coloured thing is.
+ *
+ * It did not use to matter, because a coloured thing never showed its label:
+ * the rule was "coloured means unlabelled", which is true of a counter and
+ * false of a keypad key. Now that a square wears what it says, the writing
+ * has to be legible against eleven fixed backgrounds in both themes — and the
+ * theme's own ink cannot do it, being near-black on the light themes, which is
+ * how a label would come out dark on dark blue.
+ *
+ * So each colour names its own, picked as the better of white and near-black
+ * against that exact background. The ratio each one gets is in the comment
+ * beside it; the three that take dark writing are the three pale enough that
+ * white would be worse. */
+.panel-item.panel-colour-red,        /* 5.6:1 */
+.panel-item.panel-colour-green,      /* 5.1:1 */
+.panel-item.panel-colour-blue,       /* 5.7:1 */
+.panel-item.panel-colour-purple,     /* 9.4:1 */
+.panel-item.panel-colour-pink,       /* 4.7:1 */
+.panel-item.panel-colour-brown,      /* 7.6:1 */
+.panel-item.panel-colour-black {     /* 17:1  */
+  color: #ffffff;
+}
+
+.panel-item.panel-colour-orange,     /* 6.1:1 */
+.panel-item.panel-colour-yellow,     /* 11.4:1 */
+.panel-item.panel-colour-grey,       /* 5.6:1 */
+.panel-item.panel-colour-white {     /* 17:1  */
+  color: #10121a;
+}
+
+/* A piece, whatever colour it is: a rim so that one the same colour as the
+   board behind it is still a piece sitting in a hole, and a highlight along
+   the top so it reads as a thing rather than as a filled shape. */
+.panel-coloured {
+  box-shadow:
+    inset 0 0 0 2px rgb(0 0 0 / 32%),
+    inset 0 3px 5px rgb(255 255 255 / 22%);
+}
+
+.panel-round .panel-coloured:hover,
+.panel-grid .panel-coloured:hover,
+.panel-coloured:hover {
+  border-color: transparent;
+  box-shadow:
+    inset 0 0 0 2px rgb(0 0 0 / 32%),
+    inset 0 3px 5px rgb(255 255 255 / 22%),
+    0 0 0 2px var(--accent);
+}
+
+/* One of the four that won, still wearing its own colour. */
+.panel-item.marked.panel-coloured {
+  box-shadow:
+    inset 0 0 0 2px rgb(0 0 0 / 32%),
+    0 0 0 3px var(--accent);
+}
+
+/* The label of a coloured thing is its name, not its face: it is on the
+   element for a screen reader and for a pointer resting on it, and the colour
+   is what a sighted player reads. */
+.panel-label-quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The ground behind the items — the part of the window above the rule the
+   buttons sit under. Padded and rounded, so it reads as a board laid on the
+   window rather than as the window having changed colour. */
+[class*="panel-ground-"] {
+  padding: 0.5rem;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 18%);
+}
+
+.panel-ground-red { background: #c62828; }
+.panel-ground-orange { background: #ef6c00; }
+.panel-ground-yellow { background: #f9c216; }
+.panel-ground-green { background: #2e7d32; }
+.panel-ground-blue { background: #1565c0; }
+.panel-ground-purple { background: #6a1b9a; }
+.panel-ground-pink { background: #d81b8a; }
+.panel-ground-brown { background: #6d4c41; }
+.panel-ground-grey { background: #78909c; }
+.panel-ground-black { background: #1c1c1c; }
+.panel-ground-white { background: #f4f4f4; }
+
+/* On a ground of its own, a hole is a hole in *that*, not in the window. An
+   empty one only: a piece keeps the colour it was given, which is why this
+   asks for the squares that have none. */
+.panel-round[class*="panel-ground-"] .panel-item:not(.panel-coloured) {
+  background: rgb(0 0 0 / 30%);
+}
+
 .panel-art {
   display: block;
   width: 100%;
@@ -2038,6 +2530,34 @@ html, body {
   background-size: cover;
   background-position: center;
   border-radius: calc(var(--radius) - 2px);
+}
+
+/* The read-out above the items: what the panel says now, as against the title,
+   which says what it is. Right-aligned and in figures of even width, because
+   what goes here is nearly always a number that is being changed a digit at a
+   time, and digits that shift sideways as they are typed are digits nobody can
+   read while typing them.
+
+   On the panel's own ground rather than the window's, since it is the script's
+   read-out and not the window's furniture — the same line the buttons keep to
+   by staying on the window's ground. */
+.panel-display {
+  font-variant-numeric: tabular-nums;
+  font-size: 1.6rem;
+  line-height: 1.3;
+  text-align: right;
+  padding: 0.35rem 0.6rem;
+  margin-bottom: 0.45rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--ansi-ground);
+  color: var(--ink);
+  /* One line. A sum too long for the window scrolls rather than wrapping, and
+     it is left to scroll in its own direction: the `direction: rtl` trick that
+     pins the right-hand end would reorder "12 + 3" as readily as it would
+     scroll it. */
+  white-space: nowrap;
+  overflow-x: auto;
 }
 
 .panel-label {
@@ -2214,6 +2734,41 @@ html, body {
 
   --radius: 8px;
   --gap: 10px;
+  /* ---- The terminal palette ----
+   *
+   * The same sixteen names on a light ground, which is not the same sixteen
+   * colours. Two of them invert outright:
+   *
+   *   `7` is "white", and white on paper is nothing at all. It is the colour a
+   *   world reaches for when it means "ordinary text", so here it is a mid
+   *   grey — quieter than the ink, still legible.
+   *
+   *   `15` is "bright white", which a world uses to make something stand
+   *   *out*. On this ground the way to stand out is to go dark, so it does.
+   *
+   * The bright eight are more saturated than their partners rather than
+   * lighter, for the same reason. Yellow is an amber: there is no yellow that
+   * reads on white, and every terminal that has tried has produced a line
+   * people squint at.
+   *
+   * See aqua's set for what the ground is for. */
+  --ansi-0: #1f2328;
+  --ansi-1: #b3261e;
+  --ansi-2: #2e7d32;
+  --ansi-3: #8a6100;
+  --ansi-4: #1a5fb4;
+  --ansi-5: #9c27b0;
+  --ansi-6: #00707a;
+  --ansi-7: #6b7280;
+  --ansi-8: #9aa0a6;
+  --ansi-9: #d93025;
+  --ansi-10: #1e8e3e;
+  --ansi-11: #a87900;
+  --ansi-12: #1967d2;
+  --ansi-13: #b428c0;
+  --ansi-14: #00838f;
+  --ansi-15: #202124;
+  --ansi-ground: #fbfaf7;
 }
 
 [data-theme="paper"] .detail-controls {
@@ -2304,6 +2859,25 @@ html, body {
 
   --radius: 3px;
   --gap: 8px;
+  /* The light palette. Aqua's set carries the reasoning; paper's carries what
+     changes on a light ground. */
+  --ansi-0: #1f2328;
+  --ansi-1: #b3261e;
+  --ansi-2: #2e7d32;
+  --ansi-3: #8a6100;
+  --ansi-4: #1a5fb4;
+  --ansi-5: #9c27b0;
+  --ansi-6: #00707a;
+  --ansi-7: #6b7280;
+  --ansi-8: #9aa0a6;
+  --ansi-9: #d93025;
+  --ansi-10: #1e8e3e;
+  --ansi-11: #a87900;
+  --ansi-12: #1967d2;
+  --ansi-13: #b428c0;
+  --ansi-14: #00838f;
+  --ansi-15: #202124;
+  --ansi-ground: #ededed;
 }
 
 [data-theme="xfce"] .detail-controls {
@@ -2399,6 +2973,25 @@ html, body {
 
   --radius: 8px;
   --gap: 10px;
+  /* The light palette. Aqua's set carries the reasoning; paper's carries what
+     changes on a light ground. */
+  --ansi-0: #1f2328;
+  --ansi-1: #b3261e;
+  --ansi-2: #2e7d32;
+  --ansi-3: #8a6100;
+  --ansi-4: #1a5fb4;
+  --ansi-5: #9c27b0;
+  --ansi-6: #00707a;
+  --ansi-7: #6b7280;
+  --ansi-8: #9aa0a6;
+  --ansi-9: #d93025;
+  --ansi-10: #1e8e3e;
+  --ansi-11: #a87900;
+  --ansi-12: #1967d2;
+  --ansi-13: #b428c0;
+  --ansi-14: #00838f;
+  --ansi-15: #202124;
+  --ansi-ground: #fafafa;
 }
 
 [data-theme="adwaita"] .detail-controls {
@@ -2501,6 +3094,25 @@ html, body {
 
   --radius: 4px;
   --gap: 10px;
+  /* The light palette. Aqua's set carries the reasoning; paper's carries what
+     changes on a light ground. */
+  --ansi-0: #1f2328;
+  --ansi-1: #b3261e;
+  --ansi-2: #2e7d32;
+  --ansi-3: #8a6100;
+  --ansi-4: #1a5fb4;
+  --ansi-5: #9c27b0;
+  --ansi-6: #00707a;
+  --ansi-7: #6b7280;
+  --ansi-8: #9aa0a6;
+  --ansi-9: #d93025;
+  --ansi-10: #1e8e3e;
+  --ansi-11: #a87900;
+  --ansi-12: #1967d2;
+  --ansi-13: #b428c0;
+  --ansi-14: #00838f;
+  --ansi-15: #202124;
+  --ansi-ground: #f3f3f3;
 }
 
 [data-theme="fluent"] .detail {
@@ -2591,8 +3203,11 @@ html, body {
    that could not move anything would be a control that lied.
    What is left is the top-left, and nothing has to be turned on for it:
    `#textwindow-grip` has always been that corner, which is why `.grip-nw` is
-   hidden on this window in every arrangement. It moves the two edges that are
-   free — taller or shorter from the top, wider or narrower from the left. */
+   hidden on this window in every arrangement. It moves the one edge that is
+   free: wider or narrower from the left. The top is not free either — the
+   pinned height is measured from the map down to the input rather than
+   dragged — which is why the corner shows no mark and an `ew` cursor while
+   the window is pinned. See `#textwindow-grip` above. */
 #desktop.text-pinned #textwindow > .grip-sw,
 #desktop.text-pinned #textwindow > .grip-se,
 #desktop.text-pinned #textwindow > .grip-ne { display: none; }
@@ -2635,9 +3250,13 @@ html, body {
 /* The bars say they can be grabbed. */
 #textwindow-bar { cursor: move; }
 #map { cursor: move; }
-.map-cell,
-.map-go { cursor: default; }
+.map-cell { cursor: default; }
 .map-cell[data-dbref] { cursor: pointer; }
+/* Not the map's `move` — nothing here is dragged by an arrow — and not the
+   plain pointer either, which is what it used to fall back to. A band that
+   takes a press ought to say so before it is pressed, and now that the band is
+   the width of the map there is a great deal of it to say it over. */
+.map-go { cursor: pointer; }
 
 /* ---- Icons that have been moved ----
  *

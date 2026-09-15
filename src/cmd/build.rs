@@ -9,6 +9,7 @@ use super::{Command, Ctx, CmdError, CmdResult, controls, fail, look, may_destroy
 use crate::db::attr;
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType, canon_attr_name};
+use crate::db::world::World;
 
 pub static COMMANDS: &[Command] = &[
     Command {
@@ -65,6 +66,13 @@ pub static COMMANDS: &[Command] = &[
         aliases: &[],
         help: "&<attribute> <object>=<value> — set an attribute.",
         handler: cmd_setattr,
+    },
+    Command {
+        name: "@caption",
+        aliases: &[],
+        help: "@caption <object> — have its picture looked at and described. \
+               @caption <object>=accept to keep it, =discard to throw it away.",
+        handler: cmd_caption,
     },
     Command {
         name: "@picture",
@@ -195,23 +203,49 @@ fn cmd_name(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         split_eq(args).ok_or(CmdError::NeedsArgument("@name <object>=<name>[;alias]"))?;
     let id = target(ctx, what)?;
     let (name, aliases) = split_names(spec);
+    let said = rename(ctx.world, ctx.actor, id, &name, aliases).map_err(fail)?;
+    ctx.reply(said);
+    Ok(())
+}
+
+/// Rename something, and say what it is called now.
+///
+/// From a name and a list of aliases rather than from `@name`'s text, so that
+/// the two ways of asking — typing the command, and the box in a window — are
+/// the same piece of code. The page used to build the line itself, which meant
+/// knowing that the two are separated by semicolons, that omitting the aliases
+/// clears them, and therefore that a name may not contain one. None of that is
+/// a fact about a name; all of it is a fact about a command.
+pub fn rename(
+    world: &mut World,
+    actor: Dbref,
+    id: Dbref,
+    name: &str,
+    aliases: Vec<String>,
+) -> Result<String, String> {
+    if !controls(world, actor, id) {
+        let what = world.get(id).map_or_else(|| id.to_string(), |o| o.name.clone());
+        return Err(format!("You do not control {what}."));
+    }
+    let name = name.trim();
     if name.is_empty() {
-        return Err(fail("Everything needs a name."));
+        return Err("Everything needs a name.".to_string());
     }
 
     // An exit is renamed through the grid, which silently restores the cardinal
     // aliases it must answer to. Renaming it here directly could strand it.
-    if ctx.world.is_type(id, ObjType::Exit) && grid::direction_of(ctx.world, id).is_some() {
-        grid::rename_exit(ctx.world, id, &name, aliases)?;
-        let restored = ctx.world.expect(id)?.aliases.join(";");
-        ctx.reply(format!("Renamed to {name} ({restored})."));
-        return Ok(());
+    if world.is_type(id, ObjType::Exit) && grid::direction_of(world, id).is_some() {
+        grid::rename_exit(world, id, name, aliases).map_err(|e| e.to_string())?;
+        let restored = world
+            .get(id)
+            .map(|o| o.aliases.join(";"))
+            .unwrap_or_default();
+        return Ok(format!("Renamed to {name} ({restored})."));
     }
 
-    ctx.world.set_name(id, &name)?;
-    ctx.world.set_aliases(id, aliases)?;
-    ctx.reply(format!("Renamed to {name}."));
-    Ok(())
+    world.set_name(id, name).map_err(|e| e.to_string())?;
+    world.set_aliases(id, aliases).map_err(|e| e.to_string())?;
+    Ok(format!("Renamed to {name}."))
 }
 
 fn cmd_describe(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
@@ -371,6 +405,93 @@ fn set_attribute(ctx: &mut Ctx<'_>, id: Dbref, attribute: &str, value: &str) -> 
 ///
 /// Both halves of what that means — the image and the flag — in one command,
 /// so nobody has to know it takes two attributes to say one thing.
+/// Have a picture looked at, or decide what to do with what was said.
+///
+/// Its own command rather than a form of `@picture`, whose right-hand side is
+/// already the image: `@picture lamp=accept` would have to guess whether that
+/// named a picture or answered a question about one.
+///
+/// A caption is a draft. It sits in `_CAPTION`, where only the server can write
+/// it and only somebody who controls the object is shown it, until that person
+/// says `accept` — at which point it becomes a description like any other,
+/// written through the ordinary attribute path as them. A right-click should
+/// not be able to overwrite prose somebody typed.
+fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let (what, verb) = match split_eq(args) {
+        Some((what, verb)) => (what, verb.trim().to_lowercase()),
+        None if !args.trim().is_empty() => (args.trim(), String::new()),
+        None => return Err(CmdError::NeedsArgument("@caption <object>")),
+    };
+    // `target` resolves and checks control in one call, which is what every
+    // other command that changes an object uses — including `=discard`, since
+    // throwing away somebody else's draft is still touching their object.
+    let id = target(ctx, what)?;
+    let name = ctx.world.expect(id)?.name.clone();
+    let draft = ctx.world.attr_value(id, "_CAPTION").unwrap_or_default().to_string();
+
+    match verb.as_str() {
+        "accept" => {
+            if draft.is_empty() {
+                return Err(fail(format!("There is no description waiting for {name}.")));
+            }
+            // Through `set_attr` as the actor, so the registry validates it and
+            // the change is theirs — exactly as if they had typed it.
+            let actor = ctx.actor;
+            ctx.world.set_attr(id, "DESC", draft, actor)?;
+            ctx.world.set_attr_internal(id, "_CAPTION", "")?;
+            ctx.reply(format!("{name} is described by it now."));
+            Ok(())
+        }
+        "discard" => {
+            if draft.is_empty() {
+                return Err(fail(format!("There is no description waiting for {name}.")));
+            }
+            ctx.world.set_attr_internal(id, "_CAPTION", "")?;
+            ctx.reply(format!("Thrown away. {name} is as it was."));
+            Ok(())
+        }
+        "" => {
+            // Showing what is already there rather than writing over it. Asking
+            // twice is something people do when the first answer is slow, and
+            // spending another minute of the machine on it would be the wrong
+            // answer to that.
+            if !draft.is_empty() {
+                ctx.reply(format!("Waiting to be accepted for {name}:"));
+                for line in draft.lines() {
+                    ctx.reply(format!("  {line}"));
+                }
+                ctx.reply("@caption <object>=accept to keep it, =discard to throw it away.");
+                return Ok(());
+            }
+            let subject = picture_of(ctx, id)?;
+            ctx.caption_wanted = Some((id, subject, name.clone()));
+            ctx.reply(format!("Looking at {name}. This can take a minute."));
+            Ok(())
+        }
+        other => Err(fail(format!(
+            "\"{other}\" is not something to do with a description. There is \
+             accept, and discard."
+        ))),
+    }
+}
+
+/// The picture on an object, or why there is not one to look at.
+///
+/// Either kind counts: one somebody uploaded, and one the server itself holds
+/// — a room given one of the built-in scenes when it was dug has a picture in
+/// every sense that matters here, and refusing to look at it was a rule about
+/// where the bytes happened to be kept rather than about whether there were
+/// any. What is still refused is a picture on somebody else's machine, which
+/// this server cannot open and so cannot hand over.
+fn picture_of(ctx: &Ctx<'_>, id: Dbref) -> Result<crate::caption::Subject, CmdError> {
+    let name = ctx.world.expect(id)?.name.clone();
+    crate::caption::subject_of(ctx.world, id).ok_or_else(|| {
+        fail(format!(
+            "{name} has no picture this server can look at. Drop one on it first."
+        ))
+    })
+}
+
 fn cmd_picture(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let (what, image) =
         split_eq(args).ok_or(CmdError::NeedsArgument("@picture <object>=<image>"))?;
@@ -458,6 +579,157 @@ mod tests {
         let mut p = Presence::new();
         p.connect(alice, "10.0.0.1");
         (w, p, alice)
+    }
+
+    /// A thing of Alice's with a picture stored on it.
+    fn with_a_picture(w: &mut World, alice: Dbref) -> Dbref {
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        let hash = crate::db::blob::BlobHash::of(b"pretend this is a photograph");
+        w.set_attr_internal(lamp, "_PIC_FULL", hash.as_str()).unwrap();
+        w.set_attr_internal(lamp, "_PIC_TYPE", "image/png").unwrap();
+        lamp
+    }
+
+    #[test]
+    fn asking_for_a_description_says_it_is_being_looked_at() {
+        // The command records the wish and answers at once; the looking is
+        // somebody else's job and takes as long as it takes.
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", lamp.as_i64()));
+        assert!(
+            ctx.caption_wanted.is_some(),
+            "nothing was asked for, so nothing will ever be looked at"
+        );
+        assert_eq!(ctx.caption_wanted.as_ref().unwrap().0, lamp);
+    }
+
+    #[test]
+    fn a_room_wearing_one_of_the_servers_own_scenes_can_be_described() {
+        // Every room dug without a picture is given one of the built-in scenes,
+        // which is a file on this disk. Refusing to look at it was a rule about
+        // where the bytes were kept rather than about whether there were any,
+        // and it meant most of the rooms in most worlds could not be described.
+        let (mut w, p, alice) = scene();
+        let library = w.create(ObjType::Room, "Library", alice).unwrap();
+        w.set_attr_internal(library, "BACKGROUND", "/assets/backgrounds/library.jpg")
+            .unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", library.as_i64()));
+        assert_eq!(
+            ctx.caption_wanted.as_ref().map(|(about, subject, _)| (*about, subject.clone())),
+            Some((
+                library,
+                crate::caption::Subject::Shipped("/assets/backgrounds/library.jpg".to_string())
+            )),
+            "a room with a scene on its wall was not sent off to be looked at"
+        );
+    }
+
+    #[test]
+    fn a_picture_on_somebody_elses_machine_is_refused() {
+        // An address is not bytes. Handing one to a program that expects a file
+        // would fail a minute later, so it is refused at the asking.
+        let (mut w, p, alice) = scene();
+        let sign = w.create(ObjType::Thing, "Sign", alice).unwrap();
+        w.move_to(sign, Dbref::LIMBO).unwrap();
+        w.set_attr(sign, "PICTURE", "https://example.com/sign.jpg", alice).unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", sign.as_i64()));
+        assert!(ctx.caption_wanted.is_none(), "an address was sent off to be looked at");
+    }
+
+    #[test]
+    fn an_object_with_no_picture_is_told_so_rather_than_queued() {
+        // Otherwise a minute of somebody's machine is spent finding out.
+        let (mut w, p, alice) = scene();
+        let rock = w.create(ObjType::Thing, "Rock", alice).unwrap();
+        w.move_to(rock, Dbref::LIMBO).unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", rock.as_i64()));
+        assert!(ctx.caption_wanted.is_none(), "a rock was sent off to be described");
+        let said = ctx.out.deliveries().iter().map(|d| d.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(said.contains("no picture"), "{said}");
+    }
+
+    #[test]
+    fn somebody_elses_picture_is_not_theirs_to_have_described() {
+        // Looking at a picture costs real seconds of one machine, so it is not
+        // something a passer-by sets off on a stranger's lamp.
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        crate::perm::profile::assign(&mut w, bob, &["player".into()]).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+
+        let mut ctx = Ctx::new(&mut w, &p, bob);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", lamp.as_i64()));
+        assert!(ctx.caption_wanted.is_none(), "Bob had Alice's lamp described");
+    }
+
+    #[test]
+    fn a_description_is_accepted_into_the_one_that_shows() {
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        w.set_attr_internal(lamp, "_CAPTION", "A dented brass lamp.").unwrap();
+
+        let said = said(&mut w, &p, alice, &format!("@caption #{}=accept", lamp.as_i64()));
+        assert!(said.contains("described by it now"), "{said}");
+        assert_eq!(w.attr_value(lamp, "DESC"), Some("A dented brass lamp."));
+        // And the draft is gone, or the window would go on asking about a
+        // question that has been answered.
+        assert_eq!(w.attr_value(lamp, "_CAPTION").unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn a_description_thrown_away_leaves_the_written_one_alone() {
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        w.set_attr(lamp, "DESC", "Mine, and I like it.", alice).unwrap();
+        w.set_attr_internal(lamp, "_CAPTION", "A dented brass lamp.").unwrap();
+
+        said(&mut w, &p, alice, &format!("@caption #{}=discard", lamp.as_i64()));
+        assert_eq!(w.attr_value(lamp, "DESC"), Some("Mine, and I like it."));
+        assert_eq!(w.attr_value(lamp, "_CAPTION").unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn accepting_nothing_does_not_blank_the_description() {
+        // The failure this exists for: `=accept` with no draft writing the
+        // empty draft over prose somebody wrote.
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        w.set_attr(lamp, "DESC", "Mine, and I like it.", alice).unwrap();
+
+        let said = said(&mut w, &p, alice, &format!("@caption #{}=accept", lamp.as_i64()));
+        assert!(said.contains("no description waiting"), "{said}");
+        assert_eq!(w.attr_value(lamp, "DESC"), Some("Mine, and I like it."));
+    }
+
+    #[test]
+    fn asking_again_shows_what_is_waiting_rather_than_starting_over() {
+        // Asking twice is what people do when the first answer is slow, and
+        // another minute of the machine is the wrong answer to that.
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        w.set_attr_internal(lamp, "_CAPTION", "A dented brass lamp.").unwrap();
+
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", lamp.as_i64()));
+        assert!(ctx.caption_wanted.is_none(), "it went off to be looked at again");
+        let said = ctx.out.deliveries().iter().map(|d| d.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(said.contains("A dented brass lamp."), "{said}");
+    }
+
+    #[test]
+    fn a_player_cannot_write_their_own_description_for_the_machine() {
+        // `_CAPTION` is in the reserved namespace, so a draft arrives from the
+        // thing that looked at the picture or not at all.
+        let (mut w, _p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        assert!(w.set_attr(lamp, "_CAPTION", "whatever I like", alice).is_err());
     }
 
     fn run(world: &mut World, p: &Presence, actor: Dbref, line: &str) -> Output {

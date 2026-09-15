@@ -122,7 +122,20 @@ pub struct RoomView {
     /// Carried so the desktop's own right-click can offer the room's
     /// properties to whoever can act on them, and not to everybody else.
     pub mine: bool,
-    pub contents: Vec<IconView>,
+    /// Everyone standing here, newest arrival first — the order the world
+    /// window's title bar reads them in.
+    ///
+    /// Everybody, including anyone the crowd has folded: the strip shows as
+    /// many as fit and counts the rest, and which of them fit is a question
+    /// about pixels that only the page can answer.
+    pub people: Vec<IconView>,
+    /// Everything else here, in the order this viewer asked for.
+    ///
+    /// People and things travel apart because they are drawn in two different
+    /// places — the title bar and the desktop — and the page used to take one
+    /// list and make these two out of it, filtering the players out of the
+    /// icons and adding the folded ones back for the faces.
+    pub things: Vec<IconView>,
     /// Present when the room holds more people than it will show separately.
     pub crowd: Option<CrowdView>,
     pub exits: Vec<ExitView>,
@@ -141,11 +154,64 @@ pub struct AttributeView {
     /// or `choice`. Taken from the registry, so adding an attribute there gives
     /// it the right editor everywhere without the page knowing it exists.
     pub editor: &'static str,
+    /// Which *window* it opens in: `value`, `picture` or `script`.
+    ///
+    /// A different question from `editor`, which is the shape of the box. The
+    /// page used to answer this one itself, from its own list of which
+    /// attributes describe a picture.
+    pub opens: &'static str,
     /// For a number, the range it must fall in.
     pub least: Option<i64>,
     pub most: Option<i64>,
     /// For a choice, what may be chosen.
     pub choices: Vec<&'static str>,
+    /// Whether this is a picture the server could write a description of.
+    ///
+    /// Only ever true where `opens` is `picture`. It is sent per row rather
+    /// than once for the object because the offer belongs on the thing it is
+    /// about: a room's `BACKGROUND` is a picture sitting in the settings table,
+    /// and right-clicking it used to offer to edit it and nothing else — while
+    /// the very same picture, shown at the top of the same window, offered to
+    /// have it described.
+    pub described: bool,
+}
+
+/// One tab along the top of a person's or a place's window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PaneView {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+/// Which tabs a window gets, and what they are called.
+///
+/// Decided here because it is a question about the *object*: a place is not
+/// allowed to do anything, so it has no profiles to list, and it does not
+/// carry what is in it — people are standing in it — so the word is Contents
+/// rather than Inventory. The page used to hold both lists and choose between
+/// them, which is two tables about the world kept in a browser.
+pub fn panes_of(kind: &str) -> Vec<PaneView> {
+    let mut panes = vec![
+        PaneView {
+            key: "contents",
+            label: if kind == "room" { "Contents" } else { "Inventory" },
+        },
+        PaneView {
+            key: "properties",
+            label: "Properties",
+        },
+    ];
+    if kind != "room" {
+        panes.push(PaneView {
+            key: "profiles",
+            label: "Profiles",
+        });
+    }
+    panes.push(PaneView {
+        key: "history",
+        label: "History",
+    });
+    panes
 }
 
 /// What is shown when an object is opened.
@@ -164,16 +230,49 @@ pub struct ObjectView {
     pub frame: Frame,
     /// A picture object shows this and nothing else.
     pub picture: String,
+    /// Which attribute the picture above came out of.
+    ///
+    /// A room's is `BACKGROUND` and everything else's is `PICTURE`. The page
+    /// used to say `PICTURE` whatever it was looking at, which was harmless
+    /// while only things had one and wrong the moment a room's was drawn: the
+    /// right-click on it would have offered to edit an attribute the room does
+    /// not have.
+    pub picture_attr: &'static str,
+    /// Whether there is a stored picture behind it — one with bytes in the
+    /// blob store, rather than a painting that shipped with the server.
+    ///
+    /// Only a stored one can be handed to something that looks at pictures, so
+    /// this is what decides whether a description can be asked for. Decided
+    /// here rather than guessed at from the URL, which is the sort of rule that
+    /// has to be kept in step by hand and is not.
+    pub describable: bool,
     pub is_picture: bool,
     /// Which of the eight windows this is: the page draws from this rather
     /// than working it out from the fields, so what it shows and what the
     /// object says it is can never disagree.
     pub view: &'static str,
+    /// The tabs along the top, for the two windows that have any.
+    ///
+    /// Empty for the rest, which is how the page knows there is no row to
+    /// draw rather than by asking which kind of window it is holding.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<PaneView>,
     /// What is written on it, for a note. Falls back to the description, so a
     /// sign written before there was anywhere else to put the words still reads.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     pub desc: String,
+    /// A description written from the picture, waiting to be accepted.
+    ///
+    /// Its own field rather than a row in `attributes`, and not because that
+    /// would have been hard: `_CAPTION` is internal, and internal attributes
+    /// are kept out of that table on purpose. This is not a setting anyway —
+    /// it is a question being put to somebody, with two answers.
+    ///
+    /// Only sent to whoever may change the object, which is the only person who
+    /// can answer it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
     pub attributes: Vec<AttributeView>,
     pub contents: Vec<IconView>,
     /// Whether anyone is at the keyboard, for a character.
@@ -230,6 +329,153 @@ impl Spot {
             _ => None,
         }
     }
+}
+
+/// The lattice a desktop lays its icons out on.
+///
+/// The numbers are what the page draws with: a step of 96 pixels, the first
+/// column 20 in from the left, the first row 90 down — under the world
+/// window's title bar — and 140 kept clear at the bottom for the input. They
+/// lived in the page, which is where they are used; where a *newly arrived*
+/// icon goes is the room's business, and answering that needs them here.
+pub const GRID_STEP: i64 = 96;
+pub const GRID_TOP: i64 = 90;
+pub const GRID_LEFT: i64 = 20;
+pub const GRID_BOTTOM: i64 = 140;
+
+/// A desktop, as big as the browser drawing it says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Desk {
+    pub width: i64,
+    pub height: i64,
+}
+
+impl Default for Desk {
+    /// What a desktop is taken to be before any browser has said.
+    ///
+    /// Somewhere has to be picked: a world may have nobody in it with a screen
+    /// at all — everyone at a terminal, or a thing dropped by a script — and a
+    /// newcomer still has to be put somewhere. A shape near the middle of what
+    /// people use, and the page pulls anything off the edge back on before it
+    /// draws it, so being wrong here costs a tidier arrangement rather than a
+    /// lost icon.
+    fn default() -> Self {
+        Desk {
+            width: 1280,
+            height: 800,
+        }
+    }
+}
+
+impl Desk {
+    /// How many icons fit down one column.
+    fn per_column(&self) -> i64 {
+        ((self.height - GRID_TOP - GRID_BOTTOM) / GRID_STEP).max(1)
+    }
+
+    /// And how many columns across.
+    fn across(&self) -> i64 {
+        ((self.width - GRID_LEFT) / GRID_STEP).max(1)
+    }
+
+    /// How many slots there are altogether.
+    pub fn slots(&self) -> i64 {
+        self.per_column() * self.across()
+    }
+
+    /// Where the nth slot is, filling a column before starting the next.
+    pub fn slot_at(&self, index: i64) -> Spot {
+        let down = self.per_column();
+        Spot {
+            x: GRID_LEFT + (index / down) * GRID_STEP,
+            y: GRID_TOP + (index % down) * GRID_STEP,
+        }
+    }
+}
+
+/// The square an icon takes up, which is its own size and not one grid step.
+///
+/// `ICON_SIZE` goes to 512, so something large covers several slots and the
+/// ones beside it are not free. Twelve pixels of padding, which is what the
+/// stylesheet leaves around one.
+fn icon_box(at: Spot, size: u32) -> (i64, i64, i64) {
+    let edge = GRID_STEP.max(i64::from(size.max(1)) + 12);
+    (at.x, at.y, edge)
+}
+
+fn boxes_overlap(a: (i64, i64, i64), b: (i64, i64, i64)) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.2 && b.1 < a.1 + a.2
+}
+
+/// Where a newcomer goes: the first slot with nothing already in it.
+///
+/// The nearest one to where the grid starts, so a hole left by something that
+/// has gone is filled before the arrangement grows. Bounded by how many slots
+/// there are *plus* how many are being placed, because stopping at the slot
+/// count would leave everything past it holding the same position — which is
+/// stacking, the very thing this exists to avoid.
+fn free_slot(desk: &Desk, taken: &[(i64, i64, i64)], size: u32, limit: i64) -> Spot {
+    let mut slot = 0;
+    loop {
+        let at = desk.slot_at(slot);
+        if slot >= limit || !taken.iter().any(|box_| boxes_overlap(icon_box(at, size), *box_)) {
+            return at;
+        }
+        slot += 1;
+    }
+}
+
+/// Give everything in a room that has no place on the desktop one.
+///
+/// Only once something *has* been placed. With an empty layout the icon column
+/// is the arrangement — it neither overlaps nor needs help — and putting the
+/// first arrival at a grid position would quietly turn every room into a
+/// placed one.
+///
+/// Answers how many were given a place, which is how the caller knows whether
+/// anything changed.
+///
+/// This used to be the page's: it worked out the slot, drew the icon there
+/// immediately, and *then* told the room, because a round trip is exactly as
+/// long as somebody walking into a room. Done here it is not a round trip at
+/// all — the position arrives with the room that needed it.
+pub fn place_newcomers(world: &mut World, room: Dbref, desk: Desk) -> usize {
+    let Some(here) = world.get(room) else {
+        return 0;
+    };
+    let things: Vec<Dbref> = here
+        .contents
+        .iter()
+        .copied()
+        .filter(|id| world.is_type(*id, ObjType::Thing))
+        .collect();
+
+    let mut taken: Vec<(i64, i64, i64)> = Vec::new();
+    let mut homeless: Vec<Dbref> = Vec::new();
+    for id in &things {
+        let Some(object) = world.get(*id) else {
+            continue;
+        };
+        match Spot::of(object) {
+            Some(at) => taken.push(icon_box(at, icon_size(world, *id))),
+            None => homeless.push(*id),
+        }
+    }
+    if taken.is_empty() || homeless.is_empty() {
+        return 0;
+    }
+
+    let limit = desk.slots() + homeless.len() as i64;
+    let mut placed = 0;
+    for id in homeless {
+        let size = icon_size(world, id);
+        let at = free_slot(&desk, &taken, size, limit);
+        taken.push(icon_box(at, size));
+        let _ = world.set_attr_internal(id, "_DX", at.x.to_string());
+        let _ = world.set_attr_internal(id, "_DY", at.y.to_string());
+        placed += 1;
+    }
+    placed
 }
 
 /// How an object's picture is cropped and centred when it is drawn.
@@ -330,7 +576,7 @@ pub fn room_view_with(
 
     let dark = room.has_flag("DARK");
 
-    let mut contents: Vec<IconView> = room
+    let standing_here: Vec<IconView> = room
         .contents
         .iter()
         .filter_map(|id| world.get(*id))
@@ -373,18 +619,18 @@ pub fn room_view_with(
     // worked out afresh each time the room is drawn — but only the *grouping*
     // travels, never the idle times themselves, or the room would be redrawn
     // every second for nobody's benefit.
-    let people: Vec<Dbref> = contents
+    let standing: Vec<Dbref> = standing_here
         .iter()
         .filter(|c| c.kind == "player")
         .map(|c| Dbref::new(c.dbref))
         .collect();
 
     let mut crowd = None;
-    if people.len() > rules.before_crowd && rules.individual < people.len() {
-        let mut keep: Vec<Dbref> = presence.by_idleness(&people);
+    if standing.len() > rules.before_crowd && rules.individual < standing.len() {
+        let mut keep: Vec<Dbref> = presence.by_idleness(&standing);
         // Anyone not connected has no idleness to sort by, and is folded in
         // behind those who have.
-        for person in &people {
+        for person in &standing {
             if !keep.contains(person) {
                 keep.push(*person);
             }
@@ -393,11 +639,11 @@ pub fn room_view_with(
         // fold someone away from themselves.
         let mut individual: Vec<Dbref> =
             keep.iter().copied().take(rules.individual).collect();
-        if !individual.contains(&viewer) && people.contains(&viewer) {
+        if !individual.contains(&viewer) && standing.contains(&viewer) {
             individual.push(viewer);
         }
 
-        let mut members: Vec<IconView> = contents
+        let mut members: Vec<IconView> = standing_here
             .iter()
             .filter(|c| c.kind == "player" && !individual.contains(&Dbref::new(c.dbref)))
             .cloned()
@@ -418,11 +664,41 @@ pub fn room_view_with(
             crowd = Some(CrowdView {
                 count: members.len(),
                 faces: newest,
-                members: members.clone(),
+                members,
             });
-            let folded: Vec<i64> = members.iter().map(|m| m.dbref).collect();
-            contents.retain(|c| !folded.contains(&c.dbref));
         }
+    }
+
+    // Two lists rather than one, because they are drawn in two places. Nothing
+    // is taken out of `people` for having been folded: the strip shows as many
+    // as fit and counts the rest, and how many fit is a question about the
+    // width of somebody's window.
+    let mut people: Vec<IconView> = Vec::new();
+    let mut things: Vec<IconView> = Vec::new();
+    for icon in standing_here {
+        if icon.kind == "player" {
+            people.push(icon);
+        } else {
+            things.push(icon);
+        }
+    }
+    // Who is here reads newest first, always: the strip is about who has just
+    // walked in. What is here reads in whichever order this viewer asked for.
+    people.sort_by(newest_first);
+    match arrange_of(world, viewer) {
+        // Case-folded rather than collated: the answer has to be the same
+        // every time it is asked, because a room whose order wobbled would be
+        // sent again every time it was built.
+        "name" => things.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.dbref.cmp(&b.dbref))
+        }),
+        "arrival" => things.sort_by(newest_first),
+        // The order they came into existence, said plainly rather than left to
+        // however the room happens to hold its contents.
+        _ => things.sort_by_key(|c| c.dbref),
     }
 
     let exits = room
@@ -441,7 +717,13 @@ pub fn room_view_with(
         kind: "room",
         dbref: here.as_i64(),
         name: room.name.clone(),
-        desc: room.attr_value("DESC").unwrap_or_default().to_string(),
+        // Stripped rather than rendered. The text window draws colour; the
+        // desktop's panels draw a description as part of a window, and a bare
+        // `%xr` showing through the furniture is somebody's markup leaking
+        // into the chrome. Only the shown copy — the editable one further
+        // down keeps every character, or editing a description would quietly
+        // throw the colour out of it.
+        desc: crate::colour::strip(room.attr_value("DESC").unwrap_or_default()),
         mine: perm::can(world, viewer, here, perm::Access::Write),
         frame: Frame::of(room),
         background: {
@@ -454,10 +736,26 @@ pub fn room_view_with(
                 versioned(room, painted)
             }
         },
-        contents,
+        people,
+        things,
         crowd,
         exits,
     })
+}
+
+/// Newest arrival first, with anything that has never moved last.
+///
+/// Last rather than first: a thing with no arrival time has not just arrived,
+/// and sorting it to the top would say it had. Ties go to the dbref so the
+/// answer is the same every time — an order that wobbled would send the room
+/// again for nothing.
+fn newest_first(a: &IconView, b: &IconView) -> std::cmp::Ordering {
+    match (a.arrived.is_empty(), b.arrived.is_empty()) {
+        (true, true) => a.dbref.cmp(&b.dbref),
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => b.arrived.cmp(&a.arrived).then(a.dbref.cmp(&b.dbref)),
+    }
 }
 
 /// The room view as a message ready to send.
@@ -481,6 +779,10 @@ pub fn object_view(
     }
     let object = world.get(target)?;
     let mine = perm::can(world, viewer, target, perm::Access::Write);
+    // Asked once for the whole window. An object keeps one picture however
+    // many attributes point at it, so this is a fact about the object even
+    // though it is sent again on every row that could carry the offer.
+    let describable = crate::caption::subject_of(world, target).is_some();
 
     // Server-maintained attributes are never listed. They are not a viewer's
     // business, and showing them read-only would only invite the question of
@@ -509,9 +811,13 @@ pub fn object_view(
                 about: spec.map_or("", |s| s.doc),
                 editable: mine,
                 editor,
+                opens: attr::editor_window(name),
                 least,
                 most,
                 choices,
+                // Only on a row that opens the picture editor, and only when
+                // there is a picture behind it to hand over.
+                described: describable && attr::editor_window(name) == "picture",
             }
         })
         .collect();
@@ -558,18 +864,33 @@ pub fn object_view(
         icon: icon_for(object),
         size: icon_size(world, target),
         frame: Frame::of(object),
-        picture: versioned(object, object.attr_value("PICTURE").unwrap_or_default()),
+        picture: versioned(object, object.attr_value(picture_attr(object)).unwrap_or_default()),
+        picture_attr: picture_attr(object),
+        // Any picture this server can open: one somebody uploaded, or one it
+        // ships itself. What it cannot describe is a picture that lives on
+        // another machine, which is an address and not a file.
+        describable,
         is_picture: is_picture(object),
         view: view_of(world, target),
+        panes: match view_of(world, target) {
+            kind @ ("player" | "room") => panes_of(kind),
+            _ => Vec::new(),
+        },
         text: {
             let written = object.attr_value("TEXT").unwrap_or_default().trim();
             if written.is_empty() {
-                object.attr_value("DESC").unwrap_or_default().to_string()
+                crate::colour::strip(object.attr_value("DESC").unwrap_or_default())
             } else {
-                written.to_string()
+                crate::colour::strip(written)
             }
         },
-        desc: object.attr_value("DESC").unwrap_or_default().to_string(),
+        // Shown, so stripped — see the room's own description above.
+        desc: crate::colour::strip(object.attr_value("DESC").unwrap_or_default()),
+        caption: if mine {
+            crate::colour::strip(object.attr_value("_CAPTION").unwrap_or_default())
+        } else {
+            String::new()
+        },
         attributes,
         contents,
         connected: object.otype != ObjType::Player || presence.is_connected(target),
@@ -680,6 +1001,21 @@ pub fn theme_of(world: &World, who: Dbref) -> &'static str {
         .unwrap_or(attr::THEMES[0])
 }
 
+/// The order a character's desktop lays the things in a room out in.
+///
+/// Beside [`theme_of`] and for the same reason: a choice from a list the server
+/// keeps is not the same kind of thing as the layout blob, which the server
+/// stores and never reads. Anything it does not recognise reads as the default,
+/// so a hand-set attribute cannot leave somebody with no order at all.
+pub fn arrange_of(world: &World, who: Dbref) -> &'static str {
+    let saved = world.attr_value(who, "ARRANGE").unwrap_or_default().trim();
+    attr::ARRANGEMENTS
+        .iter()
+        .find(|name| **name == saved)
+        .copied()
+        .unwrap_or(attr::ARRANGEMENTS[0])
+}
+
 /// The most a saved desktop layout may take up.
 ///
 /// It is journalled like every other attribute, so a page that sent a megabyte
@@ -698,10 +1034,18 @@ pub fn prefs_event(world: &World, viewer: Dbref) -> Value {
     // the page's own business and the server does not read it; a theme is a
     // choice from a list the server keeps, so it is not the same kind of thing
     // and does not belong in the same bag.
+    // Which key does what, whole rather than as the changes: the page should
+    // never have to keep a second copy of the defaults to fill the gaps with.
+    let keys: serde_json::Map<String, Value> = crate::keys::bindings(world, viewer)
+        .into_iter()
+        .map(|(action, key)| (action.to_string(), Value::String(key)))
+        .collect();
     serde_json::json!({
         "type": "prefs",
         "ui": ui,
         "theme": theme_of(world, viewer),
+        "arrange": arrange_of(world, viewer),
+        "keys": keys,
     })
 }
 
@@ -775,9 +1119,13 @@ fn attribute_view(
         about: spec.map_or("", |s| s.doc),
         editable: mine,
         editor,
+        opens: attr::editor_window(name),
         least,
         most,
         choices,
+        // This is the plain value editor, opened on one attribute. A picture
+        // never reaches it: the picture editor is a different window.
+        described: false,
     })
 }
 
@@ -932,6 +1280,9 @@ pub fn properties_event(
     // opened as itself.
     if !world.is_type(target, ObjType::Room) {
         view.view = "properties";
+        // And the bare table has no tabs, whoever it was opened on: a person
+        // asked for as properties is a person asked for as a table.
+        view.panes = Vec::new();
     }
     serde_json::to_value(view).ok()
 }
@@ -1092,6 +1443,21 @@ fn is_picture(object: &crate::db::object::Object) -> bool {
 /// Its own icon if it has been given one; failing that, its picture, which the
 /// page scales down. An owner who wants a different icon from their picture can
 /// still say so — this only decides what happens when they have not.
+/// Which attribute holds the picture this object shows.
+///
+/// A room wears its picture as a backdrop behind the whole desktop rather than
+/// as a portrait, so it is spelled `BACKGROUND`; everything else has a
+/// `PICTURE`. The `_PIC_*` family underneath is the same either way — one
+/// upload path, one blob, one set of state — which is why a description can be
+/// written from either without knowing the difference.
+fn picture_attr(object: &crate::db::object::Object) -> &'static str {
+    if object.otype == ObjType::Room {
+        "BACKGROUND"
+    } else {
+        "PICTURE"
+    }
+}
+
 fn icon_for(object: &crate::db::object::Object) -> String {
     let icon = object.attr_value("ICON").unwrap_or_default();
     if !icon.trim().is_empty() {
@@ -1293,7 +1659,7 @@ mod tests {
 
         let room = room_view(&world, &presence, Dbref::GOD).expect("a room");
         let pictured_icons: Vec<&String> = room
-            .contents
+            .things
             .iter()
             .map(|c| &c.icon)
             .filter(|icon| icon.starts_with("/picture/"))
@@ -1335,14 +1701,14 @@ mod tests {
     fn everyone_present_becomes_an_icon_including_the_viewer() {
         let (w, p, alice) = scene();
         let v = room_view(&w, &p, alice).unwrap();
-        let names: Vec<&str> = v.contents.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<&str> = v.people.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"God"), "{names:?}");
         // The viewer gets an icon too, flagged, so a crowded room never folds
         // you away from yourself.
         assert!(names.contains(&"Alice"), "{names:?}");
-        let me = v.contents.iter().find(|c| c.name == "Alice").unwrap();
+        let me = v.people.iter().find(|c| c.name == "Alice").unwrap();
         assert!(me.is_self);
-        let other = v.contents.iter().find(|c| c.name == "God").unwrap();
+        let other = v.people.iter().find(|c| c.name == "God").unwrap();
         assert!(!other.is_self);
     }
 
@@ -1353,12 +1719,16 @@ mod tests {
         w.move_to(lamp, Dbref::LIMBO).unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let lamp_view = v.contents.iter().find(|c| c.name == "Brass Lamp").unwrap();
+        // Told apart by which list they arrive in, now, rather than by a field
+        // the page has to filter on.
+        let lamp_view = v.things.iter().find(|c| c.name == "Brass Lamp").unwrap();
         assert_eq!(lamp_view.kind, "thing");
+        assert!(!v.things.iter().any(|c| c.kind == "player"), "{:?}", v.things);
         assert_eq!(
-            v.contents.iter().find(|c| c.name == "God").unwrap().kind,
+            v.people.iter().find(|c| c.name == "God").unwrap().kind,
             "player"
         );
+        assert!(v.people.iter().all(|c| c.kind == "player"), "{:?}", v.people);
     }
 
     #[test]
@@ -1366,7 +1736,11 @@ mod tests {
         let (w, p, alice) = scene();
         let v = room_view(&w, &p, alice).unwrap();
         assert_eq!(v.exits.len(), 1);
-        assert_eq!(v.exits[0].name, "north");
+        // The two are deliberately not the same word. What an exit is
+        // *called* has a capital, because somebody reads it; the direction is
+        // the word on the wire, which the page turns into `map-way-north`, and
+        // a capital there would be a road that stopped being drawn.
+        assert_eq!(v.exits[0].name, "North");
         assert_eq!(v.exits[0].dir, Some("north"));
     }
 
@@ -1405,7 +1779,7 @@ mod tests {
         w.set_flags(lamp, flags).unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        assert!(!v.contents.iter().any(|c| c.name == "Hidden Lamp"));
+        assert!(!v.things.iter().any(|c| c.name == "Hidden Lamp"));
     }
 
     #[test]
@@ -1417,8 +1791,9 @@ mod tests {
 
         let v = room_view(&w, &p, alice).unwrap();
         // You can always see yourself; nobody else is visible.
-        assert_eq!(v.contents.len(), 1);
-        assert!(v.contents[0].is_self);
+        assert_eq!(v.people.len(), 1);
+        assert!(v.people[0].is_self);
+        assert!(v.things.is_empty(), "{:?}", v.things);
         // The way out is still shown, or you could never leave.
         assert_eq!(v.exits.len(), 1);
     }
@@ -1442,11 +1817,11 @@ mod tests {
         w.set_attr(lamp, "ICON_SIZE", "128", Dbref::GOD).unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let lamp_view = v.contents.iter().find(|c| c.name == "Lamp").unwrap();
+        let lamp_view = v.things.iter().find(|c| c.name == "Lamp").unwrap();
         assert_eq!(lamp_view.icon, "/assets/lamp.png");
         assert_eq!(lamp_view.size, 128);
         // Anything unset falls back to a size the page can draw.
-        let god = v.contents.iter().find(|c| c.name == "God").unwrap();
+        let god = v.people.iter().find(|c| c.name == "God").unwrap();
         assert_eq!(god.size, DEFAULT_ICON_SIZE);
         assert!(god.icon.is_empty());
     }
@@ -1462,7 +1837,7 @@ mod tests {
             .unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        let found = v.things.iter().find(|c| c.name == "Portrait").unwrap();
         assert_eq!(found.icon, "/assets/portrait.jpg");
         assert!(found.is_picture);
     }
@@ -1479,7 +1854,7 @@ mod tests {
             .unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        let found = v.things.iter().find(|c| c.name == "Portrait").unwrap();
         assert_eq!(found.icon, "/assets/frame.png");
     }
 
@@ -1493,7 +1868,7 @@ mod tests {
         w.set_attr(painting, "ICON_SIZE", "192", alice).unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        let found = v.things.iter().find(|c| c.name == "Portrait").unwrap();
         assert_eq!(found.size, 192);
     }
 
@@ -1516,9 +1891,9 @@ mod tests {
             .unwrap();
 
         let v = room_view(&w, &p, alice).unwrap();
-        let found = v.contents.iter().find(|c| c.name == "Portrait").unwrap();
+        let found = v.things.iter().find(|c| c.name == "Portrait").unwrap();
         assert!(found.is_picture);
-        assert!(!v.contents.iter().find(|c| c.name == "God").unwrap().is_picture);
+        assert!(!v.people.iter().find(|c| c.name == "God").unwrap().is_picture);
     }
 
     #[test]
@@ -1534,8 +1909,8 @@ mod tests {
         let v = room_view(&w, &p, alice).unwrap();
         assert_eq!(v.name, "Great Hall");
         // God stayed behind, so the Hall holds only Alice.
-        assert_eq!(v.contents.len(), 1);
-        assert!(v.contents[0].is_self);
+        assert_eq!(v.people.len(), 1);
+        assert!(v.people[0].is_self);
     }
 
     #[test]
@@ -1548,12 +1923,12 @@ mod tests {
 
         let v = room_view(&w, &p, alice).unwrap();
         assert!(
-            !v.contents.iter().any(|c| c.name == "God"),
+            !v.people.iter().any(|c| c.name == "God"),
             "a sleeper was drawn: {:?}",
-            v.contents.iter().map(|c| &c.name).collect::<Vec<_>>()
+            v.people.iter().map(|c| &c.name).collect::<Vec<_>>()
         );
         // And you are always drawn: you are here whatever anybody else is.
-        assert!(v.contents.iter().find(|c| c.name == "Alice").unwrap().connected);
+        assert!(v.people.iter().find(|c| c.name == "Alice").unwrap().connected);
     }
 
     #[test]
@@ -1565,8 +1940,8 @@ mod tests {
         let (w, mut p, alice) = scene();
         p.disconnect_all(alice);
         let v = room_view(&w, &p, alice).unwrap();
-        assert!(v.contents.iter().any(|c| c.name == "Alice"), "{:?}",
-            v.contents.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(v.people.iter().any(|c| c.name == "Alice"), "{:?}",
+            v.people.iter().map(|c| &c.name).collect::<Vec<_>>());
     }
 
     #[test]
@@ -1575,7 +1950,7 @@ mod tests {
         let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
         w.move_to(lamp, Dbref::LIMBO).unwrap();
         let v = room_view(&w, &p, alice).unwrap();
-        assert!(v.contents.iter().find(|c| c.name == "Lamp").unwrap().connected);
+        assert!(v.things.iter().find(|c| c.name == "Lamp").unwrap().connected);
     }
 
     // ---- Remembering a desktop ----
@@ -1653,6 +2028,98 @@ mod tests {
         let script = editor_event(&w, alice, alice, "script", "").expect("a script editor");
         assert!(script["source"].is_string());
         assert!(script["zoom"].is_null(), "a script editor carries a frame");
+    }
+
+    #[test]
+    fn a_rooms_properties_show_the_picture_it_actually_wears() {
+        // Reported as there being no way to ask a room for a description. The
+        // window drew its picture from `PICTURE`; a room wears one as
+        // `BACKGROUND`, so a room's window had no picture in it at all \u2014 and
+        // therefore nothing to right-click.
+        let (mut w, p, alice) = scene();
+        let room = w.create(ObjType::Room, "Great Hall", alice).unwrap();
+        w.set_attr_internal(room, "BACKGROUND", "/picture/9").unwrap();
+
+        // `starts_with`, because a picture URL carries a version on the end so
+        // a changed picture is not served from a browser's cache.
+        let shown = object_view(&w, &p, alice, room).unwrap();
+        assert!(
+            shown.picture.starts_with("/picture/9"),
+            "a room shows no picture: {:?}",
+            shown.picture
+        );
+        assert_eq!(shown.picture_attr, "BACKGROUND");
+
+        // And a thing still says what it always did.
+        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
+        w.set_attr_internal(lamp, "PICTURE", "/picture/8").unwrap();
+        let shown = object_view(&w, &p, alice, lamp).unwrap();
+        assert!(shown.picture.starts_with("/picture/8"), "{:?}", shown.picture);
+        assert_eq!(shown.picture_attr, "PICTURE");
+    }
+
+    #[test]
+    fn only_a_picture_this_server_can_open_is_offered_up_to_be_described() {
+        // The rule used to be "was it uploaded", which refused every room that
+        // had never had a picture dropped on it — and those rooms are looking
+        // at one of the five scenes this server ships, which is a file on this
+        // disk and as describable as anything else. What is still refused is a
+        // picture somewhere else entirely: an address is not bytes.
+        let (mut w, p, alice) = scene();
+        let shipped = w.create(ObjType::Room, "Library", alice).unwrap();
+        w.set_attr_internal(shipped, "BACKGROUND", "/assets/backgrounds/library.jpg")
+            .unwrap();
+        assert!(
+            object_view(&w, &p, alice, shipped).unwrap().describable,
+            "a room wearing one of the server's own scenes could not be described"
+        );
+
+        let uploaded = w.create(ObjType::Room, "Solar", alice).unwrap();
+        w.set_attr_internal(uploaded, "BACKGROUND", "/picture/9").unwrap();
+        w.set_attr_internal(uploaded, "_PIC_FULL", "a".repeat(64)).unwrap();
+        assert!(object_view(&w, &p, alice, uploaded).unwrap().describable);
+
+        let elsewhere = w.create(ObjType::Room, "Away", alice).unwrap();
+        w.set_attr_internal(elsewhere, "BACKGROUND", "https://example.com/hall.jpg")
+            .unwrap();
+        assert!(
+            !object_view(&w, &p, alice, elsewhere).unwrap().describable,
+            "a picture on somebody else's machine was offered up to be described"
+        );
+
+        let bare = w.create(ObjType::Room, "Blank", alice).unwrap();
+        w.set_attr_internal(bare, "BACKGROUND", "").unwrap();
+        assert!(!object_view(&w, &p, alice, bare).unwrap().describable);
+    }
+
+    #[test]
+    fn every_picture_in_the_window_is_offered_up_to_be_described() {
+        // Reported as: the portrait at the top of the properties window offered
+        // to have a description written and the settings row holding the very
+        // same picture did not. The offer belongs on each picture, so it is
+        // sent on each row that is one.
+        let (mut w, p, alice) = scene();
+        let room = w.create(ObjType::Room, "Library", alice).unwrap();
+        w.set_attr_internal(room, "BACKGROUND", "/assets/backgrounds/library.jpg")
+            .unwrap();
+        let shown = object_view(&w, &p, alice, room).unwrap();
+
+        let background = shown
+            .attributes
+            .iter()
+            .find(|a| a.name == "BACKGROUND")
+            .expect("a room keeps a row for its background");
+        assert_eq!(background.opens, "picture");
+        assert!(
+            background.described,
+            "the row holding the room's picture did not offer to describe it"
+        );
+
+        // And nothing that is not a picture pretends to be one, whatever else
+        // is true of the object.
+        for other in shown.attributes.iter().filter(|a| a.opens != "picture") {
+            assert!(!other.described, "{} was offered up as a picture", other.name);
+        }
     }
 
     #[test]
@@ -1867,7 +2334,7 @@ mod tests {
         assert_eq!(object_view(&w, &p, alice, alice).unwrap().frame, framed);
         let room = room_view(&w, &p, alice).unwrap();
         let hers = room
-            .contents
+            .people
             .iter()
             .find(|c| c.dbref == alice.as_i64())
             .expect("her own icon");
@@ -2123,7 +2590,7 @@ mod tests {
         let v = room_view_with(&w, &p, alice, rules()).unwrap();
         // Alice, God and three others: five, which is not a crowd.
         assert!(v.crowd.is_none(), "{:?}", v.crowd);
-        assert_eq!(v.contents.iter().filter(|c| c.kind == "player").count(), 5);
+        assert_eq!(v.people.len(), 5);
     }
 
     #[test]
@@ -2145,21 +2612,21 @@ mod tests {
         let v = room_view_with(&w, &p, alice, rules()).unwrap();
         let crowd = v.crowd.as_ref().expect("it should be crowded");
 
-        let shown: Vec<&str> = v
-            .contents
-            .iter()
-            .filter(|c| c.kind == "player")
-            .map(|c| c.name.as_str())
-            .collect();
-        // The four who spoke most recently are the ones kept.
-        assert!(shown.contains(&"Person7"), "{shown:?}");
-        assert!(shown.contains(&"Person6"), "{shown:?}");
-        assert!(shown.contains(&"Person5"), "{shown:?}");
-        assert!(shown.contains(&"Person4"), "{shown:?}");
+        let folded: Vec<&str> = crowd.members.iter().map(|m| m.name.as_str()).collect();
+        // The four who spoke most recently are the ones kept out of the fold.
+        assert!(!folded.contains(&"Person7"), "{folded:?}");
+        assert!(!folded.contains(&"Person6"), "{folded:?}");
+        assert!(!folded.contains(&"Person5"), "{folded:?}");
+        assert!(!folded.contains(&"Person4"), "{folded:?}");
         // And the quietest were folded in.
         assert!(crowd.count > 0);
-        assert!(crowd.members.iter().any(|m| m.name == "Person0"), "{crowd:?}");
-        assert!(!shown.contains(&"Person0"), "{shown:?}");
+        assert!(folded.contains(&"Person0"), "{crowd:?}");
+        // Everybody is still in `people` whether folded or not: how many faces
+        // fit on the bar is a question about pixels, and the fold is only the
+        // server's advice about who matters most.
+        let here: Vec<&str> = v.people.iter().map(|c| c.name.as_str()).collect();
+        assert!(here.contains(&"Person0"), "{here:?}");
+        assert!(here.contains(&"Person7"), "{here:?}");
     }
 
     #[test]
@@ -2174,8 +2641,8 @@ mod tests {
 
         let v = room_view_with(&w, &p, alice, rules()).unwrap();
         assert!(
-            v.contents.iter().any(|c| c.is_self),
-            "the viewer was folded into the crowd"
+            v.people.iter().any(|c| c.is_self),
+            "the viewer is not in the room at all"
         );
         let crowd = v.crowd.as_ref().unwrap();
         assert!(!crowd.members.iter().any(|m| m.is_self));
@@ -2207,22 +2674,27 @@ mod tests {
     }
 
     #[test]
-    fn everyone_is_either_shown_or_folded_and_never_both() {
+    fn everybody_here_is_in_the_list_once_whether_folded_or_not() {
+        // The rule used to be that a folded person left the list. It is not any
+        // more: they are drawn on the title bar, which shows as many as fit and
+        // counts the rest, so the list is everybody and the fold is advice.
         let (w, p, alice, _) = crowded(12);
         let v = room_view_with(&w, &p, alice, rules()).unwrap();
         let crowd = v.crowd.as_ref().unwrap();
 
-        let shown: Vec<i64> = v
-            .contents
-            .iter()
-            .filter(|c| c.kind == "player")
-            .map(|c| c.dbref)
-            .collect();
-        for member in &crowd.members {
-            assert!(!shown.contains(&member.dbref), "{} is in both", member.name);
-        }
         // Alice, God and twelve others.
-        assert_eq!(shown.len() + crowd.members.len(), 14);
+        assert_eq!(v.people.len(), 14);
+        let mut seen: Vec<i64> = v.people.iter().map(|c| c.dbref).collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 14, "somebody is in the room twice");
+        for member in &crowd.members {
+            assert!(
+                v.people.iter().any(|c| c.dbref == member.dbref),
+                "{} was folded out of the room entirely",
+                member.name
+            );
+        }
     }
 
     #[test]
@@ -2254,7 +2726,7 @@ mod tests {
         w.move_to(lamp, Dbref::LIMBO).unwrap();
 
         let v = room_view_with(&w, &p, alice, rules()).unwrap();
-        assert!(v.contents.iter().any(|c| c.name == "Lamp"));
+        assert!(v.things.iter().any(|c| c.name == "Lamp"));
         assert!(
             !v.crowd
                 .as_ref()
@@ -2273,13 +2745,283 @@ mod tests {
         assert!(room_view(&w, &p, Dbref(999)).is_none());
     }
 
+    // ---- Where a newcomer goes ----
+    //
+    // The page used to work this out on its way to drawing: the lattice, the
+    // overlap test and the search for a free slot were all in the browser,
+    // and the answer was told to the room afterwards.
+
+    #[test]
+    fn a_slot_is_a_column_at_a_time() {
+        let desk = Desk { width: 1280, height: 800 };
+        // Down the first column before starting the second, which is how a
+        // desktop has always filled.
+        assert_eq!(desk.slot_at(0), Spot { x: GRID_LEFT, y: GRID_TOP });
+        assert_eq!(
+            desk.slot_at(1),
+            Spot { x: GRID_LEFT, y: GRID_TOP + GRID_STEP }
+        );
+        let down = (800 - GRID_TOP - GRID_BOTTOM) / GRID_STEP;
+        assert_eq!(
+            desk.slot_at(down),
+            Spot { x: GRID_LEFT + GRID_STEP, y: GRID_TOP },
+            "the second column does not start at the top"
+        );
+        assert_eq!(desk.slots(), down * ((1280 - GRID_LEFT) / GRID_STEP));
+    }
+
+    #[test]
+    fn a_window_too_small_for_a_single_slot_still_has_one() {
+        // Somebody with a very short window would otherwise divide by a column
+        // of zero icons, and every slot would land in the same place.
+        let tiny = Desk { width: 320, height: 240 };
+        assert!(tiny.slots() >= 1);
+        assert_eq!(tiny.slot_at(0), Spot { x: GRID_LEFT, y: GRID_TOP });
+        assert_ne!(tiny.slot_at(1), tiny.slot_at(0), "two slots in one place");
+    }
+
+    #[test]
+    fn a_big_icon_takes_the_room_it_actually_covers() {
+        // `ICON_SIZE` goes to 512, so "one grid step" is not the footprint of
+        // one icon: the slots beside a large one are not free.
+        let small = icon_box(Spot { x: 0, y: 0 }, 64);
+        assert_eq!(small.2, GRID_STEP, "a small icon is one step");
+        let large = icon_box(Spot { x: 0, y: 0 }, 512);
+        assert_eq!(large.2, 512 + 12);
+        assert!(boxes_overlap(large, icon_box(Spot { x: 300, y: 300 }, 64)));
+        assert!(!boxes_overlap(small, icon_box(Spot { x: GRID_STEP, y: 0 }, 64)));
+    }
+
+    #[test]
+    fn a_free_slot_is_one_with_nothing_in_it() {
+        let desk = Desk::default();
+        // The first is free when nothing is taken.
+        assert_eq!(free_slot(&desk, &[], 64, desk.slots()), desk.slot_at(0));
+        // With the first taken, the next one down.
+        let taken = vec![icon_box(desk.slot_at(0), 64)];
+        assert_eq!(free_slot(&desk, &taken, 64, desk.slots()), desk.slot_at(1));
+        // A hole is filled before the arrangement grows.
+        let taken = vec![icon_box(desk.slot_at(1), 64)];
+        assert_eq!(free_slot(&desk, &taken, 64, desk.slots()), desk.slot_at(0));
+    }
+
+    #[test]
+    fn a_covered_desktop_is_not_searched_for_ever() {
+        // And every icon past the last slot gets a place of its own rather
+        // than all of them getting the same one, which is stacking — the thing
+        // the search exists to avoid.
+        let desk = Desk { width: 320, height: 300 };
+        let taken: Vec<(i64, i64, i64)> = (0..desk.slots())
+            .map(|i| icon_box(desk.slot_at(i), 64))
+            .collect();
+        let limit = desk.slots() + 3;
+        let first = free_slot(&desk, &taken, 64, limit);
+        let mut with_first = taken.clone();
+        with_first.push(icon_box(first, 64));
+        let second = free_slot(&desk, &with_first, 64, limit);
+        assert_ne!(first, second, "two newcomers were stacked");
+    }
+
+    #[test]
+    fn a_newcomer_is_placed_only_where_something_has_been_placed() {
+        let (mut w, _, alice) = a_shelf();
+        let hall = w.get(alice).unwrap().location;
+        let names: Vec<Dbref> = w.get(hall).unwrap().contents.clone();
+        let things: Vec<Dbref> = names
+            .into_iter()
+            .filter(|id| w.is_type(*id, ObjType::Thing))
+            .collect();
+
+        // Nothing placed: the column is the arrangement and is left alone.
+        assert_eq!(place_newcomers(&mut w, hall, Desk::default()), 0);
+        assert!(things.iter().all(|id| Spot::of(w.get(*id).unwrap()).is_none()));
+
+        // One placed by hand, and the rest are given somewhere to be.
+        w.set_attr_internal(things[0], "_DX", "300").unwrap();
+        w.set_attr_internal(things[0], "_DY", "120").unwrap();
+        assert_eq!(place_newcomers(&mut w, hall, Desk::default()), things.len() - 1);
+        assert!(things.iter().all(|id| Spot::of(w.get(*id).unwrap()).is_some()));
+        // The one somebody put somewhere stays where they put it.
+        assert_eq!(
+            Spot::of(w.get(things[0]).unwrap()),
+            Some(Spot { x: 300, y: 120 })
+        );
+        // And a second pass has nothing left to do.
+        assert_eq!(place_newcomers(&mut w, hall, Desk::default()), 0);
+    }
+
+    #[test]
+    fn nobody_is_ever_placed() {
+        // A person is drawn on the title bar and has no place on the desktop
+        // to be given. Placing one would write a position nothing reads.
+        let (mut w, _, alice) = a_shelf();
+        let hall = w.get(alice).unwrap().location;
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, hall).unwrap();
+        w.set_attr_internal(lamp, "_DX", "300").unwrap();
+        w.set_attr_internal(lamp, "_DY", "120").unwrap();
+
+        place_newcomers(&mut w, hall, Desk::default());
+        assert!(Spot::of(w.get(alice).unwrap()).is_none(), "a person was placed");
+    }
+
+    // ---- The order things come in ----
+    //
+    // The page used to sort what it was sent, from a preference the server was
+    // holding for it. Now the server sorts, and the preference is a choice
+    // from a list it keeps — the same bargain as the theme.
+
+    /// Three things in a room, made in one order and named in another.
+    ///
+    /// In the Hall rather than in Limbo: a world is seeded with a game and a
+    /// media player, and a test about order should be about the things it put
+    /// there rather than about what came with the furniture.
+    fn a_shelf() -> (World, Presence, Dbref) {
+        let (mut w, p, alice) = scene();
+        let hall = w
+            .iter()
+            .find(|o| o.name == "Great Hall")
+            .map(|o| o.id)
+            .expect("the scene digs one");
+        w.move_to(alice, hall).unwrap();
+        w.move_to(Dbref::GOD, hall).unwrap();
+        for name in ["Zither", "Anvil", "Mirror"] {
+            let made = w.create(ObjType::Thing, name, Dbref::GOD).unwrap();
+            w.move_to(made, hall).unwrap();
+        }
+        (w, p, alice)
+    }
+
+    fn thing_names(v: &RoomView) -> Vec<&str> {
+        v.things.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn things_come_in_the_order_this_viewer_asked_for() {
+        let (mut w, p, alice) = a_shelf();
+
+        // Nobody has asked for anything, so: the order they came into
+        // existence, said plainly rather than left to however the room holds
+        // its contents.
+        let plain = room_view(&w, &p, alice).unwrap();
+        assert_eq!(thing_names(&plain), vec!["Zither", "Anvil", "Mirror"]);
+
+        w.set_attr(alice, "ARRANGE", "name", alice).unwrap();
+        let by_name = room_view(&w, &p, alice).unwrap();
+        assert_eq!(thing_names(&by_name), vec!["Anvil", "Mirror", "Zither"]);
+
+        w.set_attr(alice, "ARRANGE", "arrival", alice).unwrap();
+        let by_arrival = room_view(&w, &p, alice).unwrap();
+        assert_eq!(
+            thing_names(&by_arrival),
+            vec!["Mirror", "Anvil", "Zither"],
+            "newest first"
+        );
+    }
+
+    #[test]
+    fn one_persons_order_is_not_everybody_elses() {
+        // It is a preference and not a property of the room: two people
+        // standing in one room may read it in two different orders, which is
+        // exactly why this could not be settled once for the room.
+        let (mut w, p, alice) = a_shelf();
+        w.set_attr(alice, "ARRANGE", "name", alice).unwrap();
+
+        let hers = room_view(&w, &p, alice).unwrap();
+        assert_eq!(thing_names(&hers), vec!["Anvil", "Mirror", "Zither"]);
+        let his = room_view(&w, &p, Dbref::GOD).unwrap();
+        assert_eq!(thing_names(&his), vec!["Zither", "Anvil", "Mirror"]);
+    }
+
+    #[test]
+    fn the_order_is_the_same_every_time_it_is_asked() {
+        // The room is sent again whenever it hashes differently, so an order
+        // that wobbled would be an endless conversation.
+        let (mut w, p, alice) = a_shelf();
+        for order in ["default", "name", "arrival"] {
+            w.set_attr(alice, "ARRANGE", order, alice).unwrap();
+            let a = room_view(&w, &p, alice).unwrap();
+            let b = room_view(&w, &p, alice).unwrap();
+            assert_eq!(a.things, b.things, "{order} wobbles");
+        }
+    }
+
+    #[test]
+    fn two_things_named_the_same_still_have_an_order() {
+        // `sort_by` is stable, but the *input* is a room's contents and that
+        // is not something to rely on: the tie is broken on the dbref, which
+        // is the one thing no two objects share.
+        let (mut w, p, alice) = a_shelf();
+        let hall = w.get(alice).unwrap().location;
+        let mut made = Vec::new();
+        for _ in 0..3 {
+            let one = w.create(ObjType::Thing, "Candle", Dbref::GOD).unwrap();
+            w.move_to(one, hall).unwrap();
+            made.push(one.as_i64());
+        }
+        w.set_attr(alice, "ARRANGE", "name", alice).unwrap();
+        let v = room_view(&w, &p, alice).unwrap();
+        let refs: Vec<i64> = v
+            .things
+            .iter()
+            .filter(|c| c.name == "Candle")
+            .map(|c| c.dbref)
+            .collect();
+        assert_eq!(refs, made);
+    }
+
+    #[test]
+    fn who_is_here_reads_newest_first_whatever_the_things_do() {
+        // The strip is about who has just walked in, so it does not follow the
+        // preference the icons follow.
+        let (mut w, mut p, alice) = scene();
+        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
+        w.move_to(bob, Dbref::LIMBO).unwrap();
+        p.connect(bob, "10.0.0.2");
+
+        for order in ["default", "name", "arrival"] {
+            w.set_attr(alice, "ARRANGE", order, alice).unwrap();
+            let v = room_view(&w, &p, alice).unwrap();
+            assert_eq!(
+                v.people.first().map(|c| c.name.as_str()),
+                Some("Bob"),
+                "{order}: the newest arrival is not first"
+            );
+        }
+    }
+
+    #[test]
+    fn an_order_nobody_recognises_reads_as_the_default() {
+        let (mut w, _, alice) = scene();
+        assert_eq!(arrange_of(&w, alice), "default");
+        w.set_attr_internal(alice, "ARRANGE", "sideways").unwrap();
+        assert_eq!(arrange_of(&w, alice), "default");
+        w.set_attr_internal(alice, "ARRANGE", "name").unwrap();
+        assert_eq!(arrange_of(&w, alice), "name");
+    }
+
+    #[test]
+    fn the_order_travels_with_the_theme_and_not_inside_the_layout() {
+        // The layout blob is the page's own business and the server does not
+        // read it. An order is a choice from a list the server keeps, so it
+        // sits beside the theme instead.
+        let (mut w, _, alice) = scene();
+        w.set_attr(alice, "ARRANGE", "arrival", alice).unwrap();
+        let prefs = prefs_event(&w, alice);
+        assert_eq!(prefs["arrange"], "arrival");
+        assert!(prefs["ui"].is_null(), "the order leaked into the layout");
+    }
+
     #[test]
     fn the_view_serializes_with_the_type_the_page_switches_on() {
         let (w, p, alice) = scene();
         let event = room_event(&w, &p, alice).unwrap();
         assert_eq!(event["type"], "room");
         assert_eq!(event["name"], "Limbo");
-        assert!(event["contents"].is_array());
+        // Two lists, because they are drawn in two places.
+        assert!(event["people"].is_array());
+        assert!(event["things"].is_array());
+        assert!(event["contents"].is_null(), "the old single list is still sent");
         assert!(event["exits"].is_array());
     }
 
@@ -2667,7 +3409,7 @@ mod tests {
 
         let view = room_view(&w, &p, alice).expect("a room");
         let lamp_icon = view
-            .contents
+            .things
             .iter()
             .find(|i| i.name == "Lamp")
             .expect("the lamp is in the room");
@@ -2903,3 +3645,4 @@ end double_click", Dbref::GOD)
         assert!(room_view(&w, &p, alice).is_some());
     }
 }
+

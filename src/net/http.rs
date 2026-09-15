@@ -48,6 +48,37 @@ pub fn cookie_name(secure: bool) -> &'static str {
     if secure { COOKIE } else { COOKIE_PLAIN }
 }
 
+/// Name of the cookie holding a remembered character name, over TLS.
+///
+/// Not a credential and not a session: it is the name in the box, so that
+/// somebody coming back to their own machine types a password and nothing
+/// else. It admits nobody on its own — the password is asked for every time.
+pub const NAME_COOKIE: &str = "gom_name";
+
+/// And over plain HTTP, split for the same reason [`COOKIE_PLAIN`] is: a
+/// `Secure` cookie set over HTTPS cannot be overwritten or cleared from a
+/// plain HTTP page, so one name for both would leave a remembered name that
+/// unticking the box could not forget.
+pub const NAME_COOKIE_PLAIN: &str = "gom_name_http";
+
+/// Which name a remembered name goes under on this connection.
+fn name_cookie_name(secure: bool) -> &'static str {
+    if secure { NAME_COOKIE } else { NAME_COOKIE_PLAIN }
+}
+
+/// How long a remembered name lasts: a year.
+///
+/// Deliberately far longer than a session. A session is who you are right now
+/// and expires because it is a key; this is which machine is yours, and
+/// forgetting it every week would mean the box was empty most of the times
+/// somebody looked at it.
+const REMEMBER_SECS: i64 = 365 * 24 * 60 * 60;
+
+/// The longest name that can be remembered, which is the longest a character
+/// can have. A cookie is text from outside, and this is the size of the thing
+/// it is allowed to be.
+const MAX_REMEMBERED: usize = 32;
+
 /// One logged-in browser.
 #[derive(Debug, Clone)]
 pub struct WebSession {
@@ -290,6 +321,85 @@ fn cleared_cookie(secure: bool) -> String {
     session_cookie("", secure, 0)
 }
 
+/// Build the `Set-Cookie` value that remembers a name — or, with a `max_age`
+/// of zero and an empty value, forgets one.
+///
+/// `HttpOnly` although no secret is in it: nothing on the page has any use for
+/// this, and a cookie no script can read is a cookie no scripting flaw can
+/// read out either.
+fn name_cookie(name: &str, secure: bool, max_age: i64) -> String {
+    let mut parts = vec![
+        format!("{}={}", name_cookie_name(secure), cookie_encode(name)),
+        "Path=/".to_string(),
+        "HttpOnly".to_string(),
+        "SameSite=Strict".to_string(),
+        format!("Max-Age={max_age}"),
+    ];
+    if secure {
+        parts.push("Secure".to_string());
+    }
+    parts.join("; ")
+}
+
+/// Percent-encode a cookie value.
+///
+/// A character name may hold anything but whitespace, `=` and `;`, and a
+/// cookie may hold rather less than that — no comma, no quote, no backslash,
+/// and nothing outside ASCII, which rules out a name in any alphabet but this
+/// one. Encoding sidesteps the whole question rather than answering it name
+/// by name.
+fn cookie_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Read back what [`cookie_encode`] wrote.
+///
+/// `None` for anything that is not what it would have written: a stray `%`, a
+/// pair of characters that are not hex, bytes that are not UTF-8. All of it
+/// arrives from outside, and the honest answer to text that cannot be decoded
+/// is that there is no remembered name rather than a repaired one.
+fn cookie_decode(text: &str) -> Option<String> {
+    let raw = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            let hex = std::str::from_utf8(hex).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The name this browser asked to be remembered, if it asked.
+///
+/// Both cookie names, because a browser that has visited over both schemes
+/// holds one of each and there is no reason to ignore the other's. Trimmed and
+/// measured before it is believed: it is text from outside, and the only claim
+/// being made about it here is that it goes in a box on a form.
+fn remembered_name(headers: &HeaderMap, secure: bool) -> Option<String> {
+    [name_cookie_name(secure), name_cookie_name(!secure)]
+        .into_iter()
+        .flat_map(|cookie| cookie_values(headers, cookie).collect::<Vec<String>>())
+        .filter_map(|raw| cookie_decode(&raw))
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty() && name.chars().count() <= MAX_REMEMBERED)
+}
+
 /// The splash screen, or the desktop for someone already logged in.
 ///
 /// A session cookie that names nobody is thrown away here, and that matters
@@ -315,21 +425,21 @@ async fn index(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> R
     // A flag, and a message chosen here from it. The parameter is never shown:
     // the whole of what a page may say about itself is which of these
     // sentences to print, so nothing a link can carry reaches the page.
-    let mut response = if lost_the_connection(&uri) {
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            login_page_with_error(&state.config, LOST_THE_CONNECTION),
-        )
-            .into_response()
+    //
+    // Either way the page is rendered rather than served as a file: it carries
+    // the name this browser asked to be remembered, and the file on disk is
+    // the template that name goes into.
+    let remembered = remembered_name(&headers, state.secure);
+    let body = if lost_the_connection(&uri) {
+        login_page_with_error(&state.config, LOST_THE_CONNECTION, remembered.as_deref())
     } else {
-        serve_from_root(&state.config, "login.html", &headers).await
+        login_page(&state.config, remembered.as_deref())
     };
+    let mut response = login_response(body);
     // Only when one was offered. A visitor with no cookie at all does not need
-    // to be told about a cookie.
+    // to be told about a cookie. The remembered name is not touched: it is not
+    // a session, and somebody arriving at the login page is exactly who it is
+    // for.
     if cookie_values(&headers, cookie_name(state.secure)).next().is_some()
         && let Ok(value) = HeaderValue::from_str(&cleared_cookie(state.secure))
     {
@@ -342,6 +452,10 @@ async fn index(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> R
 struct Credentials {
     name: String,
     password: String,
+    /// The "remember my name" tick. `None` when it is not ticked, because
+    /// that is how a browser sends an unticked box: it does not send it.
+    #[serde(default)]
+    remember: Option<String>,
 }
 
 /// Check a name and password, and hand back a cookie.
@@ -351,6 +465,7 @@ async fn login(
     Form(form): Form<Credentials>,
 ) -> Response {
     let host = client_host(&headers, &state.peer);
+    let remembered = remembered_name(&headers, state.secure);
     let reply = state
         .link
         .ask(Call::Authenticate {
@@ -359,7 +474,41 @@ async fn login(
             host: host.clone(),
         })
         .await;
-    admitted(&state, reply, &host, &form.name, "web login")
+
+    // What to do about the name is decided from the world's answer, not from
+    // the form: only a name that has just been connected to is worth putting
+    // back in the box, and it goes in spelled the way the world spells it
+    // rather than the way it was typed.
+    let ticked = form.remember.is_some();
+    let cookie = match &reply {
+        Reply::LoggedIn { name, .. } if ticked => {
+            Some(name_cookie(name, state.secure, REMEMBER_SECS))
+        }
+        // Unticking the box is how a name is forgotten, so a login that
+        // succeeds without it clears what was there. Only then: a refused
+        // attempt says nothing about whose machine this is.
+        Reply::LoggedIn { .. } if remembered.is_some() => {
+            Some(name_cookie("", state.secure, 0))
+        }
+        _ => None,
+    };
+
+    let mut response = admitted(
+        &state,
+        reply,
+        &host,
+        &form.name,
+        "web login",
+        remembered.as_deref(),
+    );
+    // Appended, not inserted: the session cookie is already on this response
+    // and is the one that matters.
+    if let Some(cookie) = cookie
+        && let Ok(value) = HeaderValue::from_str(&cookie)
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
 }
 
 /// Make a character from the login page.
@@ -380,14 +529,32 @@ async fn create(
             host: host.clone(),
         })
         .await;
-    admitted(&state, reply, &host, &form.name, "character created on the web")
+    let remembered = remembered_name(&headers, state.secure);
+    admitted(
+        &state,
+        reply,
+        &host,
+        &form.name,
+        "character created on the web",
+        remembered.as_deref(),
+    )
 }
 
 /// Look around without making a character.
 async fn guest(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let host = client_host(&headers, &state.peer);
     let reply = state.link.ask(Call::GuestLogin { host: host.clone() }).await;
-    admitted(&state, reply, &host, "a guest", "a guest connected")
+    // A guest is nobody's name and is never remembered as one — but if this
+    // browser has a name of its own, a page shown here still knows it.
+    let remembered = remembered_name(&headers, state.secure);
+    admitted(
+        &state,
+        reply,
+        &host,
+        "a guest",
+        "a guest connected",
+        remembered.as_deref(),
+    )
 }
 
 /// Turn the world's answer to any of the three ways in into a page.
@@ -397,6 +564,7 @@ fn admitted(
     host: &str,
     asked_for: &str,
     what: &str,
+    remembered: Option<&str>,
 ) -> Response {
     match reply {
         Reply::LoggedIn { who, name } => {
@@ -405,9 +573,9 @@ fn admitted(
         }
         Reply::Refused { message } => {
             tracing::info!(host = %host, name = %asked_for, "refused: {what}");
-            refused(state, &message)
+            refused(state, &message, remembered)
         }
-        _ => away(state),
+        _ => away(state, remembered),
     }
 }
 
@@ -416,7 +584,7 @@ fn admitted(
 /// A page, not a bare status: whoever this is still has to get in, and a
 /// browser that reloads in a moment will find the world back. Retry-After is
 /// there so that anything automatic waits rather than hammering.
-fn away(state: &AppState) -> Response {
+fn away(state: &AppState, remembered: Option<&str>) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [
@@ -426,6 +594,7 @@ fn away(state: &AppState) -> Response {
         login_page_with_error(
             &state.config,
             "The world is restarting. Try again in a moment.",
+            remembered,
         ),
     )
         .into_response()
@@ -512,6 +681,14 @@ async fn unmatched(
     let Some(relative) = safe_path(uri.path()) else {
         return (StatusCode::BAD_REQUEST, "Bad path").into_response();
     };
+    // The login page is rendered and never served as a file: on disk it is a
+    // template with markers where the server's three decisions go, and handing
+    // that to a browser would hand it the markers. This is the other spelling
+    // of `/`, so it answers with what `/` answers.
+    if relative == "login.html" {
+        let remembered = remembered_name(&headers, state.secure);
+        return login_response(login_page(&state.config, remembered.as_deref()));
+    }
     let served = serve_from_root(&state.config, &relative, &headers).await;
     if served.status() != StatusCode::NOT_FOUND {
         return served;
@@ -566,7 +743,7 @@ async fn ask_the_world_for(
         // Nobody claims this path. The answer the web root already wrote.
         Reply::NotFound => fallback,
         // Being asked during a restart is the ordinary case, not a failure.
-        Reply::Away => away(state),
+        Reply::Away => away(state, remembered_name(headers, state.secure).as_deref()),
         // Anything else means a world that answered a question it was not
         // asked; 404 is the honest reading, and the log carries the rest.
         other => {
@@ -885,9 +1062,31 @@ pub fn content_type(path: &str) -> &'static str {
 }
 
 
+/// A rendered login page, as a response.
+///
+/// `no-store` because the page is no longer the same for everybody: it carries
+/// the name this browser asked to be remembered, and a cached copy of one
+/// person's page is somebody else's name in the box.
+fn login_response(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, NO_STORE),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// The login page, with a remembered name in the box and nothing to say.
+fn login_page(config: &Config, remembered: Option<&str>) -> String {
+    render_login_page(config, "", remembered)
+}
+
 /// A minimal splash page carrying an error, used when the real one cannot be
 /// read from disk or when a login is refused.
-fn login_page_with_error(config: &Config, message: &str) -> String {
+fn login_page_with_error(config: &Config, message: &str, remembered: Option<&str>) -> String {
     // Line by line, each escaped on its own and joined with the one piece of
     // markup this builds. Escaping the whole thing and then looking for a
     // newline in the result would mean searching text that has already been
@@ -901,12 +1100,40 @@ fn login_page_with_error(config: &Config, message: &str) -> String {
             .collect::<Vec<String>>()
             .join("<br>")
     );
+    render_login_page(config, &notice, remembered)
+}
+
+/// The login page as it is actually served: read from disk, with the three
+/// things the server decides about it filled in.
+///
+/// Every marker is replaced whether or not there is anything to put there,
+/// because a marker left in the file is markup left in the page — this is the
+/// only way the file is ever served, so nothing else will tidy up after it.
+fn render_login_page(config: &Config, notice: &str, remembered: Option<&str>) -> String {
+    // The name goes in as an attribute, escaped: it comes back from a cookie,
+    // and a cookie is text somebody else may have written.
+    // Each carries its own leading space, so that a marker standing for
+    // nothing leaves nothing behind — not a gap where an attribute was.
+    let (name, focus, remember) = match remembered {
+        Some(name) => (
+            format!(" value=\"{}\"", html_escape(name)),
+            // The box is already filled, so the cursor belongs in the one that
+            // is not — which is the whole point of remembering a name.
+            " autofocus".to_string(),
+            " checked".to_string(),
+        ),
+        None => (" autofocus".to_string(), String::new(), String::new()),
+    };
     // The page itself, with the message dropped into it — rather than a second
     // copy of the form written out in Rust. There used to be one, and every
     // control added to the login page had to be added to it twice or the two
     // quietly drifted apart.
     match std::fs::read_to_string(config.web.root.join("login.html")) {
-        Ok(page) => page.replace("<!-- ERROR -->", &notice),
+        Ok(page) => page
+            .replace("<!-- ERROR -->", notice)
+            .replace("<!-- NAME -->", &name)
+            .replace("<!-- FOCUS -->", &focus)
+            .replace("<!-- REMEMBER -->", &remember),
         // Whatever has happened to the page on disk, somebody still has to be
         // told why they could not get in.
         Err(_) => format!(
@@ -1544,11 +1771,11 @@ fn welcome(state: &AppState, who: Dbref, host: &str) -> Response {
     response
 }
 
-fn refused(state: &AppState, message: &str) -> Response {
+fn refused(state: &AppState, message: &str, remembered: Option<&str>) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        login_page_with_error(&state.config, message),
+        login_page_with_error(&state.config, message, remembered),
     )
         .into_response()
 }
@@ -2132,11 +2359,11 @@ mod tests {
         // Nothing is asked of the two that would mean fetching a script for
         // somebody who has merely opened a window.
         assert!(
-            still.contains("youtubeId(track.src) || vimeoId(track.src)") && still.contains("return"),
+            still.contains("youtubeId(track) || vimeoId(track)") && still.contains("return"),
             "a still from an embed would fetch its player: {still}"
         );
         // And a live stream has no first frame to sit on.
-        assert!(still.contains("isHls(track.src)"), "{still}");
+        assert!(still.contains("isHls(track)"), "{still}");
         let follow = body_of(&js, "function followSound() {");
         assert!(follow.contains("showAStill(trackOnDeck())"), "nothing ever shows one");
     }
@@ -2493,10 +2720,10 @@ mod tests {
         // giving a refusal a second line would have quietly opened the page
         // that refusals are shown on.
         let config = Config::default();
-        let page = login_page_with_error(&config, "First line.\nSecond line.");
+        let page = login_page_with_error(&config, "First line.\nSecond line.", None);
         assert!(page.contains("First line.<br>Second line."), "{page}");
 
-        let nasty = login_page_with_error(&config, "<b>one</b>\n<script>two</script>");
+        let nasty = login_page_with_error(&config, "<b>one</b>\n<script>two</script>", None);
         assert!(!nasty.contains("<b>"), "markup survived the first line: {nasty}");
         assert!(!nasty.contains("<script>"), "markup survived the second: {nasty}");
         assert!(nasty.contains("&lt;b&gt;one&lt;/b&gt;<br>&lt;script&gt;"), "{nasty}");
@@ -2513,9 +2740,159 @@ mod tests {
 
     #[test]
     fn a_refusal_message_cannot_inject_markup() {
-        let page = login_page_with_error(&Config::default(), "<img src=x onerror=alert(1)>");
+        let page = login_page_with_error(&Config::default(), "<img src=x onerror=alert(1)>", None);
         assert!(!page.contains("<img"), "{page}");
         assert!(page.contains("&lt;img"), "{page}");
+    }
+
+    // ---- Remembering a name ----
+
+    /// A request carrying one cookie header.
+    fn with_cookie(raw: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(raw).unwrap());
+        headers
+    }
+
+    #[test]
+    fn an_empty_box_takes_the_cursor_and_a_filled_one_passes_it_on() {
+        let config = Config::default();
+
+        let fresh = login_page(&config, None);
+        assert!(fresh.contains("required autofocus>"), "{fresh}");
+        assert!(!fresh.contains("checked"), "{fresh}");
+        // The name field is empty, and empty means no attribute at all rather
+        // than an empty one.
+        let field = fresh
+            .lines()
+            .find(|l| l.contains(r#"autocomplete="username""#))
+            .expect("the page has no name field");
+        assert_eq!(
+            field.trim(),
+            r#"<input name="name" autocomplete="username" required autofocus>"#
+        );
+
+        // With a name already in the box the cursor belongs in the password,
+        // which is the only thing left to type.
+        let known = login_page(&config, Some("Alice"));
+        assert!(known.contains(r#"required value="Alice">"#), "{known}");
+        assert!(known.contains(r#"current-password" required autofocus>"#), "{known}");
+        assert!(known.contains(r#"value="1" checked>"#), "{known}");
+        // Exactly one field wears it, or the browser picks between them and
+        // the page has an opinion it did not mean to have.
+        assert_eq!(known.matches("autofocus>").count(), 1, "{known}");
+        assert_eq!(login_page(&config, None).matches("autofocus>").count(), 1);
+    }
+
+    #[test]
+    fn the_password_is_never_remembered() {
+        // The whole of what is remembered is the name. Whatever the page says
+        // about the password field, it never says what to put in it.
+        let page = login_page(&Config::default(), Some("Alice"));
+        let field = page
+            .lines()
+            .find(|l| l.contains("current-password"))
+            .expect("the page has no password field");
+        assert!(!field.contains("value="), "{field}");
+        assert!(page.contains("type=\"password\""), "{page}");
+    }
+
+    #[test]
+    fn no_marker_survives_into_the_page() {
+        // Every one of them, with a name and without: a marker left behind is
+        // markup in the page, and this file is the only thing that fills them.
+        for remembered in [None, Some("Alice")] {
+            let page = login_page(&Config::default(), remembered);
+            for marker in ["<!-- ERROR -->", "<!-- NAME -->", "<!-- FOCUS -->", "<!-- REMEMBER -->"] {
+                assert!(!page.contains(marker), "{marker} survived: {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_out_of_a_cookie_cannot_inject_markup() {
+        // The cookie is set by this server, but it arrives from a browser and
+        // anybody can write one by hand — so it is escaped like anything else.
+        let page = login_page(&Config::default(), Some(r#"x" autofocus onfocus="alert(1)"#));
+        // Every quote in it is a `&quot;`, so nothing in the name ever ends
+        // the attribute it is inside and starts an attribute of its own.
+        assert!(!page.contains(r#"onfocus=""#), "{page}");
+        assert!(
+            page.contains(r#"value="x&quot; autofocus onfocus=&quot;alert(1)""#),
+            "{page}"
+        );
+        // The one autofocus is still the page's own, on the password.
+        assert_eq!(page.matches("autofocus>").count(), 1, "{page}");
+    }
+
+    #[test]
+    fn a_remembered_name_survives_the_trip_through_a_cookie() {
+        for name in ["Alice", "Bob_the_Builder", "Ärztin", "a%b", "one,two"] {
+            let encoded = cookie_encode(name);
+            assert!(
+                !encoded.contains([';', ',', ' ', '"']),
+                "{encoded} is not a cookie value"
+            );
+            assert_eq!(cookie_decode(&encoded).as_deref(), Some(name));
+        }
+        // And text that this never wrote is not repaired into something.
+        assert_eq!(cookie_decode("%"), None);
+        assert_eq!(cookie_decode("%zz"), None);
+        assert_eq!(cookie_decode("%FF"), None);
+    }
+
+    #[test]
+    fn a_remembered_name_is_read_back_from_either_scheme() {
+        // A browser that has visited over both holds one of each, and either
+        // is a perfectly good answer to "whose machine is this".
+        let over_tls = with_cookie(&format!("{NAME_COOKIE}=Alice"));
+        assert_eq!(remembered_name(&over_tls, true).as_deref(), Some("Alice"));
+        assert_eq!(remembered_name(&over_tls, false).as_deref(), Some("Alice"));
+
+        let plain = with_cookie(&format!("{NAME_COOKIE_PLAIN}=Bob"));
+        assert_eq!(remembered_name(&plain, false).as_deref(), Some("Bob"));
+
+        // This connection's own comes first when a browser holds both.
+        let both = with_cookie(&format!("{NAME_COOKIE}=Alice; {NAME_COOKIE_PLAIN}=Bob"));
+        assert_eq!(remembered_name(&both, true).as_deref(), Some("Alice"));
+        assert_eq!(remembered_name(&both, false).as_deref(), Some("Bob"));
+    }
+
+    #[test]
+    fn nothing_is_remembered_from_a_cookie_that_says_nothing() {
+        assert_eq!(remembered_name(&HeaderMap::new(), true), None);
+        assert_eq!(remembered_name(&with_cookie("gom_name=%20%20"), true), None);
+        assert_eq!(remembered_name(&with_cookie("gom_name=%"), true), None);
+        // Longer than a name can be, so it is not a name.
+        let long = "A".repeat(MAX_REMEMBERED + 1);
+        assert_eq!(remembered_name(&with_cookie(&format!("gom_name={long}")), true), None);
+        // And the longest one that is.
+        let longest = "A".repeat(MAX_REMEMBERED);
+        assert_eq!(
+            remembered_name(&with_cookie(&format!("gom_name={longest}")), true).as_deref(),
+            Some(longest.as_str())
+        );
+    }
+
+    #[test]
+    fn the_name_cookie_is_dressed_like_the_session_one() {
+        let secure = name_cookie("Alice", true, REMEMBER_SECS);
+        assert!(secure.starts_with("gom_name=Alice;"), "{secure}");
+        for part in ["Path=/", "HttpOnly", "SameSite=Strict", "Secure"] {
+            assert!(secure.contains(part), "{secure} is missing {part}");
+        }
+        assert!(secure.contains(&format!("Max-Age={REMEMBER_SECS}")), "{secure}");
+
+        // Not `Secure` over plain HTTP, which a browser would throw away, and
+        // under the other name so that neither scheme can lock the other out.
+        let plain = name_cookie("Alice", false, REMEMBER_SECS);
+        assert!(plain.starts_with("gom_name_http=Alice;"), "{plain}");
+        assert!(!plain.contains("Secure"), "{plain}");
+
+        // Forgetting is the same cookie with nothing in it and no life left.
+        let forgotten = name_cookie("", true, 0);
+        assert!(forgotten.starts_with("gom_name=;"), "{forgotten}");
+        assert!(forgotten.contains("Max-Age=0"), "{forgotten}");
     }
 
     #[test]
@@ -2523,13 +2900,16 @@ mod tests {
         // Rather than on a second copy of it written out in Rust, which is
         // what used to happen and which drifted from the real page every time
         // a control was added to one and not the other.
-        let page = login_page_with_error(&Config::default(), "Nope.");
+        let page = login_page_with_error(&Config::default(), "Nope.", None);
         assert!(page.contains("Nope."), "{page}");
         for control in ["/login", "/guest", "/create", "splash-ground"] {
             assert!(page.contains(control), "the page lost {control}");
         }
         // The marker is replaced, not left lying about in the output.
         assert!(!page.contains("<!-- ERROR -->"), "{page}");
+        // And the remembering controls are on the page a refusal lands on,
+        // because that is a page somebody is about to type into.
+        assert!(page.contains("name=\"remember\""), "{page}");
     }
 
     // ---- The desktop page itself ----
@@ -3350,11 +3730,52 @@ mod tests {
 
         let menu = body_of(&js, "function attributeMenu(field)");
         assert!(menu.contains("field.dataset.editable"), "{menu}");
-        assert!(menu.contains("editorKindFor(name)"), "{menu}");
-        let which = body_of(&js, "function editorKindFor(name)");
-        assert!(which.contains("\"script\""), "{which}");
-        assert!(which.contains("\"picture\""), "{which}");
-        assert!(which.contains("\"value\""), "one-liners get no editor:\n{which}");
+        // Which window, from the attribute rather than from a list of picture
+        // attributes kept here in step with the registry by hand.
+        assert!(menu.contains("field.dataset.opens"), "{menu}");
+        assert!(
+            !js.contains("PICTURE_ATTRS") && !js.contains("editorKindFor"),
+            "the page still decides which editor an attribute wants"
+        );
+    }
+
+    #[test]
+    fn the_reaches_a_profile_can_be_given_come_from_the_server() {
+        // Their wire values are a Rust enum's own serialised spelling, so a
+        // copy in the page was a copy of something the page cannot check.
+        // `code_only`, because these words appear in comments explaining what
+        // a reach is — and a test satisfied by a sentence about the code is a
+        // test of nothing.
+        let js = code_only(&asset("app.js"));
+        assert!(
+            !js.contains("PROFILE_SCOPES"),
+            "the page keeps its own list of reaches"
+        );
+        assert!(js.contains("view.scopes"), "the page is not told the reaches");
+        for (value, _) in crate::perm::profile::SCOPES {
+            assert!(
+                !js.contains(&format!("\"{value}\"")),
+                "the page still names the reach {value} itself"
+            );
+        }
+    }
+
+    #[test]
+    fn the_registry_says_which_window_an_attribute_opens() {
+        // The three the page can draw, decided beside the attributes rather
+        // than in the browser.
+        use crate::db::attr::editor_window;
+        assert_eq!(editor_window("SCRIPT"), "script");
+        assert_eq!(editor_window("PICTURE"), "picture");
+        assert_eq!(editor_window("ICON"), "picture");
+        assert_eq!(editor_window("ZOOM"), "picture");
+        assert_eq!(editor_window("FOCUS_X"), "picture");
+        assert_eq!(editor_window("FOCUS_Y"), "picture");
+        // A room's background is chosen with the picture editor and still has
+        // a row of its own, which is why it is not in `SET_BY_TOOL`.
+        assert_eq!(editor_window("BACKGROUND"), "picture");
+        assert_eq!(editor_window("DESC"), "value");
+        assert_eq!(editor_window("SOMETHING_INVENTED"), "value");
     }
 
     #[test]
@@ -3521,15 +3942,29 @@ mod tests {
     fn a_video_is_named_by_a_known_alphabet_and_nothing_else() {
         // Whatever is written in a playlist ends up inside a request to
         // somebody else's site, so the identifier is checked rather than the
-        // address it arrived in.
-        let js = asset("app.js");
-        let read = body_of(&js, "function youtubeId(url)");
-        assert!(
-            read.contains("[A-Za-z0-9_-]"),
-            "the video name is not checked:\n{read}"
+        // address it arrived in. Read in the world now, from the same text the
+        // page was reading — the page keeps no parser of its own.
+        use crate::net::music::kind_of;
+        assert_eq!(
+            kind_of("https://youtu.be/dQw4w9WgXcQ", false),
+            ("youtube", "dQw4w9WgXcQ".to_string())
         );
+        // Anything with a character an id cannot have is not an id.
+        for bad in [
+            "https://youtu.be/../../etc/passwd",
+            "https://youtu.be/abc\"onerror=x",
+            "https://youtu.be/a b c d e f",
+        ] {
+            assert_eq!(kind_of(bad, false).1, "", "{bad} was read as a video name");
+        }
         // Only over http and https, which is what the server admits anyway.
-        assert!(read.contains("https?"), "{read}");
+        assert_eq!(kind_of("javascript:alert(1)//youtu.be/dQw4w9WgXcQ", false).1, "");
+
+        let js = code_only(&asset("app.js"));
+        assert!(
+            !js.contains("youtube.com") && !js.contains("youtu.be"),
+            "the page still reads an address for itself"
+        );
     }
 
     #[test]
@@ -3543,7 +3978,7 @@ mod tests {
         // Both directions, which is the actual property: the YouTube branch
         // pauses the audio element, and the audio branch stops YouTube.
         let picking = follow
-            .split("const video = youtubeId(track.src);")
+            .split("const video = youtubeId(track);")
             .nth(1)
             .expect("nothing chooses between them");
         let (tube_branch, audio_branch) = picking
@@ -3936,16 +4371,27 @@ mod tests {
         // screen — was mostly faces you cannot pick up, and the things you can
         // were pushed down past them. People moved to the title bar; the
         // column keeps what there is something to do with.
-        // Raw for this one: what is being checked is a string literal, and
-        // `code_only` empties strings. Safe because the comment above the
-        // filter does not spell the test out.
+        // Two lists arrive now, and each is drawn where it belongs: the page
+        // used to be handed one and make these two out of it, filtering the
+        // players out for the column and adding the folded ones back for the
+        // strip. Which is a rule about who is a person, kept in the browser.
         let raw = asset("app.js");
-        let drawn = body_of(&raw, "function drawIcons(");
-        assert!(
-            drawn.contains("kind !== \"player\""),
-            "the column still draws people:\n{drawn}"
-        );
         let js = code_only(&raw);
+        let drawn = body_of(&js, "function drawRoom(");
+        assert!(
+            drawn.contains("drawIcons(view.things)"),
+            "the column is not drawn from the room's things:\n{drawn}"
+        );
+        let column = body_of(&js, "function drawIcons(");
+        assert!(
+            !column.contains("kind") && !column.contains("filter("),
+            "the column still sorts people out for itself:\n{column}"
+        );
+        let who = body_of(&js, "function whoIsHere(");
+        assert!(
+            who.contains("view.people"),
+            "the strip is still assembled in the page:\n{who}"
+        );
 
         // The crowd icon stood for the people a full room did not show
         // separately, so it goes where they went. The server still folds them
@@ -4114,16 +4560,17 @@ mod tests {
             drawn.contains("makeMoreFaces"),
             "the ones that do not fit are simply dropped:\n{drawn}"
         );
-        // And a crowded room has already folded most of its people out of
-        // `contents`. Reading only that would disagree with the map's count.
+        // A crowded room still sends everybody: the fold is the server's
+        // advice about who matters most, and the strip is the only thing that
+        // knows how many faces fit. The page no longer puts the folded ones
+        // back by hand — see the room view's own test that nobody is folded
+        // out of `people` — and it no longer sorts them, because they arrive
+        // newest first.
         let who = body_of(&js, "function whoIsHere(");
         assert!(
-            who.contains("crowd") && who.contains("members"),
-            "a crowded room would show only the few it did not fold:\n{who}"
+            !who.contains("crowd") && !who.contains("sort"),
+            "the strip is still assembling itself:\n{who}"
         );
-        // Newest first, by the same comparator the icon column uses, so the
-        // two cannot disagree about who arrived when.
-        assert!(who.contains("newestFirst"), "{who}");
     }
 
     #[test]
@@ -4302,6 +4749,56 @@ mod tests {
             "a second handle is stacked on the corner the grip already holds"
         );
         assert!(css.contains("#textwindow > .grip-nw { display: none; }"));
+    }
+
+    #[test]
+    fn a_pinned_window_shows_no_mark_saying_it_can_be_sized() {
+        // A bracket in the corner says "this window is yours to size", and
+        // pinned it is not: the layout decides three of its four edges, and the
+        // height is measured from the map down to the input rather than
+        // dragged. The corner still works — the width is still somebody's to
+        // set — but nothing draws attention to it, which is the bargain the
+        // detail windows have kept since they were written.
+        let css = asset("desktop.css");
+        assert!(
+            css.contains("#desktop.text-pinned #textwindow-grip,")
+                && css.contains("#desktop.text-pinned #textwindow-grip:hover,")
+                && css.contains("#desktop.text-pinned.resizing #textwindow-grip {"),
+            "the mark is still drawn on a pinned window, or is drawn again on \
+             hover or mid-drag"
+        );
+        let marked = css
+            .split("#desktop.text-pinned.resizing #textwindow-grip {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no rule for the pinned grip");
+        assert!(
+            marked.contains("border-color: transparent"),
+            "the pinned grip still wears a border: {marked}"
+        );
+        // And the cursor stops promising two directions when only one moves.
+        assert!(
+            marked.contains("cursor: ew-resize"),
+            "the pinned corner still offers a two-way resize: {marked}"
+        );
+        assert!(
+            css.contains("#desktop.resizing.text-pinned { cursor: ew-resize; }"),
+            "the desktop still says nwse while a pinned window is being sized"
+        );
+
+        // Floating, the marks come back: that is when the window really is
+        // yours to size, and it is the one window that says so at all.
+        assert!(
+            css.contains("#textwindow-grip:hover,\n#desktop.resizing #textwindow-grip { border-color: var(--accent); }"),
+            "a floating window has lost its mark along with the pinned one"
+        );
+
+        // The detail windows have never shown one, and this does not give them
+        // any: there may be a dozen over somebody's picture.
+        assert!(
+            !css.contains(".detail > .grip-se { border"),
+            "the detail windows have grown brackets"
+        );
     }
 
     #[test]
@@ -4562,42 +5059,35 @@ mod tests {
         // and covered four, and an icon dragged below the last row had no
         // nearest slot at all — which was read as taking up no room, so the
         // next thing to arrive was put straight on top of it.
+        //
+        // The search lives in the view layer now, with its own tests. The page
+        // keeps the same measurement for its own de-overlapping, which is a
+        // different job: a shared position clamped onto a narrow screen can
+        // collide with another that clamped to the same place.
         let js = asset("app.js");
         assert!(
             !js.contains("function slotOf"),
             "placement still asks which slot an icon is nearest to"
         );
         assert!(js.contains("function boxesOverlap"), "nothing tests for overlap");
-        let placing = js
-            .split("function placeNewcomers(entries)")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  function ").next())
-            .expect("app.js does not place newcomers");
+        let spread = body_of(&js, "function spreadOut(entries) {");
         assert!(
-            placing.contains("boxesOverlap"),
-            "a slot is chosen without checking what is in it:\n{placing}"
+            spread.contains("boxesOverlap"),
+            "a slot is chosen without checking what is in it:\n{spread}"
         );
         // Bounded, because a covered desktop must not be searched for ever.
         assert!(
-            placing.contains("slot < limit"),
-            "the search for a free space cannot fail:\n{placing}"
+            spread.contains("slot < most"),
+            "the search for a free space cannot fail:\n{spread}"
         );
         // And the bound leaves room past the last slot. Stopping at the slot
         // count handed every icon beyond it the same position, which is
         // stacking — the one thing this whole search exists to avoid.
         assert!(
-            placing.contains("most + entries.length"),
-            "a full desktop stacks everything past the last slot:\n{placing}"
-        );
-        // Put there now rather than when the room says so: an icon waiting for
-        // its position sits in the column, under whatever is already placed
-        // over that corner — and arriving is exactly when that happens.
-        assert!(
-            placing.contains("entry.at = { x: at.x, y: at.y };"),
-            "a newcomer is drawn before it has anywhere to be:\n{placing}"
+            spread.contains("slotCount() + entries.length"),
+            "a full desktop would stack every icon past the last slot:\n{spread}"
         );
     }
-
     #[test]
     fn two_icons_are_never_drawn_on_top_of_one_another() {
         // A position belongs to the room and is the same on every screen in
@@ -4605,9 +5095,9 @@ mod tests {
         // icons a comfortable distance apart on a wide screen clamp to the
         // *same* place on a narrow one and stay there.
         let js = asset("app.js");
-        let drawing = body_of(&js, "function drawIcons(contents) {");
+        let drawing = body_of(&js, "function drawIcons(");
         assert!(
-            drawing.contains("spreadOut(order)"),
+            drawing.contains("spreadOut("),
             "nothing checks that what is drawn does not overlap"
         );
         let spread = body_of(&js, "function spreadOut(entries) {");
@@ -4643,14 +5133,12 @@ mod tests {
     fn a_thing_can_be_renamed_from_its_own_window() {
         let js = asset("app.js");
         assert!(js.contains("function nameField"), "there is no name field");
-        let field = js
-            .split("function nameField(view)")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  /**").next())
-            .expect("app.js has no nameField");
-        // The command a person would type, so permission and validation are
-        // asked once, in the one place.
-        assert!(field.contains("\"@name #\""), "{field}");
+        let field = body_of(&js, "function nameField(view)");
+        // The name and the aliases as themselves, not `@name`'s line of text:
+        // permission and validation are asked once, in the one place, and the
+        // shape of a command stays out of the browser.
+        assert!(field.contains("type: \"set_name\""), "{field}");
+        assert!(!field.contains("@name"), "the page still writes the command: {field}");
         // Offered only to somebody who may actually change it.
         assert!(
             js.contains("if (view.mine) words.appendChild(nameField(view))"),
@@ -4666,21 +5154,18 @@ mod tests {
         // answering to "lantern" and leave it answering to nothing, silently,
         // as a side effect of fixing a typo.
         let js = asset("app.js");
-        let field = js
-            .split("function nameField(view)")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  /**").next())
-            .expect("app.js has no nameField");
+        let field = body_of(&js, "function nameField(view)");
         assert!(
-            field.contains("view.aliases") && field.contains("join(\";\")"),
+            field.contains("aliases: view.aliases"),
             "the aliases are not sent with the name:\n{field}"
         );
-        // A name containing a semicolon cannot be expressed to `@name` at all,
-        // so it is refused where the reason can be given rather than sent and
-        // quietly cut in half.
+        // And they travel as a list rather than as semicolons in a line, so
+        // there is nothing to refuse: a name may hold whatever a name may
+        // hold, and the rule about semicolons went with the syntax that
+        // needed it.
         assert!(
-            field.contains("indexOf(\";\")"),
-            "a name with a semicolon in it would be silently truncated:\n{field}"
+            !field.contains("indexOf(\";\")") && !field.contains("join(\";\")"),
+            "the page still spells the command out:\n{field}"
         );
     }
 
@@ -4946,24 +5431,31 @@ mod tests {
 
     #[test]
     fn the_zoom_control_offers_exactly_what_the_attribute_will_take() {
-        // Two places state the range — the slider and the attribute — and only
-        // one of them refuses a bad value. A slider that went lower than the
-        // attribute would let somebody drag to a number that is then rejected
-        // on save, which looks like the editor losing their work.
-        let js = asset("app.js");
+        // A slider that went lower than the attribute would let somebody drag
+        // to a number that is then rejected on save, which looks like the
+        // editor losing their work. So the range is stated once, in the
+        // registry that refuses a bad value, and the page is told it.
+        let (min, max) = crate::db::attr::zoom_range();
         let spec = crate::db::attr::spec("ZOOM").expect("no ZOOM attribute");
-        let crate::db::attr::AttrKind::Int { min, max } = spec.kind else {
+        let crate::db::attr::AttrKind::Int {
+            min: least,
+            max: most,
+        } = spec.kind
+        else {
             panic!("ZOOM stopped being a number");
         };
-        assert!(
-            js.contains(&format!("ZOOM_LEAST = {min}")),
-            "the page's floor is not the attribute's {min}"
-        );
-        assert!(
-            js.contains(&format!("ZOOM_MOST = {max}")),
-            "the page's ceiling is not the attribute's {max}"
-        );
+        assert_eq!((min, max), (least, most));
         assert!(min < 100, "zoom cannot go out, only in");
+
+        let js = asset("app.js");
+        assert!(
+            js.contains("zoomLeast = message.zoom.least"),
+            "the page is not told the range it should offer"
+        );
+        assert!(
+            js.contains("slider.min = zoomLeast") && js.contains("slider.max = zoomMost"),
+            "the slider does not use the range it was told"
+        );
     }
 
     #[test]
@@ -5145,8 +5637,15 @@ mod tests {
         // attribute does, instead of being a button with a second button under
         // it saying what pressing it did.
         assert!(
-            header.contains("shown.dataset.attribute = \"PICTURE\""),
+            header.contains("shown.dataset.attribute = view.picture_attr"),
             "the portrait offers no way to the picture editor:\n{header:.600}"
+        );
+        // And the attribute is the server's word rather than a constant. A
+        // room's picture is its `BACKGROUND`; saying `PICTURE` for everything
+        // offered to edit an attribute a room does not have.
+        assert!(
+            !header.contains("dataset.attribute = \"PICTURE\""),
+            "the portrait is hardcoded to one attribute again:\n{header:.600}"
         );
         // Offered only when it is theirs to change.
         assert!(header.contains("view.mine"), "{header:.400}");
@@ -5242,49 +5741,36 @@ mod tests {
         // in the same corner the grid starts in, underneath the icons already
         // there. A desktop that had been tidied got untidy again every time
         // anybody arrived.
-        let js = asset("app.js");
-        assert!(js.contains("function placeNewcomers("), "nothing places them");
-
-        let place = js
-            .split("function placeNewcomers(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  function").next())
-            .expect("placeNewcomers has no body");
-        // The first slot whose space is genuinely clear, so a hole left by
-        // somebody who has gone is filled before the grid grows. Clear by
-        // measurement rather than by which slot an icon is nearest to — that
-        // reading missed anything dragged off the grid entirely.
-        assert!(place.contains("boxesOverlap"), "{place:.600}");
-        // And only once something has been placed: with an empty layout the
-        // column *is* the arrangement, and it neither overlaps nor needs help.
+        //
+        // Where a newcomer goes is the room's business and is settled before
+        // the room is sent — see `place_newcomers` in the view layer and its
+        // tests. What is checked here is that the page does not do it a second
+        // time: it used to work out the slot, draw the icon there, and tell
+        // the room afterwards, which meant the position existed in two places
+        // and the icon was drawn twice.
+        let js = code_only(&asset("app.js"));
         assert!(
-            place.contains("if (!Object.keys(placed).length) return"),
-            "it would place icons on a desktop nobody has arranged: {place:.400}"
+            !js.contains("placeNewcomers") && !js.contains("placedNow"),
+            "the page still decides where a newcomer goes"
         );
-        // And what counts as placed is what the *room* says, since that is
-        // where a position lives now.
-        assert!(place.contains("placedNow()"), "{place:.400}");
-
-        // Drawn after placing, or the first frame would show the overlap this
-        // exists to prevent.
-        let draw = js
-            .split("function drawIcons(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  /**").next())
-            .expect("drawIcons has no body");
+        let draw = body_of(&js, "function drawIcons(");
         assert!(
-            draw.find("placeNewcomers").unwrap_or(usize::MAX)
-                < draw.find("replaceChildren").unwrap_or(0),
-            "icons are drawn before they are placed: {draw}"
+            !draw.contains("entry.at = "),
+            "the page still writes a position of its own: {draw}"
         );
+        // What it does still do is pull a shared position onto *this* screen,
+        // which is per viewer by definition and cannot move.
+        assert!(draw.contains("spreadOut("), "{draw}");
     }
 
     #[test]
     fn the_icon_grid_is_described_in_one_place() {
         // Snapping and placing have to agree about where the slots are, or a
-        // newcomer lands between two icons instead of beside them.
+        // newcomer lands between two icons instead of beside them — and they
+        // are no longer on the same side of the socket. So the lattice is
+        // described here and sent, and the page draws on the one it was given.
         let js = asset("app.js");
-        assert!(js.contains("const GRID = {"), "the grid is not named");
+        assert!(js.contains("GRID = message.grid"), "the page is not told the grid");
         for user in [
             "function slotAt(",
             "function slotCount(",
@@ -6126,6 +6612,7 @@ mod tests {
             "Element", "requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver",
             "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "URL",
             "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
+            "getComputedStyle",
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
             "encodeURIComponent", "decodeURIComponent", "Event", "CustomEvent",
             "isFinite", "performance", "Audio", "URL",
@@ -6283,6 +6770,107 @@ mod tests {
         assert!(css.contains(".panel-item.chosen"));
     }
 
+    #[test]
+    fn the_page_can_draw_a_board_of_coloured_pieces() {
+        // A script says "round", "yellow", "red"; what those look like is
+        // decided in the stylesheet, once, and the page turns a name into a
+        // class only if it is one of the names it knows. Both halves are
+        // checked here, because a colour that reached CSS from a script would
+        // be a script writing into somebody else's browser.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+
+        assert!(js.contains("panel-round"), "app.js cannot draw a round panel");
+        assert!(js.contains("panel-ground-"), "app.js cannot colour the ground");
+        assert!(js.contains("panel-colour-"), "app.js cannot colour a piece");
+        // The names are the server's list, and the page does not keep a second
+        // copy of it — but a class name is still letters and nothing else, so
+        // no text from a script can reach the stylesheet whatever arrives.
+        let classing = body_of(&js, "function colourClass(");
+        assert!(
+            classing.contains("^[a-z]+$"),
+            "app.js takes a colour name on trust:\n{classing}"
+        );
+        for name in crate::net::panel::COLOURS {
+            assert!(
+                !js.contains(&format!("\"{name}\"")),
+                "app.js keeps its own copy of the colour list"
+            );
+        }
+
+        // Every colour the server will send has somewhere to land.
+        for name in crate::net::panel::COLOURS {
+            assert!(
+                css.contains(&format!(".panel-item.panel-colour-{name} {{")),
+                "desktop.css cannot draw a {name} piece"
+            );
+            assert!(
+                css.contains(&format!(".panel-ground-{name} {{")),
+                "desktop.css cannot draw a {name} ground"
+            );
+        }
+        // Round, and a piece that won keeps its colour under the ring.
+        assert!(css.contains(".panel-round .panel-item"), "{}", "no round items");
+        assert!(css.contains(".panel-item.marked.panel-coloured"));
+        // The label of a coloured piece is its name, not writing on its face,
+        // and a name has to stay reachable rather than being thrown away.
+        assert!(css.contains(".panel-label-quiet"));
+        assert!(js.contains("aria-label"), "a coloured piece has no name");
+    }
+
+    #[test]
+    fn a_square_wears_what_it_says_and_a_counter_wears_it_as_a_name() {
+        // Reported: a calculator that "just shows blue, green, and yellow
+        // squares. There are no numbers on each square." The page hid the
+        // label of anything coloured — true of a counter, where a letter
+        // printed across the face would stop it being a counter, and false of
+        // every square: a keypad came out as sixteen blank tiles, each knowing
+        // perfectly well that it was a 7.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function openPanel(view) {");
+        assert!(
+            drawing.contains("view.shape === \"round\"")
+                && drawing.contains("panel-label-quiet"),
+            "what hides a label is something other than the shape: {drawing:.600}"
+        );
+
+        // Writing on eleven fixed colours needs an ink of its own: the theme's
+        // is near-black on the light themes, which is how a label came out dark
+        // on dark blue.
+        let css = asset("desktop.css");
+        for name in crate::net::panel::COLOURS {
+            assert!(
+                css.contains(&format!(".panel-item.panel-colour-{name},"))
+                    || css.contains(&format!(".panel-item.panel-colour-{name} {{")),
+                "nothing says what colour the writing on a {name} key is"
+            );
+        }
+    }
+
+    #[test]
+    fn a_panel_can_show_what_it_reads_without_using_its_title_bar() {
+        // Reported: "The output seems to be displayed on the title bar, which
+        // isn't a very standard way of doing it." A title says what a window
+        // is and does not change; a read-out says what it says now — and a
+        // window behind another has no title showing at all.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function openPanel(view) {");
+        assert!(
+            drawing.contains("view.display") && drawing.contains("panel-display"),
+            "the page draws no read-out: {drawing:.600}"
+        );
+        // Announced when it changes, rather than letter by letter as a keypad
+        // is pressed.
+        assert!(drawing.contains("aria-live"), "the read-out is silent to a reader");
+
+        let css = asset("desktop.css");
+        assert!(css.contains(".panel-display {"), "a read-out with no shape");
+        assert!(
+            css.contains("tabular-nums"),
+            "digits that shift sideways as they are typed"
+        );
+    }
+
     /// The themes this server ships, and the tokens each one has to define.
     ///
     /// Kept beside the test rather than imported, because the point is to catch
@@ -6363,22 +6951,21 @@ mod tests {
     #[test]
     fn a_place_gets_the_same_window_with_what_only_fits_a_person_left_out() {
         // The same shape — a row of icons over a pane — because a place is
-        // more than a table of settings too. What differs is the row.
+        // more than a table of settings too. What differs is the row, and the
+        // row is decided where the rest of what a place *is* is decided.
         let js = asset("app.js");
-        let panes = js
-            .split("const ROOM_PANES = [")
-            .nth(1)
-            .and_then(|rest| rest.split("];").next())
-            .expect("app.js has no room panes");
-        assert!(panes.contains("contents"), "a place does not show what is in it");
-        assert!(panes.contains("properties"), "no settings");
-        assert!(panes.contains("history"), "no history");
+        let keys: Vec<&str> = crate::net::view::panes_of("room")
+            .iter()
+            .map(|p| p.key)
+            .collect();
+        assert_eq!(keys, vec!["contents", "properties", "history"]);
         assert!(
-            !panes.contains("profiles"),
-            "a place is offered profiles, which it cannot hold: {panes}"
+            !keys.contains(&"profiles"),
+            "a place is offered profiles, which it cannot hold"
         );
         // "Contents", not "Inventory": a room does not carry what is in it.
-        assert!(panes.contains("Contents"), "{panes}");
+        assert_eq!(crate::net::view::panes_of("room")[0].label, "Contents");
+        assert_eq!(crate::net::view::panes_of("player")[0].label, "Inventory");
 
         // One window builder for both.
         let opening = body_of(&js, "function openWindow(view) {");
@@ -6403,33 +6990,30 @@ mod tests {
         // pressing whichever icon was lit — which worked, and which nobody
         // would ever have found.
         let js = asset("app.js");
-        // The array literal alone. `body_of` runs to the next thing declared
-        // at the top level, which here would swallow the comment underneath.
-        let panes = js
-            .split("const PERSON_PANES = [")
-            .nth(1)
-            .expect("app.js has no PERSON_PANES")
-            .split("];")
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        let order: Vec<&str> = ["contents", "properties", "profiles", "history"]
-            .into_iter()
-            .filter(|wanted| panes.contains(*wanted))
+        let order: Vec<&str> = crate::net::view::panes_of("player")
+            .iter()
+            .map(|p| p.key)
             .collect();
         assert_eq!(
             order,
             vec!["contents", "properties", "profiles", "history"],
             "the row is missing something, or is not in the order it is met in"
         );
-        let first = panes.find("contents").expect("the row has no inventory");
-        for later in ["properties", "profiles", "history"] {
-            assert!(
-                first < panes.find(later).unwrap(),
-                "{later} comes before the inventory"
-            );
-        }
-        assert!(panes.contains("Inventory"), "the first icon is not labelled");
+        assert_eq!(
+            crate::net::view::panes_of("player")[0].label,
+            "Inventory",
+            "the first icon is not labelled"
+        );
+        // And the page draws the row it was sent rather than keeping two of
+        // its own and choosing between them.
+        assert!(
+            !js.contains("PERSON_PANES") && !js.contains("ROOM_PANES"),
+            "the page still keeps its own row of tabs"
+        );
+        assert!(
+            body_of(&js, "function panesFor(view)").contains("view.panes"),
+            "the page is not reading the row it was sent"
+        );
 
         // And it is a plain row of tabs now: the one pressed is the one shown.
         let button = body_of(&js, "function personButton(made, view, pane, lit) {");
@@ -6525,7 +7109,9 @@ mod tests {
                     | "--map-gutter"
                     | "--map-mortar"
                     | "--map-door"
+                    | "--map-track"
                     | "--map-stone"
+                    | "--map-go-band"
                     | "--bar-height"
                     | "--face-big"
                     | "--face-small"
@@ -6557,14 +7143,19 @@ mod tests {
 
         assert!(js.contains("function passwordForm"), "nowhere to change one");
         assert!(js.contains("view.may_change_password"), "offered to everybody");
-        assert!(js.contains("\"@password \""), "not through the command table");
+        assert!(js.contains("type: \"set_password\""), "nothing is sent");
         assert!(css.contains(".detail-password"));
 
-        // `@password old=new` splits on the first = and trims both halves, so a
-        // password holding either would be silently changed into a different
-        // one — a lockout, not a cosmetic problem.
-        assert!(js.contains("cannot contain an = sign"));
-        assert!(js.contains("cannot begin or end with a space"));
+        // The two of them as themselves. `@password old=new` splits on the
+        // first `=` and trims both halves, so the page used to refuse a
+        // password holding either — a rule about the shape of a command,
+        // enforced in a browser against a password nobody else reads.
+        assert!(!js.contains("@password "), "the page still writes the command");
+        assert!(!js.contains("cannot contain an = sign"));
+        assert!(!js.contains("cannot begin or end with a space"));
+        // What it does still say at once is the pair of things it can see for
+        // itself: the two boxes disagree, or the new one is too short.
+        assert!(js.contains("not the same password"));
 
         // Not kept anywhere. The attribute editor beside it holds its last
         // value in a closure; that would be the wrong habit here.
@@ -6956,12 +7547,17 @@ mod tests {
             drawing.contains("type: \"map_zoom\""),
             "the buttons ask for nothing: {drawing}"
         );
-        // Greyed out at the ends rather than pressed and refused.
+        // Greyed out at the ends rather than pressed and refused — and the
+        // ends are the map's own, not two numbers written down again here.
         assert!(
-            drawing.contains("MAP_CLOSEST") && drawing.contains("MAP_FURTHEST"),
+            drawing.contains("view.can_further") && drawing.contains("view.can_closer"),
             "nothing stops at the ends: {drawing}"
         );
         assert!(drawing.contains("zoom.disabled"), "{drawing}");
+        assert!(
+            !js.contains(&format!("= {};", crate::net::map::FURTHEST)),
+            "app.js keeps its own copy of how far a map goes"
+        );
 
         // Less on the left of the name, more on the right, and the pin out at
         // the edge — so the three in the middle stay centred on the map
@@ -7019,8 +7615,13 @@ mod tests {
         // A triangle cut from a box, edged with a shadow that follows the cut
         // rather than the box — the only way to put a line around a triangle
         // without drawing the triangle twice.
+        //
+        // Drawn by the button's `::before` rather than by the button, which is
+        // a band the length of the side it points to and must stay uncut to
+        // take a press anywhere along it. So the arrow is asked about where
+        // the arrow now is.
         let go = css
-            .split("\n.map-go {")
+            .split("\n.map-go::before {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
             .expect("the arrows are not styled");
@@ -7032,10 +7633,65 @@ mod tests {
         // first rather than the one being asked about.
         for side in ["n", "s", "e", "w"] {
             let cut = css.lines().any(|line| {
-                line.trim_start().starts_with(&format!(".map-go-{side} {{"))
+                line.trim_start().starts_with(&format!(".map-go-{side}::before {{"))
                     && line.contains("clip-path")
             });
             assert!(cut, "the {side} arrow is still a box");
+        }
+    }
+
+    #[test]
+    fn the_whole_side_of_the_map_walks_you_that_way() {
+        // Reported as the arrows being hard to hit, and they were: a button
+        // the size of its own triangle is about forty square pixels — an 11×8
+        // box with half of it cut away — floating in an eight-pixel margin.
+        //
+        // So the button is a band running the length of the side it points to
+        // and the triangle is only drawn in the middle of it. North and south
+        // take the full width; east and west the height between them, so no
+        // corner is claimed by two of them at once.
+        let css = asset("desktop.css");
+        let rule = |head: &str| {
+            css.split(&format!("\n{head} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("{head} is not styled"))
+                .to_string()
+        };
+
+        let across = rule(".map-go-n,\n.map-go-s");
+        assert!(
+            across.contains("left: 0") && across.contains("right: 0"),
+            "the north and south arrows do not run the width of the map: {across}"
+        );
+        let down = rule(".map-go-e,\n.map-go-w");
+        assert!(
+            down.contains("top:") && down.contains("bottom:"),
+            "the east and west arrows do not run the height of the map: {down}"
+        );
+
+        // And lifted over the squares, which is the half of this that cannot
+        // be seen. A room is `position: relative` and comes after the arrows in
+        // the markup, so without a `z-index` it paints — and takes the pointer
+        // — over whatever of a band lies beneath it. That is how a button eight
+        // pixels deep came to have two pixels of it that answered.
+        let band = rule(".map-go");
+        assert!(
+            band.contains("z-index"),
+            "the arrows are back underneath the rooms they sit on: {band}"
+        );
+
+        // The cut belongs to the picture and must not come back to the button.
+        // `clip-path` clips what a pointer can hit as well as what the eye can
+        // see, so a band that carried it would be a triangle again however
+        // wide it had been told to be — and nothing about the way it looked
+        // would show that it had gone back.
+        for side in ["n", "s", "e", "w"] {
+            let cut = css.lines().any(|line| {
+                line.trim_start().starts_with(&format!(".map-go-{side} {{"))
+                    && line.contains("clip-path")
+            });
+            assert!(!cut, "the {side} band is cut back to its arrow");
         }
     }
 
@@ -7127,6 +7783,685 @@ mod tests {
             grass - road > 0.25,
             "the road is {road:.2} against grass at {grass:.2}, which is the \
              shade of difference that made them invisible in the first place"
+        );
+    }
+
+    #[test]
+    fn walking_across_the_map_says_where_you_arrived() {
+        // Reported as: double-clicking the map moved you and the text window
+        // said nothing, while the arrow button an inch above it described the
+        // room you walked into. `quiet` hushes everything a command says to
+        // whoever sent it — which is right for a line the page sends on its
+        // own account, such as saving a field, and wrong for a walk, where the
+        // thing being hushed is the look you get for arriving.
+        let js = asset("app.js");
+        let walking = body_of(&js, "function walkTo(dbref) {");
+        assert!(
+            walking.contains("goto #"),
+            "the walk is asked for some other way now: {walking:.300}"
+        );
+        assert!(
+            !walking.contains("quiet:"),
+            "the walk is hushed again, so arriving says nothing: {walking:.300}"
+        );
+
+        // And the arrows it sits beside have never been hushed, which is the
+        // comparison that made the difference visible in the first place.
+        let arrows = body_of(&js, "bind(mapPanel, \"click\", function (event) {");
+        assert!(
+            !arrows.contains("quiet:"),
+            "the arrows went quiet too: {arrows:.300}"
+        );
+    }
+
+    #[test]
+    fn every_picture_a_window_shows_can_be_right_clicked_and_described() {
+        // Reported as: only the portrait at the top of the properties window
+        // offered to have a description written. A room keeps its picture as a
+        // setting and the row for it offered nothing, and the window that shows
+        // a picture full size — where somebody looking at one actually is —
+        // fell through to the browser's own menu.
+        let js = asset("app.js");
+
+        // The menu item itself is on any field that opens the picture editor
+        // and has a picture behind it, whatever field that is.
+        let menu = body_of(&js, "function attributeMenu(field) {");
+        assert!(
+            menu.contains("opens === \"picture\" && field.dataset.described"),
+            "the menu item is tied to something other than the field: {menu:.400}"
+        );
+
+        // A settings row says both, so the row holding a room's background is
+        // one of those fields.
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("value.dataset.opens = attribute.opens")
+                && drawing.contains("attribute.described"),
+            "a settings row does not say whether it is a picture: {drawing:.400}"
+        );
+
+        // And the picture window carries the same three markers, or a
+        // right-click on the picture itself reaches nothing at all.
+        let opening = body_of(&js, "function openWindow(view) {");
+        for marker in [
+            "image.dataset.dbref",
+            "image.dataset.attribute",
+            "image.dataset.opens = \"picture\"",
+            "image.dataset.described",
+        ] {
+            assert!(
+                opening.contains(marker),
+                "the picture window is missing {marker}"
+            );
+        }
+        // With somewhere for the answer to land, or asking from there would be
+        // a gesture with no reply anywhere near where it was made.
+        assert!(
+            opening.contains("waiting.dataset.captionFor"),
+            "a description asked for from the picture window has nowhere to go"
+        );
+    }
+
+    #[test]
+    fn a_rooms_picture_is_shown_in_its_properties_like_anything_elses() {
+        // Reported as there being no way to ask for a description of a room:
+        // the properties window drew a portrait from `PICTURE`, a room wears
+        // its picture as `BACKGROUND`, so a room's window had no picture in it
+        // and therefore nothing to right-click.
+        let rust = std::fs::read_to_string("src/net/view.rs").expect("src/net/view.rs");
+        assert!(
+            rust.contains("fn picture_attr(object: &crate::db::object::Object)"),
+            "nothing decides which attribute an object's picture is in"
+        );
+        assert!(
+            rust.contains("picture: versioned(object, object.attr_value(picture_attr(object))"),
+            "the window's picture still comes from PICTURE whatever it is looking at"
+        );
+
+        // And whether it can be described is the server's answer too, asked in
+        // the one place that knows what a picture on this server can be: bytes
+        // somebody uploaded, or a file it ships. A picture on another machine
+        // is an address, and offering to describe one is an offer that fails
+        // the moment it is taken up.
+        assert!(
+            rust.contains("let describable = crate::caption::subject_of(world, target)"),
+            "whether there is a picture to look at is guessed at rather than known"
+        );
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("view.describable"),
+            "the page decides for itself what can be described: {drawing:.400}"
+        );
+    }
+
+    #[test]
+    fn a_picture_can_be_asked_to_describe_itself() {
+        // Right-clicking the portrait already reaches the picture editor; this
+        // is the second thing on that menu, and only on a picture there is
+        // something to look at.
+        let js = asset("app.js");
+        let menu = body_of(&js, "function attributeMenu(field) {");
+        assert!(
+            menu.contains("Generate description"),
+            "the menu does not offer it: {menu}"
+        );
+        assert!(
+            menu.contains("opens === \"picture\"") && menu.contains("dataset.described"),
+            "it is offered on attributes that are not pictures, or on objects \
+             with no picture stored to look at: {menu}"
+        );
+        // It sends the command rather than a message of its own, which is what
+        // hands the same feature to a terminal.
+        assert!(
+            menu.contains("line: \"@caption #\""),
+            "the menu item does something the command cannot: {menu}"
+        );
+
+        // And the portrait says whether there is a picture worth looking at.
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("shown.dataset.described"),
+            "nothing marks a portrait as having a real picture behind it"
+        );
+    }
+
+    #[test]
+    fn a_written_description_is_offered_rather_than_applied() {
+        // The whole reason it is a draft: a right-click must not be able to
+        // overwrite prose somebody wrote.
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("captionDraft(view.dbref, view.caption)"),
+            "a description that came back is not shown to be decided about"
+        );
+        let draft = body_of(&js, "function captionDraft(dbref, said) {");
+        assert!(
+            draft.contains("\"accept\"") && draft.contains("\"discard\""),
+            "there are not two answers to it: {draft}"
+        );
+        assert!(
+            draft.contains("\"@caption #\" + dbref + \"=\" + verb"),
+            "the answers do something the command cannot, so a terminal has no \
+             way to give them: {draft}"
+        );
+        assert!(
+            draft.contains("split(/\\n\\s*\\n/)"),
+            "paragraphs are run together, which is most of what makes it read \
+             badly: {draft}"
+        );
+
+        // The server only sends it to somebody who can answer it.
+        let rust = std::fs::read_to_string("src/net/view.rs").expect("src/net/view.rs");
+        assert!(
+            rust.contains("caption: if mine {"),
+            "a draft is sent to people with no way to accept it"
+        );
+    }
+
+    #[test]
+    fn a_setting_nobody_has_written_into_is_out_of_the_way() {
+        // A thing fresh out of `@create` carries ten settings and six of them
+        // are empty — two failure messages, the two others see, the long text,
+        // and who may see it. The list somebody opens to find DESC was mostly
+        // rows saying "—".
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("attr-empty"),
+            "every setting is still listed whether or not it says anything"
+        );
+        // Hidden, not dropped: an empty setting is still a setting, and
+        // somebody who wants to write one has to be able to find it.
+        assert!(
+            drawing.contains("emptyAttributesToggle(table, empties)"),
+            "there is no way to get the empty ones back: {drawing:.400}"
+        );
+        let toggle = body_of(&js, "function emptyAttributesToggle(table, empties) {");
+        assert!(
+            toggle.contains("box.type = \"checkbox\""),
+            "it is not a checkbox: {toggle}"
+        );
+        assert!(
+            !toggle.contains("box.checked = true"),
+            "it starts switched on, and the point is that it does not"
+        );
+        assert!(
+            toggle.contains("showing-empty"),
+            "ticking it does not show anything: {toggle}"
+        );
+
+        // Shown only when it would do something.
+        assert!(
+            drawing.contains("if (empties > 0)"),
+            "a checkbox that reveals nothing is offered on objects with none"
+        );
+
+        // And the hiding is the stylesheet's, so ticking the box costs no
+        // round trip and rebuilds no window.
+        let css = asset("desktop.css");
+        assert!(
+            css.contains(".detail-attrs .attr-empty { display: none; }"),
+            "the empty rows are not hidden by the sheet"
+        );
+        assert!(
+            css.contains(".detail-attrs.showing-empty .attr-empty"),
+            "nothing brings them back"
+        );
+    }
+
+    #[test]
+    fn an_icon_dropped_by_hand_lands_on_the_lattice() {
+        // Dropped where the pointer stopped, two icons side by side sat a few
+        // pixels out from one another — and the nudge needed to straighten one
+        // was smaller than the drag that starts a move, so it could not be
+        // straightened by hand either.
+        let js = asset("app.js");
+        let dropping = body_of(&js, "function dragIcon(cell, dbref) {");
+        assert!(
+            dropping.contains("nearestSlot(at.x, at.y)"),
+            "an icon still lands wherever the hand stopped: {dropping:.600}"
+        );
+        let nearest = body_of(&js, "function nearestSlot(x, y) {");
+        // Built from the same lattice the Arrange menu uses, which the server
+        // sends — not a second copy of the numbers.
+        assert!(
+            nearest.contains("GRID.left") && nearest.contains("GRID.step"),
+            "the snapping has a lattice of its own: {nearest}"
+        );
+        assert!(
+            nearest.contains("Math.round"),
+            "it does not go to the *nearest* slot: {nearest}"
+        );
+        assert!(
+            nearest.contains("Math.max(0"),
+            "an icon dropped at the very edge goes off the side: {nearest}"
+        );
+    }
+
+    #[test]
+    fn the_pinned_window_leaves_room_for_the_icons_and_stops_under_the_map() {
+        let js = asset("app.js");
+        // All but ten pixels of what it is given. The desktop's grid already
+        // keeps a column for the icons, so this only has to say the gap.
+        assert!(
+            js.contains("const PINNED_WIDTH = \"calc(100% - 10px)\""),
+            "the pinned window is still a fraction of the whole screen"
+        );
+        // And measured against the map rather than against the screen: the
+        // map's height follows its own width, which nobody writes down.
+        let tall = body_of(&js, "function pinnedHeight() {");
+        assert!(
+            tall.contains("mapPanel.getBoundingClientRect()") && tall.contains("BELOW_MAP"),
+            "the height is not measured from the map: {tall}"
+        );
+        assert!(
+            tall.contains("geometry.mapAt"),
+            "a map carried off to the middle of the screen still pushes the \
+             window about: {tall}"
+        );
+        assert!(
+            tall.contains("MIN_HEIGHT") && tall.contains("MAX_HEIGHT_FRACTION"),
+            "a short screen can leave nowhere to read, or swallow the room: {tall}"
+        );
+    }
+
+    #[test]
+    fn a_description_arrives_in_the_window_without_rebuilding_it() {
+        // The bug this exists for: the page used to ask for the whole object
+        // again every few seconds until a description turned up. What came
+        // back was a whole window, so the window was torn down and rebuilt
+        // under somebody watching it — three or four times before the
+        // description existed at all. It flashed.
+        let js = asset("app.js");
+        assert!(
+            !js.contains("function awaitCaption"),
+            "the page still asks again and again for a window it already has"
+        );
+
+        // The server sends the words, and only the words.
+        let rust = std::fs::read_to_string("src/net/mod.rs").expect("src/net/mod.rs");
+        assert!(
+            rust.contains("fn push_caption(&mut self, who: Dbref, about: Dbref, said: &str)"),
+            "nothing hands a finished description to an open window"
+        );
+        assert!(
+            rust.contains("\"type\": \"caption\""),
+            "there is no event carrying a description on its own"
+        );
+        // Every connection they hold: the same object may be open on two, and
+        // one of them would quietly go stale.
+        assert!(
+            rust.contains("for session in self.presence.sessions_for(who)"),
+            "only one connection is told: {rust:.0}"
+        );
+
+        // And the page puts it into a window that is already there.
+        let showing = body_of(&js, "function showCaption(message) {");
+        assert!(
+            showing.contains("captionSlots(dbref)") && showing.contains("replaceChildren"),
+            "the description is not put into the window in place: {showing}"
+        );
+        assert!(
+            !showing.contains("type: \"open\""),
+            "showing a description reopens the window, which is the flashing"
+        );
+        // The place it goes exists before there is anything to put in it,
+        // because one that had to be made would mean rebuilding to make it.
+        let drawing = body_of(&js, "function describe(view) {");
+        assert!(
+            drawing.contains("slot.dataset.captionFor = view.dbref"),
+            "there is nowhere for a description to land: {drawing:.400}"
+        );
+    }
+
+    #[test]
+    fn a_burst_of_text_stops_the_window_dragging_the_reader_along() {
+        // Not a terminal's "more", which holds output back until somebody has
+        // caught up. A browser keeps every line, so nothing is lost by
+        // scrolling past — and a room where people are talking is one where
+        // holding their words for a keypress means answering a minute late.
+        // What stops is the *following*, never the arriving.
+        let js = asset("app.js");
+        let writing = body_of(&js, "function write(text, kind) {");
+        assert!(
+            writing.contains("output.appendChild(line)"),
+            "the line no longer arrives before anything is decided: {writing}"
+        );
+        assert!(
+            writing.contains("following = false"),
+            "nothing ever stops following, so a burst still scrolls past"
+        );
+        assert!(
+            writing.contains("screenful()"),
+            "the burst is measured against something other than the window"
+        );
+
+        // Measured from the window, because it is resizable and a fixed
+        // number would be meaningless at one size and maddening at another.
+        let screen = body_of(&js, "function screenful() {");
+        assert!(
+            screen.contains("output.clientHeight"),
+            "a screenful is a fixed number of lines: {screen}"
+        );
+        assert!(
+            screen.contains("Math.max(8"),
+            "a window dragged down to two lines tall would stop following \
+             every time somebody spoke twice: {screen}"
+        );
+
+        // Arriving at the bottom says the same as pressing the bar, or the
+        // bar would sit there claiming lines were waiting while somebody
+        // looked straight at them.
+        assert!(
+            js.contains("if (atBottom && !following) catchUp();"),
+            "scrolling back to the newest line does not clear the bar"
+        );
+        assert!(
+            asset("index.html").contains("id=\"more\""),
+            "there is nothing to press"
+        );
+    }
+
+    #[test]
+    fn the_keys_the_window_answers_to_come_from_the_server() {
+        // Four of them, whole rather than as changes — the page holds the
+        // defaults only until the first prefs message, and then takes what it
+        // is given, so there is no merging and no second copy to drift.
+        let js = asset("app.js");
+        assert!(
+            js.contains("applyKeys(message.keys)"),
+            "the page is never told what its keys are"
+        );
+        let binding = body_of(&js, "function bound(event, action) {");
+        assert!(
+            binding.contains("event.ctrlKey")
+                && binding.contains("event.metaKey")
+                && binding.contains("event.altKey"),
+            "a keystroke with a modifier on it counts as the bare key, so \
+             every editing shortcut the browser has would fire an action too: \
+             {binding}"
+        );
+
+        // The page and the server have to agree about the names, or a binding
+        // would be stored under one spelling and looked for under another.
+        let rust = std::fs::read_to_string("src/keys.rs").expect("src/keys.rs");
+        for action in ["history-back", "history-forward", "catch-up", "focus-input"] {
+            assert!(rust.contains(action), "the server has no {action}");
+            assert!(js.contains(action), "the page has no {action}");
+        }
+
+        // Sending a line is deliberately not among them: bound to a key that
+        // could not be reached, it would take away the means of typing the
+        // command that put it back.
+        assert!(
+            !rust.contains("name: \"send\""),
+            "sending a line became rebindable, which is a door that locks \
+             from the inside"
+        );
+    }
+
+    #[test]
+    fn a_colour_code_is_drawn_rather_than_printed() {
+        // A MUD line may carry the escape codes every world has used for
+        // colour since before any of this was a web page. Printed, `[1;31m`
+        // in the middle of a sentence is not a colour, it is a fault.
+        let js = asset("app.js");
+        let writing = body_of(&js, "function write(text, kind) {");
+        assert!(
+            writing.contains("paintAnsi(line, text)"),
+            "a line is still printed exactly as it arrived: {writing}"
+        );
+
+        // And drawn out of nodes rather than out of markup. What is being
+        // rendered is what one player typed at another, which is the least
+        // trustworthy text on the server — so the rule is that there is
+        // nothing to sanitise, not that the sanitiser is a good one.
+        for name in [
+            "function paintAnsi(line, text) {",
+            "function paintRun(line, text, ink) {",
+        ] {
+            let body = body_of(&js, name);
+            assert!(
+                !body.contains("innerHTML"),
+                "{name} builds markup out of a string, which is the one thing \
+                 this page does not do: {body}"
+            );
+        }
+        assert!(
+            body_of(&js, "function paintRun(line, text, ink) {").contains("createElement"),
+            "nothing is built"
+        );
+    }
+
+    #[test]
+    fn a_web_address_in_the_log_can_be_clicked() {
+        let js = asset("app.js");
+
+        // Two schemes, spelled out. A pattern that took any scheme would take
+        // `javascript:`, which is not a link but code running in the reader's
+        // page — and this text is written by whoever is in the room.
+        assert!(
+            js.contains("const WEB_ADDRESS = /https?:"),
+            "nothing in the page recognises a web address"
+        );
+        let linking = body_of(&js, "function withLinks(target, text) {");
+        assert!(
+            !linking.contains("innerHTML"),
+            "a link is built out of markup, which is the one thing this page \
+             does not do with what a player typed: {linking}"
+        );
+        assert!(
+            linking.contains("createElement(\"a\")"),
+            "nothing is built: {linking}"
+        );
+
+        // The address comes from the text it shows, so the two can never
+        // disagree and a line cannot show one place and lead to another.
+        assert!(
+            linking.contains("link.href = url") && linking.contains("link.textContent = url"),
+            "a link's address and its words come from different places: {linking}"
+        );
+        // A new tab, and no handle on this one: losing the room you are
+        // standing in to a link somebody else typed is the worst answer to a
+        // click, and a page opened from here has no business reaching back.
+        assert!(
+            linking.contains("link.target = \"_blank\"")
+                && linking.contains("noopener")
+                && linking.contains("noreferrer"),
+            "a link opens over the world, or hands the far end a way back: {linking}"
+        );
+
+        // Both ways text reaches the log: a plain line, and a run inside a
+        // coloured one. Missing either means links work everywhere except in
+        // the output of a world that uses colour, which is most of them.
+        let painting = body_of(&js, "function paintAnsi(line, text) {");
+        assert!(
+            painting.contains("withLinks(line, text)"),
+            "a line with no colour in it has no links: {painting}"
+        );
+        let run = body_of(&js, "function paintRun(line, text, ink) {");
+        assert!(
+            run.contains("withLinks(line, text)") && run.contains("withLinks(span, text)"),
+            "a coloured line has no links: {run}"
+        );
+
+        // Trailing punctuation is the sentence's, not the address's — except
+        // a closing bracket with an opener inside the address, which is how
+        // Wikipedia writes half its URLs.
+        let trimming = body_of(&js, "function trimTail(url) {");
+        assert!(
+            trimming.contains("depth >= 0"),
+            "a bracket that belongs to the address is cut off it: {trimming}"
+        );
+
+        let css = asset("desktop.css");
+        assert!(css.contains(".line-link {"), "a link with no shape");
+        let style = css
+            .split(".line-link {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("no rule for a link");
+        // It keeps the colour the world gave the line. Repainting it would be
+        // the page overruling the world about how the world's own text looks.
+        assert!(
+            style.contains("color: inherit") && style.contains("text-decoration: underline"),
+            "a link takes a colour of its own instead of underlining: {style}"
+        );
+    }
+
+    #[test]
+    fn every_colour_code_a_mud_actually_sends_is_understood() {
+        // The eight and the eight bright ones in both directions, the two
+        // extended forms, and — the half that is usually missed — the codes
+        // that turn each mark off again. Without those last four a world that
+        // stops being bold goes on shouting to the end of the line.
+        let js = asset("app.js");
+        let sgr = body_of(&js, "function applySgr(ink, params) {");
+        for (code, what) in [
+            ("code === 0", "reset"),
+            ("code === 1", "bold"),
+            ("code === 2", "faint"),
+            ("code === 3", "italic"),
+            ("code === 4", "underline"),
+            ("code === 7", "reverse video"),
+            ("code === 22", "bold off"),
+            ("code === 23", "italic off"),
+            ("code === 24", "underline off"),
+            ("code === 25", "blink off"),
+            ("code === 27", "reverse off"),
+            ("code >= 30 && code <= 37", "the eight colours"),
+            ("code === 38 || code === 48", "256-colour and true colour"),
+            ("code === 39", "the default foreground"),
+            ("code >= 40 && code <= 47", "the eight backgrounds"),
+            ("code === 49", "the default background"),
+            ("code >= 90 && code <= 97", "the bright eight"),
+            ("code >= 100 && code <= 107", "the bright backgrounds"),
+        ] {
+            assert!(sgr.contains(code), "nothing handles {what} ({code})");
+        }
+
+        // Bold means bright, because that is what it has meant since a
+        // terminal had eight colours and no bold face to give it — `1;31` is
+        // how a world asks for bright red, and always has been.
+        assert!(
+            sgr.contains("ink.fg += 8"),
+            "bold no longer brightens a standard colour, so every world that \
+             writes `1;31` for bright red gets dark red instead: {sgr}"
+        );
+
+        // Anything that is not a colour is dropped rather than shown. There is
+        // no cursor here to move and no screen to clear.
+        let painting = body_of(&js, "function paintAnsi(line, text) {");
+        assert!(
+            painting.contains("found[2] === \"m\""),
+            "every escape sequence is treated as colour: {painting}"
+        );
+    }
+
+    #[test]
+    fn every_theme_says_what_the_sixteen_colours_are() {
+        // The palette is asked for from the *script* — `var(--ansi-9)` is
+        // written onto a span rather than into this sheet — so the test that
+        // checks every theme defines every token the stylesheet asks for does
+        // not see these at all. This is that test for the other half, and
+        // without it a theme could lose a colour and nobody would find out
+        // until a line came out the wrong shade of nothing.
+        let css = asset("desktop.css");
+        for theme in THEMES {
+            let has = theme_tokens(&css, theme);
+            for i in 0..16 {
+                let name = format!("--ansi-{i}");
+                assert!(
+                    has.contains(&name),
+                    "the {theme} theme never says what {name} is"
+                );
+            }
+            assert!(
+                has.contains(&"--ansi-ground".to_string()),
+                "the {theme} theme has no ground for reverse video to swap in"
+            );
+        }
+    }
+
+    #[test]
+    fn a_light_theme_does_not_draw_white_on_white() {
+        // ANSI was drawn up for a black screen and four of the five themes
+        // here are light, which makes two of the sixteen names lies. `7` is
+        // "white" and is what a world reaches for when it means ordinary text;
+        // `15` is "bright white" and is what it reaches for to make something
+        // stand out. On paper, both of those are the far end of the scale from
+        // where they belong, and a palette that took the names literally would
+        // print those lines onto the page in invisible ink.
+        let css = asset("desktop.css");
+        let light = |(r, g, b): (f32, f32, f32)| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let value = |theme: &str, name: &str| -> f32 {
+            let raw = theme_tokens_with_values(&css, theme)
+                .into_iter()
+                .find(|(token, _)| token == name)
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| panic!("no {name} in the {theme} theme"));
+            let raw = raw.trim().trim_start_matches('#');
+            let bit = |at: usize| {
+                u8::from_str_radix(&raw[at..at + 2], 16).unwrap_or(0) as f32 / 255.0
+            };
+            light((bit(0), bit(2), bit(4)))
+        };
+
+        // Every theme but aqua sits on a near-white panel.
+        for theme in THEMES.iter().filter(|t| **t != "aqua") {
+            let ground = value(theme, "--ansi-ground");
+            assert!(
+                ground > 0.8,
+                "the {theme} ground is {ground:.2}, so this test is checking \
+                 the wrong themes"
+            );
+            for name in ["--ansi-7", "--ansi-15"] {
+                let ink = value(theme, name);
+                assert!(
+                    ground - ink > 0.35,
+                    "{name} is {ink:.2} on a ground of {ground:.2} in the \
+                     {theme} theme, which is a line nobody can read"
+                );
+            }
+        }
+
+        // And on the dark one the opposite: black has to be lifted off true
+        // black or `30` is a line gone missing.
+        let ground = value("aqua", "--ansi-ground");
+        let black = value("aqua", "--ansi-0");
+        assert!(
+            black > ground,
+            "aqua's black is {black:.2} on a ground of {ground:.2}"
+        );
+    }
+
+    #[test]
+    fn the_output_window_can_show_an_emoji() {
+        // A monospace stack does not fall back to a picture of the character,
+        // it falls back to a box: the mono fonts genuinely do not have the
+        // glyph. The three emoji fonts are named after them, so ordinary
+        // letters still come from the font chosen for them.
+        let css = asset("desktop.css");
+        let out = css
+            .split("\n#output {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the output window is not styled");
+        for font in ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"] {
+            assert!(out.contains(font), "no emoji font for one platform: {out}");
+        }
+        let family = out
+            .split("font-family:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("no font");
+        assert!(
+            family.find("monospace").unwrap_or(usize::MAX)
+                < family.find("Emoji").unwrap_or(0),
+            "an emoji font is asked for before the monospace one, so ordinary \
+             letters come out of it too: {family}"
         );
     }
 
@@ -7240,6 +8575,80 @@ mod tests {
         assert!(
             rust.contains("visited.contains(&to)"),
             "the page is left to guess what it has seen"
+        );
+    }
+
+    #[test]
+    fn the_road_to_a_room_you_have_not_entered_reaches_the_square_it_is_on() {
+        // Reported as digging a room and seeing the arrows change and nothing
+        // else. The road was there — the server had sent it — and it was four
+        // pixels of the eight-pixel gutter at a little over half strength,
+        // stopping in mid-air beside the wall. Half is all a road to an
+        // unmapped room can be given by the rule that draws the rest: a road
+        // you have walked is drawn in halves, one by each of its two rooms.
+        //
+        // So this one is drawn whole, and arrives at the square the room
+        // stands on. The square stays blank — that is the fog, and it is the
+        // server's, tested in `a_room_you_have_never_entered_is_not_on_the_map`
+        // — but the way to it can be seen.
+        let css = asset("desktop.css");
+        let rule = |head: &str| {
+            css.split(&format!("\n{head} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("{head} is not styled"))
+                .to_string()
+        };
+
+        let reach = "var(--map-gutter) + var(--map-mortar)";
+        let across = rule(".map-way-east.map-way-unknown,\n.map-way-west.map-way-unknown");
+        assert!(
+            across.contains(reach),
+            "the east and west roads do not run the whole gutter: {across}"
+        );
+        let down = rule(".map-way-north.map-way-unknown,\n.map-way-south.map-way-unknown");
+        assert!(
+            down.contains(reach),
+            "the north and south roads do not run the whole gutter: {down}"
+        );
+        // Started a whole gutter out as well as made a whole gutter long.
+        // Only one of the two moves the far end; both together are what put
+        // it against the next square.
+        for side in ["north", "south", "east", "west"] {
+            let out = css.lines().any(|line| {
+                line.trim_start()
+                    .starts_with(&format!(".map-way-{side}.map-way-unknown {{"))
+                    && line.contains("0px - var(--map-gutter))")
+            });
+            assert!(out, "the {side} road still starts half a gutter out");
+        }
+
+        // Told apart from a road you have walked by its width, which is the
+        // one signal that survives being eight pixels long. A dash over that
+        // distance is one dash, and a fade is a smudge on grass — which is
+        // how a road that was drawn all along came to be reported missing.
+        let unknown = rule(".map-way-unknown");
+        assert!(
+            unknown.contains("var(--map-path)") && !unknown.contains("gradient"),
+            "the road is still broken up to say it is unknown: {unknown}"
+        );
+        assert!(
+            !unknown.contains("opacity"),
+            "the road is still faded to say it is unknown: {unknown}"
+        );
+        assert!(
+            rule(".map-way-north.map-way-unknown,\n.map-way-south.map-way-unknown")
+                .contains("var(--map-track)"),
+            "a road you have not walked is as wide as one you have"
+        );
+
+        // And the map cuts off what runs past its edge, now that a road runs
+        // twice as far. Otherwise a room at the edge lays a dark mark on the
+        // panel behind the grass.
+        let grid = rule(".map-grid");
+        assert!(
+            grid.contains("overflow: hidden"),
+            "a road off the edge of the map is drawn on the chrome: {grid}"
         );
     }
 

@@ -404,6 +404,28 @@ mod tests {
     }
 
     #[test]
+    fn what_the_world_owes_itself_survives_a_dump_and_a_reload() {
+        // The upkeep queue is the one piece of state here that belongs to the
+        // world rather than to any object in it, and a dump is a header line
+        // and one object per line with nowhere to put such a thing. It rides
+        // along because it is kept as an attribute on the master room — and
+        // this is the test that says so, because the day somebody moves it
+        // somewhere tidier is the day a server that restarts mid-sweep forgets
+        // what it was doing and holds those dbrefs for ever.
+        let mut w = furnished();
+        let cottage = w.create(ObjType::Room, "Cottage", Dbref::GOD).unwrap();
+        w.destroy(cottage).unwrap();
+        let owed = crate::db::upkeep::chores(&w);
+        assert!(!owed.is_empty(), "nothing was owed to begin with");
+
+        let dir = TempDir::new("chores");
+        let path = write(&w, &dir.0).unwrap();
+        let (reloaded, _) = read(&path).unwrap();
+
+        assert_eq!(crate::db::upkeep::chores(&reloaded), owed);
+    }
+
+    #[test]
     fn two_dumps_of_one_world_are_byte_for_byte_identical() {
         let dir = TempDir::new("stable");
         let world = furnished();

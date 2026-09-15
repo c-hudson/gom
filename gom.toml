@@ -56,6 +56,52 @@ net_timeout_secs = 30
 net_max_response_bytes = 1048576
 max_queue_per_object = 64
 
+# Having a picture looked at and described, for `@caption` and the "Generate
+# description" item on a picture's right-click menu.
+#
+# Nothing here is a model. The server writes the picture somewhere and runs a
+# program; whatever that program prints becomes a draft description, which the
+# object's owner then accepts or throws away. Which program is entirely your
+# business, and an empty `command` — which is the default — means the feature
+# is switched off and says so when anybody asks for it.
+#
+# With llama.cpp and a small vision model in GGUF:
+#
+#   command = "/opt/llama.cpp/llama-mtmd-cli"
+#   args = ["-m", "/opt/models/moondream2-text.gguf",
+#           "--mmproj", "/opt/models/moondream2-mmproj.gguf",
+#           "--image", "{image}", "-p", "{prompt}", "--temp", "0.2", "-ngl", "99"]
+#
+# With ollama, which keeps its own models:
+#
+#   command = "/snap/bin/ollama"
+#   args = ["run", "qwen2.5vl:3b", "--nowordwrap", "{prompt} {image}"]
+#
+# The model matters more than anything else here. `llava` is the one most
+# guides reach for and it is old: asked about a photograph of a television set
+# it answered with wood-framed portraits, a model Dalek and a white rug, none
+# of which were in it. `qwen2.5vl:3b` described the same picture correctly, is
+# smaller (3.2 GB against 4.7), and fits a 6 GB card with room to spare. It is
+# about twice as slow — twenty seconds against ten — which is a trade worth
+# making for a description somebody is going to keep.
+#
+# `--nowordwrap` is not optional. Without it ollama re-wraps what it has
+# already printed by moving the cursor backwards, and the captured text comes
+# out with words half-repeated: "gathered aroaround a fire".
+#
+# Or a script of your own that does something else entirely. `{image}` becomes
+# the path to the picture and `{prompt}` becomes the prompt; everything else is
+# passed exactly as written. Nothing is handed to a shell, so quoting is not
+# something you have to think about.
+[caption]
+command = "/snap/bin/ollama"
+args = ["run", "qwen2.5vl:3b", "--nowordwrap", "{prompt} {image}"]
+prompt = "Describe this scene in one or two short paragraphs, as a description somebody would read on entering the place. Describe only what is visible. Do not mention that this is a picture or a photograph, and do not use the first person."
+# Long, because a model on a cold cache and no GPU is slow. Whatever is running
+# is killed when this runs out rather than left to finish alone.
+timeout_secs = 180
+max_chars = 1200
+
 [web]
 root = "web"
 session_ttl_secs = 86400

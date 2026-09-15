@@ -1,8 +1,12 @@
 # GOM build progress
 
-**NEXT:** nothing — objects say what their windows are, and you can climb inside them.
+**NEXT:** 37.1 — a Trash character to inherit what a destroyed player owned.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
+
+The phase numbering below stops at 22; the steps went on past it and are
+recorded in the commits and in the Notes. Phases 34 and 35 are written out
+because they opened new ground rather than repairing old.
 
 ## How to resume
 
@@ -199,6 +203,90 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 20.7 The two applications, as objects you double-click
 
 ---
+
+## Phase 34 — Keeping the database tidy
+- [x] 34.1 Deferred upkeep: chores, withheld dbrefs, and the first two sweeps
+
+## Phase 35 — The text window reads like a terminal
+- [x] 35.1 ANSI colour drawn rather than printed; a palette per theme; emoji
+- [x] 35.2 The world emits ANSI, and both clients render it
+- [x] 35.3 More-mode, in the form a scrollback window can honestly offer
+- [x] 35.4 Four rebindable keys, and `@bind`
+
+## Phase 36 — A description written from the picture
+- [x] 36.1 `@caption`, a local describer, and a draft the owner accepts
+- [x] 36.2 A room shows the picture it wears, so it can be asked about too
+- [x] 36.3 A model that is actually right, and a prompt that stops it inventing
+- [x] 36.4 The picture is handed over by a name the other program can resolve
+
+## Phase 37 — Trash, so nothing owned is orphaned
+- [ ] 37.1 A Trash character that inherits what a destroyed player owned
+
+**The want.** Destroying a player leaves everything they owned pointing at a
+dbref that no longer exists — and that dbref is recyclable, so a new character
+landing on it inherits rights over a stranger's things (`perm::can` grants
+everything to an owner, `src/perm/mod.rs:64`). The answer is a character called
+Trash that owns them instead:
+
+- **Created by the bootstrap**, and created at boot on worlds that predate it if
+  it is not there — the same shape as `profile::seed` and
+  `bootstrap::seed_admin_tools`, which already run on every start
+  (`src/main.rs:1223-1249`).
+- **Things** a destroyed player owned become Trash's *and move inside Trash*, so
+  somebody can look through them and take back anything worth keeping.
+- **Rooms and exits** become Trash's but stay where they are. A room cannot be
+  carried anywhere, and an exit belongs to the room it stands in.
+- **Trash can do nothing, and neither can what it owns.** It never connects,
+  never runs a command, and a script on an object it owns does not run —
+  `perm::may_run` judges a non-player actor by its owner's profiles
+  (`src/perm/mod.rs:98`), so a profile granting nothing covers both at once.
+- Similar in spirit to TinyMUSH's, and deliberately not the same.
+
+**Why it is worth doing beyond the tidying.** Trash is a bootstrap object, so it
+is indestructible and its dbref is never recycled. Moving ownership there does
+not merely defer the dangling-owner problem — it ends it, because the owner a
+thing ends up with is one that cannot be destroyed and cannot come back as
+somebody else.
+
+**Where it fits.** This is the chore the upkeep machinery in 34.1 was built for
+and the first item on its follow-up list. Finding everything a destroyed player
+owned is a walk of the whole store, so it is a new `Kind` — `Inherit` — raised
+by `World::destroy`, withholding `PLAYER` until it is done. `World::owned_by`
+(`src/db/world.rs:467`) is an index of exactly this, so the sweep may be able to
+read it rather than walk; that wants checking, since the index is derived and
+the chore may outlive the reload that rebuilds it.
+
+**Open questions, to settle before building:**
+- Which dbref. `MASTER`/`GOD`/`LIMBO` are 0/1/2 and the next is taken by a real
+  object in every existing world, so Trash cannot simply be `#3` — it has to be
+  created like any other object and found by name, or remembered in an
+  attribute on the master room.
+- Whether a moderator may empty it, and whether emptying means destroying what
+  is in it — which would raise chores of its own.
+- What happens to a thing inside Trash that somebody takes back: does it stay
+  Trash-owned until re-owned, or does taking it claim it?
+- Whether Trash appears in `WHO`, the object explorer, and a room's contents.
+  It is a character, and every list that walks characters will find it.
+- What `@destroy` on a *thing* does: this is about a destroyed player's
+  belongings, and a destroyed thing has no belongings — so probably nothing,
+  but it is worth saying so out loud.
+
+## Phase 38 — Walking there, and describing it in your own voice
+- [x] 38.1 Double-clicking the map walks you there, or says what stops you
+- [x] 38.2 A description opens the way a description should
+- [x] 38.3 A description arrives in the window instead of rebuilding it
+- [x] 38.4 Exits have capitals, old ones included
+- [x] 38.5 The pinned window fits the desktop; icons land on the lattice
+- [x] 38.6 A settings list of what is actually set
+
+## Phase 39 — A calculator, written the way anybody could have written one
+- [x] 39.1 Calculator, in GOMTalk, beside Connect Four
+- [x] 39.2 Every picture in a window can be described, including the server's own
+- [x] 39.3 Walking across the map says where you arrived
+- [x] 39.4 `@assign` adds a profile; `@deassign` takes one away
+- [x] 39.5 A square says what it is, and a panel has a read-out
+- [x] 39.6 A pinned window shows no mark saying it can be sized
+- [x] 39.7 Web addresses in the log can be clicked
 
 ## Notes
 
@@ -3636,3 +3724,518 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
   stays underneath the new one. Enter on a focused shortcut does what the
   double-click does, or the bar would be openable from a keyboard and not
   closeable.
+- 34.1: Reported as a destroyed room still showing on the map. The cause was
+  that nothing prunes `_VISITED`, and `allocate` hands a freed dbref straight
+  back out — LIFO, immediately, to an object of any type — so a new room
+  inherits the old one's place on everybody's map.
+- 34.1: Fixing it by scanning every player at the moment of destruction would
+  have made it worse. `destroy` already walked the whole store twice while
+  holding the one world lock, which at a million objects is a fraction of a
+  second in which nobody can type. One of those two walks — the orphan-home
+  scan — is now a chore instead. The other, destroying the exits that led into
+  the room, is left alone for now: deferring it would mean a door that leads
+  somewhere gone, which is a decision about play rather than about cost.
+- 34.1: The reason that scan came *first* was that somebody whose home is the
+  room would otherwise be evacuated into it — it still exists while its
+  contents are being carried out. `World::refuge_from` keeps that, bounded by
+  what is standing in the room rather than by the size of the world.
+- 34.1: A chore names the types its dbref must not be handed out as, rather than
+  the machinery withholding it from everything. A dead room's number is unsafe
+  as a room and harmless as a rock, and the next chore — about a destroyed
+  player — will say `player` and nothing about rooms.
+- 34.1: The queue is an attribute, `_CHORES` on the master room, because a
+  snapshot is a header line and one object per line and has nowhere else to put
+  state belonging to the world rather than to an object. As an attribute it
+  journals, snapshots, replays, rewinds and reaches a standby with no new code
+  in any of them; a new `Op` variant would have needed all five taught about it
+  and would have broken a standby running the old binary.
+- 34.1: How far a sweep has got is *not* persisted — a restart starts that chore
+  again, which is free because chores are idempotent, and persisting it would
+  have meant a journal record every couple of milliseconds.
+- 34.1: `_VISITED`'s accessors moved from `cmd::movement` to `db::visits`,
+  because `src/db` does not depend on `src/cmd` and now both ends of the server
+  need the format: walking writes it, the sweep prunes it. Same shape as
+  `db::grid` holding `_GX`/`_GY`/`_PLANE`.
+- 34.1: `world.default_home` had been declared in the configuration since it was
+  written and nothing read it. The rehome sweep is the first thing that does. It
+  is Limbo by default, which is what a character has always been given, so a
+  server that never touched the setting sees no change.
+- 34.1: Left for later, found while looking: a destroyed player's belongings keep
+  `owner` pointing at a dbref that can be recycled, and `perm::can` grants
+  everything to an owner — so a new character landing on that number inherits
+  rights over a stranger's things. That is the next chore and the most
+  consequential of them. Also unpruned: `_PIC_BY`/`_SND_BY`; `@destroy` purges
+  no blobs; `free` is never rebuilt at load, so a dbref destroyed before the
+  last dump is unrecyclable for ever; and `Scheduler::kill_for` exists to stop a
+  destroyed object's scripts and is called from nowhere.
+- 35.1: The question was whether to embed Clay's `app.js` or write one. Neither,
+  in the end: Clay's is 759 KB and 15,086 lines of a whole separate client — its
+  own windowing, themes, keybind editor, Discord bridge — and the wanted part is
+  `parseAnsi` at lines 7764–8242, whose only outside references are `escapeHtml`
+  and `state`. So its state machine was taken as the specification and rewritten
+  here. Its SGR coverage is exactly reproduced, including bold-meaning-bright and
+  the xterm cube's odd levels.
+- 35.1: The one thing not carried over is how it emits. Clay builds a string of
+  spans and hands it to `innerHTML` behind a sanitiser; this builds nodes. What
+  is being drawn is what one player typed at another, so the rule that the rest
+  of `app.js` already keeps — nothing parses markup out of a string — is worth
+  more here than anywhere else on the page.
+- 35.1: Keeping the state as values rather than as CSS class names also made
+  reverse video fall out for free. Clay has to recover the colours back out of
+  its own class names and style strings with a regex to swap them, because by
+  then the string is all there is.
+- 35.1: Four of the five themes are light, and ANSI was drawn up for a black
+  screen. Two of the sixteen names are therefore lies on paper: `7` is "white",
+  which a world uses to mean ordinary text, and `15` is "bright white", which it
+  uses to make something stand out. On a light ground those are a mid grey and a
+  near-black respectively, and a palette that took the names literally would
+  print those lines in invisible ink. The bright eight are more saturated than
+  their partners rather than lighter, for the same reason, and yellow is an
+  amber because there is no yellow that reads on white.
+- 35.1: Four SGR codes Clay does not handle were added — 22, 23, 24 and 25, the
+  ones that turn bold, italic, underline and blink back off. Without them a world
+  that stops being bold goes on shouting to the end of the line.
+- 35.1: Blink is inside the `prefers-reduced-motion: no-preference` block, which
+  a test enforces: motion on this page is added for people who have not asked for
+  less, never taken away from those who have.
+- 35.1: Seen in a browser, in both a dark theme and a light one, with the real
+  renderer sliced out of `app.js` rather than a copy of it — the sixteen colours,
+  backgrounds, all six marks, reverse video, a 256-colour ramp, a true-colour
+  gradient, box-drawing that still lines up in columns, and emoji.
+- 35.1: Nothing emits ANSI yet, so none of this shows in the running game. That
+  is 35.2, and it is where the real question is: who may write a colour code into
+  an attribute, and what stops one being left open at the end of a line.
+- 35.2: Colour is written `%xr` and turned into escapes on the way out, because
+  there is no key for an escape character, a web form will not carry one, and a
+  database full of control bytes is one nobody can read with ordinary tools. The
+  scheme is PennMUSH's `%x`, which anybody who has built on a MUSH already knows.
+  There is no separate set of codes for the bright eight because there never was
+  one: `%xh%xr` is bright red, and the renderer written in 35.1 reads it that way.
+- 35.2: Converted in `send_text_to_session` — the last place a line is a line
+  rather than bytes — so every message is covered and none of them has to
+  remember to be. `%%` is a literal per cent and anything else after a `%` is
+  left alone, so "a 50% chance" is prose.
+- 35.2: Every line that carries a colour ends reset. Without it one person
+  forgetting `%xn` in a description paints every line everybody sees afterwards,
+  including lines that person did not write.
+- 35.2: The desktop's panels get the markup *stripped* rather than rendered —
+  they draw a description as part of a window, where a bare `%xr` would be
+  somebody's markup showing through the furniture. The editable copy keeps every
+  character, or editing a description would quietly throw its colour away. One
+  reader with two endings, so the two can never disagree about where a code
+  stops. Colour inside the panels is a later step if it is ever wanted.
+- 35.3: Clay's more mode pauses output until somebody has caught up. That is
+  right for a terminal with no memory and wrong here: a browser keeps every
+  line, so nothing is lost by scrolling past, and a room where people are
+  talking is one where holding their words for a keypress means answering a
+  minute late. So nothing is ever withheld — what stops is the window's habit
+  of staying stuck to the newest line, once a screenful has gone by faster than
+  anybody could read it. A bar says how many are below; pressing it, or
+  scrolling back to the bottom, resumes.
+- 35.3: A screenful is measured from the window's own height, because the window
+  is resizable and a fixed number would be meaningless at one size and maddening
+  at another. Never fewer than eight, or a window dragged down to two lines tall
+  would stop following every time somebody spoke twice.
+- 35.4: Four actions — the two history keys, catch-up and focus-input — kept in
+  `_KEYS` and sent whole in the prefs message, defaults included, so the page
+  never holds a second copy of the defaults to fill gaps with. `@bind` lists and
+  moves them.
+- 35.4: Enter is deliberately not on the list. Bound to a key that could not be
+  reached it would take away the means of typing the command that put it back.
+- 35.4: A key already spoken for is refused rather than shared. One keystroke
+  doing two things is a list nobody can read and a race the page would have to
+  pick a winner in. Swapping two means clearing one first, which is two commands
+  and an obvious story.
+- 35.4: Catch-up on End keeps the bargain the arrows already made: the key
+  belongs to the text first. End means "the end of this line" to anybody typing,
+  and only means "the end of the log" once there is no line left to go to the
+  end of.
+- 36.1: Asked whether to embed a model, call a local service, or run a program.
+  A program: it adds no crate at all — tokio's `process` feature was already on
+  — it needs no daemon kept alive, and it leaves the choice of model to whoever
+  runs the server rather than fixing it at build time. Ships off; an empty
+  `[caption] command` says so when anybody asks.
+- 36.1: A caption is not a description, and they are kept apart on purpose.
+  `DESC` is what a person wrote and what `look` shows; `_CAPTION` is a machine's
+  draft of one, internal so only the server writes it, and shown only to
+  somebody who can accept it. `@caption <obj>=accept` copies it across through
+  the ordinary `set_attr` path as them, so it is validated and owned exactly as
+  if they had typed it. A right-click must not be able to overwrite prose.
+- 36.1: Two things in the plan were wrong and were found by reading the code
+  rather than by running it. A command cannot reach the hub — `Ctx` carries the
+  world and a list of *wishes* that `run_command_maybe_quietly` acts on, which
+  is how `@boot` and `@reload` work — so `@caption` records one. And
+  `push_views` pushes the room, map, shortcuts and prefs and nothing else: there
+  is no way to send somebody an object window. So the person is told in words,
+  which a terminal needed anyway, and the page asks again on a widening
+  schedule.
+- 36.1: The queue is the script fetcher's shape, not the upkeep sweep's. The
+  sweep takes bounded slices under the lock; this waits minutes for something
+  outside and must not be holding anything while it does. It differs from the
+  fetcher in two ways on purpose: one runner rather than a task per request,
+  because a machine has one model; and a bounded channel, because a fetch is
+  rate-limited by the scripts making them and a right-click is limited by
+  nothing.
+- 36.1: The answer carries the picture's hash out and back, and is thrown away
+  if `_PIC_FULL` has changed since. A minute is long enough for somebody to have
+  dropped a different photograph on the lamp, and a description of the one that
+  used to be there is worse than none — nothing about it would look wrong.
+- 36.1: `kill_on_drop(true)`, and it matters. The supervisor sets the opposite
+  for the world process because it means to stop it politely; a model is the
+  other case entirely. Without it, every `@reload` would leave gigabytes and
+  every core running, orphaned. A timeout does not end a process by itself
+  either — dropping the future that was waiting only stops the waiting.
+- 36.1: What a program prints is cleaned in an order that is not arbitrary:
+  control characters go *except newline* (the existing precedent drops all of
+  them, which would take the paragraph breaks this feature exists for), then
+  every `%` is doubled so a model writing `%xr` cannot colour somebody's
+  description, then it is cut to length — after the doubling, or the cut could
+  leave half a pair and make a colour code out of the tail.
+- 36.1: `_CAPTION` is `AttrKind::Text` where every `_PIC_*` neighbour is `Line`.
+  `Line` refuses newlines, which is right for a hash and fatal for a paragraph.
+- 36.1: Driven end to end against a real server with a stand-in describer — a
+  shell script that prints two paragraphs — through upload, `@caption`, asking
+  again, accept, and `look`. The staged copy of the picture is gone afterwards.
+  The whole feature is testable without a model, which is the best argument for
+  the subprocess shape.
+- 36.1: Scope: this lands on a thing's `PICTURE`. The portrait in the properties
+  window hardcodes that attribute whatever the object is, so a room's
+  `BACKGROUND` is a follow-on rather than an accident.
+- 36.2: Reported as there being no way to ask a room for a description, and it
+  was exactly that. The properties window drew its picture from `PICTURE`; a
+  room wears one as `BACKGROUND`, so a room's window had no picture in it and
+  therefore nothing to right-click. The `_PIC_*` family underneath is shared, so
+  `@caption <room>` had worked all along — only the way in was missing.
+- 36.2: Which attribute the picture is in became the server's answer rather than
+  a constant on the page. Saying `PICTURE` for everything was harmless while
+  only things had one, and wrong the moment a room's was drawn: the right-click
+  would have offered to edit an attribute the room does not have.
+- 36.2: And so did whether it can be described at all. The page had been
+  deciding from whether a picture URL was there, which is true of the paintings
+  that ship with the server — those are a URL and nothing else, so "Generate
+  description" appeared on them and failed when taken up. `describable` is now
+  whether `_PIC_FULL` has bytes behind it, which is the actual question.
+- 36.2: Seen working against llava on the GTX 1060: a background uploaded to a
+  dug room, described in ten seconds, accepted into the room's `DESC`.
+- 36.3: Reported as the descriptions being completely wrong, and they were. Asked
+  about a photograph of the TARDIS console set, `llava` answered with
+  "wood-framed portraits of the various doctors", "a small model of a Dalek" and
+  "a white rug" — none of which are in it. On a nocturne painting it insisted
+  the image was a collage of two paintings.
+- 36.3: The cheap levers were tried first and did not fix it. A stricter prompt
+  helped the wording; a temperature of 0.1 made the answer *consistent* rather
+  than correct — llava called the same painting a diptych three times out of
+  three. That is a model seeing something that is not there, not a model
+  guessing.
+- 36.3: `qwen2.5vl:3b` gets the same pictures right: circular illuminated panels
+  and a raised console for the first, and moss, puddles, a flat-roofed building
+  and autumn trees for the second. It is smaller than llava (3.2 GB against 4.7)
+  and about twice as slow. It is now what the configuration and the README
+  recommend.
+- 36.3: The default prompt was rewritten by watching answers without each
+  clause. "Only what is visible" is the one that matters: asked openly, a model
+  explains what a place is *for*, which is where the inventing starts. Asking
+  for a "room description" was tried and rejected — it made the model force an
+  outdoor photograph into a room, inventing walls out of the rocks.
+- 36.4: Reported as the same description coming back every time, and it was a
+  fluent paragraph about a bustling market with a woman in a red dress — a
+  scene from no picture anybody owned. That is what a vision model prints when
+  it is handed no picture at all and answers from the prompt.
+- 36.4: The cause was a relative path. `db.dir` is `data` by default, so the
+  staged picture went over as `data/scratch/<hash>.jpg`; this server resolves
+  that against its own working directory and the program resolves it against
+  its own, finds nothing, and — in ollama's case — says nothing about it and
+  describes a picture it never saw. `Handed` canonicalises now, so the name
+  means the same thing to everybody.
+- 36.4: Every live test of this feature had used an absolute `dir`, which is why
+  three rounds of them missed it. The test added for it changes directory and
+  asks with a relative path, which is what the shipped configuration gives.
+- 36.4: The flashing was the second half of the same report. The page asks again
+  on a widening schedule because nothing can push an object window, and every
+  ask rebuilds the window — but it went on asking to the end of the schedule
+  whatever happened, so a description arrived and the window then flashed five
+  more times underneath somebody reading it. It stops when one arrives.
+- 38.1: Double-clicking a room on the map walks you to it. It used to open the
+  room, which is what a double-click does everywhere else on the desktop — but
+  a map is a picture of where you are rather than a list of things, and what
+  somebody wants from a place they can see is to go to it. Opening one is still
+  on the right-click menu every object has, which is also how a room gets its
+  background picture.
+- 38.1: `grid::route` is breadth-first, so the way found is a short one rather
+  than the first one stumbled on. It will not route through a room nobody has
+  been to — the map draws only where somebody has walked, and taking them
+  through anywhere else would be the map answering with knowledge it does not
+  admit to having — and it will not route through a `DARK` door, which gets no
+  button on the map either.
+- 38.1: The way is worked out before anybody moves. A walk that got halfway and
+  stopped would leave somebody in a room they never chose, blamed for a door
+  they could not have known was shut.
+- 38.1: **There are no locked exits in gom.** The flag vocabulary is ABODE,
+  DARK, LINK_OK, STICKY, HAVEN, QUIET, GUEST, PICTURE, GLOBAL, ENTER_OK, and
+  nothing refuses a move. So "something blocks the way" today means a door that
+  is not there, a door that is hidden, or a way that only runs through somewhere
+  unvisited. One sentence covers all three on purpose: standing in a room, none
+  of them look any different. When locks arrive, `route` is where they go and
+  the sentence will not have to change.
+- 38.1: `go` was split so `step` does the moving and the announcing and `go`
+  adds the looking. Five rooms walked is one description to read, not five —
+  and every room in between still hears somebody cross it.
+- 38.1: `Ctx::notice` is new: something worth seeing and not worth keeping. A
+  refusal stays until somebody presses OK, which is right when they have to know
+  and wrong when they have already found out by not moving. It goes out as a
+  window that takes itself away after five seconds *and* as a line, which is the
+  bargain `show_dialog` already makes — a terminal has nowhere to put a window
+  and drops the event, so a notice sent only as one goes quiet exactly where it
+  is needed most. That was found by running it: the first version said nothing
+  at all over telnet.
+- 38.2: The model answers "The scene depicts a futuristic control room", which is
+  a sentence about a picture rather than a description of a place. Twenty stock
+  openings are recognised and traded for one of seven in the second person —
+  "You see", "Before you is", "Laid out before you is" — picked at random so a
+  house full of described rooms does not read like a form letter.
+- 38.2: Matched longest-first, or "The scene depicts" would lose to "The scene"
+  and leave "depicts a control room" glued to "You see". Text that does not
+  begin with a stock phrase is left exactly alone: something already written as
+  a description would be made nonsense of by having "You see" put in front of it.
+- 38.2: None of the seven may end in "in" or "on". Those put the reader inside
+  whatever follows, and half the pictures anybody hangs up are of outdoors —
+  "You are standing in a rugged coastline" is not a sentence. "Looking at" one
+  is fine, which is why the test names the two words it means.
+- 38.3: The flashing was reported again and was still there, because the first
+  fix was the wrong half. The page asked for the whole object every few seconds
+  until a description turned up — and a description takes twenty seconds, so it
+  rebuilt the window at four, six and ten before there was anything to show.
+  Stopping once it arrived never helped. The server pushes a `caption` event
+  carrying the words and nothing else, and the page puts them into a slot that
+  was already in the window. Nothing is asked for again and nothing is rebuilt.
+- 38.3: The slot exists even when empty, and is hidden while it is. A place
+  that had to be created first is a place that cannot be filled without
+  rebuilding the window around it.
+- 38.4: Exits are named `North` now, not `north` — they are read in a list at
+  the foot of every room description, beside names like "Oak Door", where the
+  lower case was the odd one out. `Direction::proper` is separate from
+  `Direction::name` on purpose and the two must not be merged: `name` is the
+  word on the wire, which the page turns into `map-way-north`, and a capital
+  there would be a road that stopped being drawn.
+- 38.4: Worlds dug before this get their capitals at the next start, by a pass
+  beside the ones that seed profiles and fill in missing attributes. Only the
+  first letter: `oak door` becomes `Oak door` and not `Oak Door`, because what
+  somebody typed after the first letter is theirs and a pass that tidied their
+  capitals would argue with them every time the server started.
+- 38.4: Nothing about typing changes — names are matched without regard to case,
+  so `north` still opens the north door, and `n` is still an alias. Five tests
+  had the old spelling written into them and were updated.
+- 38.5: The pinned window was nine tenths of the screen measured from the left
+  edge, so on a wide screen it ran under the icons and on a narrow one it left
+  a stripe of room showing for nothing. The desktop's grid already keeps a
+  column for the icons, so it is now all of what it is given but ten pixels.
+- 38.5: Its height is measured from the map's bottom edge rather than taken as
+  a fraction of the screen, with a seventeen-pixel gap — ten was the first
+  guess and sat tight against the map's rounded corner. The map's height follows its own width and nobody
+  writes it down, so a fraction ran up behind it on a short screen. Only while
+  the map is in its corner: carried off somewhere else it is not the thing the
+  window has to stay clear of.
+- 38.5: Icons snap to the lattice when dropped. Left where the hand stopped,
+  two side by side sat a few pixels out from each other — and the nudge needed
+  to straighten one was smaller than the drag that starts a move, so it could
+  not be put right by hand either.
+- 38.6: Most of what an object has is nothing. A thing fresh out of `@create`
+  lists ten settings and seven of them are empty — both failure messages, both
+  of the ones other people see, the script, the long text and who may see it —
+  so the list somebody opens to find `DESC` was mostly rows saying "—". They
+  are hidden now, behind a checkbox that says how many there are.
+- 38.6: Hidden rather than dropped. An empty setting is still a setting, and
+  somebody who wants to write one has to be able to find it. The hiding is the
+  stylesheet's, so ticking the box costs no round trip and rebuilds no window.
+- 38.6: The checkbox starts off every time the window opens. It is a way of
+  looking at the list rather than a setting of its own, and one that remembered
+  itself would be a fourth thing to explain in a window that is already a list
+  of things to explain.
+- 38.6: Asked also to hide what cannot be edited directly, "for example the
+  zoom attributes" — those were already gone. `ICON`, `PICTURE`, `ZOOM`,
+  `FOCUS_X` and `FOCUS_Y` have been kept out of this table since the picture
+  editor was built, along with every server-maintained `_` attribute. What is
+  left is editable: `DESC`, the four messages, `TEXT`, `SCRIPT` (through its own
+  editor), `VIEW`, `VISIBLE_TO`, `ICON_SIZE` (which `@iconsize` sets), and on a
+  player `SEX`, `THEME` and `ARRANGE`.
+- 39.1: A calculator in GOMTalk: sixteen keys in four columns on a black ground,
+  digits blue, the four operators orange, equals green, and Clear as the one
+  button drawn as something to be careful with. The sum so far is the window's
+  title, because a panel has nowhere else to put a line of its own.
+- 39.1: The keys are panel *items* rather than buttons, and that is the reason
+  the window has any colour in it: a button here is either ordinary or
+  dangerous, while an item can be any of the eleven colours and either shape.
+  Clear is the exception and stays a button, because `danger` is exactly what
+  it is.
+- 39.1: It goes wherever Connect Four is rather than at an address of its own. A
+  new world has both in room 2; a world somebody has tidied has them in whatever
+  they made to keep such things in, and a calculator that appeared in the lobby
+  instead would be a thing they had to put away again.
+- 39.1: `round(x)` and `round(x, places)` were added to the language for it.
+  Nothing else could shorten a number — there is no floor, no modulo and no way
+  to cut a string — so a third came out as 0.3333333333333333, which is an
+  honest answer and a poor one to read off a keypad.
+- 39.1: Dividing by zero stops a script dead: not an error a handler can catch,
+  the end of it. Both ways in ask first, and a test counts the two guards — a
+  calculator that fell over on a key anybody might press would be one nobody
+  trusted.
+- 39.1: Chaining took the most care. `send` queues rather than runs, so an
+  operator pressed while another is pending cannot simply be stored — the sum
+  that has not happened yet would overwrite it. It waits in `NEXTOP` for the
+  sum to pick up, which is what makes 2 + 3 + 4 come to 9 rather than 7.
+- 39.1: Driven for real over a websocket, key by key, in a fresh world: 12+3=15,
+  2+3+4=9, 1.5*4=6, 1/3=0.3333333333, and 7/0 says so instead of dying. And from
+  a terminal, where there is no window to press: `CALC 12 * 8`.
+- 39.1: A test that every script this server ships actually compiles was added
+  at the same time, and there had not been one. A tool whose script will not
+  parse does nothing when it is double-clicked and says so to nobody.
+- 39.2: The offer to have a description written was on one picture in the
+  window — the portrait at the top. A room keeps its picture as a *setting*,
+  so the row holding the very same picture offered to edit the address and
+  nothing else, and the window that shows a picture full size carried no
+  markers at all and fell through to the browser's own menu. It is now on every
+  field that opens the picture editor, sent per row by the server, because
+  whether there is a picture to look at is the server's question and not the
+  page's.
+- 39.2: The bigger half: what counts as a picture. The rule was "was it
+  uploaded", which is a rule about the blob store rather than about pictures,
+  and it refused every room nobody had dropped a photograph on — which is most
+  rooms in most worlds, since every room dug without one is given one of the
+  five built-in scenes. Those are files on this disk. They can be described
+  like anything else, and now are.
+- 39.2: `caption::Subject` says which of the two a picture is and doubles as the
+  answer to "is it still the same one?", asked again when the words come back.
+  That replaced comparing `_PIC_FULL` to a hash, which had no answer at all for
+  a picture that was never a blob — and it means swapping a shipped scene for an
+  uploaded photograph counts as a change, which comparing hashes would have
+  missed.
+- 39.2: What is still refused is a picture on somebody else's machine. An
+  attribute holding `https://…` is an address, not bytes, and offering to
+  describe one is an offer that fails a minute after it is taken up.
+- 39.2: The path has to be absolute before anybody else resolves it — the same
+  lesson `Handed` learned when a relative `data` directory made ollama describe
+  a market that was not there. A shipped picture needs no staging, since it
+  already ends in what it is, so it is canonicalised in the worker instead.
+- 39.2: Proved against the real model: room #2 wears `tavern.jpg`, a Daubigny
+  etching of a near-black room lit by one small candle. What came back was a
+  dimly lit room, a single candle, long shadows, bare dark walls and scattered
+  things on the floor. That is the picture, not a guess at one.
+- 39.3: Double-clicking the map moved you and said nothing, while the arrow
+  button an inch above it described the room you walked into. The walk was
+  right all along: `goto` looks at the end of it like every other arrival. The
+  page was sending it `quiet`, which hushes everything a command says to
+  whoever sent it — right for a line the page sends on its own account, such as
+  saving a field, and wrong here, because the thing being hushed was the look
+  you get for arriving somewhere.
+- 39.3: The refusals come back the same way now. "You do not know the way
+  there." belongs where "You cannot go that way." already was, which is the
+  text window, because the arrows beside it have never been hushed.
+- 39.4: Reported: "I assigned my character admin and then the wizard profile and
+  the profile removed the admin profile." `@assign` stated the whole list, so
+  the second line read as a grant and was a grant and a silent revocation. It
+  adds now, and `@deassign` says the other direction out loud. Rights are a
+  union everywhere else in this server — `perm::may_run` asks every profile
+  somebody holds — so the command that adds to the union is the one that
+  matches what a profile is.
+- 39.4: `assign` keeps its replace semantics underneath, because the profile
+  editor needs them: it applies one profile's holders against what they were,
+  which is a whole-state write by nature. `grant` and `revoke` are the
+  read-modify-write above it, and the commands use those.
+- 39.4: `grant` validates only the names being added, not the ones already
+  held, and that is the bug it exists to avoid: `@delprofile` leaves its name
+  behind on everybody who held it, so re-validating the whole list would mean
+  one deleted profile stopped a person from ever being granted another.
+  `revoke` accepts a name that is not a profile at all for the same reason — it
+  is the only way to sweep one of those up.
+- 39.4: Saying the same thing twice is not an error in either direction: a
+  profile named twice in one line, one already held, one never held. Somebody
+  making sure is not somebody making a mistake. Both commands always say back
+  the whole list when they are done, because what went wrong with the old
+  `@assign` was that the list it left behind was not the list the person thought
+  they had asked for.
+- 39.4: `@assign Ada=` used to clear every profile she had. It asks which one
+  now: clearing everything is worth having and not worth doing by leaving a line
+  unfinished.
+- 39.4: It cost the sandbox test two commands instead of one — making somebody
+  a guest is now `@deassign player` and `@assign guest`, because a new character
+  already holds `player`. That was always what it meant; it used to happen as a
+  side effect.
+- 39.5: Reported: the calculator "just shows blue, green, and yellow squares.
+  There are no numbers on each square." The page hid the label of anything
+  coloured. That rule came from Connect Four and is right there — a disc with a
+  letter printed across it is not a disc — and it is wrong about every square:
+  sixteen keys came out blank, each knowing perfectly well that it was a 7.
+  `shape` decides it now rather than colour, which is the distinction that was
+  meant all along: round is a counter and wears its label as a name, square is
+  a box and wears it on its face.
+- 39.5: That made eleven fixed background colours load-bearing for the first
+  time, because nothing had ever been written on one. The theme's own ink is
+  near-black on the light themes, so a label came out dark on dark blue. Each
+  colour now names its own writing, picked as the better of white and
+  near-black against that exact background, with the ratio in the comment
+  beside it — orange, yellow, grey and white take dark writing and the rest
+  take white.
+- 39.5: Reported: "The output seems to be displayed on the title bar, which
+  isn't a very standard way of doing it." It was, for want of anywhere else to
+  put a line. `display "…"` is a panel read-out now: large, right-aligned,
+  tabular figures, above the items and on the script's ground rather than the
+  window's. A title says what a window *is*; a read-out says what it reads, and
+  a window behind another has no title showing at all.
+- 39.5: Tabular figures and no wrapping, because what goes there is nearly
+  always a number being changed a digit at a time, and digits that shift
+  sideways as they are typed are digits nobody can read while typing them. The
+  `direction: rtl` trick that pins the right-hand end was tried and dropped: it
+  would reorder "12 + 3" as readily as it would scroll it.
+- 39.5: The read-out caught a bug the title bar had been hiding: after pressing
+  `+` it read "12 + 12", because SHOWN is still the number that became the
+  left-hand side until the next digit replaces it. It shows "12 +" and waits.
+- 39.5: Driven key by key over a websocket on a fresh world: 12+3=15, 2+3+4=9
+  (reading "5 + 4" after the second operator, which is the chaining showing its
+  work), 1.5*4=6, 1/3=0.3333333333, 7/0 says so and clears to 0.
+- 39.5: The calculator's script is refreshed in place on boot like the other
+  shipped tools, so an existing world gets the read-out without being rebuilt.
+- 39.6: The corner bracket on the world window stayed drawn while it was
+  pinned, which is a mark promising a resize the layout has already decided:
+  three of its four edges are the layout's, and since 38.5 the height is
+  measured from the map down to the input rather than dragged. Only the width
+  is still anybody's.
+- 39.6: The mark goes and the corner stays. That is the bargain the detail
+  windows have kept since they were written — four working grips and no
+  brackets, because a dozen windows over somebody's picture lighting up as the
+  pointer crosses them is furniture — and it is the reason this is a change to
+  the stylesheet and not to what a drag does.
+- 39.6: The cursor stopped lying with it: `nwse` is two directions and only one
+  of them moves, so a pinned corner says `ew`. It also found a stale comment
+  three hundred lines further down still claiming the pinned grip moved the top
+  edge as well, which has not been true since 38.5.
+- 39.6: The other three corners needed nothing: they are `display: none` unless
+  the window is floating, which is the same sentence said one step earlier.
+- 39.7: `http://` and `https://` and nothing else. The log is whatever somebody
+  in the room typed, so a pattern that took any scheme would take
+  `javascript:`, which is not a link but code running in the reader's page —
+  and one loose enough to catch a bare `www.` turns somebody's sentence into a
+  link they did not write.
+- 39.7: The address is built from the characters on the screen, which is the
+  property worth having: they cannot disagree, so a line can never show one
+  place and lead to another. Nothing takes an address from anywhere else.
+- 39.7: Trailing punctuation is the sentence's. A closing bracket is the
+  exception and is counted rather than trimmed — dropped only when nothing
+  inside the address opened it — because
+  `https://en.wikipedia.org/wiki/Foo_(bar)` ends in one that belongs to it.
+- 39.7: Put into `withLinks`, which both paths through the painter call: the
+  plain-line fast path and the run inside a coloured line. One of them alone
+  would have meant links everywhere except in the output of a world that uses
+  colour, which is most of them. A link split down the middle by a colour code
+  is not found, and that is the price of painting a run at a time.
+- 39.7: Nodes, never `innerHTML`, like everything else that draws a line of the
+  log — the rule is that there is nothing to sanitise rather than that the
+  sanitiser is a good one.
+- 39.7: It keeps the colour the world gave the line and underlines instead of
+  recolouring. A link that repainted itself would be the page overruling the
+  world about how the world's own text looks.
+- 39.7: Checked against the awkward cases by porting the function line for line
+  and running both over the same list: a trailing full stop, Wikipedia's
+  bracket, two addresses in one line, `javascript:`, `data:`, `ftp://`, a bare
+  `http://`, and `www.` — and then against a real `say` through a websocket,
+  where the closing quote of `You say, "…"` falls outside the link as it
+  should.

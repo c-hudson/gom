@@ -97,10 +97,25 @@ fn a_second_window_reconnects_and_who_lists_both() {
     second.send_slow("connect Ada swordfish99");
     says(&watcher.read(), "Ada has reconnected.");
 
-    // Both connections, and the character named once per connection.
+    // Both connections, and the character named once per connection. The
+    // count on the last line is of connections too, the way TinyMUSH counts
+    // descriptors: God and Ada's two windows are three.
     let listed = watcher.send("who");
     assert_eq!(listed.matches("Ada").count(), 2, "{listed}");
-    assert!(listed.contains("connections from"), "{listed}");
+    assert!(
+        listed.contains("3 Players logged in, 3 record, no maximum."),
+        "{listed}"
+    );
+    // And God is asking, so it is the wizard's list: the room each connection
+    // is standing in, how much it has typed, and where it came from.
+    assert!(
+        listed.contains("Player Name        On For Idle   Room    Cmds   Host"),
+        "God was given the ordinary list:\n{listed}"
+    );
+    assert!(
+        listed.lines().filter(|l| l.starts_with("Ada")).all(|l| l.contains('#')),
+        "no room against a row:\n{listed}"
+    );
 
     // Closing one is not leaving. Dropped rather than told to quit, because
     // that is what a window closing actually is — and because the world had
