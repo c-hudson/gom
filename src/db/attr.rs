@@ -716,6 +716,30 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
 /// would have been forty-one edits to say one thing about three of them.
 pub const SET_BY_TOOL: &[&str] = &["ICON", "PICTURE", "ZOOM", "FOCUS_X", "FOCUS_Y"];
 
+/// Every attribute whose value is the name of a blob.
+///
+/// The one list, because two of them would eventually disagree and the cost of
+/// disagreeing is asymmetric in the worst way: an attribute this forgets is an
+/// attribute whose bytes a sweep will decide nothing points at and delete. A
+/// picture somebody uploaded, gone, because a list in another file was not
+/// added to.
+///
+/// So it lives beside the specs it names, and anything that adds a `_*_FULL`
+/// adds it here. The compiler cannot check this — nothing about an
+/// [`AttrSpec`] says "this is a hash" — but a test walks the registry and
+/// fails on a name that looks like one and is not listed.
+pub const HOLDS_BLOB: &[&str] = &["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_SND_FULL"];
+
+/// Whether this attribute's value is the name of a blob.
+///
+/// Only the test that keeps [`HOLDS_BLOB`] honest asks this today; everything
+/// else walks the list. It is here because the question is the list's, and a
+/// caller that wanted to ask it about one name should not have to know that.
+#[cfg(test)]
+pub fn holds_blob(name: &str) -> bool {
+    HOLDS_BLOB.contains(&name)
+}
+
 /// How far a picture may be zoomed, as the registry has it.
 ///
 /// Asked of the spec rather than written down again: the settings table, the

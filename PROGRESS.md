@@ -281,6 +281,7 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 40 — The rest of what a destroyed object leaves behind
 - [x] 40.1 Scripts stop with their object; a freed number comes back after a reload
+- [x] 40.2 Bytes nothing points at are swept up
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4319,3 +4320,40 @@ the chore may outlive the reload that rebuilds it.
   room destroyed just before the dump is not a hole in the store but past the
   end of it — and the next object created was handed that number with the
   chores about it still owed. Both paths ask now.
+- 40.2: The blob store had one way to delete anything: a moderator rejecting a
+  picture, where somebody has said out loud that the bytes should go. Everything
+  else leaked. `@destroy` took the object and left the file, and so did dropping
+  a second picture on something, which overwrites the attribute and abandons
+  what it pointed at. A world used for a year was a directory of pictures of
+  nothing.
+- 40.2: A sweep rather than a chore, which is the opposite of every other
+  tidying here, and for two reasons. A chore would have to carry the hashes
+  rather than the dbref — by the time it ran the object would be gone and there
+  would be nothing to read them off — so the queue, which is three words a line,
+  would have to grow somewhere to keep sixty-four-character names. The better
+  reason is that a chore only covers the paths somebody remembered to raise it
+  from, and this has already leaked from three. Asking from the other end —
+  which files does nothing name — is right about paths nobody has written yet.
+- 40.2: Two guards, because deleting a file is the one thing here that cannot
+  be undone. `attr::HOLDS_BLOB` is the one list of attributes that hold a hash,
+  in the registry beside the specs it names, and a test walks the registry and
+  fails on anything called `_*_FULL`, `_*_THUMB` or `_*_BLUR` that is not on
+  it — the compiler cannot check this, since nothing about a spec says "this is
+  a hash", and a list that forgot one is a sweep that deletes live pictures.
+  `pictures::remove` reads the same list now instead of its own copy of three
+  of the four.
+- 40.2: The other guard is an age. An upload writes the bytes and then writes
+  the attributes that name them, and a sweep landing between the two would
+  delete a picture somebody was in the middle of sending. A day of grace closes
+  that with no locking at all: a blob old enough to be considered is one whose
+  upload finished long ago.
+- 40.2: Daily, beside the snapshot, because it is a walk of the store *and* a
+  listing of the blob directory — far too much for a hundred-millisecond tick
+  and nothing at all once a day. After the dump rather than before, so the
+  snapshot on disk names every file the store still holds.
+- 40.2: What it does not protect is winding the world back past a sweep: a
+  rewind that restores an object whose picture has gone finds the hash written
+  down and the bytes missing. That has been true of the moderator's delete
+  since it was written. It is the price of ever deleting anything in a
+  content-addressed store, and the alternative is keeping every byte ever
+  uploaded for ever.

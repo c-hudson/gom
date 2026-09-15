@@ -880,7 +880,10 @@ fn referenced_elsewhere(
     except: Dbref,
 ) -> bool {
     world.iter().filter(|o| o.id != except).any(|o| {
-        ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR"]
+        // The registry's list rather than this one's own. A second copy here
+        // would be a second place to forget `_SND_FULL` when it was added,
+        // and forgetting one means deleting bytes something is still using.
+        crate::db::attr::HOLDS_BLOB
             .iter()
             .any(|name| o.attr_value(name).unwrap_or_default() == hash.as_str())
     })

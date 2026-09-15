@@ -1236,6 +1236,30 @@ async fn dump_daily(hub: net::Shared, config: Arc<Config>) {
             ),
             Err(e) => tracing::error!(error = %e, "could not write the daily snapshot"),
         }
+
+        // And the bytes nothing points at any more. Here rather than on the
+        // script tick because it is a walk of the store *and* a listing of the
+        // blob directory, which is far too much to do every hundred
+        // milliseconds and costs nothing done once a day — a leaked picture is
+        // wasted disk, not a fault, and waiting a day to reclaim it harms
+        // nobody.
+        //
+        // After the snapshot rather than before, so the dump on disk is one
+        // that still names every file the store holds.
+        let swept = {
+            let Ok(hub) = hub.lock() else { break };
+            crate::db::orphans::sweep(&hub.world, std::time::SystemTime::now())
+        };
+        match swept {
+            Ok(swept) if swept.removed > 0 => tracing::info!(
+                removed = swept.removed,
+                bytes = swept.bytes,
+                waiting = swept.young,
+                "deleted stored files nothing points at"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %e, "could not sweep unused files"),
+        }
     }
 }
 

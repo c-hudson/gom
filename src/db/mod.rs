@@ -12,6 +12,7 @@ pub mod password;
 pub mod restore;
 pub mod snapshot;
 pub mod standby;
+pub mod orphans;
 pub mod upkeep;
 pub mod visits;
 pub mod world;
