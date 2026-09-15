@@ -164,21 +164,6 @@ pub struct Hub {
     /// the world knew where that file was. Held beside the captioner because
     /// the captioner is the only thing that asks.
     art: Option<std::path::PathBuf>,
-    /// Things waiting their turn to be described.
-    ///
-    /// The captioner's own queue is eight deep, which is the right size for
-    /// what a person can ask for by pressing things: being refused now is
-    /// kinder than being put at the end of a queue that is already an hour
-    /// long. Asking for a whole room at once is a different request, and it
-    /// wants a line rather than a refusal — so it waits here, and one is
-    /// handed over each time there is room.
-    ///
-    /// Not written down anywhere, like the sweep's cursor and for the same
-    /// reason: a server that stops halfway through leaves the descriptions it
-    /// has already made and forgets the rest, which is a sentence to somebody
-    /// rather than a fault, and persisting it would mean journalling a queue
-    /// that changes every few seconds for as long as it lasts.
-    caption_backlog: std::collections::VecDeque<(Dbref, Dbref)>,
     /// How much each object's scripts have said. Cleared when nothing is
     /// running, so an object gets its allowance back once it is quiet.
     spoken: HashMap<Dbref, usize>,
@@ -348,7 +333,6 @@ impl Hub {
             fetcher: None,
             captioner: None,
             art: None,
-            caption_backlog: std::collections::VecDeque::new(),
             spoken: HashMap::new(),
             gate: None,
             stages: HashMap::new(),
@@ -2718,7 +2702,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, wanted_captions, remembered, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2764,7 +2748,6 @@ impl Hub {
                 ctx.show_profiles.clone(),
                 ctx.notice.clone(),
                 ctx.caption_wanted.clone(),
-                std::mem::take(&mut ctx.captions_wanted),
                 std::mem::take(&mut ctx.remembered),
                 outcome,
             )
@@ -2855,13 +2838,6 @@ impl Hub {
         // `@reload` already use.
         if let Some((about, subject, name)) = wanted_caption {
             self.want_caption(who, about, subject, name);
-        }
-        // A batch joins the line instead of being sent off. Same reason the
-        // one above is done here rather than in the handler — the queue is the
-        // hub's — and a different answer to a full one: a person pressing a
-        // thing is told to try again, a person who asked for a roomful waits.
-        if !wanted_captions.is_empty() {
-            self.queue_captions(who, wanted_captions);
         }
 
         // Whatever the command did, the room may now want to answer it.
@@ -3305,63 +3281,6 @@ impl Hub {
                 "Too many pictures are waiting to be looked at. Try again shortly.",
             );
         }
-    }
-
-    /// Put a batch of objects in line to be described.
-    ///
-    /// Returns how many joined the line. Nothing is sent to the captioner here
-    /// — [`Hub::carry_on_captioning`] does that, one at a time as room appears,
-    /// which is what keeps a room of forty pictures from being refused
-    /// thirty-two times.
-    fn queue_captions(&mut self, who: Dbref, wanted: Vec<Dbref>) -> usize {
-        let mut added = 0;
-        for target in wanted {
-            // Twice in the line is twice the work for one answer. A person
-            // asking again while it is still waiting means "have you done it
-            // yet", not "do it twice".
-            if self.caption_backlog.iter().any(|(_, id)| *id == target) {
-                continue;
-            }
-            self.caption_backlog.push_back((who, target));
-            added += 1;
-        }
-        added
-    }
-
-    /// Hand one waiting object to the captioner, if there is room for it.
-    ///
-    /// Whether anything is still waiting, so the caller can go back to sleep
-    /// when the line is empty. Called on the same slow loop the upkeep sweep
-    /// uses: a description takes twenty seconds, so looking every half second
-    /// is already far more often than it can matter.
-    pub fn carry_on_captioning(&mut self) -> bool {
-        let Some((who, target)) = self.caption_backlog.pop_front() else {
-            return false;
-        };
-        // Gone, or its picture has, in the time it spent waiting. Not worth a
-        // sentence: whoever asked asked about a roomful, and a line about each
-        // thing that has since been tidied away would be noise.
-        let Some(subject) = crate::caption::subject_of(&self.world, target) else {
-            return !self.caption_backlog.is_empty();
-        };
-        // Already described while it waited — by hand, or by an earlier batch
-        // that overlapped this one.
-        if !crate::caption::undescribed(&self.world, target) {
-            return !self.caption_backlog.is_empty();
-        }
-        let name = self.world.get(target).map_or_else(String::new, |o| o.name.clone());
-        let full = self
-            .captioner
-            .as_ref()
-            .is_some_and(|c| c.waiting() >= crate::caption::WAITING);
-        if full {
-            // No room yet. Back to the front rather than the back, so a line
-            // stays a line.
-            self.caption_backlog.push_front((who, target));
-            return true;
-        }
-        self.want_caption(who, target, subject, name);
-        !self.caption_backlog.is_empty()
     }
 
     /// Hand a finished description to whatever windows are open on it.
@@ -5139,88 +5058,6 @@ mod tests {
         assert!(
             text.is_empty(),
             "it was said twice, once in each place: {text:?}"
-        );
-    }
-
-    #[test]
-    fn a_roomful_waits_its_turn_rather_than_being_refused() {
-        // The captioner's queue is eight deep, which is right for what a
-        // person asks for by pressing things. A room of forty pictures asked
-        // for at once would be refused thirty-two times, so a batch waits in a
-        // line of its own and is handed over one at a time as room appears.
-        let (mut h, mut rx) = wired();
-        h.opened(3, "10.0.0.1", "GOM");
-        h.input(3, "connect God opensesame");
-        let _ = lines(&mut rx);
-        let (captioner, mut requests, _answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
-
-        // More than the queue holds.
-        // Rooms wearing one of the scenes this server ships, because a test
-        // world has no blob store and a picture somebody uploaded would have
-        // nowhere to be read from.
-        let many = crate::caption::WAITING * 2;
-        let mut made = Vec::new();
-        for i in 0..many {
-            let id = h
-                .world
-                .create(crate::db::object::ObjType::Room, format!("Hall {i}"), Dbref::GOD)
-                .unwrap();
-            h.world
-                .set_attr_internal(id, "BACKGROUND", "/assets/backgrounds/hall.jpg")
-                .unwrap();
-            made.push(id);
-        }
-        h.queue_captions(Dbref::GOD, made.clone());
-
-        // Drained one at a time, and it stops handing them over once the
-        // captioner is full rather than throwing the rest away.
-        for _ in 0..many {
-            h.carry_on_captioning();
-        }
-        let mut sent = Vec::new();
-        while let Ok(request) = requests.try_recv() {
-            sent.push(request.about);
-        }
-        assert_eq!(
-            sent.len(),
-            crate::caption::WAITING,
-            "the line filled the queue and then some, or stopped early"
-        );
-        assert_eq!(sent, made[..crate::caption::WAITING], "out of order");
-
-        // What did not fit is still waiting, not lost.
-        assert!(h.carry_on_captioning(), "the rest of the line was dropped");
-    }
-
-    #[test]
-    fn something_described_while_it_waited_is_passed_over() {
-        // A line can be minutes long, and somebody may well write the words
-        // themselves in the meantime. Spending the machine on a second opinion
-        // nobody asked for is the wrong kind of helpful.
-        let (mut h, mut rx) = wired();
-        h.opened(3, "10.0.0.1", "GOM");
-        h.input(3, "connect God opensesame");
-        let _ = lines(&mut rx);
-        let (captioner, mut requests, _answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
-
-        let hall = h
-            .world
-            .create(crate::db::object::ObjType::Room, "Hall", Dbref::GOD)
-            .unwrap();
-        h.world
-            .set_attr_internal(hall, "BACKGROUND", "/assets/backgrounds/hall.jpg")
-            .unwrap();
-        h.queue_captions(Dbref::GOD, vec![hall]);
-
-        h.world
-            .set_attr_internal(hall, "DESC", "A long room, hung with banners.")
-            .unwrap();
-        h.carry_on_captioning();
-        assert!(
-            requests.try_recv().is_err(),
-            "it was described again over the top of what somebody wrote"
         );
     }
 

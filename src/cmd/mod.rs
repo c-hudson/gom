@@ -288,14 +288,6 @@ pub struct Ctx<'a> {
     /// checked against what is there then — a minute is long enough for
     /// somebody to have changed the picture.
     pub caption_wanted: Option<(Dbref, crate::caption::Subject, String)>,
-    /// A batch of objects the actor has asked to have described.
-    ///
-    /// Separate from the one above rather than a list of one, because they are
-    /// two different requests: one is "describe this, and tell me when", and
-    /// this is "get through these when you can". They are answered differently
-    /// — a full queue refuses the first and makes the second wait — so the hub
-    /// has to be able to tell them apart.
-    pub captions_wanted: Vec<Dbref>,
     /// What the actor did that belongs in the audit log.
     ///
     /// Recorded rather than done, like `boot` and the rest: the log is a file
@@ -348,7 +340,6 @@ impl<'a> Ctx<'a> {
             show_profiles: None,
             notice: None,
             caption_wanted: None,
-            captions_wanted: Vec::new(),
             remembered: Vec::new(),
         }
     }

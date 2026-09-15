@@ -71,8 +71,7 @@ pub static COMMANDS: &[Command] = &[
         name: "@caption",
         aliases: &[],
         help: "@caption <object> — have its picture looked at and described. \
-               =accept to keep it, =discard to throw it away, =all to describe \
-               everything inside it that has no description yet.",
+               @caption <object>=accept to keep it, =discard to throw it away.",
         handler: cmd_caption,
     },
     Command {
@@ -451,51 +450,6 @@ fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
             ctx.reply(format!("Thrown away. {name} is as it was."));
             Ok(())
         }
-        // Everything inside it, and it too. A room's contents, a folder's, a
-        // person's pockets — whatever the thing holds.
-        //
-        // `all` is the right-hand side rather than an object called `all`,
-        // which would be a word somebody could take away by naming something
-        // after it. The left-hand side still names a real object and still
-        // goes through `target`, so who may ask is decided exactly where it is
-        // decided for everything else.
-        "all" => {
-            let mut wanted: Vec<Dbref> = Vec::new();
-            let here = ctx.world.expect(id)?;
-            let inside: Vec<Dbref> = here.contents.to_vec();
-            for candidate in std::iter::once(id).chain(inside) {
-                // Only what this person may change. A roomful belonging to
-                // four people is not one person's to spend the machine on.
-                if !crate::cmd::controls(ctx.world, ctx.actor, candidate) {
-                    continue;
-                }
-                // Only what has something to look at, and only what has not
-                // been described already — by hand, or by an earlier batch
-                // whose draft is still waiting. Writing over somebody's prose
-                // is the one thing this feature has never done.
-                if crate::caption::subject_of(ctx.world, candidate).is_none() {
-                    continue;
-                }
-                if !crate::caption::undescribed(ctx.world, candidate) {
-                    continue;
-                }
-                wanted.push(candidate);
-            }
-            if wanted.is_empty() {
-                ctx.reply(format!(
-                    "Nothing in {name} needs describing: everything with a \
-                     picture already has words."
-                ));
-                return Ok(());
-            }
-            let how_many = wanted.len();
-            ctx.captions_wanted = wanted;
-            ctx.reply(format!(
-                "{how_many} to describe, one at a time. You will be told as \
-                 each is ready."
-            ));
-            Ok(())
-        }
         "" => {
             // Showing what is already there rather than writing over it. Asking
             // twice is something people do when the first answer is slow, and
@@ -525,7 +479,7 @@ fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         }
         other => Err(fail(format!(
             "\"{other}\" is not something to do with a description. There is \
-             accept, discard, and all."
+             accept, and discard."
         ))),
     }
 }
@@ -683,79 +637,6 @@ mod tests {
             )),
             "a room with a scene on its wall was not sent off to be looked at"
         );
-    }
-
-    #[test]
-    fn a_roomful_can_be_asked_for_at_once() {
-        let (mut w, p, alice) = scene();
-        let hall = w.create(ObjType::Room, "Hall", alice).unwrap();
-        w.set_attr_internal(hall, "BACKGROUND", "/assets/backgrounds/hall.jpg")
-            .unwrap();
-        let lamp = w.create(ObjType::Thing, "Lamp", alice).unwrap();
-        w.move_to(lamp, hall).unwrap();
-        w.set_attr_internal(lamp, "_PIC_FULL", "a".repeat(64)).unwrap();
-
-        let mut ctx = Ctx::new(&mut w, &p, alice);
-        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}=all", hall.as_i64()));
-        assert_eq!(
-            ctx.captions_wanted,
-            vec![hall, lamp],
-            "the room and what is in it should both be asked for"
-        );
-    }
-
-    #[test]
-    fn a_batch_leaves_alone_what_somebody_has_already_described() {
-        // Writing over somebody's prose is the one thing this feature has
-        // never done, and a batch is exactly where it would start.
-        let (mut w, p, alice) = scene();
-        let hall = w.create(ObjType::Room, "Hall", alice).unwrap();
-        w.set_attr_internal(hall, "BACKGROUND", "/assets/backgrounds/hall.jpg")
-            .unwrap();
-        w.set_attr(hall, "DESC", "A long room, hung with banners.", alice).unwrap();
-
-        let written = w.create(ObjType::Thing, "Lamp", alice).unwrap();
-        w.move_to(written, hall).unwrap();
-        w.set_attr_internal(written, "_PIC_FULL", "a".repeat(64)).unwrap();
-        w.set_attr_internal(written, "_CAPTION", "Waiting to be looked at.").unwrap();
-
-        let bare = w.create(ObjType::Thing, "Rock", alice).unwrap();
-        w.move_to(bare, hall).unwrap();
-        w.set_attr_internal(bare, "_PIC_FULL", "b".repeat(64)).unwrap();
-
-        let mut ctx = Ctx::new(&mut w, &p, alice);
-        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}=all", hall.as_i64()));
-        assert_eq!(
-            ctx.captions_wanted, vec![bare],
-            "something already described, or with a draft waiting, was asked for again"
-        );
-    }
-
-    #[test]
-    fn a_batch_takes_only_what_the_asker_controls() {
-        // A room with four people's things in it is not one person's to spend
-        // the machine on.
-        let (mut w, p, alice) = scene();
-        let bob = w.create(ObjType::Player, "Bob", Dbref::GOD).unwrap();
-        let hall = w.create(ObjType::Room, "Hall", alice).unwrap();
-        w.set_attr_internal(hall, "BACKGROUND", "/assets/backgrounds/hall.jpg")
-            .unwrap();
-        let theirs = w.create(ObjType::Thing, "Lantern", bob).unwrap();
-        w.move_to(theirs, hall).unwrap();
-        w.set_attr_internal(theirs, "_PIC_FULL", "c".repeat(64)).unwrap();
-
-        let mut ctx = Ctx::new(&mut w, &p, alice);
-        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}=all", hall.as_i64()));
-        assert_eq!(ctx.captions_wanted, vec![hall], "somebody else's lantern was taken");
-    }
-
-    #[test]
-    fn a_roomful_with_nothing_to_do_says_so() {
-        let (mut w, p, alice) = scene();
-        let hall = w.create(ObjType::Room, "Hall", alice).unwrap();
-        w.set_attr(hall, "DESC", "A long room.", alice).unwrap();
-        let said = said(&mut w, &p, alice, &format!("@caption #{}=all", hall.as_i64()));
-        assert!(said.contains("Nothing in"), "{said}");
     }
 
     #[test]
