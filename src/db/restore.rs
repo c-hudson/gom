@@ -173,7 +173,7 @@ pub fn load_until(data_dir: &Path, until: Option<OffsetDateTime>) -> Result<(Wor
     // this is the only moment it could be wrong at, and the cost is one walk
     // of the store at boot — about ten milliseconds at a million objects,
     // against a lifetime of not needing a pass to find out whether it drifted.
-    world.reindex_owners();
+    world.reindex();
     let to_lsn = world.next_lsn();
 
     Ok((
@@ -228,7 +228,7 @@ fn wind_back(
 
     world.resume_lsn(header.lsn);
     // The other way a world arrives whole. Same reason as above.
-    world.reindex_owners();
+    world.reindex();
     let to_lsn = world.next_lsn();
 
     Ok((
@@ -335,6 +335,60 @@ mod tests {
         assert!(report.snapshot.is_none());
         assert_eq!(report.files, 3);
         assert_eq!(report.to_lsn, original.next_lsn());
+    }
+
+    #[test]
+    fn a_number_freed_before_the_dump_is_handed_out_again_after_it() {
+        // `free` was only ever *pushed to* — by a destruction, and by
+        // replaying one. A snapshot is every object that exists and says
+        // nothing about the ones that do not, so a world read off disk came
+        // back with an empty free list and holes all through it: every dbref
+        // destroyed before the last dump was unrecyclable for the rest of that
+        // world's life, and the store only ever grew.
+        let dir = TempDir::new("gaps");
+        let mut original = running_world(&dir);
+
+        let lamp = original.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        original.move_to(lamp, Dbref::LIMBO).unwrap();
+        original.destroy(lamp).unwrap();
+        assert!(original.get(lamp).is_none());
+
+        snapshot::write(&original, &dir.0.join("snapshot")).unwrap();
+        let (mut loaded, _) = load(&dir.0).unwrap();
+
+        let next = loaded.create(ObjType::Thing, "Candle", Dbref::GOD).unwrap();
+        assert_eq!(
+            next, lamp,
+            "the gap left by a destroyed object was never filled again"
+        );
+        assert_eq!(
+            loaded.high_water(),
+            original.high_water(),
+            "the store grew rather than filling its hole"
+        );
+    }
+
+    #[test]
+    fn a_number_still_being_tidied_up_after_is_not_handed_out_by_a_reload() {
+        // The withholding is read from the chore queue, which a snapshot
+        // carries as an attribute — so rebuilding the free list must not
+        // quietly undo it. A room destroyed a moment before the dump is still
+        // written down in players' maps when the world comes back.
+        let dir = TempDir::new("withheld");
+        let mut original = running_world(&dir);
+
+        let store = grid::dig(&mut original, Dbref::LIMBO, Direction::East, "Store", Dbref::GOD)
+            .unwrap();
+        original.destroy(store).unwrap();
+        snapshot::write(&original, &dir.0.join("snapshot")).unwrap();
+
+        let (mut loaded, _) = load(&dir.0).unwrap();
+        let room = loaded.create(ObjType::Room, "Cellar", Dbref::GOD).unwrap();
+        assert_ne!(room, store, "a number still being swept became a room again");
+        // And a thing may have it, because what is written down about that
+        // number is only ever supposed to name a room.
+        let thing = loaded.create(ObjType::Thing, "Crate", Dbref::GOD).unwrap();
+        assert_eq!(thing, store, "the number was held back from everything");
     }
 
     #[test]

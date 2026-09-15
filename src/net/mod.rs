@@ -3370,6 +3370,30 @@ impl Hub {
         // person asked for, and the scheduler being idle is the ordinary case.
         self.take_captions();
 
+        // Scripts whose object has been destroyed under them.
+        //
+        // `Scheduler::kill_for` was written for this and was called from
+        // nowhere, so a script went on running after its object was gone: it
+        // ran as an owner that no longer exists, it could still speak into the
+        // room it was standing in, and a sleeping one would wake up minutes
+        // later to do it.
+        //
+        // Swept here rather than by whoever destroys something, for the reason
+        // the whole of this file works that way — the scheduler belongs to the
+        // hub and a command cannot reach it — and because it then covers every
+        // way an object can die, including the ones nobody has written yet.
+        // The list is bounded by what is actually running, not by the size of
+        // the world.
+        for object in self.scheduler.objects() {
+            if self.world.exists(object) {
+                continue;
+            }
+            let stopped = self.scheduler.kill_for(object);
+            if stopped > 0 {
+                tracing::info!(%object, stopped, "stopped scripts on a destroyed object");
+            }
+        }
+
         if self.scheduler.is_empty() {
             // Nothing running, so everyone starts again with a clean slate.
             self.spoken.clear();
@@ -5024,6 +5048,45 @@ mod tests {
         assert!(
             text.is_empty(),
             "it was said twice, once in each place: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_script_stops_when_its_object_is_destroyed_under_it() {
+        // `Scheduler::kill_for` was written for exactly this and was called
+        // from nowhere. A script whose object had been destroyed went on
+        // running: as an owner that no longer exists, still able to speak into
+        // the room, and a sleeping one would wake minutes later to do it.
+        let (mut h, mut rx) = wired();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        let bell = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Bell", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(bell, Dbref::LIMBO).unwrap();
+        // Long enough to still be asleep when the object goes.
+        h.world
+            .set_attr_internal(
+                bell,
+                "SCRIPT",
+                "on double_click\n  wait 60 seconds\n  emit \"ding\"\nend double_click\n",
+            )
+            .unwrap();
+        h.double_clicked(Dbref::GOD, bell);
+        h.run_scripts();
+        assert!(
+            h.scheduler.objects().contains(&bell),
+            "nothing was running to be stopped"
+        );
+
+        h.world.destroy(bell).unwrap();
+        h.run_scripts();
+        assert!(
+            !h.scheduler.objects().contains(&bell),
+            "a script outlived the object it belongs to"
         );
     }
 

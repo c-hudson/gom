@@ -279,6 +279,9 @@ the chore may outlive the reload that rebuilds it.
 - [x] 38.5 The pinned window fits the desktop; icons land on the lattice
 - [x] 38.6 A settings list of what is actually set
 
+## Phase 40 — The rest of what a destroyed object leaves behind
+- [x] 40.1 Scripts stop with their object; a freed number comes back after a reload
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -4290,3 +4293,29 @@ the chore may outlive the reload that rebuilds it.
   came back free once the sweep finished, `@destroy` on Trash says it cannot
   be, `WHO` does not list it, and neither a blank password nor a guessed one
   connects.
+- 40.1: `Scheduler::kill_for` was written to stop a destroyed object's scripts
+  and was called from nowhere. A script went on running after its object was
+  gone: as an owner that no longer exists, still able to speak into the room it
+  was standing in, and a sleeping one would wake minutes later to do it. Swept
+  on the tick rather than by whoever destroys something — the scheduler is the
+  hub's and a command cannot reach it, which is the same reason everything else
+  in that file works that way, and it covers every way an object can die
+  including the ones nobody has written yet. The list is bounded by what is
+  actually running, not by the size of the world.
+- 40.1: `free` was only ever pushed to, by a destruction or by replaying one. A
+  snapshot holds the objects that exist and says nothing about the ones that do
+  not, so a world read off disk came back with an empty free list: every dbref
+  destroyed before the last dump was unrecyclable for the rest of that world's
+  life, and the store only ever grew. It is rebuilt where the owner index
+  already was, and the two are now one `reindex` so that a derived thing added
+  later is rebuilt everywhere a world can arrive.
+- 40.1: Built downwards, so `allocate` pops the lowest free number first.
+  Nothing depends on it — the order was whatever destruction happened to leave
+  — but a world that fills its gaps from the bottom keeps its dbrefs small.
+- 40.1: The test written for the second of those found a third, older one.
+  `allocate` checks the withholding when it reuses a gap and did **not** when
+  it grows the store, which is only reachable after a reload and is exactly
+  when it matters: a world comes back sized to its highest *living* dbref, so a
+  room destroyed just before the dump is not a hole in the store but past the
+  end of it — and the next object created was handed that number with the
+  chores about it still owed. Both paths ask now.

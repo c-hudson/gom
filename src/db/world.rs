@@ -495,11 +495,45 @@ impl World {
         }
     }
 
-    /// Build the index from the objects, throwing away whatever was there.
+    /// Rebuild everything derived from the objects themselves.
     ///
-    /// Called wherever a world arrives whole rather than a change at a time:
-    /// a snapshot read off disk, or a standby's copy. Everything else keeps it
-    /// as it goes.
+    /// Called wherever a world arrives whole rather than a change at a time: a
+    /// snapshot read off disk, or a standby's copy. Everything else keeps
+    /// these as it goes.
+    ///
+    /// One call rather than two, so that a derived thing added later is
+    /// rebuilt everywhere a world can arrive without anybody having to
+    /// remember a second call site.
+    pub fn reindex(&mut self) {
+        self.reindex_owners();
+        self.reindex_free();
+    }
+
+    /// Find the gaps again.
+    ///
+    /// `free` is a stack of slots nothing occupies, and it was only ever
+    /// *pushed to* — by a destruction, and by replaying one. A snapshot is
+    /// every object that exists and says nothing about the ones that do not,
+    /// so a world read off disk came back with an empty `free` and holes all
+    /// through it: every dbref destroyed before the last dump was unrecyclable
+    /// for the rest of that world's life, and the store only ever grew.
+    ///
+    /// Built downwards so that [`Self::allocate`], which pops, hands out the
+    /// lowest free number first. Nothing depends on that — the order was
+    /// whatever destruction happened to leave before this — but a world that
+    /// fills its gaps from the bottom is a world whose dbrefs stay small,
+    /// which is one less surprise for anybody reading them.
+    pub fn reindex_free(&mut self) {
+        self.free.clear();
+        for slot in (0..self.objects.len()).rev() {
+            if self.objects[slot].is_none() {
+                self.free.push(slot);
+            }
+        }
+    }
+
+    /// Build the owner index from the objects, throwing away whatever was
+    /// there.
     pub fn reindex_owners(&mut self) {
         self.owned.clear();
         let pairs: Vec<(Dbref, Dbref)> = self
@@ -1020,8 +1054,22 @@ impl World {
         let mut held = Vec::new();
         let id = loop {
             let Some(slot) = self.free.pop() else {
+                // Off the end. This has to ask the same question the gaps are
+                // asked, and it did not — which was only ever reachable after
+                // a reload, and is exactly when it happens. A snapshot holds
+                // the objects that exist and says nothing about the ones that
+                // do not, so a world comes back sized to its highest *living*
+                // dbref: a room destroyed just before the dump is not a hole
+                // in the store, it is past the end of it, and the next object
+                // created was handed that number with the chores about it
+                // still owed.
                 self.objects.push(None);
-                break Dbref((self.objects.len() - 1) as i64);
+                let fresh = self.objects.len() - 1;
+                if upkeep::may_reuse(self, Dbref(fresh as i64), otype) {
+                    break Dbref(fresh as i64);
+                }
+                held.push(fresh);
+                continue;
             };
             if upkeep::may_reuse(self, Dbref(slot as i64), otype) {
                 break Dbref(slot as i64);

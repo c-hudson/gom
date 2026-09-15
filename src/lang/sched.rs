@@ -268,6 +268,25 @@ impl Scheduler {
         self.len() != before
     }
 
+    /// Every object that has a script anywhere in here, each named once.
+    ///
+    /// For finding the ones whose object has since been destroyed. Asked for as
+    /// a list rather than answered with a predicate because the answer is read
+    /// against the world, and the world and the scheduler are two fields that
+    /// cannot both be borrowed at once from the thing that holds them.
+    pub fn objects(&self) -> Vec<Dbref> {
+        let mut seen: Vec<Dbref> = self
+            .processes
+            .iter()
+            .chain(self.sleeping.iter())
+            .chain(self.blocked.values())
+            .map(|p| p.object)
+            .collect();
+        seen.sort_by_key(|d| d.as_i64());
+        seen.dedup();
+        seen
+    }
+
     /// Stop every script belonging to an object.
     pub fn kill_for(&mut self, object: Dbref) -> usize {
         let before = self.len();
