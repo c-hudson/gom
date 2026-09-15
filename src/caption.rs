@@ -76,6 +76,12 @@ pub enum Subject {
     Uploaded(BlobHash),
     /// One the server itself holds, named by the path it is served at.
     Shipped(String),
+    /// An uploaded sound, named by the hash of its bytes.
+    ///
+    /// A different program listens to it — `--image` means nothing to
+    /// something reading audio — so which of the two ran is a property of the
+    /// subject rather than a flag beside it.
+    Sound(BlobHash),
 }
 
 /// Where an object keeps its picture, in the order the question is worth asking.
@@ -107,6 +113,13 @@ pub fn subject_of(world: &World, id: Dbref) -> Option<Subject> {
     if let Some(hash) = BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()) {
         return Some(Subject::Uploaded(hash));
     }
+    // Then a sound, which only a jukebox has and which is described by a
+    // different program. After the picture rather than before: an object
+    // wearing both is a thing you can see, and what it looks like is what a
+    // description of it is usually about.
+    if let Some(hash) = BlobHash::parse(object.attr_value("_SND_FULL").unwrap_or_default()) {
+        return Some(Subject::Sound(hash));
+    }
     for name in picture_attrs(object.otype) {
         let value = object.attr_value(name).unwrap_or_default().trim();
         // Under this server's own web root, and said as a plain relative path.
@@ -130,11 +143,49 @@ pub struct Settings {
     pub prompt: String,
     pub timeout: Duration,
     pub max_chars: usize,
+    /// The program that listens to a sound, if the operator has one.
+    ///
+    /// The timeout and the length cap are shared — they are about how long
+    /// anybody should wait and how much a window can hold, which are the same
+    /// questions whatever is being described.
+    pub sound: Program,
+}
+
+/// One program and what to say to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Program {
+    pub command: String,
+    pub args: Vec<String>,
+    pub prompt: String,
+}
+
+impl Program {
+    pub fn configured(&self) -> bool {
+        !self.command.trim().is_empty()
+    }
 }
 
 impl Settings {
-    pub fn configured(&self) -> bool {
-        !self.command.trim().is_empty()
+    /// The program for one kind of subject, and what it wants to be told.
+    ///
+    /// The picture half is still spelled out at the top level rather than
+    /// being a `Program` of its own: it is what the `[caption]` section has
+    /// always been, and moving it would rename four settings in every
+    /// operator's file to say nothing new.
+    fn program_for(&self, subject: &Subject) -> Program {
+        match subject {
+            Subject::Sound(_) => self.sound.clone(),
+            Subject::Uploaded(_) | Subject::Shipped(_) => self.picture(),
+        }
+    }
+
+    /// The program that looks at pictures.
+    pub fn picture(&self) -> Program {
+        Program {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            prompt: self.prompt.clone(),
+        }
     }
 }
 
@@ -221,15 +272,26 @@ pub async fn run(
     scratch: PathBuf,
 ) {
     while let Some(request) = requests.recv().await {
+        let program = settings.program_for(&request.subject);
+        let job = match request.subject {
+            Subject::Sound(_) => "listen to a sound",
+            _ => "look at a picture",
+        };
         let result = match &request.subject {
             // The blob is named by its hash and has no extension. `Handed` puts
             // a name a program will recognise beside it and takes it away again
             // when this iteration ends, however it ends.
-            Subject::Uploaded(hash) => {
+            //
+            // A sound wants the same treatment and for a stronger reason: a
+            // decoder that cannot tell an mp3 from a flac by its name will not
+            // guess, where a picture library usually sniffs the bytes.
+            Subject::Uploaded(hash) | Subject::Sound(hash) => {
                 match Handed::new(&request.image, &scratch, hash.as_str(), &request.media_type) {
-                    Ok(handed) => describe(handed.path(), &settings).await,
+                    Ok(handed) => {
+                        describe(handed.path(), &program, &settings, job).await
+                    }
                     Err(e) => {
-                        Err(format!("The picture could not be put somewhere to look at: {e}"))
+                        Err(format!("The file could not be put somewhere to look at: {e}"))
                     }
                 }
             }
@@ -238,7 +300,7 @@ pub async fn run(
             // same lesson `Handed` learned the hard way, which is that the path
             // has to be absolute before anybody else is asked to resolve it.
             Subject::Shipped(_) => match std::fs::canonicalize(&request.image) {
-                Ok(path) => describe(&path, &settings).await,
+                Ok(path) => describe(&path, &program, &settings, job).await,
                 Err(e) => Err(format!(
                     "{} is not where this server keeps its pictures: {e}",
                     request.image.display()
@@ -259,22 +321,27 @@ pub async fn run(
 }
 
 /// Run the configured program against one image and read what it says.
-pub async fn describe(image: &Path, settings: &Settings) -> Result<String, String> {
-    if !settings.configured() {
-        return Err("Nobody has told this server how to look at a picture.".into());
+pub async fn describe(
+    image: &Path,
+    program: &Program,
+    settings: &Settings,
+    job: &str,
+) -> Result<String, String> {
+    if !program.configured() {
+        return Err(format!("Nobody has told this server how to {job}."));
     }
 
-    let args: Vec<String> = settings
+    let args: Vec<String> = program
         .args
         .iter()
-        .map(|arg| fill(arg, image, &settings.prompt))
+        .map(|arg| fill(arg, image, &program.prompt))
         .collect();
 
     // Arguments, not a command line. Nothing here is ever handed to a shell:
     // the path is this server's own and the prompt is the operator's, but a
     // program that is spelled out once as a list of words cannot be persuaded
     // to be a different program by anything in either of them.
-    let mut command = tokio::process::Command::new(&settings.command);
+    let mut command = tokio::process::Command::new(&program.command);
     command
         .args(&args)
         .stdin(std::process::Stdio::null())
@@ -288,12 +355,12 @@ pub async fn describe(image: &Path, settings: &Settings) -> Result<String, Strin
 
     let child = command
         .spawn()
-        .map_err(|e| format!("{} would not start: {e}", settings.command))?;
+        .map_err(|e| format!("{} would not start: {e}", program.command))?;
 
     let finished = tokio::time::timeout(settings.timeout, child.wait_with_output()).await;
     let output = match finished {
         Ok(Ok(output)) => output,
-        Ok(Err(e)) => return Err(format!("{} could not be read: {e}", settings.command)),
+        Ok(Err(e)) => return Err(format!("{} could not be read: {e}", program.command)),
         Err(_) => {
             // The timeout drops the future that was waiting; it does not end
             // the process. Without this the model carries on to the end of
@@ -303,7 +370,7 @@ pub async fn describe(image: &Path, settings: &Settings) -> Result<String, Strin
             // through `kill_on_drop` above as this returns — which is exactly
             // what that flag is there for.
             return Err(format!(
-                "Looking at the picture took longer than {} seconds.",
+                "That took longer than {} seconds.",
                 settings.timeout.as_secs()
             ));
         }
@@ -317,22 +384,30 @@ pub async fn describe(image: &Path, settings: &Settings) -> Result<String, Strin
             None => "was stopped".to_string(),
         };
         return Err(if said.is_empty() {
-            format!("{} {ended}.", settings.command)
+            format!("{} {ended}.", program.command)
         } else {
-            format!("{} {ended}: {said}", settings.command)
+            format!("{} {ended}: {said}", program.command)
         });
     }
 
     let said = clean(&String::from_utf8_lossy(&output.stdout), settings.max_chars);
     if said.is_empty() {
-        return Err(format!("{} looked at it and said nothing.", settings.command));
+        return Err(format!("{} said nothing about it.", program.command));
     }
     Ok(said)
 }
 
-/// One argument with the two stand-ins filled in.
+/// One argument with the stand-ins filled in.
+///
+/// `{sound}` as well as `{image}`, and both always: a program is handed one
+/// file and the two names are two ways of saying "the one you were given". An
+/// operator who writes the wrong one still gets a working command rather than a
+/// program told nothing, and the startup check still asks for the right one so
+/// a file that mentions neither is caught before anybody waits on it.
 fn fill(arg: &str, image: &Path, prompt: &str) -> String {
-    arg.replace("{image}", &image.to_string_lossy())
+    let path = image.to_string_lossy();
+    arg.replace("{image}", &path)
+        .replace("{sound}", &path)
         .replace("{prompt}", prompt)
 }
 
@@ -520,10 +595,19 @@ pub fn extension_for(media_type: &str) -> &'static str {
         "image/png" => "png",
         "image/gif" => "gif",
         "image/webp" => "webp",
-        // Everything the uploader produces is one of these four, and JPEG is
-        // what it produces unless transparency was actually used. A type from
-        // somewhere else is guessed at rather than refused: the program is
-        // going to look at the bytes, and the name is a courtesy.
+        // Sound, where the name matters more than it does for a picture: a
+        // decoder that cannot tell an mp3 from a flac by its name will refuse
+        // rather than guess, where an image library usually sniffs the bytes.
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/ogg" | "application/ogg" => "ogg",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/webm" => "weba",
+        // Everything the picture uploader produces is one of the four above,
+        // and JPEG is what it produces unless transparency was actually used.
+        // A type from somewhere else is guessed at rather than refused: the
+        // program is going to look at the bytes, and the name is a courtesy.
         _ => "jpg",
     }
 }
@@ -618,6 +702,72 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_is_a_subject_of_its_own() {
+        // A different program listens to it, so which one ran has to be a
+        // property of the subject rather than a flag somebody remembers to
+        // pass beside it.
+        let hash = BlobHash::of(b"a song");
+        let (w, jukebox) = world_with(ObjType::Thing, "Jukebox", "_SND_FULL", hash.as_str());
+        assert_eq!(subject_of(&w, jukebox), Some(Subject::Sound(hash)));
+    }
+
+    #[test]
+    fn the_program_that_runs_is_chosen_by_what_is_being_described() {
+        let mut s = settings("/bin/look", &["--image", "{image}"]);
+        s.sound = Program {
+            command: "/bin/listen".into(),
+            args: vec!["-f".into(), "{sound}".into()],
+            prompt: "What can you hear?".into(),
+        };
+        assert_eq!(s.program_for(&Subject::Sound(BlobHash::of(b"x"))).command, "/bin/listen");
+        assert_eq!(s.program_for(&Subject::Uploaded(BlobHash::of(b"x"))).command, "/bin/look");
+        assert_eq!(s.program_for(&Subject::Shipped("/assets/a.jpg".into())).command, "/bin/look");
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_is_not_configured_says_so_rather_than_running_the_looker() {
+        // The worst available failure: handing an audio file to a vision model
+        // because the sound half was left empty. It is refused instead, and
+        // the sentence says which half is missing.
+        let s = settings("/bin/echo", &["{image}"]);
+        let refused = super::describe(Path::new("/tmp/x.mp3"), &s.sound, &s, "listen to a sound")
+            .await
+            .unwrap_err();
+        assert!(refused.contains("listen to a sound"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_recording_reaches_the_program_that_was_told_to_listen() {
+        let mut s = settings("", &[]);
+        s.sound = Program {
+            command: "/bin/echo".into(),
+            args: vec!["heard:".into(), "{sound}".into()],
+            prompt: "what is it".into(),
+        };
+        let said = super::describe(Path::new("/tmp/song.mp3"), &s.sound, &s, "listen to a sound")
+            .await
+            .unwrap();
+        assert!(said.contains("/tmp/song.mp3"), "{said}");
+    }
+
+    #[test]
+    fn a_recording_is_handed_over_by_a_name_that_says_what_it_is() {
+        // More important than it is for a picture: a decoder that cannot tell
+        // an mp3 from a flac by its name refuses rather than guessing, where
+        // an image library usually sniffs the bytes.
+        for (media, want) in [
+            ("audio/mpeg", "mp3"),
+            ("audio/ogg", "ogg"),
+            ("audio/wav", "wav"),
+            ("audio/flac", "flac"),
+            ("audio/mp4", "m4a"),
+            ("audio/webm", "weba"),
+        ] {
+            assert_eq!(extension_for(media), want, "{media}");
+        }
+    }
+
+    #[test]
     fn a_picture_somewhere_else_is_not_ours_to_hand_over() {
         for address in [
             "https://example.com/hall.jpg",
@@ -658,6 +808,12 @@ mod tests {
         );
     }
 
+    /// Look at a picture with whatever the settings name, which is what every
+    /// test here is doing.
+    async fn describe(path: &Path, settings: &Settings) -> Result<String, String> {
+        super::describe(path, &settings.picture(), settings, "look at a picture").await
+    }
+
     fn settings(command: &str, args: &[&str]) -> Settings {
         Settings {
             command: command.to_string(),
@@ -665,6 +821,7 @@ mod tests {
             prompt: "What is this?".to_string(),
             timeout: Duration::from_secs(5),
             max_chars: 1200,
+            sound: Program::default(),
         }
     }
 
@@ -702,7 +859,7 @@ mod tests {
             "a shell crept in"
         );
         assert!(
-            code.contains("Command::new(&settings.command)"),
+            code.contains("Command::new(&program.command)"),
             "the program is no longer named directly"
         );
     }
@@ -971,8 +1128,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.contains("how to look at a picture"), "{refused}");
-        assert!(!settings("", &[]).configured());
-        assert!(settings("/bin/echo", &[]).configured());
+        assert!(!settings("", &[]).picture().configured());
+        assert!(settings("/bin/echo", &[]).picture().configured());
     }
 
     #[tokio::test]

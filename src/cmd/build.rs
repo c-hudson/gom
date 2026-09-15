@@ -464,8 +464,17 @@ fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
                 return Ok(());
             }
             let subject = picture_of(ctx, id)?;
+            // Said the way it is actually happening. "Looking at" a recording
+            // is the sort of small wrongness that makes somebody wonder
+            // whether the right thing is running at all — and here it would
+            // have been a fair question, since two different programs do these
+            // two jobs.
+            let doing = match subject {
+                crate::caption::Subject::Sound(_) => "Listening to",
+                _ => "Looking at",
+            };
             ctx.caption_wanted = Some((id, subject, name.clone()));
-            ctx.reply(format!("Looking at {name}. This can take a minute."));
+            ctx.reply(format!("{doing} {name}. This can take a minute."));
             Ok(())
         }
         other => Err(fail(format!(
@@ -475,19 +484,21 @@ fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
 }
 
-/// The picture on an object, or why there is not one to look at.
+/// What there is on an object to describe, or why there is nothing.
 ///
-/// Either kind counts: one somebody uploaded, and one the server itself holds
+/// Every kind counts: a picture somebody uploaded, one the server itself holds
 /// — a room given one of the built-in scenes when it was dug has a picture in
 /// every sense that matters here, and refusing to look at it was a rule about
 /// where the bytes happened to be kept rather than about whether there were
-/// any. What is still refused is a picture on somebody else's machine, which
-/// this server cannot open and so cannot hand over.
+/// any — and a sound, which a different program listens to. What is still
+/// refused is a file on somebody else's machine, which this server cannot open
+/// and so cannot hand over.
 fn picture_of(ctx: &Ctx<'_>, id: Dbref) -> Result<crate::caption::Subject, CmdError> {
     let name = ctx.world.expect(id)?.name.clone();
     crate::caption::subject_of(ctx.world, id).ok_or_else(|| {
         fail(format!(
-            "{name} has no picture this server can look at. Drop one on it first."
+            "{name} has nothing this server can describe. Drop a picture or a \
+             sound on it first."
         ))
     })
 }
@@ -629,6 +640,45 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_is_described_by_the_program_that_listens_to_one() {
+        // A different model and different arguments — `--image` means nothing
+        // to something reading audio — so which program runs is a property of
+        // what is being described rather than a flag beside it.
+        let (mut w, p, alice) = scene();
+        let jukebox = w.create(ObjType::Thing, "Jukebox", alice).unwrap();
+        w.move_to(jukebox, Dbref::LIMBO).unwrap();
+        let hash = crate::db::blob::BlobHash::of(b"a song");
+        w.set_attr_internal(jukebox, "_SND_FULL", hash.as_str()).unwrap();
+
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", jukebox.as_i64()));
+        assert_eq!(
+            ctx.caption_wanted.as_ref().map(|(_, subject, _)| subject.clone()),
+            Some(crate::caption::Subject::Sound(hash)),
+            "a jukebox was not sent off to be listened to"
+        );
+    }
+
+    #[test]
+    fn a_picture_wins_over_a_sound_on_the_same_thing() {
+        // An object wearing both is a thing you can see, and what a
+        // description of it says is usually what it looks like.
+        let (mut w, p, alice) = scene();
+        let lamp = with_a_picture(&mut w, alice);
+        w.set_attr_internal(lamp, "_SND_FULL", crate::db::blob::BlobHash::of(b"a hum").as_str())
+            .unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", lamp.as_i64()));
+        assert!(
+            matches!(
+                ctx.caption_wanted.as_ref().map(|(_, s, _)| s),
+                Some(crate::caption::Subject::Uploaded(_))
+            ),
+            "the humming was described instead of the lamp"
+        );
+    }
+
+    #[test]
     fn a_picture_on_somebody_elses_machine_is_refused() {
         // An address is not bytes. Handing one to a program that expects a file
         // would fail a minute later, so it is refused at the asking.
@@ -651,7 +701,7 @@ mod tests {
         dispatch(&mut ctx, crate::cmd::commands(), &format!("@caption #{}", rock.as_i64()));
         assert!(ctx.caption_wanted.is_none(), "a rock was sent off to be described");
         let said = ctx.out.deliveries().iter().map(|d| d.text.as_str()).collect::<Vec<_>>().join(" ");
-        assert!(said.contains("no picture"), "{said}");
+        assert!(said.contains("nothing this server can describe"), "{said}");
     }
 
     #[test]

@@ -186,6 +186,20 @@ pub struct Caption {
     pub timeout_secs: u64,
     /// The most of an answer to keep.
     pub max_chars: usize,
+    /// The program that listens to a sound, if there is one.
+    ///
+    /// Its own command rather than the same one told what it is looking at.
+    /// The two jobs want different models and different arguments — `--image`
+    /// means nothing to something reading audio — and an operator who has one
+    /// and not the other should be able to say so by leaving this empty, which
+    /// is what it ships as.
+    pub sound_command: String,
+    /// Its arguments. `{sound}` becomes the path to the file and `{prompt}`
+    /// the prompt below.
+    pub sound_args: Vec<String>,
+    /// What to ask for. Left to the operator entirely: what is worth saying
+    /// about a recording depends on what the recordings are.
+    pub sound_prompt: String,
 }
 
 impl Default for Caption {
@@ -210,6 +224,15 @@ impl Default for Caption {
                 .into(),
             timeout_secs: 180,
             max_chars: 1200,
+            // Off, and with an example in `gom.toml` rather than a default
+            // that names a program nobody has. Unlike pictures, there is no
+            // one obvious small model to point at.
+            sound_command: String::new(),
+            sound_args: vec!["-f".into(), "{sound}".into(), "-p".into(), "{prompt}".into()],
+            sound_prompt: "Describe what can be heard in this recording, in one \
+                           or two short sentences. Describe only what is \
+                           audible, and do not use the first person."
+                .into(),
         }
     }
 }
@@ -224,6 +247,11 @@ impl Caption {
             prompt: self.prompt.clone(),
             timeout: std::time::Duration::from_secs(self.timeout_secs.max(1)),
             max_chars: self.max_chars,
+            sound: crate::caption::Program {
+                command: self.sound_command.clone(),
+                args: self.sound_args.clone(),
+                prompt: self.sound_prompt.clone(),
+            },
         }
     }
 }
@@ -448,6 +476,16 @@ impl Config {
                 self.caption.args.iter().any(|a| a.contains("{image}")),
                 "caption.args never mentions {{image}}, so the program would \
                  never be told which picture to describe"
+            );
+        }
+        if !self.caption.sound_command.trim().is_empty() {
+            // The same misconfiguration, one file type along. Caught here for
+            // the same reason: the alternative is finding out when somebody is
+            // already waiting on it.
+            anyhow::ensure!(
+                self.caption.sound_args.iter().any(|a| a.contains("{sound}")),
+                "caption.sound_args never mentions {{sound}}, so the program \
+                 would never be told which recording to describe"
             );
         }
         anyhow::ensure!(

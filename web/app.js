@@ -4705,7 +4705,7 @@ function makeApp(ctx, saved) {
           const image = document.createElement("div");
           image.className = "detail-art";
           image.setAttribute("role", "img");
-          image.setAttribute("aria-label", view.name);
+          image.setAttribute("aria-label", pictureLabel(view));
           // The same right-click the portrait answers. This window is where
           // somebody looking at a picture actually is, so it is the first place
           // they try to ask for anything about it — and until this was here
@@ -7440,6 +7440,29 @@ have a description written";
     return /^[a-z]+$/.test(String(name || "")) ? prefix + name : "";
   }
 
+  /**
+   * What a screen reader should say about a picture.
+   *
+   * The name alone says *whose* picture it is and nothing about what is in it,
+   * which is the whole of what somebody who cannot see it wants to know. The
+   * description is what the picture shows — it is the text a sighted person
+   * reads beside it, and on an object whose description was written from its
+   * own picture it is a description *of* it.
+   *
+   * Both, in that order, because the name is how the thing is referred to
+   * everywhere else and losing it would make a window nobody could place.
+   *
+   * Only where the picture is the point. An icon on the desktop is a small
+   * stand-in for a thing you are about to open, and reading a paragraph out
+   * for each one as somebody tabs along a row would be worse than saying the
+   * name.
+   */
+  function pictureLabel(view) {
+    const said = String(view.desc || "").trim();
+    if (!said) return view.name;
+    return view.name + ". " + said;
+  }
+
   function openPanel(view) {
     const chosen = new Set();
 
@@ -7625,7 +7648,7 @@ have a description written";
       const shown = document.createElement("div");
       shown.className = "detail-portrait";
       shown.setAttribute("role", "img");
-      shown.setAttribute("aria-label", view.name);
+      shown.setAttribute("aria-label", pictureLabel(view));
       // Which attribute this is comes from the server. A room wears its
       // picture as `BACKGROUND` and everything else as `PICTURE`, and saying
       // `PICTURE` for both meant a room's right-click offered to edit an

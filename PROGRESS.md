@@ -282,6 +282,7 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 40 — The rest of what a destroyed object leaves behind
 - [x] 40.1 Scripts stop with their object; a freed number comes back after a reload
 - [x] 40.2 Bytes nothing points at are swept up
+- [x] 40.3 A sound can be described, and a description is a picture's alt text
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4357,3 +4358,42 @@ the chore may outlive the reload that rebuilds it.
   since it was written. It is the price of ever deleting anything in a
   content-addressed store, and the alternative is keeping every byte ever
   uploaded for ever.
+- 40.3: A sound gets its own program rather than the same one told what it was
+  handed. `--image` means nothing to something reading audio, the models are
+  different models, and an operator with a looker and no listener should be
+  able to say so — which they do by leaving `sound_command` empty, which is
+  what it ships as.
+- 40.3: So which program runs became a property of the subject:
+  `Subject::Sound` beside `Uploaded` and `Shipped`, and `Settings::program_for`
+  picks. The alternative was a flag passed beside the file, which is the same
+  thing said in a place where it can be forgotten. The timeout and the length
+  cap stay shared: they are about how long anybody should wait and how much a
+  window can hold, which do not change with what is being described.
+- 40.3: A picture wins over a sound on the same object. A thing you can see is
+  usually described by what it looks like.
+- 40.3: The staged copy is named with a real extension either way, and that
+  matters more for audio than it ever did for pictures: a decoder that cannot
+  tell an mp3 from a flac by its name refuses rather than guessing, where an
+  image library sniffs the bytes. `extension_for` learned the six audio types
+  the uploader accepts.
+- 40.3: `fill` replaces `{sound}` and `{image}` both, always, because a program
+  is handed one file and the two names are two ways of saying "the one you were
+  given". The startup check still asks for the right one, so a config that
+  mentions neither is caught before anybody waits on it — proved by running the
+  server with `{prompt}` and no `{sound}` and watching it refuse to start.
+- 40.3: Driven end to end with a stand-in listener, since no audio model is
+  installed here: a WAV uploaded, `@caption` run, the listener program called
+  with the staged `.wav` path and the sound prompt, the answer arriving as a
+  draft and being accepted into DESC. The vision program was not the one that
+  ran, which is the thing that had to be true.
+- 40.3: It says "Listening to tone" rather than "Looking at" it. A small
+  wrongness, and here a fair question to raise: two different programs do these
+  two jobs, so somebody reading "looking at" a recording would be right to
+  wonder whether the right one was running.
+- 40.3: A picture's alt text is now the name *and* the description, where the
+  picture is the point of the window. The name alone says whose picture it is
+  and nothing about what is in it, which is the whole of what somebody who
+  cannot see it wants to know — and on an object described from its own picture
+  the description is a description *of* it. Icons keep the name alone: reading a
+  paragraph for each one as somebody tabs along a row would be worse than saying
+  what it is.

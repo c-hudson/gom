@@ -1240,6 +1240,28 @@ for nobody.
 If the picture changes while the model is thinking, the description is thrown
 away rather than written onto the new one.
 
+**A sound can be described too**, by a second program named separately in
+`[caption] sound_command`. Its own command rather than the same one told what
+it was handed: `--image` means nothing to something reading audio, and an
+operator who has a vision model and no listener says so by leaving it empty,
+which is what it ships as. `{sound}` is where the file goes. Whisper.cpp is the
+obvious thing to point it at, though it transcribes rather than describes.
+
+An object wearing both a picture and a sound is described by its picture: a
+thing you can see is usually described by what it looks like. The staged copy
+is named with a real extension either way, which matters more for audio — a
+decoder that cannot tell an mp3 from a flac by its name refuses rather than
+guessing, where an image library sniffs the bytes.
+
+**A description is a picture's alt text.** Where a window shows a picture as
+the point of it — the portrait in a properties window, and the picture window
+itself — a screen reader is told the name *and* the description, in that order.
+The name alone says whose picture it is and nothing about what is in it, which
+is the whole of what somebody who cannot see it wants to know. Icons keep just
+the name: an icon is a small stand-in for something you are about to open, and
+reading a paragraph for each one as somebody tabs along a row would be worse
+than saying what it is.
+
 ## Walking there by pointing at it
 
 Double-click a room on the map and you walk to it, room by room. It is a real

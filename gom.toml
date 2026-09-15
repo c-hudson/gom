@@ -102,6 +102,22 @@ prompt = "Describe this scene in one or two short paragraphs, as a description s
 timeout_secs = 180
 max_chars = 1200
 
+# And a sound, which a different program listens to. `--image` means nothing to
+# something reading audio, so this is its own command rather than the same one
+# told what it was handed — and an operator with one and not the other says so
+# by leaving it empty, which is what it ships as.
+#
+# With whisper.cpp, which transcribes rather than describes and is the one most
+# people already have:
+#
+#   sound_command = "/opt/whisper.cpp/main"
+#   sound_args = ["-m", "/opt/models/ggml-base.en.bin", "-f", "{sound}", "-nt"]
+#
+# The prompt is ignored by a transcriber, which has nothing to be asked. It is
+# there for a model that does take one.
+sound_command = ""
+sound_args = ["-f", "{sound}", "-p", "{prompt}"]
+
 [web]
 root = "web"
 session_ttl_secs = 86400

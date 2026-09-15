@@ -3227,9 +3227,9 @@ impl Hub {
             return;
         };
         let image = match &subject {
-            crate::caption::Subject::Uploaded(hash) => {
+            crate::caption::Subject::Uploaded(hash) | crate::caption::Subject::Sound(hash) => {
                 let Some(blobs) = self.world.blobs() else {
-                    self.send_text(who, "There is nowhere to read the picture from.");
+                    self.send_text(who, "There is nowhere to read the file from.");
                     return;
                 };
                 blobs.path_of(hash)
@@ -3250,11 +3250,21 @@ impl Hub {
                 art.join(path)
             }
         };
-        let media_type = self
-            .world
-            .attr_value(about, "_PIC_TYPE")
-            .unwrap_or("image/jpeg")
-            .to_string();
+        // Which of the two families the file belongs to, so it is staged under
+        // a name that says what it is. A decoder handed `abc123` with no
+        // extension will refuse rather than guess.
+        let media_type = match &subject {
+            crate::caption::Subject::Sound(_) => self
+                .world
+                .attr_value(about, "_SND_TYPE")
+                .unwrap_or("audio/mpeg")
+                .to_string(),
+            _ => self
+                .world
+                .attr_value(about, "_PIC_TYPE")
+                .unwrap_or("image/jpeg")
+                .to_string(),
+        };
         let request = crate::caption::Request {
             about,
             image,
