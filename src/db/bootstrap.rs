@@ -106,6 +106,7 @@ pub fn bootstrap(
     world.move_to(god, limbo).expect("God and Limbo exist");
 
     seed_admin_tools(world);
+    seed_trash(world);
 
     let generated = match god_password {
         Some(p) => {
@@ -204,6 +205,74 @@ fn refresh(world: &mut World, id: Dbref, write: fn(&mut World, Dbref)) -> bool {
 /// `VISIBLE_TO` keeps it off everyone else's shortcut bar. It names `@approve`
 /// rather than a profile, so seeing it and being able to use it are the same
 /// question.
+/// The name the Trash character is made with.
+///
+/// A name and not an identity: it is found by its marker, so renaming it is
+/// somebody's business and does not make a second one.
+pub const TRASH_NAME: &str = "Trash";
+
+/// Give a world its Trash character if it has not got one.
+///
+/// Trash owns what a destroyed player owned. The point of it is an owner that
+/// **cannot be destroyed and cannot come back as somebody else** — a freed
+/// dbref is the first one handed out again, and `perm::can` grants an owner
+/// everything over what they own, so a character landing on a dead player's
+/// number would inherit rights over a stranger's rooms. Handing those objects
+/// to something permanent does not defer that problem; it ends it.
+///
+/// Five things were decided here rather than left open, and each is the small
+/// answer rather than the general one:
+///
+/// * **Which dbref.** Whatever is free. It cannot be a fixed low number —
+///   `#0`, `#1` and `#2` are the master room, God and Limbo, and `#3` is a real
+///   object in every world that already exists — so it is created like
+///   anything else and found by the marker every seeded object already carries.
+/// * **It holds no profiles.** `perm::may_run` is the union of what somebody's
+///   profiles allow, so none of them allows nothing: Trash cannot run a
+///   command, and neither can a script on an object it owns, since a
+///   non-player actor is judged by its owner's profiles. A new character is
+///   given `player` by the attribute registry, so this is cleared rather than
+///   left.
+/// * **It has no password.** `password::check` refuses an empty stored hash
+///   outright rather than comparing against it, so there is no password that
+///   connects as Trash and none can be set by anybody but God.
+/// * **It lives in the master room.** Nobody stands there, so Trash is in no
+///   room's contents and on nobody's screen — and what it inherits is moved
+///   inside Trash, which keeps that out of the world's rooms too.
+/// * **It cannot be destroyed.** [`World::destroy`] refuses it by name of its
+///   marker, the way it already refuses the three founding objects. An owner
+///   that could be destroyed would leave exactly the dangling owners this
+///   exists to prevent, one level up.
+pub fn seed_trash(world: &mut World) -> bool {
+    if !world.exists(Dbref::MASTER) {
+        return false;
+    }
+    if crate::db::upkeep::trash(world).is_some() {
+        return false;
+    }
+    // A character belongs to itself, like God. `@chown` has always refused to
+    // give a person away, and an owner of Trash would be somebody with rights
+    // over everything that was ever thrown away.
+    let Ok(id) = world.create_self_owned(ObjType::Player, TRASH_NAME) else {
+        // A world where somebody has already made a character called Trash.
+        // Theirs, and not something to take away from them: the marker is what
+        // makes this one Trash, so the next start tries again under whatever
+        // name is free by then.
+        return false;
+    };
+    let _ = world.set_attr_internal(id, TOOL_ATTR, "trash");
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "What nobody owns any more. Things their owner left behind are in here; \
+         rooms and doorways stayed where they were.",
+    );
+    // Nothing at all, which is what makes it harmless. See above.
+    let _ = crate::perm::profile::assign(world, id, &[]);
+    let _ = world.move_to(id, Dbref::MASTER);
+    true
+}
+
 pub fn seed_admin_tools(world: &mut World) -> usize {
     let god = Dbref::GOD;
     let master = Dbref::MASTER;
@@ -1838,10 +1907,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 13,
+            seeded, 14,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player and the Calculator"
+             Four, the Media Player, the Calculator and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2346,6 +2415,15 @@ mod tests {
             if object.attr_value(TOOL_ATTR).unwrap_or_default().is_empty() {
                 continue;
             }
+            // A stamp is a fingerprint of a script, and it is what lets this
+            // server tell a tool nobody has touched from one somebody has
+            // rewritten. A seeded object with no script has nothing to
+            // fingerprint and nothing to bring up to date — Trash is marked
+            // so that a second one is never made, which is the other half of
+            // what the marker is for.
+            if object.attr_value("SCRIPT").unwrap_or_default().trim().is_empty() {
+                continue;
+            }
             let stamped = object.attr_value(TOOL_STAMP).unwrap_or_default();
             assert!(!stamped.is_empty(), "{} was written without a stamp", object.name);
             assert_eq!(
@@ -2414,6 +2492,11 @@ mod tests {
         let tools: Vec<Dbref> = w
             .iter()
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
+            // Trash is seeded, but it is not one of these and it is not
+            // destructible: an owner that could be destroyed would leave the
+            // dangling owners it exists to prevent. `seed_trash` makes it and
+            // this is about `seed_admin_tools`.
+            .filter(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() != "trash")
             .map(|o| o.id)
             .collect();
         assert_eq!(

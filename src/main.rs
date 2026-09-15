@@ -1282,6 +1282,14 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         if tools > 0 {
             tracing::info!(added = tools, "added admin tools this world did not have");
         }
+        // And Trash, which every world made before it existed is missing —
+        // including any that has already destroyed a character and left its
+        // rooms pointing at a number nobody holds. The chores raised for those
+        // are still in the queue, so the next sweep finishes what this makes
+        // possible.
+        if bootstrap::seed_trash(world) {
+            tracing::info!("made the Trash character this world did not have");
+        }
         // Likewise for the login page's backdrop. Does nothing to a world that
         // already has one, so an operator's own choice is never overwritten.
         db::background::assign_default(world, db::object::Dbref::MASTER);

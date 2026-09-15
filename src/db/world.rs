@@ -608,6 +608,17 @@ impl World {
         if matches!(id, Dbref::MASTER | Dbref::GOD | Dbref::LIMBO) {
             return Err(WorldError::Indestructible(id));
         }
+        // Trash, for the reason it exists. It owns what destroyed players
+        // owned, and an owner that could itself be destroyed would leave
+        // exactly the dangling owners it was made to prevent — one level up
+        // and all at once, since everything ever thrown away points at it.
+        //
+        // By its marker rather than its number: a world's Trash is whatever
+        // dbref happened to be free, and by its name would mean renaming it
+        // made it destructible.
+        if upkeep::trash(self) == Some(id) {
+            return Err(WorldError::Indestructible(id));
+        }
 
         let otype = obj.otype;
         let location = obj.location;
@@ -673,6 +684,9 @@ impl World {
         // than with two copies of it.
         if otype == ObjType::Room {
             upkeep::after_destroying_room(self, id);
+        }
+        if otype == ObjType::Player {
+            upkeep::after_destroying_player(self, id);
         }
         Ok(())
     }

@@ -1017,7 +1017,15 @@ impl Hub {
     /// the order does not matter, and finishing the oldest first means a
     /// withheld dbref comes free as early as it can.
     pub fn carry_on_tidying(&mut self) -> bool {
-        let Some(chore) = crate::db::upkeep::chores(&self.world).into_iter().next() else {
+        // The first one that can actually be done. A chore may want something
+        // that is not there yet — `Inherit` needs a Trash to hand things to,
+        // and a world made before Trash existed has none until the next start
+        // seeds one — and taking the first chore regardless would hold up
+        // every chore behind it for as long as that lasted.
+        let Some(chore) = crate::db::upkeep::chores(&self.world)
+            .into_iter()
+            .find(|chore| crate::db::upkeep::ready(&self.world, chore))
+        else {
             self.swept = 0;
             return false;
         };
@@ -1031,6 +1039,13 @@ impl Hub {
                 crate::db::upkeep::done(&mut self.world, &chore);
                 // The next chore starts at the top of the store, not where this
                 // one stopped.
+                self.swept = 0;
+            }
+            crate::db::upkeep::Progress::Blocked => {
+                // It was ready a moment ago and is not now. Left owed and
+                // started again from the top, because half a sweep that is
+                // recorded as finished is the one outcome worse than not
+                // having swept at all.
                 self.swept = 0;
             }
         }

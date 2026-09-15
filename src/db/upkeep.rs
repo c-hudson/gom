@@ -83,6 +83,10 @@ pub enum Kind {
     ForgetVisits,
     /// Send everything whose home was a destroyed room to the default home.
     Rehome,
+    /// Hand everything a destroyed player owned to Trash.
+    Inherit,
+    /// Forget that a destroyed player uploaded anything.
+    ForgetUploads,
 }
 
 impl Kind {
@@ -92,6 +96,8 @@ impl Kind {
         match self {
             Kind::ForgetVisits => "forget-visits",
             Kind::Rehome => "rehome",
+            Kind::Inherit => "inherit",
+            Kind::ForgetUploads => "forget-uploads",
         }
     }
 
@@ -99,6 +105,8 @@ impl Kind {
         match word {
             "forget-visits" => Some(Kind::ForgetVisits),
             "rehome" => Some(Kind::Rehome),
+            "inherit" => Some(Kind::Inherit),
+            "forget-uploads" => Some(Kind::ForgetUploads),
             _ => None,
         }
     }
@@ -258,6 +266,29 @@ pub enum Progress {
     More(usize),
     /// The store ran out. The chore is finished.
     Done,
+    /// Nothing was done and the chore is still owed.
+    ///
+    /// A chore can want something that is not there yet. `Inherit` needs
+    /// somewhere to put what it finds, and a world made before Trash existed
+    /// has no such place until the next start seeds one. Saying so is the
+    /// whole of why this variant exists: reporting `Done` would drop the chore
+    /// having done nothing, which frees the dbref *and* leaves the objects
+    /// pointing at it — worse than either on its own, and caught by a test
+    /// written for exactly that.
+    Blocked,
+}
+
+/// Whether a chore can be attempted at all.
+///
+/// Asked before a slice is handed out rather than discovered halfway through
+/// one, so a chore that cannot run yet costs nothing and the ones behind it in
+/// the queue are not held up by it.
+pub fn ready(world: &World, chore: &Chore) -> bool {
+    match chore.kind {
+        // Somewhere to put what it finds.
+        Kind::Inherit => trash(world).is_some(),
+        Kind::ForgetVisits | Kind::Rehome | Kind::ForgetUploads => true,
+    }
 }
 
 /// Do one slice of one chore, starting at dbref `from`.
@@ -283,6 +314,18 @@ fn slice_of(
     default_home: Dbref,
     limit: usize,
 ) -> Progress {
+    if !ready(world, chore) {
+        return Progress::Blocked;
+    }
+    // Looked up once for the whole slice rather than once per object: finding
+    // it is a walk of the store, and a walk inside a walk is the shape this
+    // whole module exists to avoid.
+    let trash = if chore.kind == Kind::Inherit {
+        trash(world)
+    } else {
+        None
+    };
+
     let end = world.high_water();
     let mut at = from;
     let mut looked = 0;
@@ -299,6 +342,12 @@ fn slice_of(
                 visits::forget(world, id, chore.about);
             }
             Kind::Rehome => rehome(world, id, chore.about, default_home),
+            Kind::Inherit => {
+                if let Some(trash) = trash {
+                    inherit(world, id, chore.about, trash);
+                }
+            }
+            Kind::ForgetUploads => forget_uploads(world, id, chore.about),
         }
     }
 
@@ -325,6 +374,98 @@ fn rehome(world: &mut World, id: Dbref, gone: Dbref, default_home: Dbref) {
     let _ = world.set_home(id, to);
 }
 
+/// Hand one object a destroyed player owned to Trash.
+///
+/// The reason this chore exists at all: `perm::can` grants an owner everything
+/// over what they own, so an object left pointing at a freed dbref is an object
+/// the next character to take that number inherits. The dbref is withheld until
+/// this finishes, so the window never opens — but the tidying still has to
+/// happen, or the number is withheld for ever.
+///
+/// A **thing** moves inside Trash as well as changing hands, so somebody can
+/// look through what is there and take back anything worth keeping. A **room**
+/// or an **exit** changes hands where it stands: a room cannot be carried
+/// anywhere, and an exit belongs to the room it stands in.
+fn inherit(world: &mut World, id: Dbref, gone: Dbref, trash: Dbref) {
+    if world.get(id).map(|o| o.owner) != Some(gone) {
+        return;
+    }
+    // Trash cannot own itself into a loop, and a character belongs to itself
+    // in any case — `@chown` has always refused to give a person away.
+    if id == trash || world.is_type(id, ObjType::Player) {
+        return;
+    }
+    let _ = world.set_owner(id, trash);
+    if world.is_type(id, ObjType::Thing) {
+        let _ = world.move_to(id, trash);
+    }
+}
+
+/// Forget that a destroyed player uploaded anything.
+///
+/// `_PIC_BY` and `_SND_BY` hold the dbref of whoever sent the file up, and they
+/// are read to count what somebody has waiting for a moderator
+/// (`crate::net::pictures`). Left alone they name a number that can come back
+/// as somebody else, who would then be carrying a stranger's pending count and
+/// be offered a stranger's uploads to approve.
+///
+/// Cleared rather than pointed at Trash. Trash did not upload it, and the only
+/// thing this field is for is knowing who did.
+fn forget_uploads(world: &mut World, id: Dbref, gone: Dbref) {
+    let gone = gone.to_string();
+    for name in ["_PIC_BY", "_SND_BY"] {
+        if world.attr_value(id, name).unwrap_or_default() == gone {
+            let _ = world.set_attr_internal(id, name, "");
+        }
+    }
+}
+
+/// The tidying a destroyed player leaves behind.
+///
+/// Raised inside [`World::destroy`] beside the room chores, for the same
+/// reason: every way a character can die goes through there.
+pub fn after_destroying_player(world: &mut World, player: Dbref) {
+    add(
+        world,
+        Chore {
+            about: player,
+            kind: Kind::Inherit,
+            // Every type, and this is the one chore that needs all of them.
+            // What is dangerous about a dead player's number is that something
+            // will come back wearing it and be treated as the owner of what
+            // they left — and `perm::can` compares the owner field to whoever
+            // is asking without caring what kind of thing either is. A room
+            // taking the number back would inherit just as surely as a person.
+            withheld: applies::ALL,
+        },
+    );
+    add(
+        world,
+        Chore {
+            about: player,
+            kind: Kind::ForgetUploads,
+            // As a player and only as a player: this field is only ever read
+            // by comparing it to somebody who is uploading or moderating.
+            withheld: applies::PLAYER,
+        },
+    );
+}
+
+/// The Trash character, if this world has one.
+///
+/// Found by the marker every seeded object carries rather than by name or by
+/// number, so renaming it does not make a second one and its dbref is whatever
+/// the world had free when it was made. See [`crate::db::bootstrap::seed_trash`].
+pub fn trash(world: &World) -> Option<Dbref> {
+    world
+        .iter()
+        .find(|o| {
+            o.otype == ObjType::Player
+                && o.attr_value(crate::db::bootstrap::TOOL_ATTR).unwrap_or_default() == "trash"
+        })
+        .map(|o| o.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,7 +483,7 @@ mod tests {
         // The queue is text on an attribute, so this round trip is the whole
         // of its persistence: everything else — snapshot, journal, replay,
         // standby — carries that attribute already.
-        for kind in [Kind::ForgetVisits, Kind::Rehome] {
+        for kind in [Kind::ForgetVisits, Kind::Rehome, Kind::Inherit, Kind::ForgetUploads] {
             let chore = Chore {
                 about: Dbref(12),
                 kind,
@@ -491,6 +632,185 @@ mod tests {
     }
 
     #[test]
+    fn what_a_destroyed_player_owned_becomes_trash_s() {
+        // The reason any of this exists. `perm::can` grants an owner
+        // everything over what they own, so a room left pointing at a freed
+        // dbref is a room the next character to take that number inherits.
+        let mut w = world();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        let hall = w.create(ObjType::Room, "Hall", ada).unwrap();
+        let lamp = w.create(ObjType::Thing, "Lamp", ada).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+
+        w.destroy(ada).unwrap();
+        sweep_everything(&mut w);
+
+        let trash = trash(&w).expect("a world has Trash");
+        assert_eq!(w.get(hall).unwrap().owner, trash, "the room kept a dead owner");
+        assert_eq!(w.get(lamp).unwrap().owner, trash, "the lamp kept a dead owner");
+        // A thing goes *inside*, so somebody can look through what is there
+        // and take back anything worth keeping. A room stays where it is,
+        // because a room cannot be carried anywhere.
+        assert_eq!(w.get(lamp).unwrap().location, trash);
+        assert_eq!(w.get(hall).unwrap().location, Dbref::NOTHING.max(w.get(hall).unwrap().location));
+        assert_ne!(w.get(hall).unwrap().location, trash, "a room was carried into Trash");
+    }
+
+    #[test]
+    fn an_exit_changes_hands_where_it_stands() {
+        // It belongs to the room it stands in, and a doorway in Trash is a
+        // doorway that is not in the wall it was cut into.
+        let mut w = world();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        let hall = w.create(ObjType::Room, "Hall", ada).unwrap();
+        let out = grid::dig(&mut w, hall, Direction::North, "Study", ada).unwrap();
+        let door = w.get(hall).unwrap().exits.first().copied().expect("a way out");
+        assert!(w.exists(out));
+
+        w.destroy(ada).unwrap();
+        sweep_everything(&mut w);
+
+        let trash = trash(&w).expect("a world has Trash");
+        assert_eq!(w.get(door).unwrap().owner, trash);
+        assert_eq!(w.get(door).unwrap().location, hall, "the door left its wall");
+    }
+
+    #[test]
+    fn a_dead_players_number_is_withheld_from_everything_until_it_is_swept() {
+        // Every type, and this is the one chore that needs all of them:
+        // `perm::can` compares the owner field to whoever is asking without
+        // caring what kind of thing either is, so a *room* taking the number
+        // back would inherit as surely as a person.
+        let mut w = world();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        w.destroy(ada).unwrap();
+
+        for otype in [ObjType::Player, ObjType::Room, ObjType::Thing, ObjType::Exit] {
+            assert!(!may_reuse(&w, ada, otype), "handed back out as a {otype:?}");
+        }
+        sweep_everything(&mut w);
+        for otype in [ObjType::Player, ObjType::Room, ObjType::Thing, ObjType::Exit] {
+            assert!(may_reuse(&w, ada, otype), "still withheld as a {otype:?}");
+        }
+    }
+
+    #[test]
+    fn trash_cannot_be_destroyed() {
+        // The whole point of it. An owner that could be destroyed would leave
+        // exactly the dangling owners this exists to prevent, one level up and
+        // all at once.
+        let mut w = world();
+        let trash = trash(&w).expect("a world has Trash");
+        assert!(w.destroy(trash).is_err());
+        // And renaming it does not make it destructible: it is found by the
+        // marker every seeded object carries, not by what it is called.
+        w.set_name(trash, "Rubbish").unwrap();
+        assert!(w.destroy(trash).is_err());
+        assert_eq!(super::trash(&w), Some(trash));
+    }
+
+    #[test]
+    fn trash_can_do_nothing_and_cannot_be_connected_to() {
+        // Not a rule written anywhere, but the absence of one: rights are the
+        // union of what somebody's profiles allow, and no profiles allow
+        // nothing. A script on an object Trash owns is judged the same way,
+        // since a non-player actor is judged by its owner's profiles.
+        let w = world();
+        let trash = trash(&w).expect("a world has Trash");
+        assert!(crate::perm::profile::assigned_names(&w, trash).is_empty());
+        for command in ["say", "look", "@dig", "@destroy", "page"] {
+            assert!(
+                !crate::perm::may_run(&w, trash, command),
+                "Trash may {command}"
+            );
+        }
+        // And no password connects, because `check` refuses an empty stored
+        // hash outright rather than comparing anything against it.
+        assert!(crate::db::password::verify(&w, trash, "").is_err());
+        assert!(crate::db::password::verify(&w, trash, "trash").is_err());
+    }
+
+    #[test]
+    fn a_world_that_predates_trash_gains_one_and_only_one() {
+        let mut w = world();
+        let trash = trash(&w).expect("a world has Trash");
+        assert!(
+            !crate::db::bootstrap::seed_trash(&mut w),
+            "a second Trash was made"
+        );
+        assert_eq!(super::trash(&w), Some(trash));
+    }
+
+    #[test]
+    fn what_a_destroyed_player_uploaded_stops_being_theirs() {
+        // `_PIC_BY` is read by comparing it to whoever is uploading or
+        // moderating, so a number that comes back as somebody else would hand
+        // them a stranger's pending count and a stranger's uploads to approve.
+        let mut w = world();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        let lamp = w.create(ObjType::Thing, "Lamp", Dbref::GOD).unwrap();
+        w.move_to(lamp, Dbref::LIMBO).unwrap();
+        w.set_attr_internal(lamp, "_PIC_BY", ada.to_string()).unwrap();
+        w.set_attr_internal(lamp, "_SND_BY", ada.to_string()).unwrap();
+
+        w.destroy(ada).unwrap();
+        sweep_everything(&mut w);
+
+        // Cleared rather than pointed at Trash: Trash did not upload it, and
+        // knowing who did is the only thing the field is for.
+        assert_eq!(w.attr_value(lamp, "_PIC_BY").unwrap_or_default(), "");
+        assert_eq!(w.attr_value(lamp, "_SND_BY").unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn a_chore_raised_before_there_was_a_trash_is_finished_once_there_is_one() {
+        // A world that destroyed a character on an older server has the chore
+        // in its queue and nowhere to put what it names. The sweep must leave
+        // it owed rather than dropping it, or the objects stay orphaned and
+        // the dbref stays withheld for ever.
+        let mut w = world();
+        let ada = w.create(ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        let hall = w.create(ObjType::Room, "Hall", ada).unwrap();
+        // Take Trash away, as a world made before it existed would have. Its
+        // marker is what makes it Trash, so clearing that is the whole of it;
+        // the name goes too, or the replacement could not be made under it.
+        let was = trash(&w).expect("a world has Trash");
+        w.set_name(was, "Nobody").unwrap();
+        w.set_attr_internal(was, crate::db::bootstrap::TOOL_ATTR, "").unwrap();
+        assert!(super::trash(&w).is_none());
+
+        w.destroy(ada).unwrap();
+        sweep_everything(&mut w);
+        assert_eq!(w.get(hall).unwrap().owner, ada, "it was written somewhere wrong");
+        assert!(!may_reuse(&w, ada, ObjType::Room), "the number was let go");
+
+        // The next start seeds one, and the chore that was still owed finishes.
+        assert!(crate::db::bootstrap::seed_trash(&mut w));
+        sweep_everything(&mut w);
+        let trash = super::trash(&w).expect("seeded");
+        assert_eq!(w.get(hall).unwrap().owner, trash);
+        assert!(may_reuse(&w, ada, ObjType::Room));
+    }
+
+    /// Run every chore in the queue to the end, the way the server's tick does
+    /// it a slice at a time.
+    fn sweep_everything(w: &mut World) {
+        for _ in 0..50 {
+            let Some(chore) = chores(w).into_iter().find(|c| ready(w, c)) else { return };
+            let mut at = 0;
+            loop {
+                match slice(w, &chore, at, Dbref::LIMBO) {
+                    Progress::More(next_at) => at = next_at,
+                    Progress::Done => break,
+                    Progress::Blocked => return,
+                }
+            }
+            done(w, &chore);
+        }
+        panic!("the queue never emptied");
+    }
+
+    #[test]
     fn a_slice_stops_at_the_limit_and_says_where_to_start_again() {
         // The property the whole design rests on: a walk of the store can be
         // put down and picked up, so it never holds the world for long.
@@ -519,6 +839,7 @@ mod tests {
                     at = next;
                 }
                 Progress::Done => break,
+                Progress::Blocked => panic!("a chore that wants nothing was blocked"),
             }
         }
         assert!(slices > 1, "the whole store went by in one slice");

@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 37.1 — a Trash character to inherit what a destroyed player owned.
+**NEXT:** 40.1 — the rest of the upkeep chores: scripts on destroyed objects, the free list after a load, and blobs nothing points at.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -220,7 +220,7 @@ The full design lives at `~/.claude/plans/create-a-new-type-lexical-flute.md`.
 - [x] 36.4 The picture is handed over by a name the other program can resolve
 
 ## Phase 37 — Trash, so nothing owned is orphaned
-- [ ] 37.1 A Trash character that inherits what a destroyed player owned
+- [x] 37.1 A Trash character that inherits what a destroyed player owned
 
 **The want.** Destroying a player leaves everything they owned pointing at a
 dbref that no longer exists — and that dbref is recyclable, so a new character
@@ -4239,3 +4239,54 @@ the chore may outlive the reload that rebuilds it.
   `http://`, and `www.` — and then against a real `say` through a websocket,
   where the closing quote of `You say, "…"` falls outside the link as it
   should.
+- 37.1: Built, and the five open questions answered as small as they would go.
+  Which dbref: whatever is free, found by the marker every seeded object
+  already carries — it cannot be a fixed low number, since #0 #1 #2 are the
+  master room, God and Limbo and #3 is a real object in every world that
+  exists. Emptying it: not offered, because emptying means destroying and that
+  raises chores of its own. Taking something back: `@chown`, which already
+  exists; moving a thing has never been the same as owning it here. `WHO`
+  lists the connected, and Trash never connects. `@destroy` on a thing raises
+  nothing, because a destroyed thing has no belongings.
+- 37.1: Trash can do nothing, and that is the absence of a rule rather than a
+  rule: rights are the union of what somebody's profiles allow, so no profiles
+  allow nothing. A script on an object it owns is judged the same way, since a
+  non-player actor is judged by its owner's profiles. The registry gives a new
+  character `player`, so this is cleared rather than left.
+- 37.1: No password, and `password::check` refuses an empty stored hash
+  outright rather than comparing against it — so there is no password that
+  connects as Trash, including none.
+- 37.1: Indestructible, by its marker rather than its number or its name. That
+  is the whole point of it: an owner that could be destroyed would leave
+  exactly the dangling owners this exists to prevent, one level up and all at
+  once, since everything ever thrown away points at it.
+- 37.1: `Inherit` withholds **every** type, which no chore had needed before.
+  What is dangerous about a dead player's number is that something comes back
+  wearing it and is treated as the owner of what they left — and `perm::can`
+  compares the owner field to whoever is asking without caring what kind of
+  thing either is, so a room taking the number back would inherit as surely as
+  a person.
+- 37.1: `ForgetUploads` is a second chore rather than a branch of the first,
+  the way `ForgetVisits` and `Rehome` are two. `_PIC_BY` and `_SND_BY` are
+  cleared rather than pointed at Trash: Trash did not upload it, and knowing
+  who did is the only thing the field is for.
+- 37.1: `Progress::Blocked` was added because a test caught the worst outcome
+  available. A world made before Trash existed has the chore and nowhere to put
+  what it names; the sweep ran, found nothing to do, and reported itself
+  finished — which freed the dbref *and* left the objects pointing at it, worse
+  than either alone. A chore now says whether it can be attempted before it is
+  handed a slice, and the tick picks the first one that can, so a blocked chore
+  does not hold up the queue behind it.
+- 37.1: Trash is looked up once per slice rather than once per object. Finding
+  it is a walk of the store, and a walk inside a walk is the shape this whole
+  module exists to avoid.
+- 37.1: A seeded object with no script has nothing to fingerprint, which the
+  stamp invariant had not had to consider — every seeded object until now was a
+  script. Trash is marked so a second one is never made, which is the other
+  half of what the marker is for.
+- 37.1: Driven on a real server: Ada made, given a room and a lamp, destroyed.
+  The lamp is inside Trash and Trash's; the room is Trash's and still where it
+  was; the doorway God dug stayed God's, because it was never hers. Her number
+  came back free once the sweep finished, `@destroy` on Trash says it cannot
+  be, `WHO` does not list it, and neither a blank password nor a guessed one
+  connects.
