@@ -286,6 +286,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.5 The explorer's three checkmarks, and a tick that is not cut off
 - [x] 40.6 The explorer's ticks are filters, and two of them mean both
 - [x] 40.7 A wizard may ask for everything, which the gate had never let them
+- [x] 40.8 An emoji picker on the command line
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4492,3 +4493,75 @@ the chore may outlive the reload that rebuilds it.
 - 40.7: Checked on a real server with a real wizard: unticking all three gives
   eighteen rows including God, and `may_see_all` comes back true so the tick
   is theirs to move.
+- 40.8: A drawn smiley in the corner of the command line, and a panel of glyphs
+  above it. The button's glyph is a stroked SVG rather than an emoji, which is
+  the house rule said three times already and the button most likely to break
+  it — the obvious mark for "emoji" is an emoji, and a colour glyph reads as a
+  sticker stuck to the corner of the box.
+- 40.8: The panel wears `.menu` as well as `.picker` and lives in `openMenu`.
+  Not tidiness: the page already knows three ways to shut a menu — the press
+  outside it, the Escape beside that, and the `closeMenu()` in `detach` — and a
+  picker that was its own kind of open thing would be a fourth case for each of
+  them, including the one that stops a desktop swap leaving it over the new
+  desktop. `makeWindow` was the alternative and is the wrong shape: a title
+  bar, a close button and a remembered position for something that is open for
+  four seconds. A window is furniture; this is a gesture.
+- 40.8: `floatAt` came out of `showMenu` so both could use the placement, and
+  gained `Math.max(6, …)` on the way. A menu opens at a pointer and is never
+  off the top or the left; a panel placed from a button's corner *minus its own
+  width* can be.
+- 40.8: It is filled before it is placed, and that order is the whole of whether
+  it fits on the screen — caught by looking at it. `floatAt` measures what it is
+  given, and an empty panel measures two rows high, so placed first and filled
+  after it was positioned as though empty and hung off the bottom edge.
+- 40.8: Pressing a cell calls `preventDefault` on `pointerdown`, which is what
+  keeps the cursor in the command line: on a phone the keyboard is not where
+  the caret is, and this is that arrangement. Somebody who arrived by Tab gets
+  the search box focused instead, because they have no other way in.
+- 40.8: The insert dispatches an `input` event, and this is not ceremony.
+  Setting a value fires nothing — the same thing `typeInto` has a comment about
+  — so without it `growInput` never runs. Demonstrated: a box holding two
+  newlines stayed two rows high when its value was set directly, and went to
+  three the moment an emoji went in through the picker.
+- 40.8: `#input` had no emoji font at all. An emoji put in it was a box in the
+  one place somebody was looking while they picked it and a picture in the log
+  a second later. The three families are a `--emoji-fonts` token now, asked for
+  by the log, the box and the picker's cells — three copies of one list being
+  three chances for the next place to get two of the three.
+- 40.8: The tabs wear a glyph rather than a word. Ten names wrapped onto three
+  rows and left the panel more strip than grid. The rule against emoji as
+  furniture is about a *control* wearing one; these are a sample of what is
+  behind the tab, in a panel that is nothing but colour glyphs, and a drawn
+  outline among them would have been the thing that looked wrong.
+- 40.8: It opens on the first tab with anything in it. Recently used is first
+  and is empty until somebody has used something, and a picker whose first
+  sight of itself is an empty grid is one nobody presses twice — which is what
+  the first screenshot showed.
+- 40.8: An alias beats a name that merely starts with the same letters. "lol"
+  is one of the words written down for the crying-laughing face and also the
+  first three letters of "lollipop"; ranked the other way round, the sweet came
+  first.
+- 40.8: The table is generated from the colour emoji font's own cmap and from
+  `unicodedata`, both already on the machine. The font's coverage *is* the
+  emoji list, so nothing is offered that would draw as a box. Filtered to
+  Unicode category `So`, which is what takes out the ASCII digits and `#` and
+  `*` — covered because they are the base of the keycap sequences — along with
+  the zero-width joiner and ninety-odd invisible tag characters. A picker with
+  an invisible cell in it is a picker with a hole.
+- 40.8: 1,402 glyphs, 37 KB on disk and 15 KB over the wire, fetched once on
+  first open. Not added to `PAGE_FILES`: that list drives `/version`, and
+  `shell.js` acts on each part it names — a fifth would be a version reported
+  to nobody. `no-cache` already means a swap re-fetches and gets a 304 when
+  nothing changed.
+- 40.8: Driven in headless Chrome rather than only asserted about: the panel
+  opens above the button and inside the screen, "lol" finds the right faces in
+  the right order, three picks land in order and leave the panel up, the
+  recents survive in `localStorage` newest-first, Escape closes it and puts the
+  caret back at the right offset, and the line sends as `You say, "look at this
+  😂"`.
+- 40.8: GIFs were asked for and are not here. Every service that searches them
+  wants an API key and there is no keyless one worth building on — and showing
+  a picture in the text window is a larger change than it sounds, the log being
+  text and only text. It would want a new field on the wire, a new way to draw
+  a line, and an answer for what telnet sees. The picker's tabs are a list, so
+  it is an entry in that list whenever those get decided.

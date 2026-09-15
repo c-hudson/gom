@@ -2926,9 +2926,9 @@ mod tests {
     /// The elements the page itself provides, which a desktop borrows and must
     /// give back. Everything else it puts on screen it also removes, because it
     /// made the node and the node goes with it.
-    const LASTING: [&str; 16] = [
+    const LASTING: [&str; 17] = [
         "document", "window", "output", "form", "input", "desktop", "textwindow",
-        "minimize", "grip", "bar", "icons", "mapPanel", "faces",
+        "minimize", "grip", "bar", "icons", "mapPanel", "faces", "emojiButton",
         // Outside the desktop entirely, so that a swap cannot stop what is
         // playing — which makes these the elements most in need of this rule.
         "jukebox", "videoBox", "screenBox",
@@ -5856,14 +5856,25 @@ mod tests {
         // behind that window, which is the case the menu was extended to
         // cover in the first place.
         let js = asset("app.js");
-        let show = js
-            .split("function showMenu(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  /**").next())
-            .expect("there is no menu");
+        // The placing moved into `floatAt` when the emoji picker wanted the
+        // same placement and different insides. Asked of that rather than of
+        // `showMenu`, because that is where the number now is — and the
+        // picker inherits the fix by going through the same door.
+        let put = body_of(&js, "function floatAt(node, x, y, lift) {");
         assert!(
-            show.contains("++topmost"),
-            "the menu still guesses at a height: {show:.400}"
+            put.contains("++topmost"),
+            "a floating panel guesses at a height: {put:.400}"
+        );
+        assert!(
+            js.contains("floatAt(menu, x, y, false)"),
+            "the menu no longer goes through it"
+        );
+        // Both ends, not only the far one. A menu opens at a pointer and is
+        // never off the top or the left; a panel placed from a button's corner
+        // *minus its own width* can be, which is what the picker does.
+        assert!(
+            put.contains("Math.max(6, Math.min("),
+            "a panel placed from an edge can be pushed off the other one: {put:.400}"
         );
     }
 
@@ -7178,6 +7189,12 @@ mod tests {
                     | "--face-big"
                     | "--face-small"
                     | "--input-height"
+                    // Which fonts hold emoji is not a thing a theme has an
+                    // opinion about. It is said once because three places ask
+                    // for it — the log, the box you type into, and the picker
+                    // — and three copies of one list is three chances for the
+                    // next place to get two of the three.
+                    | "--emoji-fonts"
             ) {
                 continue;
             }
@@ -8500,31 +8517,350 @@ mod tests {
     }
 
     #[test]
-    fn the_output_window_can_show_an_emoji() {
-        // A monospace stack does not fall back to a picture of the character,
-        // it falls back to a box: the mono fonts genuinely do not have the
-        // glyph. The three emoji fonts are named after them, so ordinary
-        // letters still come from the font chosen for them.
+    fn the_box_you_type_into_has_a_way_to_reach_an_emoji() {
+        // Inside the form, not beside it: `#inputbar` is what the button is
+        // positioned against, and a button that was a sibling of the form
+        // would be measured against the desktop instead — which in the pinned
+        // arrangement is the whole screen.
+        let html = asset("index.html");
+        let bar = html
+            .split("<form id=\"inputbar\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .expect("there is no input bar");
+        assert!(bar.contains("id=\"emoji\""), "no way to reach an emoji: {bar}");
+        // After the textarea, so Tab goes from what you are typing to the
+        // control beside it rather than the other way about.
+        assert!(bar.find("<textarea") < bar.find("id=\"emoji\""), "{bar}");
+        // It is in a form, where the default is submit — so a button that did
+        // not say otherwise would send the line instead of opening anything.
+        let button = bar
+            .split("id=\"emoji\"")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .unwrap_or_default();
+        assert!(
+            bar.contains("<button id=\"emoji\" type=\"button\""),
+            "the button would submit the line it sits in: {button}"
+        );
+        assert!(bar.contains("aria-label="), "the button has no name: {bar}");
+    }
+
+    #[test]
+    fn the_emoji_button_is_drawn_rather_than_written() {
+        // Said three times already — index.html, desktop.css and app.js each
+        // carry the reason — and this is the button most likely to break it,
+        // because the obvious glyph for "emoji" is an emoji. A colour glyph
+        // arrives with its own palette and reads as a sticker in the corner of
+        // the box however transparent the button behind it is.
+        let html = asset("index.html");
+        let button = html
+            .split("id=\"emoji\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</button>").next())
+            .expect("no emoji button");
+        assert!(button.contains("<svg"), "the button is not drawn: {button}");
+        assert!(
+            !button.chars().any(|c| c as u32 >= 0x1F000),
+            "the button wears a colour glyph rather than ink: {button}"
+        );
+        // Ink on the box, not a shape with a colour of its own.
         let css = asset("desktop.css");
-        let out = css
-            .split("\n#output {")
+        let rule = css
+            .split("#emoji svg {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
-            .expect("the output window is not styled");
-        for font in ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"] {
-            assert!(out.contains(font), "no emoji font for one platform: {out}");
-        }
-        let family = out
-            .split("font-family:")
+            .expect("the glyph is not styled");
+        assert!(rule.contains("currentColor"), "{rule}");
+    }
+
+    #[test]
+    fn nothing_the_picker_adds_covers_what_is_being_typed() {
+        // Two bugs, one rule each. Without `position: relative` on the bar the
+        // button is placed against the viewport in the docked arrangement —
+        // the one case where the bar is a plain grid cell rather than `fixed`
+        // — and lands in the top-right corner of the screen. And without room
+        // kept on the right, a wrapping line runs under it.
+        let css = asset("desktop.css");
+        assert!(
+            css.contains("#inputbar { position: relative; }"),
+            "the button has nothing to be positioned against"
+        );
+        let box_ = css
+            .split("\n#input {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the box is not styled");
+        let padding = box_
+            .split("padding:")
             .nth(1)
             .and_then(|rest| rest.split(';').next())
-            .expect("no font");
-        assert!(
-            family.find("monospace").unwrap_or(usize::MAX)
-                < family.find("Emoji").unwrap_or(0),
-            "an emoji font is asked for before the monospace one, so ordinary \
-             letters come out of it too: {family}"
+            .expect("the box has no padding");
+        // Four values, so the right is its own number rather than sharing with
+        // the left. Room on one side only is the whole point.
+        assert_eq!(
+            padding.split_whitespace().count(),
+            4,
+            "no room is kept on the right for the button: {padding}"
         );
+    }
+
+    #[test]
+    fn the_emoji_table_is_a_file_rather_than_fifteen_hundred_lines_of_code() {
+        // `app.js` is read as text by forty tests and parsed by one of them. A
+        // lookup table out of Unicode is data, and data that lived in the code
+        // would be paid for on every `cargo test` by everything that slices
+        // the file.
+        let js = asset("app.js");
+        assert!(
+            js.contains("EMOJI_FILE = \"/emoji.json\""),
+            "the table is not fetched from a file"
+        );
+        // And the glyphs themselves are not in here. A handful in the aliases
+        // is the editorial part and is meant to be; fourteen hundred would be
+        // the table having crept back in.
+        let colour = code_only(&js).chars().filter(|c| *c as u32 >= 0x1F000).count();
+        assert!(colour < 200, "{colour} colour glyphs have been pasted into app.js");
+        // Asked for once, however many times somebody presses the button.
+        let picker = body_of(&js, "function loadEmoji() {");
+        assert!(
+            picker.contains("if (emojiWanted) return emojiWanted;"),
+            "two quick presses ask twice: {picker}"
+        );
+    }
+
+    #[test]
+    fn every_emoji_in_the_table_has_a_name_to_find_it_by() {
+        // Search is what makes fourteen hundred of anything usable, so a row
+        // with an empty name is a row nobody can ever reach. A glyph in two
+        // groups is the other half: it would be a recently-used list showing
+        // the same face twice.
+        let raw = asset("emoji.json");
+        let table: serde_json::Value =
+            serde_json::from_str(&raw).expect("emoji.json is not JSON");
+        let groups = table["groups"].as_array().expect("no groups");
+        assert!(
+            groups.len() >= 8,
+            "only {} groups \u{2014} a tab strip wants the lot",
+            groups.len()
+        );
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0;
+        for group in groups {
+            assert!(
+                !group["key"].as_str().unwrap_or_default().is_empty(),
+                "a group with no key"
+            );
+            assert!(
+                !group["name"].as_str().unwrap_or_default().is_empty(),
+                "a group with no name"
+            );
+            for one in group["emoji"].as_array().expect("a group with no emoji") {
+                let glyph = one[0].as_str().unwrap_or_default();
+                let name = one[1].as_str().unwrap_or_default();
+                assert!(!glyph.is_empty(), "an entry with no character in {}", group["key"]);
+                assert!(!name.is_empty(), "{glyph} has no name, so nothing finds it");
+                // Every one is something a person can see and press. A colour
+                // emoji font also covers the digits, the zero-width joiner and
+                // ninety-odd invisible tag characters, and a picker with an
+                // invisible cell in it is a picker with a hole.
+                assert!(
+                    glyph.chars().count() == 1,
+                    "{glyph} in {} is more than one character",
+                    group["key"]
+                );
+                assert!(seen.insert(glyph.to_string()), "{glyph} is in two groups");
+                total += 1;
+            }
+        }
+        assert!(total > 1200, "only {total} emoji \u{2014} a curated set is not a keyboard");
+    }
+
+    #[test]
+    fn the_picker_is_dismissed_by_whatever_dismisses_a_menu() {
+        // It sits in the one slot the page already knows how to shut: the
+        // press outside it, the Escape beside that, and the `closeMenu()` in
+        // `detach`. Anything else would be a fourth thing meaning "something
+        // is open" for each of those to be taught about.
+        let js = asset("app.js");
+        assert!(
+            js.contains("panel.className = \"menu picker\""),
+            "the picker is not in the menu slot"
+        );
+        // The button that opens it is outside it, so without it named here the
+        // press that opens the picker is the press that shuts it again.
+        let outside = body_of(&js, "bind(window, \"pointerdown\", function (event) {");
+        assert!(
+            outside.contains(".menu, #emoji"),
+            "the picker shuts as it opens: {outside}"
+        );
+        // And Escape does not both shut it and move the cursor, because the
+        // key that focuses the box already stands down while something is open.
+        assert!(
+            body_of(&js, "function detach() {").contains("closeMenu()"),
+            "a swap would leave the picker over the new desktop"
+        );
+    }
+
+    #[test]
+    fn an_emoji_lands_where_the_caret_was_and_the_box_is_told() {
+        // Setting a value fires nothing — the same thing `typeInto` has a
+        // comment about — so without the event `growInput` never runs. The box
+        // then stays two lines high past its second line, and `--input-height`
+        // goes stale, so the pinned log's bottom edge sits over what was just
+        // typed.
+        let js = asset("app.js");
+        let put = body_of(&js, "function insertAtCaret(text) {");
+        assert!(put.contains("setRangeText"), "the value is spliced by hand: {put}");
+        assert!(put.contains("new Event(\"input\""), "the box is never told: {put}");
+        // Text, not an emoji. The tab after this one offers something that is
+        // not a character, and it goes in through here unchanged.
+        assert!(
+            !js.contains("function insertEmoji("),
+            "the insert only knows how to take an emoji"
+        );
+        // And pressing a cell does not take the cursor out of the box, which
+        // is what lets somebody pick three in a row.
+        let cell = body_of(&js, "function emojiCell(glyph, name, caption) {");
+        assert!(
+            cell.contains("pointerdown") && cell.contains("preventDefault"),
+            "pressing an emoji moves the cursor out of the line it goes into: {cell}"
+        );
+    }
+
+    #[test]
+    fn the_arrows_agree_with_the_stylesheet_about_how_wide_a_row_is() {
+        // Two numbers that have to be one. Arrow-down moves by a row, and a
+        // row is however many cells the sheet fits across — so a grid laid out
+        // eight wide while the script counted nine would skip a glyph on every
+        // press.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let wide = js
+            .split("EMOJI_COLUMNS = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .expect("nothing says how wide a row is");
+        let grid = css
+            .split(".picker-grid {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the grid is not styled");
+        assert!(
+            grid.contains(&format!("repeat({wide},")),
+            "the sheet lays out a row the arrows cannot count: {grid}"
+        );
+    }
+
+    #[test]
+    fn what_was_used_lately_is_kept_under_a_name_of_its_own() {
+        // Two hazards. A key shared with the window layout would have one
+        // feature overwriting the other's settings; and a read that threw
+        // would take the whole picker with it the first time somebody opened
+        // it in a private window, which is the one browser mode nobody tests
+        // in.
+        let js = asset("app.js");
+        assert!(js.contains("\"gom.emoji.recent\""), "recents have no key of their own");
+        for name in ["function loadRecent() {", "function rememberEmoji(glyph) {"] {
+            let body = body_of(&js, name);
+            assert!(
+                body.contains("catch ("),
+                "storage being blocked is an error here: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_tab_is_a_list_entry_rather_than_a_rewrite() {
+        // A GIF tab is wanted and where the GIFs come from is not decided. The
+        // strip is built by walking a list, so the tab after the emoji is one
+        // more entry in it — and the search box hands its query to something
+        // that is not "filter the emoji table".
+        let js = asset("app.js");
+        let panes = body_of(&js, "function emojiPanes() {");
+        assert!(panes.contains("key:") && panes.contains("rows:"), "{panes}");
+        let build = body_of(&js, "function buildPicker() {");
+        assert!(
+            build.contains("for (const one of panes)"),
+            "the tabs are written out one by one: {build:.400}"
+        );
+    }
+
+    #[test]
+    fn every_part_of_the_picker_is_placed_by_the_stylesheet() {
+        // The same rule the windows keep: a class the page hands to an element
+        // and the sheet has never heard of is an element with no size, no
+        // ground and no place, which on a panel of fourteen hundred cells is
+        // not subtle but is very hard to read.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        for class in [
+            "picker", "picker-tabs", "picker-tab", "picker-search",
+            "picker-pane", "picker-grid", "picker-cell", "picker-empty",
+            "picker-name",
+        ] {
+            assert!(js.contains(class), "the page never uses .{class}");
+            assert!(
+                css.contains(&format!(".{class} ")) || css.contains(&format!(".{class} {{")),
+                "the page draws .{class} and the sheet has never heard of it"
+            );
+        }
+    }
+
+    #[test]
+    fn every_box_that_shows_an_emoji_asks_for_a_font_that_has_one() {
+        // A monospace stack does not fall back to a picture of the character,
+        // it falls back to a box: the mono fonts genuinely do not have the
+        // glyph.
+        //
+        // Three places now, where it used to be one. The log was the only box
+        // that could show an emoji until there was a way to put one in — and
+        // the box somebody types into had no emoji font at all, so a glyph
+        // picked from the picker was a box in the one place they were looking
+        // while they picked it and a picture in the log a second later.
+        let css = asset("desktop.css");
+        let token = css
+            .split("--emoji-fonts:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("nothing says which fonts hold emoji");
+        for font in ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"] {
+            assert!(token.contains(font), "no emoji font for one platform: {token}");
+        }
+
+        // Said once and asked for by name, because three copies of one list is
+        // three chances for the next place to get two of the three.
+        for (rule, mono) in [("\n#output {", true), ("\n#input {", true), ("\n.picker-cell {", false)] {
+            let body = css
+                .split(rule)
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("{rule} is not styled"));
+            let family = body
+                .split("font-family:")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .unwrap_or_else(|| panic!("{rule} names no font"));
+            assert!(
+                family.contains("var(--emoji-fonts)"),
+                "{rule} keeps its own copy of the list: {family}"
+            );
+            // Named *after* the mono fonts wherever there are ordinary letters
+            // to draw, so those still come from the font chosen for them. A
+            // picker cell holds one glyph and nothing else, so it asks for the
+            // emoji fonts alone.
+            if mono {
+                assert!(
+                    family.find("monospace").unwrap_or(usize::MAX)
+                        < family.find("var(--emoji-fonts)").unwrap_or(0),
+                    "an emoji font is asked for before the monospace one, so \
+                     ordinary letters come out of it too: {family}"
+                );
+            } else {
+                assert!(!family.contains("monospace"), "{rule}: {family}");
+            }
+        }
     }
 
     #[test]

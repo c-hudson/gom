@@ -109,6 +109,25 @@
          what a screen reader is told instead. -->
     <textarea id="input" name="line" rows="2" autofocus
               aria-label="Type a command, or say something"></textarea>
+    <!-- Drawn rather than an emoji, for the same reason the pin above is: an
+         emoji is a colour glyph, it arrives with its own palette, and it would
+         read as a sticker stuck in the corner of the box however transparent
+         the button behind it is. This inherits `currentColor`, so it is ink on
+         the box like the caret in it.
+
+         After the textarea, so Tab goes from what you are typing to the
+         control beside it rather than the other way about. `type="button"`
+         because it is inside a form and the default is submit. -->
+    <button id="emoji" type="button" title="Emoji"
+            aria-haspopup="dialog" aria-expanded="false"
+            aria-label="Insert an emoji">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <circle cx="8" cy="8" r="6.3"/>
+        <circle cx="5.8" cy="6.6" r="1" class="emoji-eye"/>
+        <circle cx="10.2" cy="6.6" r="1" class="emoji-eye"/>
+        <path d="M5 9.6a3.6 3.6 0 0 0 6 0"/>
+      </svg>
+    </button>
   </form>
 
 </div>

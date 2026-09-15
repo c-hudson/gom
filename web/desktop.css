@@ -19,6 +19,14 @@
 [data-theme="aqua"] {
   --scheme: dark;
 
+  /* The three fonts that hold emoji, one per platform, none of them monospaced
+     and none of them needing to be. Said once on `:root` rather than in each
+     rule that wants them, because three places ask for it — the log, the box
+     you type into, and the emoji picker — and three copies of one list is
+     three chances for the next place to get two of the three.
+     Not a theme's business, so no theme restates it. */
+  --emoji-fonts: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+
   --ink: #f4f3f7;
   --ink-dim: #a8a7b4;
   --backdrop: #0d0f15;
@@ -1543,7 +1551,7 @@ html, body {
      glyph. Named after the mono fonts rather than before them so that ordinary
      letters still come from the one chosen for them. */
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace,
-    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+    var(--emoji-fonts);
   font-size: 13.5px;
   white-space: pre-wrap;
   /* Anywhere, because a MUD writes tables and rules out of punctuation and a
@@ -1727,12 +1735,21 @@ html, body {
 #input {
   width: 100%;
   display: block;
-  padding: 0.5rem 0.7rem;
+  /* Room kept on the right for the emoji button in the corner. Reserved on
+     every line rather than only the first, because a textarea wraps: a first
+     line that stopped short while the second ran under the button would be a
+     box whose right edge moved as you typed. */
+  padding: 0.5rem 1.9rem 0.5rem 0.7rem;
   background: var(--panel-solid);
   border: 1px solid var(--edge);
   border-radius: var(--radius);
   color: var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* The same stack the log has, and for the same reason. An emoji put in here
+     by the picker had no font that could draw it, so it was a box in the one
+     place somebody is looking while they type it and a picture in the log a
+     second later. */
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace,
+    var(--emoji-fonts);
   font-size: 13.5px;
   /* Two lines, and only as many as it is given. The browser's own handle would
      let somebody drag it over the log it belongs under, and the log is what
@@ -1742,6 +1759,55 @@ html, body {
 }
 
 #input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* A containing block for the button in the corner.
+ *
+ * Pinned and floating set `position: fixed` on this, which is a containing
+ * block already — but docked it is a plain grid cell and is not, and an
+ * absolutely placed button would then be measured against the viewport and
+ * land in the top-right corner of the *screen*. One line, and it is the only
+ * thing holding the button in the box in that arrangement. */
+#inputbar { position: relative; }
+
+/* Ink on the box, sized like the map's zoom buttons rather than like a control
+   on a title bar: it sits inside the corner of something somebody is typing
+   into, so it has to be small enough to be furniture. */
+#emoji {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+#emoji:hover { color: var(--ink); background: var(--surface); }
+#emoji:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Lit while the picker is up, the way the pin is lit while it is pinned. */
+#emoji[aria-expanded="true"] { color: var(--accent); background: var(--surface); }
+
+/* Stroked rather than filled, which is where this parts company with the pin
+   above it: the pin is one filled path, and a face is a ring with things
+   inside it. A filled silhouette of a face is a blob. */
+#emoji svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+}
+
+#emoji svg .emoji-eye { fill: currentColor; stroke: none; }
 
 .line-system { color: var(--accent); }
 .line-error  { color: var(--error); }
@@ -3311,6 +3377,128 @@ html, body {
    well as offering to change it. */
 .menu-current { color: var(--accent); }
 .menu-current::after { content: " ✓"; }
+
+/* ---- The emoji picker ----
+ *
+ * It wears `.menu` as well as `.picker`, which is not decoration: the page
+ * already knows how to shut a `.menu` — the press outside it, the Escape
+ * beside that, and the `closeMenu()` in `detach` — and wearing the class means
+ * the picker inherits all three and the window chrome with them, rather than
+ * being a fourth thing for the Escape handler to know about.
+ *
+ * What it does not inherit is the column of text buttons a menu is made of,
+ * which is why everything below is its own.
+ *
+ * Nothing here animates. The menu it shares a slot with does not, and a panel
+ * that faded in would be a panel somebody is waiting for — and would then owe
+ * a `prefers-reduced-motion` block for the people who asked for less. */
+.picker {
+  /* Nine cells of 30px, eight 2px gaps, and the padding either side. Nine
+     because that is what a phone shows, and because the arrows have to know:
+     `EMOJI_COLUMNS` in app.js is this number and a test holds the two to it. */
+  width: 302px;
+  min-width: 0;
+  padding: 0.35rem;
+  gap: 0.3rem;
+}
+
+/* One row. Ten names wrapped onto three of them and left the panel more strip
+   than grid, so a tab wears the face of what is behind it instead — which is
+   what a phone does, and what leaves room for the grid. */
+.picker-tabs {
+  display: flex;
+  gap: 1px;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
+.picker-tab {
+  flex: 0 0 auto;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0.2rem 0.3rem;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+  color: var(--ink-dim);
+  cursor: pointer;
+  opacity: 0.55;
+  font-family: var(--emoji-fonts);
+}
+
+.picker-tab:hover { opacity: 1; }
+.picker-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The one showing is the one at full strength, with a line under it. Colour
+   cannot mark it, because the mark is itself a colour glyph. */
+.picker-tab[aria-selected="true"] {
+  opacity: 1;
+  border-bottom-color: var(--accent);
+}
+
+.picker-search {
+  width: 100%;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.25rem 0.4rem;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  color: var(--ink);
+}
+
+.picker-search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.picker-pane {
+  /* Room for about seven rows. A picker taller than this covers the log it is
+     hanging over, which is the thing somebody is picking an emoji about. */
+  max-height: 232px;
+  overflow-y: auto;
+}
+
+.picker-grid {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 2px;
+}
+
+.picker-cell {
+  height: 30px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  /* These and nothing else: there are no ordinary letters in a cell, so the
+     mono stack the log puts first would only ever be the thing that failed. */
+  font-family: var(--emoji-fonts);
+}
+
+.picker-cell:hover { background: var(--surface-hover); }
+.picker-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.picker-empty {
+  margin: 0;
+  padding: 1.2rem 0.6rem;
+  text-align: center;
+  font-size: 0.76rem;
+  color: var(--ink-dim);
+}
+
+/* The name of whatever the pointer or the focus is on. A fixed height, so the
+   panel does not grow and shrink by a line as somebody moves across the grid. */
+.picker-name {
+  height: 1.1rem;
+  overflow: hidden;
+  text-align: center;
+  font-size: 0.7rem;
+  line-height: 1.1rem;
+  color: var(--ink-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 /* ---- The eight windows ----
  *

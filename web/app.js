@@ -29,6 +29,7 @@ function makeApp(ctx, saved) {
   const moreBar = document.getElementById("more");
   const form = document.getElementById("inputbar");
   const input = document.getElementById("input");
+  const emojiButton = document.getElementById("emoji");
   const desktop = document.getElementById("desktop");
   const textwindow = document.getElementById("textwindow");
   const minimize = document.getElementById("textwindow-minimize");
@@ -2485,11 +2486,54 @@ function makeApp(ctx, saved) {
   ];
 
   let openMenu = null;
+  /** What to run when whatever is open closes. Set beside it, cleared with it. */
+  let menuClosed = null;
 
   function closeMenu() {
     if (!openMenu) return;
-    openMenu.remove();
+    const gone = openMenu;
+    const then = menuClosed;
     openMenu = null;
+    menuClosed = null;
+    // Run while it is still on the page. Once it has been removed,
+    // `document.activeElement` is the body, and "did this have the cursor?" is
+    // a question that can no longer be answered — which is the question the
+    // emoji picker asks to decide whether to give the cursor back.
+    if (then) then(gone);
+    gone.remove();
+  }
+
+  /**
+   * Put a floating thing on the page, above everything, inside the viewport.
+   *
+   * Lifted out of `showMenu` when the emoji picker wanted the same placement
+   * and a different set of insides. `lift` is for a panel whose anchor is near
+   * the bottom of the screen: it hangs *above* the point it was given rather
+   * than below it, which the picker needs because the box it belongs to is the
+   * last thing before the bottom edge. Its own size is not known until it is on
+   * the page, so the lift happens here rather than at the call.
+   */
+  function floatAt(node, x, y, lift) {
+    // Above everything, and taken from the same counter the windows use rather
+    // than guessed at in the stylesheet. A fixed number worked until twenty
+    // windows had been opened or raised — after which right-clicking an icon
+    // *inside* a window put the menu behind it, which is exactly the case the
+    // menu was extended to cover.
+    node.style.zIndex = String(++topmost);
+    document.body.appendChild(node);
+    const box = node.getBoundingClientRect();
+    if (lift) {
+      x -= box.width;
+      y -= box.height + 6;
+    }
+    // Both ends, not only the far one. `Math.min` alone was enough while every
+    // menu opened at a pointer, which is never off the top or the left; a
+    // panel placed from an element's corner *minus its own width* can be.
+    node.style.left =
+      Math.max(6, Math.min(x, window.innerWidth - box.width - 6)) + "px";
+    node.style.top =
+      Math.max(6, Math.min(y, window.innerHeight - box.height - 6)) + "px";
+    openMenu = node;
   }
 
   function arrangeIcons(how) {
@@ -2544,21 +2588,9 @@ function makeApp(ctx, saved) {
       });
       menu.appendChild(choice);
     }
-    // Above everything, and taken from the same counter the windows use
-    // rather than guessed at in the stylesheet. A fixed number worked until
-    // twenty windows had been opened or raised — after which right-clicking
-    // an icon *inside* a window put the menu behind it, which is exactly the
-    // case the menu was extended to cover.
-    //
     // Nothing can climb over it while it is open: a menu closes on the next
     // click anywhere, and raising a window takes a click.
-    menu.style.zIndex = String(++topmost);
-    document.body.appendChild(menu);
-    // Nudged back on screen if it opened near an edge.
-    const box = menu.getBoundingClientRect();
-    menu.style.left = Math.min(x, window.innerWidth - box.width - 6) + "px";
-    menu.style.top = Math.min(y, window.innerHeight - box.height - 6) + "px";
-    openMenu = menu;
+    floatAt(menu, x, y, false);
   }
 
   /** What a right-click on the desktop itself offers: how to lay icons out. */
@@ -2664,7 +2696,10 @@ function makeApp(ctx, saved) {
   });
 
   bind(window, "pointerdown", function (event) {
-    if (openMenu && !event.target.closest(".menu")) closeMenu();
+    // `#emoji` as well, because the button that opens the picker is outside
+    // the picker. Without it named here the press that opens it is the same
+    // press that shuts it again, and the panel never appears at all.
+    if (openMenu && !event.target.closest(".menu, #emoji")) closeMenu();
   });
   bind(window, "keydown", function (event) {
     if (event.key === "Escape") closeMenu();
@@ -8270,6 +8305,528 @@ have a description written";
     if (at.closest(".detail, #textwindow-bar")) return;
     if (window.getSelection().toString()) return;
     input.focus();
+  });
+
+
+  // ---- The emoji picker ----
+  //
+  // A button in the corner of the command line, and a panel of glyphs hanging
+  // above it. The arrangement is the one every phone keyboard has, which is
+  // the whole of the design brief: a strip of tabs, a search box, a grid, and
+  // the ones you reached for last.
+  //
+  // It wears `.menu` as well as `.picker` and lives in `openMenu`, which is
+  // not tidiness. The page already knows how to shut a `.menu` three ways —
+  // the press outside it, the Escape beside that, and the `closeMenu()` in
+  // `detach` — and a picker that was its own kind of open thing would be a
+  // fourth case for each of them to be taught, including the one in `detach`
+  // that keeps a desktop swap from leaving it floating over the new desktop.
+  //
+  // What it is not is a window. `makeWindow` would bring a title bar, a close
+  // button, dragging, resizing and a remembered position, for something that
+  // is open for four seconds. A window is furniture; this is a gesture.
+
+  /** Nine to a row, which the stylesheet also says. A test holds the two to it. */
+  const EMOJI_COLUMNS = 9;
+  const EMOJI_FILE = "/emoji.json";
+  const EMOJI_STORE = "gom.emoji.recent";
+  /** Four rows of recents. More is a list nobody scrolls. */
+  const EMOJI_MOST_RECENT = 36;
+  /** Ten rows of results. Nobody reads past that, and 1,400 buttons is slow. */
+  const EMOJI_MOST_FOUND = 90;
+
+  /**
+   * The few words that find an emoji and are not in its name.
+   *
+   * Unicode names the faces accurately and nobody searches that way: "face
+   * with tears of joy" is what 😂 is called and "lol" is what somebody types.
+   * The keyword lists that know the difference are CLDR's, which ship as XML
+   * with a release and are on no machine by default — so the handful that
+   * matter are written here, where they read as the editorial decision they
+   * are rather than as data somebody generated.
+   *
+   * Short on purpose. This is not trying to be CLDR; it is trying to cover the
+   * dozen emoji somebody reaches for without thinking.
+   */
+  const EMOJI_ALSO = {
+    "😀": "happy", "😃": "happy", "😄": "happy smile",
+    "😂": "lol laugh crying funny", "🤣": "lol laughing rofl funny",
+    "🙂": "smile", "😉": "wink", "😊": "blush smile",
+    "😍": "love heart eyes", "🥰": "love adore",
+    "😘": "kiss love", "😭": "cry sob sad", "😢": "cry sad",
+    "😡": "angry mad rage", "😠": "angry mad",
+    "😱": "shock scream", "😴": "sleep tired", "🥱": "yawn tired bored",
+    "🤔": "think hmm", "😎": "cool sunglasses", "🙃": "silly",
+    "😅": "sweat phew", "🥺": "please puppy", "😬": "awkward grimace",
+    "👍": "thumbsup yes ok good like", "👎": "thumbsdown no bad",
+    "👌": "ok perfect", "👏": "clap applause well done",
+    "🙏": "please thanks pray", "🤝": "deal handshake agree",
+    "👋": "wave hello hi bye", "💪": "strong muscle",
+    "🔥": "fire lit hot", "💯": "hundred perfect", "✨": "sparkle shiny",
+    "🎉": "party celebrate congrats", "🎊": "party celebrate",
+    "❤": "love heart", "💔": "heartbreak sad", "💀": "dead skull",
+    "👀": "eyes look", "🤷": "shrug dunno", "🤦": "facepalm",
+    "✅": "yes tick check done", "❌": "no cross wrong",
+    "⭐": "star", "🌟": "star", "🚀": "rocket launch ship",
+    "🍕": "pizza food", "☕": "coffee tea brew", "🍺": "beer pint drink",
+    "🐱": "cat kitty", "🐶": "dog puppy", "🎂": "cake birthday",
+  };
+
+  /** The table, once it has been fetched. */
+  let emojiTable = null;
+  /** The fetch in flight, so two quick presses ask once. */
+  let emojiWanted = null;
+  /** The glyphs used lately, newest first. The page's copy is the real one. */
+  let emojiRecent = [];
+  /** Where the cursor was in the command line when the picker was opened. */
+  let caretAt = null;
+  /** Which tab is showing, by key, so reopening comes back to it. */
+  let emojiTab = "recent";
+
+  /**
+   * The face each tab wears.
+   *
+   * A glyph rather than a word, which is what a phone does and what the room
+   * here allows: ten names wrapped onto three rows and left the panel more
+   * strip than grid. The name is still the tab's title and its label, so a
+   * pointer resting on it and a screen reader both get "Animals & Nature".
+   *
+   * The rule against emoji as furniture is about a *control* wearing one — a
+   * colour glyph on a title bar reads as a sticker stuck to it. These are not
+   * furniture: they are a sample of what is behind the tab, in a panel that is
+   * nothing but colour glyphs, and a drawn outline among them would be the
+   * thing that looked wrong.
+   */
+  const EMOJI_TAB_FACE = {
+    recent: "\u{1F553}",
+    smileys: "\u{1F600}",
+    people: "\u{1F44B}",
+    nature: "\u{1F436}",
+    food: "\u{1F355}",
+    activity: "\u{26BD}",
+    travel: "\u{2708}",
+    objects: "\u{1F4A1}",
+    symbols: "\u{2764}",
+    flags: "\u{1F6A9}",
+  };
+
+  /**
+   * Read the recents back.
+   *
+   * Wrapped, like every other read of this store on the page. A browser with
+   * site data blocked is not an error — it simply forgets between visits, and
+   * the list in memory still works for as long as the page is open, which is
+   * more than an empty tab would give anybody.
+   */
+  function loadRecent() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(EMOJI_STORE) || "null");
+      if (!Array.isArray(saved)) return;
+      emojiRecent = saved
+        .filter(function (one) {
+          return typeof one === "string" && one;
+        })
+        .slice(0, EMOJI_MOST_RECENT);
+    } catch (e) {
+      // Blocked, full, or holding something that is not a list. Nothing to do
+      // about any of them, and none of them is worth a message.
+    }
+  }
+
+  /** Note one, newest first and once only. */
+  function rememberEmoji(glyph) {
+    emojiRecent = [glyph].concat(
+      emojiRecent.filter(function (one) {
+        return one !== glyph;
+      })
+    );
+    emojiRecent = emojiRecent.slice(0, EMOJI_MOST_RECENT);
+    try {
+      localStorage.setItem(EMOJI_STORE, JSON.stringify(emojiRecent));
+    } catch (e) {
+      // See above. The list this page is holding is still right.
+    }
+  }
+
+  /**
+   * Put text in where the cursor was.
+   *
+   * Text rather than an emoji, deliberately. A second tab that offers
+   * something which is not a character — the address of a picture, say —
+   * inserts through here unchanged.
+   */
+  function insertAtCaret(text) {
+    const at = caretAt || { start: input.value.length, end: input.value.length };
+    // `setRangeText` rather than splicing the value by hand: one call, it
+    // replaces a selection as readily as an empty caret, and "end" leaves the
+    // cursor after what was put in rather than where it started. It takes a
+    // string, so a glyph made of several code points — a flag, a family — goes
+    // in whole without anybody counting them.
+    input.setRangeText(text, at.start, at.end, "end");
+    caretAt = { start: input.selectionStart, end: input.selectionEnd };
+    // Setting a value fires nothing, which is the same thing `typeInto` has a
+    // comment about. Without this `growInput` never runs: the box stays two
+    // lines high past its second line, and `--input-height` goes stale, so the
+    // pinned log's bottom edge sits over what was just typed.
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /** One cell. */
+  function emojiCell(glyph, name, caption) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "picker-cell";
+    cell.textContent = glyph;
+    cell.title = name;
+    cell.setAttribute("aria-label", name);
+    cell.tabIndex = -1;
+    // The focus decision is made here rather than on click. Pressing a cell
+    // must not take the cursor out of the command line: on a phone the
+    // keyboard is not where the caret is, and this is the same arrangement.
+    cell.addEventListener("pointerdown", function (event) {
+      event.preventDefault();
+    });
+    cell.addEventListener("click", function () {
+      insertAtCaret(glyph);
+      rememberEmoji(glyph);
+    });
+    cell.addEventListener("focus", function () {
+      caption.textContent = name;
+    });
+    cell.addEventListener("mouseenter", function () {
+      caption.textContent = name;
+    });
+    return cell;
+  }
+
+  /** Fill a grid, and say whether anything went in it. */
+  function fillGrid(grid, rows, caption) {
+    grid.textContent = "";
+    for (const one of rows) grid.appendChild(emojiCell(one[0], one[1], caption));
+    // One cell carries the tab stop and the arrows move it. Tab therefore
+    // reaches the grid once rather than fourteen hundred times.
+    const first = grid.firstChild;
+    if (first) first.tabIndex = 0;
+    return rows.length > 0;
+  }
+
+  /** Everything, as one list, for searching across the tabs at once. */
+  function everyEmoji() {
+    const all = [];
+    if (!emojiTable) return all;
+    for (const group of emojiTable.groups) {
+      for (const one of group.emoji) all.push(one);
+    }
+    return all;
+  }
+
+  /**
+   * What the picker offers, in the order the tabs stand in.
+   *
+   * A list rather than named tabs, because the tab after these is not emoji:
+   * `rows` fills a pane however it likes and `find` is what the one search box
+   * hands its query to. Everything around them — the panel, the dismissal, the
+   * roving focus, `insertAtCaret` — knows nothing about emoji, which is the
+   * seam a GIF tab slots into.
+   *
+   * One thing for whoever builds that: a GIF grid must make its thumbnails
+   * with `createElement("img")` and `img.src`, not with a background image.
+   * Exactly two places on this page draw a background image and a test counts
+   * them.
+   */
+  function emojiPanes() {
+    const panes = [
+      {
+        key: "recent",
+        name: "Recently used",
+        rows: function () {
+          const by = {};
+          for (const one of everyEmoji()) by[one[0]] = one[1];
+          return emojiRecent
+            .filter(function (glyph) {
+              return by[glyph];
+            })
+            .map(function (glyph) {
+              return [glyph, by[glyph]];
+            });
+        },
+        empty: "Emoji you use will appear here.",
+      },
+    ];
+    if (!emojiTable) return panes;
+    for (const group of emojiTable.groups) {
+      panes.push({
+        key: group.key,
+        name: group.name,
+        rows: function () {
+          return group.emoji;
+        },
+        empty: "Nothing here.",
+      });
+    }
+    return panes;
+  }
+
+  /**
+   * Find, over every tab at once.
+   *
+   * Ranked rather than merely filtered: a name that starts with what was typed
+   * comes before one that merely contains it, so "ha" offers the happy faces
+   * before the things with "shark" in the middle of them.
+   */
+  function findEmoji(query) {
+    const want = query.trim().toLowerCase();
+    if (!want) return [];
+    // Three piles, best first. A word somebody was handed as an alias beats a
+    // name that merely begins with the same letters, and that is not hair
+    // splitting: "lol" is one of the words written down for the crying-laughing
+    // face, and it is also the first three letters of "lollipop". Ranked the
+    // other way round, the sweet came first.
+    const called = [];
+    const starts = [];
+    const holds = [];
+    for (const one of everyEmoji()) {
+      const name = one[1];
+      const also = EMOJI_ALSO[one[0]] || "";
+      if (also && (" " + also + " ").indexOf(" " + want + " ") !== -1) called.push(one);
+      else if (name.startsWith(want)) starts.push(one);
+      else if (name.indexOf(want) !== -1 || also.indexOf(want) !== -1) holds.push(one);
+    }
+    return called.concat(starts, holds).slice(0, EMOJI_MOST_FOUND);
+  }
+
+  /** Build the panel. Called once per opening. */
+  function buildPicker() {
+    const panel = document.createElement("div");
+    panel.className = "menu picker";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Emoji");
+
+    const tabs = document.createElement("div");
+    tabs.className = "picker-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Emoji groups");
+
+    const find = document.createElement("input");
+    find.type = "search";
+    find.className = "picker-search";
+    find.placeholder = "Search";
+    find.setAttribute("aria-label", "Search emoji");
+    find.autocomplete = "off";
+
+    const pane = document.createElement("div");
+    pane.className = "picker-pane";
+    const grid = document.createElement("div");
+    grid.className = "picker-grid";
+    pane.appendChild(grid);
+
+    const none = document.createElement("p");
+    none.className = "picker-empty";
+    none.hidden = true;
+
+    const caption = document.createElement("div");
+    caption.className = "picker-name";
+    caption.setAttribute("aria-hidden", "true");
+
+    const panes = emojiPanes();
+
+    const draw = function () {
+      const query = find.value.trim();
+      let rows;
+      let empty;
+      if (query) {
+        rows = findEmoji(query);
+        empty = "Nothing is called that.";
+      } else {
+        const showing = panes.filter(function (one) {
+          return one.key === emojiTab;
+        })[0] || panes[0];
+        rows = showing.rows();
+        empty = showing.empty;
+      }
+      const any = fillGrid(grid, rows, caption);
+      none.textContent = empty;
+      none.hidden = any;
+      pane.hidden = !any;
+      for (const button of tabs.children) {
+        // While something is typed the tabs show nothing selected: the results
+        // are from every tab at once, so claiming one of them would be a lie.
+        button.setAttribute(
+          "aria-selected",
+          !query && button.dataset.tab === emojiTab ? "true" : "false"
+        );
+      }
+    };
+
+    // Opened on the first tab with anything in it. Recently used is first and
+    // is empty until somebody has used something, and a picker whose first
+    // sight of itself is an empty grid is one nobody presses twice.
+    if (!panes.some(function (one) {
+      return one.key === emojiTab && one.rows().length;
+    })) {
+      const filled = panes.filter(function (one) {
+        return one.rows().length;
+      })[0];
+      if (filled) emojiTab = filled.key;
+    }
+
+    for (const one of panes) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "picker-tab";
+      tab.dataset.tab = one.key;
+      tab.textContent = EMOJI_TAB_FACE[one.key] || one.name;
+      tab.title = one.name;
+      tab.setAttribute("aria-label", one.name);
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", one.key === emojiTab ? "true" : "false");
+      tab.addEventListener("pointerdown", function (event) {
+        event.preventDefault();
+      });
+      tab.addEventListener("click", function () {
+        emojiTab = one.key;
+        find.value = "";
+        draw();
+      });
+      tabs.appendChild(tab);
+    }
+
+    find.addEventListener("input", draw);
+
+    // The arrows, over the one cell that holds the tab stop. Left and right by
+    // one, up and down by a row — and a row is `EMOJI_COLUMNS`, which is the
+    // number the stylesheet lays the grid out in.
+    grid.addEventListener("keydown", function (event) {
+      const cells = Array.prototype.slice.call(grid.children);
+      const at = cells.indexOf(document.activeElement);
+      if (at === -1) return;
+      let to = at;
+      if (event.key === "ArrowRight") to = at + 1;
+      else if (event.key === "ArrowLeft") to = at - 1;
+      else if (event.key === "ArrowDown") to = at + EMOJI_COLUMNS;
+      else if (event.key === "ArrowUp") to = at - EMOJI_COLUMNS;
+      else if (event.key === "Home") to = at - (at % EMOJI_COLUMNS);
+      else if (event.key === "End") to = at - (at % EMOJI_COLUMNS) + EMOJI_COLUMNS - 1;
+      else return;
+      event.preventDefault();
+      if (to < 0 || to >= cells.length) return;
+      cells[at].tabIndex = -1;
+      cells[to].tabIndex = 0;
+      cells[to].focus();
+    });
+
+    panel.append(tabs, find, pane, none, caption);
+    panel.draw = draw;
+    panel.find = find;
+    return panel;
+  }
+
+  /**
+   * Fetch the table, once.
+   *
+   * Lazily, like the three players further up this file: nothing is asked for
+   * until somebody opens the picker, and the guard means two quick presses ask
+   * once. It is a file this server serves, so it is one request to the same
+   * place everything else goes.
+   */
+  function loadEmoji() {
+    if (emojiTable) return Promise.resolve(emojiTable);
+    if (emojiWanted) return emojiWanted;
+    emojiWanted = fetch(EMOJI_FILE, { credentials: "same-origin" })
+      .then(function (answer) {
+        return answer.ok ? answer.json() : null;
+      })
+      .then(function (table) {
+        if (table && Array.isArray(table.groups)) emojiTable = table;
+        emojiWanted = null;
+        return emojiTable;
+      })
+      .catch(function () {
+        emojiWanted = null;
+        return null;
+      });
+    return emojiWanted;
+  }
+
+  /** Open it, or shut it if it is already open. */
+  function toggleEmoji() {
+    if (openMenu && openMenu.classList.contains("picker")) {
+      closeMenu();
+      return;
+    }
+    closeMenu();
+    // Where the cursor is *now*, before anything else happens: this is what an
+    // insertion is measured from, and by the time the panel is up the answer
+    // may be the search box.
+    caretAt = { start: input.selectionStart, end: input.selectionEnd };
+
+    const panel = buildPicker();
+    emojiButton.setAttribute("aria-expanded", "true");
+    menuClosed = function (gone) {
+      emojiButton.setAttribute("aria-expanded", "false");
+      // Only if the picker had the cursor. Closing because the desktop is
+      // being replaced, or because somebody clicked a window across the room,
+      // must not drag the cursor back to a box they had deliberately left.
+      const held = gone.contains(document.activeElement);
+      const at = caretAt;
+      caretAt = null;
+      if (!held) return;
+      input.focus();
+      if (at) input.setSelectionRange(at.start, at.end);
+    };
+
+    // Filled *before* it is placed, and that order is the whole of whether it
+    // fits on the screen: `floatAt` measures what it is given, and an empty
+    // panel measures a couple of rows high. Placed first and filled after, it
+    // was positioned as though it were empty and hung off the bottom edge.
+    panel.draw();
+    const box = emojiButton.getBoundingClientRect();
+    // Above the button and aligned with its right edge. Above, because the box
+    // this belongs to is the last thing before the bottom of the screen in the
+    // arrangement it opens in — a panel hung below it would be clamped straight
+    // back up over the very box it is for.
+    floatAt(panel, box.right, box.top, true);
+
+    if (!emojiTable) {
+      panel.querySelector(".picker-empty").textContent = "Fetching…";
+      panel.querySelector(".picker-empty").hidden = false;
+      loadEmoji().then(function (table) {
+        // Gone already, or replaced by another one: whoever is open now is not
+        // the panel this request was made for.
+        if (openMenu !== panel) return;
+        if (!table) {
+          panel.querySelector(".picker-empty").textContent =
+            "The emoji could not be fetched.";
+          return;
+        }
+        const built = buildPicker();
+        built.draw();
+        closeMenu();
+        emojiButton.setAttribute("aria-expanded", "true");
+        floatAt(built, box.right, box.top, true);
+      });
+    }
+  }
+
+  loadRecent();
+
+  // On `pointerdown` rather than `click`, and the default prevented, so that
+  // opening the picker does not take the cursor out of the command line —
+  // which is what lets somebody keep typing with it up, as a phone does.
+  bind(emojiButton, "pointerdown", function (event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    toggleEmoji();
+  });
+
+  // And from a keyboard, where there is no pointer to prevent anything about.
+  // Focus goes into the search box, because somebody who arrived by Tab has no
+  // other way in.
+  bind(emojiButton, "keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggleEmoji();
+    if (openMenu && openMenu.find) openMenu.find.focus();
   });
 
   // ---- Leaving, and being handed what was left ----
