@@ -5371,7 +5371,6 @@ have a description written";
       people: exploring.people,
       objects: exploring.objects,
       connected: exploring.connected,
-      all: exploring.all,
       open: !!open,
     });
   }
@@ -5400,11 +5399,20 @@ have a description written";
     const ticks = document.createElement("div");
     ticks.className = "explorer-ticks";
     const boxes = {};
+    // Three, and each one adds a kind of thing to the search rather than
+    // narrowing what another one found — except Connected, which is the one
+    // qualifier and says so by going quiet when there are no players in the
+    // question.
+    //
+    // "My Objects" is what the old "Objects" always was: without the
+    // whole-world tick beside it, that search reads `owned_by(you)` and
+    // nothing else. The label said "Objects" and meant yours, and the tick
+    // that widened it to everybody's stood next to it saying "All", which is
+    // two controls to express one scope and a name that told you neither.
     for (const [key, label] of [
-      ["people", "People"],
-      ["objects", "Objects"],
-      ["connected", "Connected only"],
-      ["all", "All"],
+      ["people", "Players"],
+      ["objects", "My Objects"],
+      ["connected", "Connected"],
     ]) {
       const tick = document.createElement("label");
       tick.className = "explorer-tick";
@@ -5463,7 +5471,6 @@ have a description written";
       people: parts.boxes.people.checked,
       objects: parts.boxes.objects.checked,
       connected: parts.boxes.connected.checked,
-      all: parts.boxes.all.checked,
     };
   }
 
@@ -5475,21 +5482,16 @@ have a description written";
     // world and was given its own things must show its own things and say so,
     // or somebody would read a short list as an empty world.
     const asked = view.asked || {};
-    for (const key of ["people", "objects", "connected", "all"]) {
+    for (const key of ["people", "objects", "connected"]) {
       if (typeof asked[key] === "boolean") parts.boxes[key].checked = asked[key];
     }
     readExplorer(panel);
 
-    // Hidden rather than disabled for somebody who cannot control other
-    // people's things: a control that is there but refuses is a control that
-    // has to be explained.
-    const all = parts.boxes.all.closest(".explorer-tick");
-    if (all) all.hidden = !view.may_see_all;
     // A column for addresses only where there are addresses to put in it. The
     // rows are laid out by the list, so the list is what is told.
     parts.list.classList.toggle("explorer-hosts", !!view.may_see_hosts);
-    // It narrows people and says nothing about objects, so it stops offering
-    // to when there are no people in the question.
+    // It narrows players and says nothing about objects, so it stops offering
+    // to when there are no players in the question.
     const only = parts.boxes.connected.closest(".explorer-tick");
     if (only) only.classList.toggle("explorer-idle", !parts.boxes.people.checked);
     parts.boxes.connected.disabled = !parts.boxes.people.checked;

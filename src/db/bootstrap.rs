@@ -674,7 +674,7 @@ fn write_who(world: &mut World, id: Dbref) {
         id,
         "DESC",
         "Double-click to see who is connected. It is the object explorer with \
-         People and Connected already ticked, so you can widen the search from \
+         Players and Connected already ticked, so you can widen the search from \
          there rather than starting again.",
     );
     stamp_script(world, id, "\
@@ -685,14 +685,14 @@ end double_click
     );
 }
 
-/// The same window, opened with nothing decided.
+/// The same window, opened on your own things.
 fn write_explorer(world: &mut World, id: Dbref) {
     let _ = world.set_attr_internal(
         id,
         "DESC",
-        "Double-click to search the world: people, your own things, and — if \
-         you may control other people's — everything. The box takes part of a \
-         name, or a pattern with * and ?.",
+        "Double-click to look through your own things. Tick Players to search \
+         characters as well, and Connected to narrow those to whoever is here. \
+         The box takes part of a name, or a pattern with * and ?.",
     );
     stamp_script(world, id, "\
 on double_click

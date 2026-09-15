@@ -3279,6 +3279,66 @@ mod tests {
     }
 
     #[test]
+    fn the_explorer_offers_three_ticks_that_say_what_they_do() {
+        // Reported: "Objects" was not needed, "Connected only" and "All" did
+        // not say what they were. The last of those was the real one —
+        // "Objects" without "All" searches `owned_by(you)` and nothing else,
+        // so the label said Objects and meant yours, while the tick that
+        // widened it to everybody's sat next to it saying All. Two controls
+        // for one scope, and a name that told you neither.
+        let js = asset("app.js");
+        let build = body_of(&js, "function buildExplorer()");
+        for wanted in [
+            "[\"people\", \"Players\"]",
+            "[\"objects\", \"My Objects\"]",
+            "[\"connected\", \"Connected\"]",
+        ] {
+            assert!(build.contains(wanted), "no {wanted} tick: {build:.600}");
+        }
+        for gone in [
+            "\"People\"]",
+            "\"Objects\"]",
+            "\"Connected only\"]",
+            "\"All\"]",
+        ] {
+            assert!(!build.contains(gone), "{gone} is still offered");
+        }
+        // And nothing is left reading the tick that went.
+        let reading = body_of(&js, "function readExplorer(panel)");
+        assert!(
+            !reading.contains("boxes.all"),
+            "the page still reads a tick that is not there: {reading}"
+        );
+    }
+
+    #[test]
+    fn a_tick_is_drawn_where_it_fits_rather_than_where_there_is_room_left_over() {
+        // Reported as the left of the mark being cut off, and that was exactly
+        // it: the tick was two background gradients placed by percentage, and
+        // a background placed by percentage is placed by what room is left
+        // over — so its short arm started outside the box.
+        let css = asset("desktop.css");
+        let at = css
+            .find(".explorer-tick input:checked + .explorer-mark::after,")
+            .expect("the tick is not drawn as an element");
+        let rule = &css[at..at + css[at..].find('}').expect("unclosed rule")];
+        assert!(
+            rule.contains("left: 4px") && rule.contains("width: 5px"),
+            "the tick is placed by something other than pixels: {rule}"
+        );
+        assert!(
+            !css.contains("background-position: 20% 62%"),
+            "the gradients that overhung the box are still there"
+        );
+        // Both windows' ticks are the same tick, drawn once. There were two
+        // copies of the overhang, and the profiles window had the other.
+        assert!(
+            css.contains(".profiles-tick input:checked + .profiles-mark::after"),
+            "the profiles window keeps a tick of its own to drift from this one"
+        );
+    }
+
+    #[test]
     fn the_search_box_suggests_nothing_but_what_to_type_in_it() {
         // A placeholder is on screen for everybody who opens the window,
         // whether or not they were looking for an example — so an example is

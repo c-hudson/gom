@@ -168,20 +168,29 @@ socket is not reachable from `app.js` at all.
 
 ## The object explorer
 
-One window. `WHO` in the master room opens it with People and Connected already
-ticked and the answer already in it; the Object Explorer beside it opens it with
-nothing decided. Two windows would have been two lists of people to keep
-agreeing with each other.
+One window, opened on one of two questions. `WHO` in the master room opens it on
+**Players** and **Connected**, with the answer already in it. The Object
+Explorer beside it opens it on **My Objects**, which is the other question
+people come here with — "where did I put it" — and the one the window is named
+after. Two windows would have been two lists of people to keep agreeing with
+each other.
 
 The search box takes part of a name, or a pattern: `*` for any run and `?` for
 exactly one. Wildcards only bite when you type one — `bra` finds the brass lamp,
 `br*ss` does not, because three letters typed into a search box mean "containing
 these".
 
-Four checkmarks: **People**, **Objects**, **Connected only** (which narrows
-people and greys out when there are none in the question), and **All**, which is
-shown only to somebody who may control other people's things. A hidden checkmark
-is not a permission, so `all` is checked again where it is answered.
+Three checkmarks: **Players**, **My Objects**, and **Connected**, which narrows
+the players and goes quiet when there are none in the question. The first two
+each add a kind of thing to the search; only the third takes anything away.
+
+**My Objects** is what a checkmark called "Objects" always did. Without the
+whole-world tick that used to sit beside it, that search reads `owned_by(you)`
+and nothing else — so the label said Objects and meant yours, while the control
+that widened it to everybody's stood next to it saying "All". Two controls for
+one scope, and a name that told you neither. The whole-world search is no longer
+offered in the window; the permission that guarded it is still checked where a
+search is answered, because a checkmark was never the thing keeping anybody out.
 
 ### Why it does not stop the server
 
@@ -197,8 +206,7 @@ what they can be answered *from*:
 | your things | `World.owned_by` | what you own |
 | everything | a walk | the world |
 
-Only the last is a walk, and only somebody who may control other people's things
-can ask for one. `World.owned` — owner to their things — is **derived at load and
+Only the last is a walk, and nothing in the window asks for one any more. `World.owned` — owner to their things — is **derived at load and
 never written down**. A chain threaded through the objects would be snapshotted,
 so it could come back wrong, so it would need a pass to find and repair it. This
 cannot come back wrong because it does not come back at all; within a run it is

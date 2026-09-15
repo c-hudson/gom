@@ -283,6 +283,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.1 Scripts stop with their object; a freed number comes back after a reload
 - [x] 40.2 Bytes nothing points at are swept up
 - [x] 40.3 A sound can be described, and a description is a picture's alt text
+- [x] 40.5 The explorer's three checkmarks, and a tick that is not cut off
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4403,3 +4404,29 @@ the chore may outlive the reload that rebuilds it.
   the description is a description *of* it. Icons keep the name alone: reading a
   paragraph for each one as somebody tabs along a row would be worse than saying
   what it is.
+- 40.5: Four checkmarks became three. "Objects" and "All" were two controls for
+  one scope: without "All", ticking "Objects" searched `owned_by(you)` and
+  nothing else — so the label said Objects and meant yours, and the tick that
+  widened it to everybody's sat next to it saying All. One control called "My
+  Objects" says what it does. "People" became "Players", and "Connected only"
+  lost a word it did not need.
+- 40.5: The whole-world search is no longer offered in the window. Said out
+  loud because it is a capability an admin had: the permission behind it is
+  still checked where a search is answered, so nothing was loosened — there is
+  simply no longer a tick that asks for it.
+- 40.5: `WHO` opens on Players and Connected; everything else opens on My
+  Objects. It used to open on people *and* objects at once, which answered
+  neither question: a list of every character in the world with your lamp
+  somewhere in the middle of it.
+- 40.5: The mark was two background gradients placed by percentage, and a
+  background placed by percentage is placed by what room is left over — so the
+  short arm started about a pixel outside the box and the first of it was cut
+  off. Reported as the left of the X not showing, and rendering it side by side
+  with the replacement showed it was worse than that: it was drawing an X
+  rather than a tick, and the X was clipped on both left corners. It is one box
+  with two of its four borders turned forty-five degrees now, positioned in
+  pixels inside a box measured in pixels, so there is nothing left over for it
+  to overhang.
+- 40.5: There were two copies of that overhang — the profiles window had the
+  other, cut off in exactly the same way. Both windows share one tick now
+  rather than keeping two that have to agree.

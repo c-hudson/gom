@@ -3460,15 +3460,25 @@ impl Hub {
         // see is a permission question, and a script runs as its owner rather
         // than as the person looking at it.
         for want in explored {
-            let connected = want.preset == "connected";
+            // The one preset there is, and what it is for: `WHO` is this
+            // window with its question already asked, so it opens on the
+            // players who are here.
+            //
+            // Anything else opens on your own things. That is the other
+            // question people actually come here with — "where did I put it"
+            // — and it is the one this window is named after. It used to open
+            // on both at once, which answered neither: a list of every
+            // character in the world with your lamp somewhere in the middle
+            // of it.
+            let who = want.preset == "connected";
             let ask = crate::net::explore::Ask {
                 pattern: crate::net::explore::Pattern::parse(""),
-                // The WHO preset: people, connected, and the answer already in
-                // the window. Anything else opens it as it is, with nothing
-                // ticked but people, for somebody to ask their own question.
-                people: true,
-                objects: !connected,
-                connected,
+                people: who,
+                objects: !who,
+                connected: who,
+                // Never from a preset. The whole world is a walk, and a window
+                // that began one the moment it opened would be a window that
+                // cost a tenth of a second of everybody's server to look at.
                 all: false,
             };
             let sessions: Vec<u64> = self
@@ -9559,6 +9569,55 @@ mod tests {
             "God is connected and not in the answer: {rows:?}"
         );
         assert!(rows.iter().all(|r| r["kind"] == "player"));
+    }
+
+    #[test]
+    fn who_opens_on_the_players_who_are_here_and_the_explorer_on_your_things() {
+        // Two objects, one window. `WHO` is this window with its question
+        // already asked, so it opens on players and narrows them to whoever is
+        // connected. Everything else opens on your own things, which is the
+        // other question people actually come here with — "where did I put it"
+        // — and is the one the window is named after.
+        //
+        // It used to open on both at once, which answered neither: a list of
+        // every character in the world with your lamp somewhere in the middle.
+        let (mut h, mut rx) = wired();
+        h.browser_opened(5, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = drain_events(&mut rx);
+
+        let asked = |h: &mut Hub, rx: &mut tokio::sync::mpsc::UnboundedReceiver<ToGate>, preset: &str| {
+            let bell = h
+                .world
+                .create(crate::db::object::ObjType::Thing, "Bell", Dbref::GOD)
+                .unwrap();
+            h.world.move_to(bell, Dbref::LIMBO).unwrap();
+            h.world
+                .set_attr_internal(bell, "SCRIPT", format!("on double_click\n  explore \"{preset}\"\nend double_click\n"))
+                .unwrap();
+            h.double_clicked(Dbref::GOD, bell);
+            h.run_scripts();
+            let events = drain_events(rx);
+            events
+                .iter()
+                .rev()
+                .find(|e| e["type"] == "explorer")
+                .expect("no window was opened")
+                .clone()
+        };
+
+        let who = asked(&mut h, &mut rx, "connected");
+        assert_eq!(who["asked"]["people"], true, "WHO did not open on players");
+        assert_eq!(who["asked"]["connected"], true, "WHO listed everybody ever");
+        assert_eq!(who["asked"]["objects"], false, "WHO listed things as well");
+
+        let explorer = asked(&mut h, &mut rx, "");
+        assert_eq!(explorer["asked"]["objects"], true, "it did not open on your things");
+        assert_eq!(explorer["asked"]["people"], false, "it listed every character too");
+        assert_eq!(explorer["asked"]["connected"], false);
+        // Never from a preset: the whole world is a walk, and a window that
+        // began one as it opened would cost everybody's server to look at.
+        assert_eq!(explorer["asked"]["all"], false);
+        assert_eq!(who["asked"]["all"], false);
     }
 
     #[test]
