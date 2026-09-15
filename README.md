@@ -180,17 +180,29 @@ exactly one. Wildcards only bite when you type one — `bra` finds the brass lam
 `br*ss` does not, because three letters typed into a search box mean "containing
 these".
 
-Three checkmarks: **Players**, **My Objects**, and **Connected**, which narrows
-the players and goes quiet when there are none in the question. The first two
-each add a kind of thing to the search; only the third takes anything away.
+Three checkmarks: **Players**, **My Objects** and **Connected**. They are
+filters, and they are **and**ed — each one is a question about a single thing,
+so ticking two asks for what is both:
 
-**My Objects** is what a checkmark called "Objects" always did. Without the
-whole-world tick that used to sit beside it, that search reads `owned_by(you)`
-and nothing else — so the label said Objects and meant yours, while the control
-that widened it to everybody's stood next to it saying "All". Two controls for
-one scope, and a name that told you neither. The whole-world search is no longer
-offered in the window; the permission that guarded it is still checked where a
-search is answered, because a checkmark was never the thing keeping anybody out.
+| ticked | found |
+|---|---|
+| My Objects | everything you own, yourself included |
+| Players | every character |
+| Players + My Objects | the characters you own, which is you |
+| Players + Connected | who is here — this is `WHO` |
+| Connected | the same, since nothing but a character can be on a socket |
+| nothing | everything there is |
+
+Two of them used to choose *lists* rather than narrow one: Players fetched the
+characters, Objects fetched your things, and the two answers were added
+together. Ticking both therefore asked for "every character, and also my
+things", which is not what two ticks look like they mean.
+
+Unticking everything is the one question that is a walk of the whole store, so
+it is the one somebody needs permission for. Without it the tick that would come
+off last is held down rather than hidden — a person who cannot widen the search
+should still be able to see that it is narrow, which a missing control cannot
+tell them.
 
 ### Why it does not stop the server
 
@@ -199,14 +211,17 @@ holding it is a search that stops the world, and a full name scan measures at
 122 ms per million objects in a debug build. So the questions are separated by
 what they can be answered *from*:
 
-| question | answered from | cost |
+| ticked | answered from | cost |
 |---|---|---|
-| connected people | `Presence` | who is here |
-| all people | `World.players` | how many characters exist |
-| your things | `World.owned_by` | what you own |
-| everything | a walk | the world |
+| Connected | `Presence` | who is here |
+| Players | `World.players` | how many characters exist |
+| My Objects | `World.owned_by` | what you own |
+| nothing | a walk | the world |
 
-Only the last is a walk, and nothing in the window asks for one any more. `World.owned` — owner to their things — is **derived at load and
+The candidates come off the **smallest** list any ticked filter can supply, and
+the filters that list does not already prove are asked of each one as it goes.
+So `Players + Connected` walks the four people who are here rather than every
+character who ever existed, and only an empty question reaches the store. `World.owned` — owner to their things — is **derived at load and
 never written down**. A chain threaded through the objects would be snapshotted,
 so it could come back wrong, so it would need a pass to find and repair it. This
 cannot come back wrong because it does not come back at all; within a run it is

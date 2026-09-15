@@ -284,6 +284,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.2 Bytes nothing points at are swept up
 - [x] 40.3 A sound can be described, and a description is a picture's alt text
 - [x] 40.5 The explorer's three checkmarks, and a tick that is not cut off
+- [x] 40.6 The explorer's ticks are filters, and two of them mean both
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4430,3 +4431,40 @@ the chore may outlive the reload that rebuilds it.
 - 40.5: There were two copies of that overhang — the profiles window had the
   other, cut off in exactly the same way. Both windows share one tick now
   rather than keeping two that have to agree.
+- 40.6: Reported: Players and My Objects ticked together did not come down to
+  the one player that is mine. They were not filters at all — `people` fetched
+  the characters and `objects` fetched what you owned, and the two answers were
+  added together. Ticking both asked for "every character, and also my things",
+  which is not what two ticks look like they mean.
+- 40.6: All three are filters now, **and**ed, each a question about a single
+  object: is it a player, is it mine, is it connected. Ticking none asks for
+  everything, which is the only question that is a walk — and so the only one
+  that needs permission. `Ask` lost `all` for the same reason: "everything" is
+  what no filter looks like, not a fourth thing to ask for.
+- 40.6: The cost argument survives intact and got better. Each filter names an
+  index that already holds the answer, so the candidates come off the smallest
+  list any ticked filter can supply and the rest are applied as tests —
+  `Players + Connected` walks the four people who are here rather than every
+  character who ever existed. Where two filters could both supply the list, the
+  shorter one wins, which depends on the world: a builder owns a hundred things
+  and a server has ten thousand characters, or the other way about.
+- 40.6: `Connected` is never idle now. Nothing but a character can be on a
+  socket, so it narrows to people whether or not Players is ticked, and it is
+  never a question about nothing. It also stopped being "connected or not a
+  person" and became "connected", which is what it says: somebody asking what
+  is connected did not ask for chairs.
+- 40.6: The test fixture was making characters owned by God. Real ones own
+  themselves — the login path does `set_owner(who, who)` as it makes one — and
+  with God owning everybody, "Players and My Objects" would have quietly meant
+  every player in the world. A fixture that cannot happen is a test that proves
+  nothing.
+- 40.6: Driven live through all six combinations: My Objects alone gives the
+  seventeen things God owns, Players alone gives three, both together give God
+  and nothing else, Players and Connected give the two who are here. Nothing
+  ticked gives God the world and gives Ada her own two things with the tick
+  turned back on to say so.
+- 40.6: The input box lost its placeholder. It is the only box on the screen
+  and the caret is already in it, so the grey text was telling somebody what
+  they were already doing — and it sat under the cursor for exactly as long as
+  they had not typed. The words are the box's label now, which is where a
+  screen reader looks anyway.

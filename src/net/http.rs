@@ -3289,8 +3289,8 @@ mod tests {
         let js = asset("app.js");
         let build = body_of(&js, "function buildExplorer()");
         for wanted in [
-            "[\"people\", \"Players\"]",
-            "[\"objects\", \"My Objects\"]",
+            "[\"players\", \"Players\"]",
+            "[\"mine\", \"My Objects\"]",
             "[\"connected\", \"Connected\"]",
         ] {
             assert!(build.contains(wanted), "no {wanted} tick: {build:.600}");
@@ -3303,12 +3303,14 @@ mod tests {
         ] {
             assert!(!build.contains(gone), "{gone} is still offered");
         }
-        // And nothing is left reading the tick that went.
+        // And nothing is left reading a tick that is not there.
         let reading = body_of(&js, "function readExplorer(panel)");
-        assert!(
-            !reading.contains("boxes.all"),
-            "the page still reads a tick that is not there: {reading}"
-        );
+        for gone in ["boxes.all", "boxes.people", "boxes.objects"] {
+            assert!(
+                !reading.contains(gone),
+                "the page still reads {gone}, which no longer exists: {reading}"
+            );
+        }
     }
 
     #[test]

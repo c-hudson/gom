@@ -686,10 +686,9 @@ impl Hub {
             }
             ClientMessage::Explore {
                 query,
-                people,
-                objects,
+                players,
+                mine,
                 connected,
-                all,
                 open,
             } => {
                 self.begin_search(
@@ -697,10 +696,9 @@ impl Hub {
                     who,
                     crate::net::explore::Ask {
                         pattern: crate::net::explore::Pattern::parse(&query),
-                        people,
-                        objects,
+                        players,
+                        mine,
                         connected,
-                        all,
                     },
                     open,
                 );
@@ -1096,18 +1094,22 @@ impl Hub {
             "looked": answer.looked,
             "capped": answer.capped,
             "tally": tally,
-            // Sent every time rather than once at login: the page hides the
-            // checkmark on it, and a profile can be changed under somebody
-            // while they are connected.
+            // Whether unticking everything is a question this person may ask.
+            // Sent every time rather than once at login, because a profile can
+            // be changed under somebody while they are connected.
             "may_see_all": crate::net::explore::may_see_everything(&self.world, who),
             // So the window knows whether to make room for the column at all,
             // rather than drawing an empty one for everybody else.
             "may_see_hosts": crate::perm::may_see_hosts(&self.world, who),
+            // What was actually searched, which is not always what was asked:
+            // somebody who may not walk the world and unticked everything is
+            // given their own things, and the tick comes back on to say so.
             "asked": {
-                "people": ask.people,
-                "objects": ask.objects,
+                "players": ask.players,
+                "mine": ask.mine
+                    || (ask.needs_a_walk()
+                        && !crate::net::explore::may_see_everything(&self.world, who)),
                 "connected": ask.connected,
-                "all": ask.all && crate::net::explore::may_see_everything(&self.world, who),
             },
         });
         self.to_gate(ToGate::Send {
@@ -3473,13 +3475,15 @@ impl Hub {
             let who = want.preset == "connected";
             let ask = crate::net::explore::Ask {
                 pattern: crate::net::explore::Pattern::parse(""),
-                people: who,
-                objects: !who,
-                connected: who,
-                // Never from a preset. The whole world is a walk, and a window
-                // that began one the moment it opened would be a window that
+                players: who,
+                // `WHO` narrows to players and says nothing about ownership;
+                // everything else opens on your own things, which is the
+                // question this window is named after. Neither opens with
+                // nothing ticked, because nothing ticked is a walk of the
+                // whole store and a window that began one as it opened would
                 // cost a tenth of a second of everybody's server to look at.
-                all: false,
+                mine: !who,
+                connected: who,
             };
             let sessions: Vec<u64> = self
                 .presence
@@ -9548,10 +9552,9 @@ mod tests {
             5,
             crate::net::ws::ClientMessage::Explore {
                 query: String::new(),
-                people: true,
-                objects: false,
+                players: true,
+                mine: false,
                 connected: true,
-                all: false,
                 open: true,
             },
         );
@@ -9606,18 +9609,21 @@ mod tests {
         };
 
         let who = asked(&mut h, &mut rx, "connected");
-        assert_eq!(who["asked"]["people"], true, "WHO did not open on players");
+        assert_eq!(who["asked"]["players"], true, "WHO did not narrow to players");
         assert_eq!(who["asked"]["connected"], true, "WHO listed everybody ever");
-        assert_eq!(who["asked"]["objects"], false, "WHO listed things as well");
+        assert_eq!(who["asked"]["mine"], false, "WHO showed only God's own people");
 
         let explorer = asked(&mut h, &mut rx, "");
-        assert_eq!(explorer["asked"]["objects"], true, "it did not open on your things");
-        assert_eq!(explorer["asked"]["people"], false, "it listed every character too");
+        assert_eq!(explorer["asked"]["mine"], true, "it did not open on your things");
+        assert_eq!(explorer["asked"]["players"], false, "it narrowed to characters");
         assert_eq!(explorer["asked"]["connected"], false);
-        // Never from a preset: the whole world is a walk, and a window that
-        // began one as it opened would cost everybody's server to look at.
-        assert_eq!(explorer["asked"]["all"], false);
-        assert_eq!(who["asked"]["all"], false);
+        // Neither opens with nothing ticked: that is a walk of the whole
+        // store, and a window that began one as it opened would cost
+        // everybody's server to look at.
+        assert!(
+            who["asked"]["players"] == true || who["asked"]["connected"] == true,
+            "WHO opened on a walk"
+        );
     }
 
     #[test]
@@ -9631,10 +9637,9 @@ mod tests {
             5,
             crate::net::ws::ClientMessage::Explore {
                 query: String::new(),
-                people: true,
-                objects: false,
+                players: true,
+                mine: false,
                 connected: true,
-                all: false,
                 open: true,
             },
         );
@@ -9671,10 +9676,9 @@ mod tests {
             6,
             crate::net::ws::ClientMessage::Explore {
                 query: "lamp".to_string(),
-                people: false,
-                objects: true,
+                players: false,
+                mine: false,
                 connected: false,
-                all: true,
                 open: false,
             },
         );
@@ -9684,8 +9688,11 @@ mod tests {
             answer["may_see_all"], false,
             "an ordinary player is offered the whole world"
         );
+        // She unticked everything, which is a walk. Narrowed to her own things
+        // rather than emptied, and the tick comes back on to say so — the
+        // window follows what was searched, not what it asked for.
         assert_eq!(
-            answer["asked"]["all"], false,
+            answer["asked"]["mine"], true,
             "the answer claims it searched everything"
         );
         let rows = answer["rows"].as_array().unwrap();
@@ -9721,10 +9728,9 @@ mod tests {
             crate::net::ws::ClientMessage::Explore {
                 // Matches nothing, so nothing can end the walk early.
                 query: "no object is called this".to_string(),
-                people: false,
-                objects: true,
+                players: false,
+                mine: false,
                 connected: false,
-                all: true,
                 open: true,
             },
         );
@@ -9808,10 +9814,9 @@ mod tests {
         h.browser_opened(8, Dbref::GOD, "10.0.0.1", &Config::default());
         let searching = |query: &str| crate::net::ws::ClientMessage::Explore {
             query: query.to_string(),
-            people: false,
-            objects: true,
+            players: false,
+            mine: false,
             connected: false,
-            all: true,
             open: false,
         };
         h.act(8, searching("nothing is called this"));

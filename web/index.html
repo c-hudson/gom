@@ -102,8 +102,13 @@
        arrangement every chat window has, and the opposite of what a textarea
        does left alone. -->
   <form id="inputbar" autocomplete="off">
+    <!-- No placeholder. It is the one box on the screen and the cursor is
+         already in it, so the grey text was telling somebody what they were
+         already doing — and it sat under the caret for as long as they had not
+         typed, which is exactly when a box should look empty. The label is
+         what a screen reader is told instead. -->
     <textarea id="input" name="line" rows="2" autofocus
-              placeholder="Type a command, or &quot;say something"></textarea>
+              aria-label="Type a command, or say something"></textarea>
   </form>
 
 </div>

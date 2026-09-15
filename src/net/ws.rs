@@ -169,13 +169,11 @@ pub enum ClientMessage {
         #[serde(default)]
         query: String,
         #[serde(default)]
-        people: bool,
+        players: bool,
         #[serde(default)]
-        objects: bool,
+        mine: bool,
         #[serde(default)]
         connected: bool,
-        #[serde(default)]
-        all: bool,
         /// Open the window if it is not already there. Set by the WHO object
         /// and by the first search from a window that is already open; a
         /// search typed into an open window does not need it.

@@ -5368,8 +5368,8 @@ have a description written";
     send({
       type: "explore",
       query: exploring.query,
-      people: exploring.people,
-      objects: exploring.objects,
+      players: exploring.players,
+      mine: exploring.mine,
       connected: exploring.connected,
       open: !!open,
     });
@@ -5399,19 +5399,17 @@ have a description written";
     const ticks = document.createElement("div");
     ticks.className = "explorer-ticks";
     const boxes = {};
-    // Three, and each one adds a kind of thing to the search rather than
-    // narrowing what another one found — except Connected, which is the one
-    // qualifier and says so by going quiet when there are no players in the
-    // question.
+    // Three filters, **and**ed. Each one is a question about a single thing —
+    // is it a player, is it mine, is it connected — so ticking two asks for
+    // what is both, and ticking none asks for everything there is.
     //
-    // "My Objects" is what the old "Objects" always was: without the
-    // whole-world tick beside it, that search reads `owned_by(you)` and
-    // nothing else. The label said "Objects" and meant yours, and the tick
-    // that widened it to everybody's stood next to it saying "All", which is
-    // two controls to express one scope and a name that told you neither.
+    // Two of them used to choose *lists* rather than narrow one: Players
+    // fetched the characters, Objects fetched your things, and the two answers
+    // were added together. Ticking both therefore asked for "every character,
+    // and also my things", which is not what two ticks look like they mean.
     for (const [key, label] of [
-      ["people", "Players"],
-      ["objects", "My Objects"],
+      ["players", "Players"],
+      ["mine", "My Objects"],
       ["connected", "Connected"],
     ]) {
       const tick = document.createElement("label");
@@ -5468,8 +5466,8 @@ have a description written";
     if (!parts) return;
     exploring = {
       query: parts.field.value,
-      people: parts.boxes.people.checked,
-      objects: parts.boxes.objects.checked,
+      players: parts.boxes.players.checked,
+      mine: parts.boxes.mine.checked,
       connected: parts.boxes.connected.checked,
     };
   }
@@ -5482,7 +5480,7 @@ have a description written";
     // world and was given its own things must show its own things and say so,
     // or somebody would read a short list as an empty world.
     const asked = view.asked || {};
-    for (const key of ["people", "objects", "connected"]) {
+    for (const key of ["players", "mine", "connected"]) {
       if (typeof asked[key] === "boolean") parts.boxes[key].checked = asked[key];
     }
     readExplorer(panel);
@@ -5490,17 +5488,28 @@ have a description written";
     // A column for addresses only where there are addresses to put in it. The
     // rows are laid out by the list, so the list is what is told.
     parts.list.classList.toggle("explorer-hosts", !!view.may_see_hosts);
-    // It narrows players and says nothing about objects, so it stops offering
-    // to when there are no players in the question.
-    const only = parts.boxes.connected.closest(".explorer-tick");
-    if (only) only.classList.toggle("explorer-idle", !parts.boxes.people.checked);
-    parts.boxes.connected.disabled = !parts.boxes.people.checked;
+    // Nothing but a character can be on a socket, so Connected narrows to
+    // people whether or not Players is ticked — it is never idle now, because
+    // it is never a question about nothing.
+    //
+    // Unticking everything is a walk of the whole store, which is not
+    // everybody's to ask for. The tick that would come off last is held down
+    // rather than hidden: somebody who cannot widen the search should be able
+    // to see that it is narrow, which a missing control cannot tell them.
+    const mine = parts.boxes.mine.closest(".explorer-tick");
+    const pinned = !view.may_see_all && !parts.boxes.players.checked
+      && !parts.boxes.connected.checked;
+    parts.boxes.mine.disabled = pinned;
+    if (mine) {
+      mine.classList.toggle("explorer-idle", pinned);
+      mine.title = pinned
+        ? "Your own things. Somebody who may look after other people's may untick this."
+        : "";
+    }
 
     parts.list.textContent = "";
     const rows = Array.isArray(view.rows) ? view.rows : [];
-    if (!parts.boxes.people.checked && !parts.boxes.objects.checked) {
-      parts.list.appendChild(explorerNote("Nothing is ticked, so there is nothing to look through."));
-    } else if (!rows.length) {
+    if (!rows.length) {
       parts.list.appendChild(
         explorerNote(view.done ? "Nothing here is called that." : "Searching…")
       );
