@@ -4596,3 +4596,32 @@ the chore may outlive the reload that rebuilds it.
   picked straight after a first opening lands at the caret — "say hello" with
   the cursor at nine gives "say hello☹ there" — and the cross shuts the panel
   and gives the cursor back.
+- 40.10: Reported: the picker opens lined up with the input box and then walks
+  off the screen when a bigger tab is pressed. The same bug class as 40.9 and
+  the general case of it — tabs do not hold the same number of things, so the
+  panel is a different height on each, and it hangs *above* its button, which
+  means growing is growing downward past the bottom edge. `draw` now puts it
+  back after every change of size, guarded on being the open one because the
+  first drawing happens before it is on the page at all.
+- 40.10: Measured: Recently used with one glyph is 123 tall and Smileys is 325,
+  and the bottom edge stays at 666 for both — level with the input box, which
+  is what was asked for.
+- 40.10: Reported: the Flags tab was letters and worthless. It was, and the
+  reason is that a flag is not a character. It is two regional indicators — the
+  letters of the country's code — drawn as one picture by a font that knows the
+  pair, so walking the character map finds the twenty-six letters and none of
+  the flags.
+- 40.10: Which pairs the font can draw is in its own GSUB ligature table, so
+  the generator reads that: 259 flags, verified against the thing that has to
+  draw them rather than assumed from a country list. That is the same authority
+  the rest of the table uses, asked a second way. Names come from the ISO 3166
+  list in `/usr/share/iso-codes`, with nine hand-written for the flags that are
+  not countries — the European Union, the United Nations, Kosovo and the like.
+  262 in the tab once the three standalone flag characters are counted.
+- 40.10: The twenty-six lone regional indicators are dropped. A tile reading
+  "G" is worthless by itself and was most of what the tab held.
+- 40.10: An exact name now outranks a prefix, which searching for a country
+  made obvious: "japan" is what the flag is called and also the first five
+  letters of "japanese ogre", "japanese goblin" and four more, so the country
+  came back behind a row of ogres. Four piles now — exact name, alias, prefix,
+  contains — and each boundary is there because something came out wrong.

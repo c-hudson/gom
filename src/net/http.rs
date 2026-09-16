@@ -8664,11 +8664,25 @@ mod tests {
                 // emoji font also covers the digits, the zero-width joiner and
                 // ninety-odd invisible tag characters, and a picker with an
                 // invisible cell in it is a picker with a hole.
+                //
+                // One character, or two for a flag: a flag is not a character
+                // at all but a pair of regional indicators — the letters of
+                // the country's code, which a font that knows the pair draws
+                // as one picture. The Flags tab held the twenty-six letters on
+                // their own until somebody pointed out that a tab of letter
+                // tiles tells you nothing about what you are about to send.
+                let parts = glyph.chars().count();
                 assert!(
-                    glyph.chars().count() == 1,
-                    "{glyph} in {} is more than one character",
+                    parts == 1 || parts == 2,
+                    "{glyph} in {} is {parts} characters",
                     group["key"]
                 );
+                if parts == 2 {
+                    assert!(
+                        glyph.chars().all(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)),
+                        "{glyph} is two characters and is not a flag"
+                    );
+                }
                 assert!(seen.insert(glyph.to_string()), "{glyph} is in two groups");
                 total += 1;
             }
@@ -8792,6 +8806,87 @@ mod tests {
             draw.contains("emojiPanes()") && draw.contains("tabs.appendChild"),
             "the tabs are built once and cannot learn a table that arrives later"
         );
+    }
+
+    #[test]
+    fn the_picker_stays_level_with_the_box_whichever_tab_is_showing() {
+        // Reported: it opens lined up with the input and then walks off the
+        // screen when a bigger tab is pressed. Tabs do not hold the same
+        // number of things — Recently used starts with none and Objects has
+        // four hundred — and the panel is as tall as what is in it up to its
+        // ceiling. It hangs *above* its button, so growing means growing
+        // downward past the bottom of the screen.
+        let js = asset("app.js");
+        let build = body_of(&js, "function buildPicker() {");
+        let draw = build
+            .split("const draw = function () {")
+            .nth(1)
+            .expect("the picker is never drawn");
+        // Guarded on being the open one, because the first drawing happens
+        // before it is on the page at all — and placing it then would measure
+        // a panel that is not anywhere yet.
+        assert!(
+            draw.contains("if (openMenu === panel) placePicker(panel);"),
+            "the panel is not put back after it changes size: {draw:.400}"
+        );
+    }
+
+    #[test]
+    fn a_flag_is_the_flag_rather_than_two_letters() {
+        // Reported: the Flags tab was a grid of letter tiles, which tells
+        // nobody what pressing one would send. A flag is not a character — it
+        // is two regional indicators, the letters of the country's code, drawn
+        // as one picture by a font that knows the pair. Walking the character
+        // map finds the twenty-six letters and none of the flags.
+        let raw = asset("emoji.json");
+        let table: serde_json::Value =
+            serde_json::from_str(&raw).expect("emoji.json is not JSON");
+        let flags = table["groups"]
+            .as_array()
+            .expect("no groups")
+            .iter()
+            .find(|g| g["key"] == "flags")
+            .expect("no flags group");
+        let rows = flags["emoji"].as_array().expect("no flags");
+        let pairs = rows
+            .iter()
+            .filter(|one| one[0].as_str().unwrap_or_default().chars().count() == 2)
+            .count();
+        assert!(pairs > 200, "only {pairs} real flags, so the tab is letters again");
+
+        // And the lone letters are gone. A tile reading "G" is worthless on
+        // its own and is what the tab used to be full of.
+        let indicators = '\u{1F1E6}'..='\u{1F1FF}';
+        for one in rows {
+            let glyph = one[0].as_str().unwrap_or_default();
+            let mut letters = glyph.chars();
+            let first = letters.next().expect("an empty flag");
+            assert!(
+                letters.next().is_some() || !indicators.contains(&first),
+                "{glyph} is a bare regional indicator"
+            );
+        }
+
+        // Named by country, so the search can reach them: "united kingdom",
+        // not "regional indicator symbol letter g".
+        let named: Vec<&str> = rows.iter().filter_map(|one| one[1].as_str()).collect();
+        for country in ["united kingdom", "japan", "france", "united states"] {
+            assert!(named.contains(&country), "no flag called {country}");
+        }
+    }
+
+    #[test]
+    fn what_a_thing_is_actually_called_comes_first() {
+        // "japan" is what the flag is called, and also the first five letters
+        // of "japanese ogre", "japanese goblin" and four more — so searching
+        // for the country handed back a row of ogres with the flag somewhere
+        // past them.
+        let js = asset("app.js");
+        let find = body_of(&js, "function findEmoji(query) {");
+        assert!(find.contains("name === want"), "an exact name is not ranked: {find:.400}");
+        let exact = find.find("const exact").expect("no exact pile");
+        let starts = find.find("const starts").expect("no prefix pile");
+        assert!(exact < starts, "a prefix outranks the name itself: {find:.400}");
     }
 
     #[test]

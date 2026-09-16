@@ -33,7 +33,27 @@ import unicodedata
 from pathlib import Path
 
 FONT = Path("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")
+COUNTRIES = Path("/usr/share/iso-codes/json/iso_3166-1.json")
 OUT = Path("web/emoji.json")
+
+# The first regional indicator, "A". A country flag is two of these — GB is
+# the letters G and B, and a font draws the pair as one picture.
+FIRST_INDICATOR = 0x1F1E6
+
+# Flags the font draws that ISO 3166-1 does not name, because they are not
+# countries. Short enough to write down, and a flag with no name is a flag
+# nothing can find.
+ALSO_FLAGS = {
+    "AC": "Ascension Island",
+    "CP": "Clipperton Island",
+    "DG": "Diego Garcia",
+    "EA": "Ceuta & Melilla",
+    "EU": "European Union",
+    "IC": "Canary Islands",
+    "TA": "Tristan da Cunha",
+    "UN": "United Nations",
+    "XK": "Kosovo",
+}
 
 # The tabs, in the order a phone shows them, and the code point ranges each
 # holds. First match wins, so the order within this list matters: the ranges
@@ -128,6 +148,132 @@ def covered(font: Path) -> set:
     return points
 
 
+
+
+# ---- Flags -----------------------------------------------------------------
+#
+# A country flag is not a character. It is two regional indicators — the
+# letters of the country's code, drawn as letters by a font that does not know
+# the pair and as one picture by a font that does. So the emoji table cannot
+# find them the way it finds everything else, by walking the cmap: on that
+# walk they are twenty-six letter tiles, which is what the Flags tab used to
+# hold and why it was worthless.
+#
+# Which pairs the font can actually draw is written down in its GSUB table, as
+# ligature substitutions. That is the same question asked of the same authority
+# as everywhere else here — the font's own idea of what it can draw — and it
+# means the tab cannot offer a flag that comes out as two letters.
+
+
+def tables(data):
+    out = {}
+    for i in range(struct.unpack(">H", data[4:6])[0]):
+        at = 12 + i * 16
+        out[data[at:at + 4].decode("latin1")] = struct.unpack(">II", data[at + 8:at + 16])
+    return out
+
+
+def coverage(data, at):
+    """The glyph ids a coverage table lists, in coverage-index order."""
+    fmt = struct.unpack(">H", data[at:at + 2])[0]
+    if fmt == 1:
+        n = struct.unpack(">H", data[at + 2:at + 4])[0]
+        return list(struct.unpack(">%dH" % n, data[at + 4:at + 4 + n * 2]))
+    if fmt == 2:
+        n = struct.unpack(">H", data[at + 2:at + 4])[0]
+        out = []
+        for i in range(n):
+            s, e, _start = struct.unpack(">HHH", data[at + 4 + i * 6:at + 10 + i * 6])
+            out.extend(range(s, e + 1))
+        return out
+    return []
+
+
+def ligatures(data, start):
+    """Every ligature in the GSUB, as (first_glyph, [components], result)."""
+    _v, _script, _feature, lookup_off = struct.unpack(">IHHH", data[start:start + 10])
+    lookups = start + lookup_off
+    found = []
+    for i in range(struct.unpack(">H", data[lookups:lookups + 2])[0]):
+        off = struct.unpack(">H", data[lookups + 2 + i * 2:lookups + 4 + i * 2])[0]
+        lookup = lookups + off
+        kind, _flag, subs = struct.unpack(">HHH", data[lookup:lookup + 6])
+        for j in range(subs):
+            sub = lookup + struct.unpack(">H", data[lookup + 6 + j * 2:lookup + 8 + j * 2])[0]
+            here = kind
+            if here == 7:  # extension: the real one is behind a 32-bit offset
+                _fmt, here, ext = struct.unpack(">HHI", data[sub:sub + 8])
+                sub = sub + ext
+            if here != 4:
+                continue
+            fmt = struct.unpack(">H", data[sub:sub + 2])[0]
+            if fmt != 1:
+                continue
+            cov_off, set_count = struct.unpack(">HH", data[sub + 2:sub + 6])
+            firsts = coverage(data, sub + cov_off)
+            for k in range(set_count):
+                lig_set = sub + struct.unpack(">H", data[sub + 6 + k * 2:sub + 8 + k * 2])[0]
+                count = struct.unpack(">H", data[lig_set:lig_set + 2])[0]
+                for m in range(count):
+                    lig = lig_set + struct.unpack(
+                        ">H", data[lig_set + 2 + m * 2:lig_set + 4 + m * 2])[0]
+                    result, comps = struct.unpack(">HH", data[lig:lig + 4])
+                    rest = list(struct.unpack(
+                        ">%dH" % (comps - 1), data[lig + 4:lig + 4 + (comps - 1) * 2]))
+                    if k < len(firsts):
+                        found.append((firsts[k], rest, result))
+    return found
+
+
+def flag_names() -> dict:
+    """Two-letter code to country name, from the ISO list on this machine."""
+    names = dict(ALSO_FLAGS)
+    if COUNTRIES.exists():
+        listed = json.loads(COUNTRIES.read_text(encoding="utf-8"))["3166-1"]
+        for one in listed:
+            code = one.get("alpha_2", "")
+            if code:
+                names.setdefault(code, one.get("name", code))
+    return names
+
+
+def flags(data: bytes, where: dict) -> list:
+    """Every two-letter flag the font can draw, with the country's name."""
+    if "GSUB" not in where or "cmap" not in where:
+        return []
+
+    # Glyph id back to code point, so a ligature's parts can be read as letters.
+    start, _ = where["cmap"]
+    wide = None
+    for i in range(struct.unpack(">H", data[start + 2:start + 4])[0]):
+        record = start + 4 + i * 8
+        _pid, _eid, offset = struct.unpack(">HHI", data[record:record + 8])
+        if struct.unpack(">H", data[start + offset:start + offset + 2])[0] == 12:
+            wide = start + offset
+            break
+    if wide is None:
+        return []
+    back = {}
+    for g in range(struct.unpack(">I", data[wide + 12:wide + 16])[0]):
+        at = wide + 16 + g * 12
+        low, high, glyph = struct.unpack(">III", data[at:at + 12])
+        for n, code in enumerate(range(low, high + 1)):
+            back[glyph + n] = code
+
+    named = flag_names()
+    out = []
+    for first, rest, _result in ligatures(data, where["GSUB"][0]):
+        points = [back.get(first)] + [back.get(one) for one in rest]
+        if len(points) != 2 or any(p is None for p in points):
+            continue
+        if not all(FIRST_INDICATOR <= p <= FIRST_INDICATOR + 25 for p in points):
+            continue
+        code = "".join(chr(ord("A") + p - FIRST_INDICATOR) for p in points)
+        out.append(["".join(chr(p) for p in points), named.get(code, code).lower()])
+    out.sort(key=lambda one: one[1])
+    return out
+
+
 def group_of(code: int) -> str:
     for key, _name, ranges in GROUPS:
         for low, high in ranges:
@@ -145,6 +291,8 @@ def main() -> int:
     if not OUT.parent.is_dir():
         raise SystemExit(f"run this from the top of the tree; there is no {OUT.parent}/")
 
+    raw = FONT.read_bytes()
+    covered_tables = tables(raw)
     held = {key: [] for key, _name, _ranges in GROUPS}
     for code in sorted(covered(FONT)):
         character = chr(code)
@@ -160,6 +308,11 @@ def main() -> int:
         # the exceptions are what a new Unicode release adds more of.
         if unicodedata.category(character) != "So":
             continue
+        # The twenty-six regional indicators are left out on purpose. Alone
+        # each one is a letter in a box and means nothing; in pairs they are
+        # the flags, which are added below as the sequences they really are.
+        if FIRST_INDICATOR <= code <= FIRST_INDICATOR + 25:
+            continue
         try:
             name = unicodedata.name(character).lower()
         except ValueError:
@@ -168,6 +321,10 @@ def main() -> int:
             # this size usable, and a row nothing can find is a row in the way.
             continue
         held[group_of(code)].append([character, name])
+
+    # And the flags, which are pairs rather than characters and so are not on
+    # the walk above at all.
+    held["flags"] = flags(FONT.read_bytes(), covered_tables) + held["flags"]
 
     # In the order the tabs stand in, and without the empty ones — a tab that
     # opens on nothing is a tab somebody presses once.

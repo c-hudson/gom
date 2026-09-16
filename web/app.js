@@ -8577,22 +8577,30 @@ have a description written";
   function findEmoji(query) {
     const want = query.trim().toLowerCase();
     if (!want) return [];
-    // Three piles, best first. A word somebody was handed as an alias beats a
-    // name that merely begins with the same letters, and that is not hair
-    // splitting: "lol" is one of the words written down for the crying-laughing
-    // face, and it is also the first three letters of "lollipop". Ranked the
-    // other way round, the sweet came first.
+    // Four piles, best first, and each boundary was put there by something
+    // coming out wrong:
+    //
+    //   * The **exact name** first. "japan" is what the flag is called, and it
+    //     is also the first five letters of "japanese ogre", "japanese
+    //     goblin" and four more — so searching for the country handed back a
+    //     row of ogres with the flag somewhere past them.
+    //   * Then a word handed over as an **alias**. "lol" is one of the words
+    //     written down for the crying-laughing face and also the first three
+    //     letters of "lollipop"; ranked below prefixes, the sweet came first.
+    //   * Then a name that **begins** with it, then one that merely holds it.
+    const exact = [];
     const called = [];
     const starts = [];
     const holds = [];
     for (const one of everyEmoji()) {
       const name = one[1];
       const also = EMOJI_ALSO[one[0]] || "";
-      if (also && (" " + also + " ").indexOf(" " + want + " ") !== -1) called.push(one);
+      if (name === want) exact.push(one);
+      else if (also && (" " + also + " ").indexOf(" " + want + " ") !== -1) called.push(one);
       else if (name.startsWith(want)) starts.push(one);
       else if (name.indexOf(want) !== -1 || also.indexOf(want) !== -1) holds.push(one);
     }
-    return called.concat(starts, holds).slice(0, EMOJI_MOST_FOUND);
+    return exact.concat(called, starts, holds).slice(0, EMOJI_MOST_FOUND);
   }
 
   /** Build the panel. Called once per opening. */
@@ -8715,6 +8723,18 @@ have a description written";
           !query && button.dataset.tab === emojiTab ? "true" : "false"
         );
       }
+
+      // Put back where it belongs, because it has just changed size.
+      //
+      // Tabs do not hold the same number of things: Recently used starts with
+      // none and Objects has four hundred, and the panel is as tall as what is
+      // in it up to its ceiling. It is hung *above* its button, so growing
+      // means growing downward past the bottom of the screen — reported as
+      // the panel walking off the moment a bigger tab was pressed.
+      //
+      // Only once it is up. While it is being opened `openMenu` is not this
+      // panel yet, and the first placing is done by whoever opened it.
+      if (openMenu === panel) placePicker(panel);
     };
 
     find.addEventListener("input", draw);
