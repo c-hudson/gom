@@ -8607,12 +8607,36 @@ have a description written";
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "Emoji groups");
 
+    const row = document.createElement("div");
+    row.className = "picker-find";
+
     const find = document.createElement("input");
     find.type = "search";
     find.className = "picker-search";
     find.placeholder = "Search";
     find.setAttribute("aria-label", "Search emoji");
     find.autocomplete = "off";
+
+    // A way out that is *in* the panel.
+    //
+    // Escape shuts it and so does a press anywhere outside, and both were
+    // there from the start — but neither is visible, and a panel with no
+    // visible way out is one somebody has to guess at. Every other window on
+    // this desktop carries a cross; this is that cross.
+    const shut = document.createElement("button");
+    shut.type = "button";
+    shut.className = "picker-close";
+    shut.textContent = "\u00d7";
+    shut.title = "Close";
+    shut.setAttribute("aria-label", "Close the emoji picker");
+    shut.addEventListener("pointerdown", function (event) {
+      event.preventDefault();
+    });
+    shut.addEventListener("click", function () {
+      closeMenu();
+      input.focus();
+    });
+    row.append(find, shut);
 
     const pane = document.createElement("div");
     pane.className = "picker-pane";
@@ -8628,9 +8652,44 @@ have a description written";
     caption.className = "picker-name";
     caption.setAttribute("aria-hidden", "true");
 
-    const panes = emojiPanes();
-
     const draw = function () {
+      // Read afresh every time. The panel may have been opened before the
+      // table arrived, in which case this is the call that gives it its tabs
+      // — and the old way round was to build a second panel and swap it for
+      // this one, which threw away the caret this one was opened against.
+      const panes = emojiPanes();
+      tabs.textContent = "";
+      // Opened on the first tab with anything in it. Recently used is first
+      // and is empty until somebody has used something, and a picker whose
+      // first sight of itself is an empty grid is one nobody presses twice.
+      if (!panes.some(function (one) {
+        return one.key === emojiTab && one.rows().length;
+      })) {
+        const filled = panes.filter(function (one) {
+          return one.rows().length;
+        })[0];
+        if (filled) emojiTab = filled.key;
+      }
+      for (const one of panes) {
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = "picker-tab";
+        tab.dataset.tab = one.key;
+        tab.textContent = EMOJI_TAB_FACE[one.key] || one.name;
+        tab.title = one.name;
+        tab.setAttribute("aria-label", one.name);
+        tab.setAttribute("role", "tab");
+        tab.addEventListener("pointerdown", function (event) {
+          event.preventDefault();
+        });
+        tab.addEventListener("click", function () {
+          emojiTab = one.key;
+          find.value = "";
+          draw();
+        });
+        tabs.appendChild(tab);
+      }
+
       const query = find.value.trim();
       let rows;
       let empty;
@@ -8658,39 +8717,6 @@ have a description written";
       }
     };
 
-    // Opened on the first tab with anything in it. Recently used is first and
-    // is empty until somebody has used something, and a picker whose first
-    // sight of itself is an empty grid is one nobody presses twice.
-    if (!panes.some(function (one) {
-      return one.key === emojiTab && one.rows().length;
-    })) {
-      const filled = panes.filter(function (one) {
-        return one.rows().length;
-      })[0];
-      if (filled) emojiTab = filled.key;
-    }
-
-    for (const one of panes) {
-      const tab = document.createElement("button");
-      tab.type = "button";
-      tab.className = "picker-tab";
-      tab.dataset.tab = one.key;
-      tab.textContent = EMOJI_TAB_FACE[one.key] || one.name;
-      tab.title = one.name;
-      tab.setAttribute("aria-label", one.name);
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", one.key === emojiTab ? "true" : "false");
-      tab.addEventListener("pointerdown", function (event) {
-        event.preventDefault();
-      });
-      tab.addEventListener("click", function () {
-        emojiTab = one.key;
-        find.value = "";
-        draw();
-      });
-      tabs.appendChild(tab);
-    }
-
     find.addEventListener("input", draw);
 
     // The arrows, over the one cell that holds the tab stop. Left and right by
@@ -8715,10 +8741,25 @@ have a description written";
       cells[to].focus();
     });
 
-    panel.append(tabs, find, pane, none, caption);
+    panel.append(tabs, row, pane, none, caption);
     panel.draw = draw;
     panel.find = find;
     return panel;
+  }
+
+  /**
+   * Put the picker above its button, wherever the button is now.
+   *
+   * Said once because it is done twice: as it opens, and again when the table
+   * lands and the panel goes from two rows high to its full size. The
+   * measuring happens inside `floatAt`, so this has to be called *after*
+   * whatever changed the contents — a panel placed while it still held only
+   * the word "Fetching" was placed as though that were all it would ever hold,
+   * and then grew a couple of hundred pixels downward off the bottom edge.
+   */
+  function placePicker(panel) {
+    const box = emojiButton.getBoundingClientRect();
+    floatAt(panel, box.right, box.top, true);
   }
 
   /**
@@ -8777,15 +8818,13 @@ have a description written";
 
     // Filled *before* it is placed, and that order is the whole of whether it
     // fits on the screen: `floatAt` measures what it is given, and an empty
-    // panel measures a couple of rows high. Placed first and filled after, it
-    // was positioned as though it were empty and hung off the bottom edge.
+    // panel measures a couple of rows high.
     panel.draw();
-    const box = emojiButton.getBoundingClientRect();
     // Above the button and aligned with its right edge. Above, because the box
     // this belongs to is the last thing before the bottom of the screen in the
     // arrangement it opens in — a panel hung below it would be clamped straight
     // back up over the very box it is for.
-    floatAt(panel, box.right, box.top, true);
+    placePicker(panel);
 
     if (!emojiTable) {
       panel.querySelector(".picker-empty").textContent = "Fetching…";
@@ -8799,11 +8838,17 @@ have a description written";
             "The emoji could not be fetched.";
           return;
         }
-        const built = buildPicker();
-        built.draw();
-        closeMenu();
-        emojiButton.setAttribute("aria-expanded", "true");
-        floatAt(built, box.right, box.top, true);
+        // The same panel, told what arrived, and put back where it belongs
+        // now that it is the size it will stay.
+        //
+        // It used to build a *second* panel and swap it in, which took
+        // `closeMenu()` on the way past — and `closeMenu` runs the callback
+        // that clears `caretAt` and clears itself. So the first emoji picked
+        // after the very first opening went to the end of the line rather than
+        // to the cursor, and the button stayed lit after the panel had gone.
+        // Redrawing in place can do neither.
+        panel.draw();
+        placePicker(panel);
       });
     }
   }

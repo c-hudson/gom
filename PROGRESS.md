@@ -287,6 +287,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.6 The explorer's ticks are filters, and two of them mean both
 - [x] 40.7 A wizard may ask for everything, which the gate had never let them
 - [x] 40.8 An emoji picker on the command line
+- [x] 40.9 The picker has a visible way out, and lands on the screen
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4565,3 +4566,33 @@ the chore may outlive the reload that rebuilds it.
   text and only text. It would want a new field on the wire, a new way to draw
   a line, and an answer for what telnet sees. The picker's tabs are a list, so
   it is an entry in that list whenever those get decided.
+- 40.9: Reported: the picker had no close button, and a quarter of it was off
+  the screen the first time it was opened. Both were real and the second was
+  two bugs wearing one coat.
+- 40.9: The cross goes beside the search box rather than in the tab strip,
+  which is full: ten tabs and a cross would be eleven things in a row meant for
+  ten. Escape, a press outside, and the button that opened it all shut the
+  picker and always did — but none of the three can be seen, and a panel with
+  no visible way out is one somebody has to guess at. Every other window on
+  this desktop carries a cross.
+- 40.9: Off the screen only on the *first* opening, which is the only time the
+  table has to be fetched. `floatAt` measures what it is given, and until the
+  table lands the panel is two rows high: placed at that size and then filled,
+  it grew a couple of hundred pixels downward past the bottom edge. Measured
+  cold and throttled: 302x146 at first, 302x325 after.
+- 40.9: The quieter bug was in the fix for that. It built a *second* panel and
+  swapped it in, which took `closeMenu()` on the way past — and `closeMenu`
+  runs the callback that clears `caretAt` and clears itself. So the first emoji
+  anybody picked after the very first opening went to the end of the line
+  rather than to the cursor, and the button stayed lit after the panel had
+  gone. Nobody would have connected either symptom to the fetch.
+- 40.9: Redrawing the same panel in place cannot do any of that, so the swap is
+  gone. The tab strip is built by `draw` rather than once at construction,
+  which is what lets a panel opened without a table learn one later; and
+  `placePicker` says the placement once, because it is now done twice — as it
+  opens, and again when it has stopped being two rows high.
+- 40.9: Proved cold and throttled rather than reasoned about: the panel moves
+  from 520 to 341 as the table lands and is never off the screen, an emoji
+  picked straight after a first opening lands at the caret — "say hello" with
+  the cursor at nine gives "say hello☹ there" — and the cross shuts the panel
+  and gives the cursor back.

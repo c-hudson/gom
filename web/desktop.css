@@ -3436,8 +3436,40 @@ html, body {
   border-bottom-color: var(--accent);
 }
 
+/* The search box and the way out, on one line. The cross has to go somewhere
+   and the tab strip above is full: ten tabs and a cross would be eleven things
+   in a row meant for ten. */
+.picker-find {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* Every other window on this desktop carries one. Escape shuts the picker and
+   so does a press outside it, and both worked from the start — but neither is
+   visible, and a panel with no visible way out is one somebody has to guess
+   at. */
+.picker-close {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--ink-dim);
+  font-size: 1.05rem;
+  line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.picker-close:hover { color: var(--ink); background: var(--surface-hover); }
+.picker-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 .picker-search {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   font: inherit;
   font-size: 0.78rem;
   padding: 0.25rem 0.4rem;

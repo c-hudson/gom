@@ -8729,6 +8729,72 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_has_a_way_out_that_can_be_seen() {
+        // Reported. Escape shuts it and so does a press outside it, and both
+        // worked from the start — but neither is visible, and a panel with no
+        // visible way out is one somebody has to guess at. Every other window
+        // on this desktop carries a cross.
+        let js = asset("app.js");
+        let build = body_of(&js, "function buildPicker() {");
+        assert!(
+            build.contains("picker-close"),
+            "the picker has no way out on it: {build:.600}"
+        );
+        // It shuts the panel and gives the cursor back, rather than merely
+        // hiding something.
+        assert!(
+            build.contains("closeMenu();") && build.contains("input.focus();"),
+            "the cross does not put the cursor back: {build:.600}"
+        );
+        assert!(
+            asset("desktop.css").contains(".picker-close {"),
+            "the cross is not placed"
+        );
+    }
+
+    #[test]
+    fn a_picker_opened_before_its_table_arrived_is_put_back_where_it_belongs() {
+        // Reported as a quarter of the window being off the screen on the
+        // first opening — which is the only time the table has to be fetched.
+        // `floatAt` measures what it is given, and until the table lands the
+        // panel is two rows high: placed at that size and then filled, it grew
+        // a couple of hundred pixels downward off the bottom edge.
+        //
+        // The second bug in the same few lines was worse and quieter. The old
+        // fix built a *second* panel and swapped it in, which took `closeMenu`
+        // on the way past — and `closeMenu` runs the callback that clears
+        // `caretAt` and clears itself. So the first emoji anybody picked after
+        // the very first opening went to the end of the line rather than to
+        // the cursor, and the button stayed lit after the panel had gone.
+        let js = asset("app.js");
+        let open = body_of(&js, "function toggleEmoji() {");
+        // Drawn, then placed — in that order, both times.
+        let drawn = open.find("panel.draw();").expect("it is never filled");
+        let placed = open.find("placePicker(panel);").expect("it is never placed");
+        assert!(drawn < placed, "the panel is placed before it is filled: {open:.600}");
+        // And the same panel is redrawn rather than replaced.
+        assert!(
+            !open.contains("buildPicker()") || open.matches("buildPicker()").count() == 1,
+            "a second panel is built and swapped in: {open:.600}"
+        );
+        assert!(
+            !open.contains("closeMenu();\n        emojiButton"),
+            "the swap that threw the caret away is back: {open:.600}"
+        );
+        // The tabs are built by the draw, which is what lets a panel opened
+        // without a table learn one without being replaced.
+        let build = body_of(&js, "function buildPicker() {");
+        let draw = build
+            .split("const draw = function () {")
+            .nth(1)
+            .expect("the picker is never drawn");
+        assert!(
+            draw.contains("emojiPanes()") && draw.contains("tabs.appendChild"),
+            "the tabs are built once and cannot learn a table that arrives later"
+        );
+    }
+
+    #[test]
     fn the_arrows_agree_with_the_stylesheet_about_how_wide_a_row_is() {
         // Two numbers that have to be one. Arrow-down moves by a row, and a
         // row is however many cells the sheet fits across — so a grid laid out

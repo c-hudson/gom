@@ -1162,6 +1162,10 @@ ones you reached for last. Picking one puts it where the cursor was and leaves
 the panel up, so you can pick three in a row, and the cursor never leaves the
 box you are typing in.
 
+It closes four ways: the cross beside the search box, Escape, a press anywhere
+outside it, and the button that opened it. The first of those is there because
+the other three, though they worked from the start, cannot be seen.
+
 Search looks at what Unicode calls each emoji, plus a short list of the words
 people actually type: `lol` finds the crying-laughing face, `thumbsup` the
 thumb, `fire` the flame. The table itself is 1,400 glyphs in `web/emoji.json`,
