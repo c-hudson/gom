@@ -8832,6 +8832,65 @@ mod tests {
     }
 
     #[test]
+    fn a_portrait_in_a_list_is_the_size_of_an_icon_and_leaves_room_for_the_name() {
+        // Reported against the window that asks who to play Connect Four
+        // with: the picture was enormous and the name had nowhere to go.
+        //
+        // `.panel-art` is `width: 100%` because in the thumbnail grid the cell
+        // *is* the picture, with the name underneath. Laid out in a row that
+        // made the picture as wide as the panel — 161 across in a 262 panel,
+        // measured — and left 58 pixels for "Bartholomew", which wrapped it
+        // into two lines.
+        let css = asset("desktop.css");
+        let art = css
+            .split(".panel-list .panel-art {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a picture in a list is not sized");
+        // The same size as an icon on the desktop. The same person in the same
+        // world should not be one size on the desktop and another in a list.
+        let icon = css
+            .split(".icon-art {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the desktop icons are not sized");
+        let width_of = |rule: &str| {
+            rule.split("width:")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .map(|n| n.trim().to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            width_of(art),
+            width_of(icon),
+            "a portrait in a list is not the size of an icon on the desktop"
+        );
+        assert!(art.contains("flex: 0 0 auto"), "the picture still stretches: {art}");
+
+        // And the name takes what is left rather than what the picture spared
+        // it. `min-width: 0` is the part that is easy to leave out: without it
+        // a flex item will not shrink below its content, so a long name pushes
+        // the row wider than the panel instead of wrapping inside it.
+        let label = css
+            .split(".panel-list .panel-label {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the name in a list is not sized");
+        assert!(label.contains("flex: 1 1 auto"), "the name does not take the rest: {label}");
+        assert!(label.contains("min-width: 0"), "a long name will push the row wide: {label}");
+
+        // Only in a list. A gallery of thumbnails is meant to be pictures, and
+        // shrinking those to sixty-four would be the other half of this bug.
+        let thumbs = css
+            .split(".panel-thumbnails {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the thumbnails are not laid out");
+        assert!(thumbs.contains("minmax(96px"), "the gallery has been shrunk too: {thumbs}");
+    }
+
+    #[test]
     fn a_panel_shown_again_keeps_the_window_it_was_already_in() {
         // Reported against the calculator: pressing a key made the window
         // disappear and come back. It was not the script. A script that wants

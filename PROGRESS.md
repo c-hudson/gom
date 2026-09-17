@@ -291,6 +291,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.10 The picker follows its own size, and the flags are flags
 - [x] 40.11 A panel shown again keeps the window it was already in
 - [x] 40.12 A typed word reaches a thing on the bar, and inside a folder
+- [x] 40.13 A portrait in a list is icon-sized, and the name has room
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4679,3 +4680,25 @@ the chore may outlive the reload that rebuilds it.
   another thing. `put` is an alias for `drop`, and `@teleport` takes a room, so
   nesting is done by dragging on the desktop. That is why the live test had to
   send `put_in` over the socket.
+- 40.13: Reported against the window that asks who to play Connect Four with:
+  the picture was far too big and there was no room for the name beside it.
+  Measured before the change: a 161-pixel portrait in a 262-pixel panel, with
+  58 pixels left for "Bartholomew", which wrapped it onto two lines.
+- 40.13: `.panel-art` is `width: 100%` because in the thumbnail grid the cell
+  *is* the picture and the name sits underneath it. The chooser is a list, not
+  a grid — `add who` with no `arrange` — and in a row that made the picture as
+  wide as the whole panel.
+- 40.13: Sixty-four square now, which is what `.icon-art` is: the same person
+  in the same world should not be one size on the desktop and another in a
+  list. A test compares the two rules rather than writing 64 down twice, so
+  changing the desktop icon moves this with it.
+- 40.13: The name takes what is left, which needs `min-width: 0` as well as
+  `flex: 1 1 auto` — without it a flex item will not shrink below its content,
+  so a long name pushes the row wider than the panel rather than wrapping
+  inside it.
+- 40.13: Scoped to `.panel-list`, and a test says so. Shrinking the thumbnails
+  to sixty-four would be the same bug from the other side: a gallery is meant
+  to be pictures.
+- 40.13: Only a player with an *uploaded* picture has art at all — `item_from`
+  sets an image only when `_PIC_STATE` is set — which is why this needed two
+  connected characters and a real upload to see rather than a fresh world.

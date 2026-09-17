@@ -2387,8 +2387,38 @@ html, body {
 
 .panel-list .panel-item {
   flex-direction: row;
-  align-items: baseline;
+  /* Centred rather than sat on a baseline. A row of text has a baseline to
+     share; a row with a portrait in it has a picture and a name that want
+     their middles level. */
+  align-items: center;
   gap: 0.5rem;
+}
+
+/* A picture in a list is a portrait beside a name, not a banner across the row.
+ *
+ * `.panel-art` is `width: 100%` because in the thumbnail grid the cell *is* the
+ * picture and the name sits under it. Laid out in a row that made the picture
+ * as wide as the whole panel, so it came out enormous and left the name with
+ * whatever was left, which was nothing — reported against the window that asks
+ * who to play Connect Four with.
+ *
+ * Sixty-four square, which is what an icon on the desktop is: the same person
+ * in the same world should not be one size on the desktop and another in a
+ * list. */
+.panel-list .panel-art {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  aspect-ratio: auto;
+}
+
+/* And the name takes the rest, rather than as much as the picture left over.
+   `min-width: 0` is what lets it: a flex item will not shrink below its
+   content without it, so a long name pushed the row wider than the panel
+   instead of wrapping inside it. */
+.panel-list .panel-label {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .panel-item:hover,
