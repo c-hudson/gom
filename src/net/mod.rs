@@ -63,6 +63,22 @@ const MOST_PLACED_AT_ONCE: usize = 200;
 /// Lines kept in a character's `_LOGIN_HISTORY`.
 const LOGIN_HISTORY_LINES: usize = 20;
 
+/// How far into containers a typed word is carried when looking for something
+/// that answers it.
+///
+/// One step is a game standing in the room. Two is the same game put away in a
+/// folder, which is where most of them end up, because putting things away is
+/// what people do with them. Three leaves a step of headroom and stops a long
+/// way short of a walk of the store.
+const OFFER_DEPTH: usize = 3;
+
+/// The most objects one typed word may be offered to.
+///
+/// A bound rather than a budget. This happens on every word nothing built in
+/// answers to — every typo, in other words — and a room somebody has filled
+/// with a thousand things must not turn each of those into a thousand lookups.
+const OFFER_MOST: usize = 256;
+
 /// The profile a newly made character holds, and whose login lists decide
 /// whether characters may be made from a given host at all.
 const DEFAULT_PROFILE: &str = "player";
@@ -3109,6 +3125,60 @@ impl Hub {
     ///
     /// Only objects in the room and things being carried: a game in one room
     /// must not answer words typed in another.
+    /// Everything that might answer a word this person has typed.
+    ///
+    /// Three places, and the third is the reason this is a function of its own.
+    ///
+    /// What is standing in the room, and what they are carrying: those were
+    /// always offered. And whatever is in the **master room**, because that is
+    /// what "global" means here — `@global` is implemented by moving a thing
+    /// there, and the page draws the master room's contents on everybody's
+    /// shortcut bar from every room. An object that is on your screen wherever
+    /// you stand should answer you wherever you stand. Reported as Connect
+    /// Four asking somebody to type `accept` and then not hearing it.
+    ///
+    /// And it **descends**, which is the other half of the same report. The
+    /// scan used to be one level: the direct contents of the room and nothing
+    /// inside anything. A game sitting in the open was heard and the same game
+    /// put away in a folder was not — and putting things away is what people
+    /// do. Two steps covers a game in a folder; the limit is three, which
+    /// leaves a step of headroom.
+    fn within_earshot(&self, who: Dbref) -> Vec<Dbref> {
+        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
+        let mut seen: std::collections::HashSet<Dbref> = std::collections::HashSet::new();
+        let mut found: Vec<Dbref> = Vec::new();
+        let mut edge: Vec<Dbref> = Vec::new();
+
+        // Somebody standing *in* the master room would otherwise have its
+        // contents gathered twice; the seen set below settles that.
+        for root in [here, who, Dbref::MASTER] {
+            if let Some(object) = self.world.get(root) {
+                edge.extend(object.contents.iter().copied());
+            }
+        }
+
+        for _ in 0..OFFER_DEPTH {
+            if edge.is_empty() || found.len() >= OFFER_MOST {
+                break;
+            }
+            let mut deeper = Vec::new();
+            for id in edge {
+                if id == who || !seen.insert(id) {
+                    continue;
+                }
+                if found.len() >= OFFER_MOST {
+                    break;
+                }
+                found.push(id);
+                if let Some(object) = self.world.get(id) {
+                    deeper.extend(object.contents.iter().copied());
+                }
+            }
+            edge = deeper;
+        }
+        found
+    }
+
     fn offer_to_the_room(&mut self, who: Dbref, line: &str) -> bool {
         let mut words = line.trim().splitn(2, char::is_whitespace);
         let verb = words.next().unwrap_or_default().to_lowercase();
@@ -3118,18 +3188,8 @@ impl Hub {
         let rest = words.next().unwrap_or_default().trim().to_string();
         let event = format!("command_{verb}");
 
-        let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
-        let mut nearby: Vec<Dbref> = self
-            .world
-            .get(here)
-            .map(|room| room.contents.clone())
-            .unwrap_or_default();
-        if let Some(person) = self.world.get(who) {
-            nearby.extend(person.contents.iter().copied());
-        }
-
         let mut taken = false;
-        for object in nearby {
+        for object in self.within_earshot(who) {
             if object == who {
                 continue;
             }
@@ -8502,6 +8562,99 @@ mod tests {
             "a mistyped word went quiet: {}",
             watch.said
         );
+    }
+
+    #[test]
+    fn a_game_put_away_in_a_folder_still_hears_a_word_typed_at_it() {
+        // Reported: challenged to Connect Four, told to type `accept`, and
+        // nothing happened. The scan was one level deep — the direct contents
+        // of the room and nothing inside anything — so a game standing in the
+        // open was heard and the same game put away in a folder was not. And
+        // putting things away is what people do with them: the calculator was
+        // deliberately seeded beside the game for exactly that reason, so both
+        // end up wherever somebody keeps such things.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let box_ = h
+            .world
+            .create(crate::db::object::ObjType::Thing, "Apps", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(box_, Dbref::LIMBO).unwrap();
+        h.world.move_to(game, box_).unwrap();
+
+        let called = h.world.expect(bob).unwrap().name.clone();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, &format!("challenge {called}"));
+        absorb(&mut rx, &mut watch);
+        assert!(
+            watch.said.contains("challenge") || watch.said.contains("asked"),
+            "the challenge was not heard from inside a folder: {}",
+            watch.said
+        );
+
+        typed(&mut h, bob, 21, "accept");
+        absorb(&mut rx, &mut watch);
+        assert!(
+            !watch.said.contains("do not understand"),
+            "`accept` was not heard from inside a folder: {}",
+            watch.said
+        );
+    }
+
+    #[test]
+    fn a_thing_on_everybodys_shortcut_bar_answers_from_any_room() {
+        // `@global` is implemented by moving a thing to the master room, and
+        // the page draws the master room's contents on the bar from every
+        // room. So something on the bar is on your screen wherever you stand
+        // — and it should answer you wherever you stand, which it did not:
+        // putting the game on the bar took `accept` away from it entirely.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        h.world.move_to(game, Dbref::MASTER).unwrap();
+        // And the two of them somewhere else altogether, to be sure it is the
+        // bar doing the work rather than the room.
+        let hall = h
+            .world
+            .create(crate::db::object::ObjType::Room, "Hall", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, hall).unwrap();
+        h.world.move_to(bob, hall).unwrap();
+
+        let called = h.world.expect(bob).unwrap().name.clone();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, &format!("challenge {called}"));
+        absorb(&mut rx, &mut watch);
+        typed(&mut h, bob, 21, "accept");
+        absorb(&mut rx, &mut watch);
+        assert!(
+            !watch.said.contains("do not understand"),
+            "a shortcut on everybody's bar did not hear a word typed at it: {}",
+            watch.said
+        );
+    }
+
+    #[test]
+    fn a_word_is_not_carried_to_the_whole_world() {
+        // The bound, which is the other half of widening the scan. This
+        // happens on every word nothing built in answers to — every typo — so
+        // it must stay a lookup and never become a walk of the store. Three
+        // steps, and a thing four containers deep is out of earshot.
+        let (mut h, _rx, _game, ada, _bob) = a_game();
+        let mut inside = Dbref::LIMBO;
+        let mut deepest = Dbref::NOTHING;
+        for step in 0..6 {
+            let box_ = h
+                .world
+                .create(crate::db::object::ObjType::Thing, format!("Box {step}"), Dbref::GOD)
+                .unwrap();
+            h.world.move_to(box_, inside).unwrap();
+            inside = box_;
+            deepest = box_;
+        }
+        let heard = h.within_earshot(ada);
+        assert!(
+            !heard.contains(&deepest),
+            "a word reached six containers deep, so the scan is a walk"
+        );
+        assert!(heard.len() <= super::OFFER_MOST, "the scan is unbounded");
     }
 
     #[test]

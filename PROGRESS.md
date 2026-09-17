@@ -290,6 +290,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.9 The picker has a visible way out, and lands on the screen
 - [x] 40.10 The picker follows its own size, and the flags are flags
 - [x] 40.11 A panel shown again keeps the window it was already in
+- [x] 40.12 A typed word reaches a thing on the bar, and inside a folder
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4648,3 +4649,33 @@ the chore may outlive the reload that rebuilds it.
 - 40.11: It is `openPanel` that asks for this, so every script gets it —
   Connect Four's board redraws down the same path, and so does the Approval
   Gallery and anything anybody writes.
+- 40.12: Reported: challenged to Connect Four, told to type `accept`, and
+  nothing happened — with the guess that the scan for something to answer a
+  word did not reach the master room. The guess was right and there was a
+  second half to it.
+- 40.12: The scan looked in two places: the direct contents of the room, and
+  what the person was carrying. So an object in the master room was never asked
+  — and the master room is what "global" means here, since `@global` is
+  implemented by moving a thing there and the page draws its contents on
+  everybody's shortcut bar from every room. A thing on your screen wherever you
+  stand was not answering you anywhere.
+- 40.12: And it was one level deep, which is the half that was not guessed. A
+  game standing in the open was heard; the same game put away in a folder was
+  not. Putting things away is what people do with them — the calculator was
+  seeded beside the game precisely so both end up wherever somebody keeps such
+  things — so this is the ordinary case rather than the odd one.
+- 40.12: `within_earshot` gathers the three roots and descends three steps,
+  capped at 256 objects. Bounded because this runs on every word nothing built
+  in answers to — every typo — and it must stay a lookup rather than becoming a
+  walk of the store. `script::fire` costs a map lookup for an object with no
+  script, which is what makes a set this size affordable.
+- 40.12: Both new tests were run against the old scan to be sure they catch it,
+  and both fail there with the reported words: `I do not understand "accept".`
+- 40.12: Then driven for real. God made an Apps folder, put it on the bar with
+  `@global`, dragged Connect Four inside it — two levels deep, in the master
+  room — and two players standing in another room challenged, accepted and
+  played. `STATE` came back `playing` with one disc in column four.
+- 40.12: Worth knowing for later: there is no command that puts a thing inside
+  another thing. `put` is an alias for `drop`, and `@teleport` takes a room, so
+  nesting is done by dragging on the desktop. That is why the live test had to
+  send `put_in` over the socket.

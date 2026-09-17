@@ -484,8 +484,17 @@ play 4             # drop a disc down column four
 ```
 
 Those work because an object may answer words nobody built in answers to: a
-script with an `on command_play` handler is offered `play` typed by anyone in
-the room. Only what the builtins did not take, so nothing can take `say` or
+script with an `on command_play` handler is offered `play` typed by anyone who
+can reach it.
+
+Which is three places: the room you are standing in, what you are carrying, and
+the master room — because that is what "global" means here. `@global` is
+implemented by moving a thing there, and the page draws the master room's
+contents on everybody's shortcut bar from every room, so a thing on the bar is
+on your screen wherever you stand and answers you wherever you stand. It also
+descends into containers, three steps deep, because a game put away in a folder
+is still a game: the scan used to be one level, so a game standing in the open
+was heard and the same game tidied away was not. Only what the builtins did not take, so nothing can take `say` or
 `look` away from anybody, and only under that prefix, so a handler for
 something the world *does* to an object — `arrive`, `double_click` — does not
 quietly become a word people can type.
