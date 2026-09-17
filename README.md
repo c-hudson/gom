@@ -499,8 +499,21 @@ was heard and the same game tidied away was not. Only what the builtins did not 
 something the world *does* to an object — `arrive`, `double_click` — does not
 quietly become a word people can type.
 
-The board shows in a window for both players and in the room as text for
-everyone watching, so a browser and a telnet client can play each other:
+The board is drawn two ways, and which one reaches you is what you said by the
+way you answered: typing `accept` is an answer from a prompt, so the board comes
+back in words; pressing **Accept** is an answer from the desktop, so it comes
+back in a window. It is settled per player rather than per game and it holds for
+the rest of the game, so a telnet client and a browser can play each other, each
+shown the same board the way they asked for it. Anybody else standing in the
+room is told it as well, because being told is how you follow a game you are not
+in.
+
+The challenge is the one thing that goes out both ways at once. Which way
+somebody wants to be shown the game is only knowable from the way they answer
+it, so the question arrives as a window *and* as the two words that answer it
+without one.
+
+In words it is the same board:
 
 ```
     ---------------    -----------------------------------
@@ -518,9 +531,9 @@ everyone watching, so a browser and a telnet client can play each other:
 
 It is not special, and that is the point of it. The board is sixty-four cells
 in one of its own attributes, it draws itself with the same `panel` verbs the
-Approval Gallery uses, and it talks to the room with `emit`. `@program
-"Connect Four"` prints the whole thing; somebody who wants a different game can
-read this one and write theirs.
+Approval Gallery uses, it announces itself to the room with `emit`, and it tells
+each person the board with `tell`. `@program "Connect Four"` prints the whole
+thing; somebody who wants a different game can read this one and write theirs.
 
 What was added to make it possible is general, and none of it is about this
 game:

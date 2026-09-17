@@ -292,6 +292,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.11 A panel shown again keeps the window it was already in
 - [x] 40.12 A typed word reaches a thing on the bar, and inside a folder
 - [x] 40.13 A portrait in a list is icon-sized, and the name has room
+- [x] 40.14 The board is drawn the way each player answered the challenge
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4702,3 +4703,38 @@ the chore may outlive the reload that rebuilds it.
 - 40.13: Only a player with an *uploaded* picture has art at all — `item_from`
   sets an image only when `_PIC_STATE` is set — which is why this needed two
   connected characters and a real upload to see rather than a fresh world.
+- 40.14: Asked for: accept a Connect Four challenge by typing and you should get
+  the text board only; accept it with the button and you should get the windows
+  only; and somebody playing in words stays in words.
+- 40.14: So the game remembers how each of the two answered. `HOWO` and `HOWX`
+  are written at the moment somebody acts — `"window"` in `panel_action`,
+  `"text"` in `command_challenge` and `command_accept` — and `begin` copies them
+  into `MODEO` and `MODEX`, which are what `draw` reads. Written at the act
+  rather than read back in `begin` because `send` queues: a handler cannot ask
+  another one anything.
+- 40.14: Per player, not per game. A terminal challenging a browser is the case
+  that proves it, and it is the case the new test plays.
+- 40.14: One rule rather than three states: a window when the mode says
+  `"window"`, words otherwise. An unset mode is therefore words, which is what a
+  game already in progress in an existing world falls back to — playable rather
+  than blank.
+- 40.14: The board in words is now `tell`ed to each person rather than `emit`ted,
+  which was the only way to leave one of two people in the same room out of it.
+  It fixes a second thing on the way: `emit` speaks into the room the *object*
+  is in, so a game put away in a folder had been announcing the board to the
+  folder. Same class of bug as 40.12, found by looking at `emit` rather than
+  reported.
+- 40.14: Watchers still get the board. Being told it is the only way to follow a
+  game you are not in from a prompt, and `the_room_is_told_what_is_happening`
+  now says so with a third person in the room rather than with a player.
+- 40.14: Bounded at a dozen, because an object is stopped after `MAX_LINES`
+  (500) and a board is eleven lines: telling forty-five people would stop the
+  game mid-move. `emit` counted one line however many heard it, so the bound is
+  new and the comment in the script says why it exists.
+- 40.14: The challenge itself still goes out both ways at once, and that is not
+  an oversight — which way somebody wants to be shown the game is only knowable
+  from the way they answer it. There is a test whose whole job is to stop
+  somebody "fixing" that later.
+- 40.14: `Watch` in the test module gained `heard`, text kept per session. The
+  old single pile cannot tell one player's log from the other's, and telling
+  them apart is the entire question here.

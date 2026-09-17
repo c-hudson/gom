@@ -8078,6 +8078,12 @@ mod tests {
         boards: std::collections::HashMap<u64, serde_json::Value>,
         /// Everything said to anybody, in order.
         said: String,
+        /// And the same again, kept apart by who heard it.
+        ///
+        /// Which matters now that the board is drawn for one player and told
+        /// to the other: a pile with everybody's lines in it cannot tell the
+        /// two apart, and telling them apart is the whole question.
+        heard: std::collections::HashMap<u64, String>,
     }
 
     impl Watch {
@@ -8103,7 +8109,10 @@ mod tests {
                         watch.boards.insert(session, event);
                     }
                 }
-                ToGate::Send { wire: Wire::Text(text), .. } => {
+                ToGate::Send { session, wire: Wire::Text(text) } => {
+                    let mine = watch.heard.entry(session).or_default();
+                    mine.push_str(&text);
+                    mine.push('\n');
                     watch.said.push_str(&text);
                     watch.said.push('\n');
                 }
@@ -8134,6 +8143,36 @@ mod tests {
         assert!(watch.boards.contains_key(&21), "Bob got no board");
         let _ = game;
         watch.said.clear();
+        watch
+    }
+
+    /// Get to a game in progress with both of them answering in words.
+    ///
+    /// Not the same journey as `playing`, and no longer the same game at the
+    /// end of it: how somebody answers the challenge is how the board reaches
+    /// them from then on, so a test that reads the board out of the room has
+    /// to have got there by typing. Two fixtures rather than one with a flag,
+    /// because these are two different things a person does.
+    fn playing_in_words(
+        h: &mut Hub,
+        rx: &mut mpsc::UnboundedReceiver<ToGate>,
+        game: Dbref,
+        ada: Dbref,
+        bob: Dbref,
+    ) -> Watch {
+        let mut watch = Watch::default();
+        let called = h.world.expect(bob).unwrap().name.clone();
+        typed(h, ada, 20, &format!("challenge {called}"));
+        absorb(rx, &mut watch);
+        typed(h, bob, 21, "accept");
+        absorb(rx, &mut watch);
+        assert_eq!(
+            h.world.attr_value(game, "STATE").unwrap_or_default(),
+            "playing",
+            "the typed challenge never started a game"
+        );
+        watch.said.clear();
+        watch.heard.clear();
         watch
     }
 
@@ -8304,8 +8343,9 @@ mod tests {
         // sit under their numbers, which on a board you play by counting
         // columns is not decoration.
         let (mut h, mut rx, game, ada, bob) = a_game();
-        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
-        play(&mut h, &mut rx, &mut watch, 20, "3");
+        let mut watch = playing_in_words(&mut h, &mut rx, game, ada, bob);
+        typed(&mut h, ada, 20, "play 3");
+        absorb(&mut rx, &mut watch);
 
         let lines: Vec<&str> = watch.said.lines().collect();
         let numbers = lines
@@ -8342,9 +8382,19 @@ mod tests {
 
     #[test]
     fn an_empty_square_is_empty_rather_than_a_dot() {
-        let (mut h, mut rx, game, ada, bob) = a_game();
-        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
-        play(&mut h, &mut rx, &mut watch, 20, "3");
+        // Both drawings of the board at once, which is why this one is played
+        // by a terminal against a browser: the text goes to whoever typed
+        // ACCEPT and the window to whoever pressed the button, so reading both
+        // in one test means one of each kind of player.
+        let (mut h, mut rx, game, ada, _bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        let asked = watch.id(21);
+        press(&mut h, 21, &asked, "accept", &[]);
+        absorb(&mut rx, &mut watch);
+        typed(&mut h, ada, 20, "play 3");
+        absorb(&mut rx, &mut watch);
         // Every square of every row, rather than one spelling of one square:
         // the message beside the board ends in a full stop, so looking for a
         // dot anywhere would pass whatever the squares held.
@@ -8360,7 +8410,7 @@ mod tests {
                 "a square is drawn with a dot: {board}"
             );
         }
-        let labels: Vec<&str> = watch.boards[&20]["items"]
+        let labels: Vec<&str> = watch.boards[&21]["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -8373,8 +8423,9 @@ mod tests {
     #[test]
     fn who_is_playing_is_shown_beside_the_board() {
         let (mut h, mut rx, game, ada, bob) = a_game();
-        let mut watch = playing(&mut h, &mut rx, game, ada, bob);
-        play(&mut h, &mut rx, &mut watch, 20, "3");
+        let mut watch = playing_in_words(&mut h, &mut rx, game, ada, bob);
+        typed(&mut h, ada, 20, "play 3");
+        absorb(&mut rx, &mut watch);
         let side = watch
             .said
             .lines()
@@ -8387,7 +8438,6 @@ mod tests {
             "the names are not beside the board: {side}"
         );
         assert!(side.contains("Ada"));
-        let _ = game;
     }
 
     #[test]
@@ -8460,6 +8510,89 @@ mod tests {
             .collect();
         assert!(buttons.contains(&"again"), "no way to start another: {buttons:?}");
         let _ = game;
+    }
+
+    // ---- One board, drawn the way each player asked for it ----
+
+    #[test]
+    fn how_the_challenge_was_answered_is_how_the_game_is_played() {
+        // Reported: accept with the button and the board arrives twice — once
+        // as a window, and again as eleven lines of text underneath it. The
+        // window and the text are the same board drawn for two different kinds
+        // of player, and which one somebody wants is exactly what they said by
+        // the way they answered: typing ACCEPT is an answer from a prompt,
+        // pressing Accept is an answer from the desktop.
+        //
+        // Played here by a terminal against a browser, because the mixed game
+        // is the one that proves it is per player rather than per game.
+        let (mut h, mut rx, game, ada, _bob) = a_game();
+        let mut watch = Watch::default();
+
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        let asked = watch.id(21);
+        press(&mut h, 21, &asked, "accept", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+
+        watch.heard.clear();
+        watch.boards.clear();
+        typed(&mut h, ada, 20, "play 4");
+        absorb(&mut rx, &mut watch);
+
+        // She answered in words, so the board is told to her — and no window
+        // is opened on somebody who is not looking at one.
+        let hers = watch.heard.get(&20).cloned().unwrap_or_default();
+        assert!(hers.contains("1 2 3 4 5 6 7 8"), "she was not told the board:\n{hers}");
+        assert!(
+            !watch.boards.contains_key(&20),
+            "a window opened on a player who is typing"
+        );
+
+        // He pressed a button, so the board is drawn for him — and not also
+        // spelled out in his log, which is the thing that was reported.
+        assert!(watch.boards.contains_key(&21), "he was not shown the board");
+        let his = watch.heard.get(&21).cloned().unwrap_or_default();
+        assert!(
+            !his.contains("1 2 3 4 5 6 7 8"),
+            "the board was told to somebody already looking at it:\n{his}"
+        );
+
+        // And it holds for the rest of the game rather than for one move:
+        // he answers from the window he is looking at, and neither of them
+        // changes places.
+        watch.heard.clear();
+        watch.boards.remove(&20);
+        play(&mut h, &mut rx, &mut watch, 21, "4");
+        assert!(
+            !watch.boards.contains_key(&20),
+            "a window opened on her later in the game"
+        );
+        let hers = watch.heard.get(&20).cloned().unwrap_or_default();
+        assert!(hers.contains("1 2 3 4 5 6 7 8"), "she stopped being told it:\n{hers}");
+        let his = watch.heard.get(&21).cloned().unwrap_or_default();
+        assert!(!his.contains("1 2 3 4 5 6 7 8"), "he started being told it:\n{his}");
+    }
+
+    #[test]
+    fn the_question_is_asked_both_ways_because_nobody_has_answered_yet() {
+        // The one place that has to do both. Which way somebody wants to be
+        // shown the game is only knowable from the way they answer, so the
+        // challenge itself goes out as a window *and* as the two words that
+        // answer it without one — otherwise a browser that never opened the
+        // window could not accept, and a terminal would never hear.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "challenge Bob");
+        absorb(&mut rx, &mut watch);
+        let _ = (game, bob);
+
+        assert!(watch.boards.contains_key(&21), "the question was not shown");
+        let his = watch.heard.get(&21).cloned().unwrap_or_default();
+        assert!(
+            his.contains("ACCEPT") && his.contains("DECLINE"),
+            "the question was not asked in words:\n{his}"
+        );
     }
 
     // ---- Playing from a terminal ----
@@ -9120,15 +9253,25 @@ mod tests {
     #[test]
     fn the_room_is_told_what_is_happening() {
         // A GUI app that only spoke to browsers would leave a terminal out of
-        // a game going on in front of it.
+        // a game going on in front of it. Which is now the watcher's case
+        // rather than the player's: the two playing are each shown the board
+        // the way they asked to be, and anybody standing in the room is told
+        // it, because being told is the only way to follow a game you are not
+        // in from a prompt.
         let (mut h, mut rx, game, ada, bob) = a_game();
+        let cara = h.create_character("Cara", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(cara, Dbref::LIMBO).unwrap();
+        h.browser_opened(22, cara, "10.0.0.3", &Config::default());
         let mut watch = playing(&mut h, &mut rx, game, ada, bob);
         play(&mut h, &mut rx, &mut watch, 20, "4");
 
-        let said = &watch.said;
+        let watched = watch.heard.get(&22).cloned().unwrap_or_default();
+        assert!(
+            watched.contains("1 2 3 4 5 6 7 8"),
+            "no board reached the onlooker:\n{watched}"
+        );
+        assert!(watched.contains('O'), "no discs in the onlooker's board:\n{watched}");
         let _ = game;
-        assert!(said.contains("1 2 3 4 5 6 7 8"), "no board reached the room:\n{said}");
-        assert!(said.contains('O'), "no discs in the room's board:\n{said}");
     }
 
     // ---- Two windows onto one character ----

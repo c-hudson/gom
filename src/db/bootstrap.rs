@@ -1259,6 +1259,10 @@ on panel_action pressed picked
     end if
     set the OFFERO of me to the actor
     set the OFFERX of me to word(1, picked)
+    -- Asked with a button, so the game comes back in a window. How somebody
+    -- answers is the whole of how they are asking to be shown it, and it is
+    -- only knowable at the moment they answer.
+    set the HOWO of me to "window"
     send "ask" to me
     tell the actor "Challenge sent. Waiting for an answer."
     emit name(the actor) && "challenges" && name(word(1, picked)) && "to Connect Four."
@@ -1278,6 +1282,7 @@ on panel_action pressed picked
     exit panel_action
   end if
   if pressed is "accept" then
+    set the HOWX of me to "window"
     send "begin" to me
     exit panel_action
   end if
@@ -1449,6 +1454,10 @@ on begin
   end if
   set the PLAYO of me to the OFFERO of me
   set the PLAYX of me to the OFFERX of me
+  -- And how each of them answered, kept for as long as the game lasts:
+  -- somebody who accepted in words is playing in words from here on.
+  set the MODEO of me to the HOWO of me
+  set the MODEX of me to the HOWX of me
   set the OFFERO of me to ""
   set the OFFERX of me to ""
   put "" into b
@@ -1475,36 +1484,70 @@ on draw
   if turn is "X" then
     put px into mover
   end if
-  emit "    ---------------    -----------------------------------"
-  repeat with r = 1 to 8
-    put "|" into line
-    repeat with c = 1 to 8
-      put word((r - 1) * 8 + c, b) into ch
-      if ch is "." then
-        put " " into ch
+  -- Who is told the board rather than shown it.
+  --
+  -- A player gets one or the other and never both, and which one was settled
+  -- by the way they answered the challenge: typing ACCEPT is an answer from a
+  -- prompt and pressing the button is an answer from the desktop, and each is
+  -- a person saying how they want to be shown the game. Everybody else nearby
+  -- is a watcher, and a watcher is told: standing in the room while two people
+  -- play is the only way to follow a game you are not in.
+  --
+  -- Told rather than emitted, which fixes a second thing along the way:
+  -- `emit` speaks into the room the *object* is in, so a game put away in a
+  -- folder was announcing the board to the folder.
+  put "" into seats
+  if the MODEO of me is not "window" then
+    put seats && po into seats
+  end if
+  if the MODEX of me is not "window" then
+    put seats && px into seats
+  end if
+  put around(po) into nearby
+  repeat with i = 1 to words(nearby)
+    put word(i, nearby) into onlooker
+    if the kind of onlooker is "player" and the connected of onlooker and onlooker is not po and onlooker is not px then
+      -- A board is eleven lines and an object is stopped after five hundred,
+      -- so the room is told a dozen deep. That is more people than ever stand
+      -- round one game, and it is a bound rather than a rule.
+      if words(seats) < 12 then
+        put seats && onlooker into seats
       end if
-      put line & ch & "|" into line
-    end repeat
-    put "" into side
-    if r is 1 then
-      put "           Connect Four" into side
     end if
-    if r is 3 then
-      put "  O:" && name(po) into side
-    end if
-    if r is 4 then
-      put "  X:" && name(px) into side
-    end if
-    if r is 6 then
-      put "  " & the MSG of me into side
-    end if
-    repeat until length(side) >= 35
-      put side & " " into side
-    end repeat
-    emit "   " & line & "  |" & side & "|"
   end repeat
-  emit "    ---------------    -----------------------------------"
-  emit "    1 2 3 4 5 6 7 8"
+  repeat with s = 1 to words(seats)
+    put word(s, seats) into reader
+    tell reader "    ---------------    -----------------------------------"
+    repeat with r = 1 to 8
+      put "|" into line
+      repeat with c = 1 to 8
+        put word((r - 1) * 8 + c, b) into ch
+        if ch is "." then
+          put " " into ch
+        end if
+        put line & ch & "|" into line
+      end repeat
+      put "" into side
+      if r is 1 then
+        put "           Connect Four" into side
+      end if
+      if r is 3 then
+        put "  O:" && name(po) into side
+      end if
+      if r is 4 then
+        put "  X:" && name(px) into side
+      end if
+      if r is 6 then
+        put "  " & the MSG of me into side
+      end if
+      repeat until length(side) >= 35
+        put side & " " into side
+      end repeat
+      tell reader "   " & line & "  |" & side & "|"
+    end repeat
+    tell reader "    ---------------    -----------------------------------"
+    tell reader "    1 2 3 4 5 6 7 8"
+  end repeat
   -- The two playing, and then whoever set this off if they are neither: a
   -- watcher who double-clicked the board, or somebody who went looking for an
   -- opponent, found nobody, and should still get the last game back with its
@@ -1517,15 +1560,24 @@ on draw
     if v is 3 then
       put the actor into who
     end if
-    -- One window each, however the three names line up. Nobody gets two.
-    put 1 into showit
+    -- One window each, however the three names line up. Nobody gets two,
+    -- and a player who answered in words gets none: they were told the board
+    -- above, and a window arriving anyway is the thing being fixed here.
+    put 0 into showit
+    if v is 1 then
+      if the MODEO of me is "window" then
+        put 1 into showit
+      end if
+    end if
     if v is 2 then
+      if the MODEX of me is "window" then
+        put 1 into showit
+      end if
       if who is po then
         put 0 into showit
       end if
     end if
     if v is 3 then
-      put 0 into showit
       if who is not po then
         if who is not px then
           put 1 into showit
@@ -1649,6 +1701,8 @@ on command_challenge who
   end if
   set the OFFERO of me to the actor
   set the OFFERX of me to found
+  -- Typed, so the game comes back in words. See panel_action above.
+  set the HOWO of me to "text"
   send "ask" to me
   tell the actor "Challenge sent. Waiting for an answer."
   emit name(the actor) && "challenges" && name(found) && "to Connect Four."
@@ -1663,6 +1717,7 @@ on command_accept ignored
     tell the actor "That challenge is not yours to accept."
     exit command_accept
   end if
+  set the HOWX of me to "text"
   send "begin" to me
 end command_accept
 
