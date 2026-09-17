@@ -288,6 +288,8 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.7 A wizard may ask for everything, which the gate had never let them
 - [x] 40.8 An emoji picker on the command line
 - [x] 40.9 The picker has a visible way out, and lands on the screen
+- [x] 40.10 The picker follows its own size, and the flags are flags
+- [x] 40.11 A panel shown again keeps the window it was already in
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4625,3 +4627,24 @@ the chore may outlive the reload that rebuilds it.
   letters of "japanese ogre", "japanese goblin" and four more, so the country
   came back behind a row of ogres. Four piles now — exact name, alias, prefix,
   contains — and each boundary is there because something came out wrong.
+- 40.11: Asked whether the calculator's script could be improved so that it did
+  not hide the window and show it again to change one character. It could not,
+  and it did not need to: the script was not the problem. A script that wants
+  to change one thing about its panel has to describe the whole panel again and
+  show it, because that is the only way GOMTalk has of saying anything about a
+  window — and `makeWindow` was rebuilding the frame for that, removing the
+  element and making another, which replays `window-in`, the fade and scale
+  every window opens with.
+- 40.11: So a panel shown again keeps its frame and only the inside is
+  replaced. No animation, no new z-index, nothing to place again, and whatever
+  the window was — minimised, filled, dragged into a corner — it still is.
+- 40.11: Not raised on a redraw, which is a behaviour change worth naming.
+  Rebuilding took a fresh z-index every time, so a board climbed over
+  everything else on the desktop a move at a time. A redraw is not an opening.
+- 40.11: Measured both ways in a browser rather than argued about. Before: the
+  panel element was replaced on every key and its z-index went 22, 24, 26, 28.
+  After: the same element throughout, z-index 22, same position, with the
+  display going 0, 1, 12, "12 +", "12 + 3", 15.
+- 40.11: It is `openPanel` that asks for this, so every script gets it —
+  Connect Four's board redraws down the same path, and so does the Approval
+  Gallery and anything anybody writes.

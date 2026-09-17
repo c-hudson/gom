@@ -4402,6 +4402,43 @@ function makeApp(ctx, saved) {
   function makeWindow(options) {
     const key = options.key;
     const existing = windows.get(key);
+
+    // A window being *redrawn* keeps its frame.
+    //
+    // A script that changes one thing about its panel says so by describing
+    // the whole panel again and showing it, because that is the only way
+    // GOMTalk has of saying anything about a window. Rebuilding the frame for
+    // that meant the element was removed and made again — which replays
+    // `window-in`, the fade and scale every window opens with. Pressing a key
+    // on the calculator made the calculator disappear and come back, sixteen
+    // times a sum.
+    //
+    // So the frame stays and only the inside is replaced: no animation, no
+    // new z-index, nothing to re-place, and whatever the window was —
+    // minimised, filled, dragged into a corner — it still is.
+    //
+    // Deliberately not raised. A redraw is not an opening, and a board that
+    // jumped over the window in front of it every time somebody moved would
+    // be worse than one that stayed where it was put.
+    if (existing && options.redraw) {
+      const body = existing.querySelector(".detail-body");
+      const title = existing.querySelector(".detail-title");
+      if (body && title) {
+        body.textContent = "";
+        title.textContent = options.title;
+        return {
+          panel: existing,
+          body: body,
+          key: key,
+          close: function () {
+            closeWindow(key);
+          },
+        };
+      }
+      // No body to fill: not a window this can be done to, so it is rebuilt
+      // below like any other.
+    }
+
     // Deleting as well as removing: without this the map only ever grows, and
     // the cascade offset below drifts further off with every window opened.
     if (existing) {
@@ -7516,6 +7553,11 @@ have a description written";
       key: "panel:" + view.id,
       title: view.title,
       className: "panel-window",
+      // A panel shown again is the same panel with something changed — a
+      // score, a board, a sum — because describing the whole thing again is
+      // the only way a script has of changing any of it. Keeping the frame is
+      // what stops that reading as the window going away and coming back.
+      redraw: true,
       // Closing by the corner cross is backing out, exactly like Cancel.
       onClose: function () {
         send({ type: "panel_action", id: view.id, button: "cancel", selection: [] });

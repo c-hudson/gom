@@ -533,6 +533,14 @@ game:
 * `ground "yellow"` paints behind the items, which is the part of the window
   above the rule the buttons sit under. The buttons keep the window's own
   ground, being the window's furniture rather than the script's picture.
+* A panel shown again keeps the window it was already in. A script that wants
+  to change one thing about its panel has to describe the whole panel and show
+  it, because that is the only way GOMTalk has of saying anything about a
+  window — so the page keeps the frame and replaces what is inside it. Without
+  that, every move of a game and every key of a sum removed the window and made
+  another, which replays the fade every window opens with: the calculator
+  appeared to vanish and come back sixteen times a sum. A redraw does not raise
+  the window either, because a redraw is not an opening.
 * A panel with nothing to choose from answers a **single click on an item**.
   With no selection to make, a click has only one thing it could mean, and a
   board is a panel you press.

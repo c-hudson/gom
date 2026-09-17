@@ -8832,6 +8832,42 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_shown_again_keeps_the_window_it_was_already_in() {
+        // Reported against the calculator: pressing a key made the window
+        // disappear and come back. It was not the script. A script that wants
+        // to change one thing about its panel has to describe the whole panel
+        // again and show it, because that is the only way GOMTalk has of
+        // saying anything about a window — and rebuilding the frame for that
+        // removed the element and made another, which replays `window-in`,
+        // the fade and scale every window opens with. Sixteen times a sum.
+        let js = asset("app.js");
+        let make = body_of(&js, "function makeWindow(options) {");
+        assert!(
+            make.contains("options.redraw"),
+            "a window is rebuilt however it was asked for: {make:.600}"
+        );
+        // The frame is kept and the inside replaced, which is the whole of it.
+        assert!(
+            make.contains("body.textContent = \"\";"),
+            "a redraw does not empty what it is replacing: {make:.600}"
+        );
+        // And the panels ask for it. Every other window on this desktop is
+        // opened once and closed once; a panel is the one that redraws.
+        let open = body_of(&js, "function openPanel(view) {");
+        assert!(open.contains("redraw: true"), "a panel still rebuilds: {open:.400}");
+
+        // Not raised on a redraw. Rebuilding took a new z-index every time,
+        // so a board climbed over everything else on the desktop a move at a
+        // time — and a redraw is not an opening.
+        let before = make.find("options.redraw").expect("no redraw");
+        let bump = make.find("++topmost").unwrap_or(usize::MAX);
+        assert!(
+            before < bump,
+            "the redraw path goes through the z-index bump: {make:.600}"
+        );
+    }
+
+    #[test]
     fn a_flag_is_the_flag_rather_than_two_letters() {
         // Reported: the Flags tab was a grid of letter tiles, which tells
         // nobody what pressing one would send. A flag is not a character — it
