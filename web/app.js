@@ -6319,6 +6319,12 @@ have a description written";
             needsAClick = false;
             drawSound();
           }
+          // The screen is only put over a window while it is holding that
+          // window's video, and which video it is holding changes here. 1 is
+          // playing and 3 is buffering: both mean the new one has arrived, and
+          // without this the picture stayed parked in the corner until
+          // something else happened to move a window.
+          if (event.data === 1 || event.data === 3) fitScreens();
           // 0 is ended. Said rather than decided, exactly as the audio element
           // says it: the server ignores a report about a track that is no
           // longer the one playing.
@@ -6735,15 +6741,34 @@ have a description written";
   }
 
   /**
-   * Whether the screen has anything in it worth covering the stage with.
+   * Whether the screen is holding *this* track, and so worth covering the
+   * stage with.
    *
-   * An engine that has never been asked for anything is an empty black box.
+   * This asked whether the engine existed, which is not the same question and
+   * is the bug a new media object arrived with: the screen is one iframe
+   * reused by every media window, `stopTube` only pauses it, and a paused
+   * player keeps the frame of whatever it showed last. So opening a second
+   * jukebox moved the first one's video into its window \u2014 and suppressed the
+   * poster for the video it was actually about, because a poster is only
+   * drawn where the screen has nothing to put over it.
+   *
+   * An engine that has never been asked for anything is an empty black box,
+   * which is the case this got right and still does.
    */
   function screenHasSomething(track) {
     if (!track) return false;
-    if (youtubeId(track)) return !!tubePlayer;
-    if (vimeoId(track)) return !!vimeoPlayer;
-    return !!(videoBox && videoBox.src);
+    const tube = youtubeId(track);
+    if (tube) {
+      if (!tubePlayer || !tubeReady || !tubePlayer.getVideoData) return false;
+      const showing = tubePlayer.getVideoData();
+      return !!showing && showing.video_id === tube;
+    }
+    const vimeo = vimeoId(track);
+    if (vimeo) return !!vimeoPlayer && vimeoFor === vimeo;
+    if (!videoBox || !videoBox.src) return false;
+    // As the browser resolves it, or a relative `/sound/5` would never equal
+    // the absolute address the element reports back.
+    return videoBox.src === new URL(track.src, location.href).href;
   }
 
   /** Every media window: shape its hole, then put the screen over it. */

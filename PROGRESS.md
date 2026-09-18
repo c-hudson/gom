@@ -294,6 +294,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.13 A portrait in a list is icon-sized, and the name has room
 - [x] 40.14 The board is drawn the way each player answered the challenge
 - [x] 40.15 A name is reached by any part of it, nearest part first
+- [x] 40.16 A media window shows its own video, and wears it as its icon
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4776,3 +4777,34 @@ the chore may outlive the reload that rebuilds it.
   than refusing. Dropping takes the first of the group, as it always has;
   `candidates` is what reports a tie, and it is what the commands that cannot
   be undone ask.
+- 40.16: Reported: a newly made media object showed another object's picture
+  rather than blank or the still for the YouTube address it had been given.
+- 40.16: It was `screenHasSomething`, which asked whether the engine *existed*
+  rather than what it was holding. The screen is one box outside the desktop
+  positioned over a hole in whichever media window is current — an iframe
+  cannot be re-parented without reloading — and `stopTube` only pauses their
+  player, which keeps the frame of the last video. So a second jukebox opened
+  while the first was playing had the first one's video moved over it, and its
+  own poster suppressed, because a poster is only drawn where the screen has
+  nothing to put there.
+- 40.16: Asked properly now: `getVideoData().video_id` for YouTube, `vimeoFor`
+  for Vimeo, and our own element's `src` against the track's. All three had the
+  same shape of bug; only YouTube's was reported.
+- 40.16: Which video their player holds changes at `onStateChange`, so that is
+  where the screen is placed again — without it, tightening the question left
+  the picture parked in the corner while something played.
+- 40.16: Reproduced in a real browser before the change and after it, two media
+  objects and two videos. Before: opening the second parked nothing, moved the
+  screen to 165,131 over the second window, and left both posters hidden.
+  After: the screen parks (opacity 0), the second window shows its own
+  `aqz-KE-bpKQ` still, and the first window's hole hides.
+- 40.16: And the second half of the ask: a media object wears its video's still
+  as its icon, after `ICON` and `PICTURE`, so the icon and the window agree.
+  `icon_for` takes the world now, because a playlist is not on the object alone.
+- 40.16: The cost is stated in the README rather than buried: the still comes
+  from Google, and an icon tells them which videos are in a room anybody is
+  standing in, where the poster only told them what somebody had opened. An
+  `ICON` of your own wins, which is the way out.
+- 40.16: The approval queue is excluded. It is a media object whose playlist is
+  everything waiting to be judged, so it would wear whichever video was at the
+  front of a queue, and change under somebody as they worked through it.

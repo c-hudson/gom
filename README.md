@@ -696,6 +696,41 @@ drift from what actually compiles — and because the lexer needs no world, the
 **gate** answers for it and colour keeps working while `@reload` is replacing
 the world underneath you.
 
+## The media window
+
+An object is a jukebox because its `VIEW` says `media`, and nothing else — set
+the same attribute on a shoebox and you have a jukebox in a shoebox. Its `TEXT`
+is the playlist, one web address to a line, and things dropped into it are
+entries too. A room plays one thing at a time, so starting something replaces
+whatever the room had, and everybody standing there hears it at the same
+moment.
+
+Anything with a picture plays in a box that lives **outside** the desktop and is
+positioned over a hole in the media window. Not inside it: re-parenting an
+iframe reloads it, so a picture that moved house when a window opened would
+start the track again, and every window is torn down on a desktop swap. The
+cost is that the two are kept in step by hand, and that is where a reported bug
+lived — the box is one screen shared by every media window, and pausing their
+player leaves the frame of whatever it last showed. Asked only whether the
+player *existed*, a second jukebox opened while the first was playing got the
+first one's video in its window, and its own poster was suppressed to make room
+for it. The question is now what the screen is actually holding.
+
+With nothing started, a window shows a **still** of what would play first.
+YouTube publishes one for every video at a plain address, which is a great deal
+less than their player — a script, a frame, and an ongoing conversation with
+their servers for somebody who has done nothing but open a window.
+
+**And a media object wears that still as its icon**, after `ICON` and
+`PICTURE`, so something you dropped a video into looks like the video rather
+than like a letter in a box. Worth knowing what it costs: that still is fetched
+from Google, and where the window's poster told them which video somebody was
+looking at, an icon tells them which videos are in a room anybody is standing
+in. An owner who would rather not can set an `ICON`, which wins. The approval
+queue is left out of this on purpose — it is a player whose playlist is
+everything waiting to be judged, so it would wear whichever video happened to
+be at the front of a queue.
+
 ## Windows a script can open
 
 When all a script has to do is *say* one thing, `alert` says it in a window

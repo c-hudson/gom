@@ -2393,6 +2393,47 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_is_only_put_over_a_window_holding_its_own_video() {
+        // Reported against a media object somebody had just made: its window
+        // showed another object's video, rather than its own poster or
+        // nothing. The screen is one iframe reused by every media window \u2014
+        // re-parenting one reloads it, so it is positioned over a hole instead
+        // of living in it \u2014 and `stopTube` only pauses their player, which
+        // keeps the frame of whatever it showed last. This asked whether the
+        // engine *existed*, so a paused video counted as something worth
+        // covering the new window with, and suppressed the poster for the
+        // video that window was actually about.
+        let js = asset("app.js");
+        let has = body_of(&js, "function screenHasSomething(track) {");
+        assert!(
+            has.contains("getVideoData"),
+            "their player is not asked which video it is holding: {has:.600}"
+        );
+        assert!(
+            !has.contains("return !!tubePlayer;"),
+            "the existence of their player still counts as a picture: {has:.600}"
+        );
+        assert!(
+            !has.contains("return !!vimeoPlayer;"),
+            "the existence of Vimeo's player still counts as a picture: {has:.600}"
+        );
+        // Our own element too: a source left on it from the last track is the
+        // same bug wearing a different engine.
+        assert!(
+            has.contains("videoBox.src ==="),
+            "our own element is not asked what it is holding: {has:.600}"
+        );
+
+        // And the moment their player changes which video it holds is the
+        // moment the picture has to be placed again. Without this it stays
+        // parked in the corner until something else happens to move a window.
+        assert!(
+            code_only(&js).contains("if (event.data === 1 || event.data === 3) fitScreens();"),
+            "nothing places the picture when the engine's video changes"
+        );
+    }
+
+    #[test]
     fn anything_hidden_by_the_attribute_says_so_in_the_stylesheet() {
         // A trap worth a test of its own. The browser hides `[hidden]` with a
         // rule of its own, and *any* author rule saying `display` beats it —

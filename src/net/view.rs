@@ -602,7 +602,7 @@ pub fn room_view_with(
             } else {
                 "thing"
             },
-            icon: icon_for(o),
+            icon: icon_for(world, o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
             at: Spot::of(o),
@@ -833,7 +833,7 @@ pub fn object_view(
             dbref: o.id.as_i64(),
             name: o.name.clone(),
             kind: if o.otype == ObjType::Player { "player" } else { "thing" },
-            icon: icon_for(o),
+            icon: icon_for(world, o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
             at: Spot::of(o),
@@ -861,7 +861,7 @@ pub fn object_view(
         owner: world
             .get(object.owner)
             .map_or_else(String::new, |o| o.name.clone()),
-        icon: icon_for(object),
+        icon: icon_for(world, object),
         size: icon_size(world, target),
         frame: Frame::of(object),
         picture: versioned(object, object.attr_value(picture_attr(object)).unwrap_or_default()),
@@ -945,7 +945,7 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             dbref: o.id.as_i64(),
             name: o.name.clone(),
             kind: "thing",
-            icon: icon_for(o),
+            icon: icon_for(world, o),
             size: icon_size(world, o.id),
             frame: Frame::of(o),
             // The shortcut bar lays itself out, so a place on the desktop is
@@ -1458,13 +1458,53 @@ fn picture_attr(object: &crate::db::object::Object) -> &'static str {
     }
 }
 
-fn icon_for(object: &crate::db::object::Object) -> String {
+fn icon_for(world: &World, object: &crate::db::object::Object) -> String {
     let icon = object.attr_value("ICON").unwrap_or_default();
     if !icon.trim().is_empty() {
         return versioned(object, &small_enough(object, icon));
     }
     let picture = object.attr_value("PICTURE").unwrap_or_default();
-    versioned(object, &small_enough(object, picture))
+    if !picture.trim().is_empty() {
+        return versioned(object, &small_enough(object, picture));
+    }
+    media_still(world, object)
+}
+
+/// The still a media object wears when it has no picture of its own.
+///
+/// A jukebox with a video in it looks like a letter in a box, which says
+/// nothing about what is in it. It has a picture already: YouTube publishes
+/// one for every video at a plain address, and the media window is drawing
+/// exactly that as the poster behind the hole \u2014 so the icon and the window
+/// agree, and a thing somebody dropped a video into looks like the video.
+///
+/// Last, after `ICON` and `PICTURE`. Somebody who has given a thing a picture
+/// has said what it looks like, and its playlist does not get to argue.
+///
+/// **This is a request to Google for anybody standing in the room**, where the
+/// poster was one for anybody who opened the window. It says which video is
+/// there without anybody having looked at it. That is the whole of what it
+/// costs; an owner who would rather not can set an `ICON`, which wins.
+///
+/// The approval queue is left out. It is a player whose playlist is everything
+/// waiting to be judged, so its icon would be whichever video happened to be
+/// first in a queue, which is nobody's idea of what that object is.
+fn media_still(world: &World, object: &crate::db::object::Object) -> String {
+    if !crate::net::music::is_player(world, object.id)
+        || crate::net::music::is_queue(world, object.id)
+    {
+        return String::new();
+    }
+    for track in crate::net::music::playlist(world, object.id) {
+        if track.waiting {
+            continue;
+        }
+        let (kind, id) = crate::net::music::kind_of(&track.src, track.video);
+        if kind == "youtube" {
+            return format!("https://img.youtube.com/vi/{id}/hqdefault.jpg");
+        }
+    }
+    String::new()
 }
 
 /// The thumbnail of an uploaded picture, when a thumbnail would do.
@@ -1571,7 +1611,7 @@ mod tests {
         crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
         let lamp = pictured(&mut world, "brass lamp");
 
-        let icon = icon_for(world.get(lamp).unwrap());
+        let icon = icon_for(&world, world.get(lamp).unwrap());
         assert!(
             icon.starts_with(&format!("/picture/{}/thumb", lamp.as_i64())),
             "an icon still fetches the whole picture: {icon}"
@@ -1599,7 +1639,7 @@ mod tests {
         crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
         let old = pictured(&mut world, "old lamp");
         world.set_attr_internal(old, "_PIC_THUMB", "").unwrap();
-        let icon = icon_for(world.get(old).unwrap());
+        let icon = icon_for(&world, world.get(old).unwrap());
         assert!(!icon.contains("/thumb"), "{icon}");
     }
 
@@ -1614,7 +1654,7 @@ mod tests {
             .set_attr_internal(id, "ICON", "/assets/backgrounds/library.jpg")
             .unwrap();
         assert_eq!(
-            icon_for(world.get(id).unwrap()),
+            icon_for(&world, world.get(id).unwrap()),
             "/assets/backgrounds/library.jpg"
         );
     }
@@ -1628,20 +1668,20 @@ mod tests {
         crate::db::bootstrap::bootstrap(&mut world, Some("opensesame")).unwrap();
         let big = pictured(&mut world, "big lamp");
         world.set_attr_internal(big, "ICON_SIZE", "512").unwrap();
-        assert!(!icon_for(world.get(big).unwrap()).contains("/thumb"));
+        assert!(!icon_for(&world, world.get(big).unwrap()).contains("/thumb"));
 
         // Zoomed in far enough to draw past the thumbnail's edge, likewise.
         let zoomed = pictured(&mut world, "zoomed lamp");
         world.set_attr_internal(zoomed, "ICON_SIZE", "64").unwrap();
         world.set_attr_internal(zoomed, "ZOOM", "400").unwrap();
-        assert!(!icon_for(world.get(zoomed).unwrap()).contains("/thumb"));
+        assert!(!icon_for(&world, world.get(zoomed).unwrap()).contains("/thumb"));
 
         // But the ordinary icon, and a moderately larger one, still do.
         let plain = pictured(&mut world, "plain lamp");
-        assert!(icon_for(world.get(plain).unwrap()).contains("/thumb"));
+        assert!(icon_for(&world, world.get(plain).unwrap()).contains("/thumb"));
         let middling = pictured(&mut world, "middling lamp");
         world.set_attr_internal(middling, "ICON_SIZE", "128").unwrap();
-        assert!(icon_for(world.get(middling).unwrap()).contains("/thumb"));
+        assert!(icon_for(&world, world.get(middling).unwrap()).contains("/thumb"));
     }
 
     #[test]
@@ -2387,9 +2427,9 @@ mod tests {
         w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T00:00:00Z").unwrap();
         w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
 
-        let blurred = icon_for(w.get(thing).unwrap());
+        let blurred = icon_for(&w, w.get(thing).unwrap());
         w.set_attr_internal(thing, "_PIC_STATE", "approved").unwrap();
-        let approved = icon_for(w.get(thing).unwrap());
+        let approved = icon_for(&w, w.get(thing).unwrap());
 
         assert_ne!(
             blurred, approved,
@@ -2397,6 +2437,71 @@ mod tests {
         );
         // Still the same picture, and still the address the server routes.
         assert!(approved.starts_with("/picture/7?"), "{approved}");
+    }
+
+    #[test]
+    fn a_media_object_wears_its_video_as_its_icon() {
+        // Asked for: once a media object has a picture of what is in it, that
+        // is its icon. A jukebox drawn as a letter in a box says nothing about
+        // what is in it, and the picture already existed \u2014 the media window
+        // draws exactly this as the poster behind the hole.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        let box_ = w.create(ObjType::Thing, "Jukebox", Dbref::GOD).unwrap();
+        w.move_to(box_, Dbref::LIMBO).unwrap();
+
+        // Nothing yet: a thing that is not a media object at all, and one that
+        // is with nothing in it. Neither invents a picture.
+        assert_eq!(icon_for(&w, w.get(box_).unwrap()), "");
+        w.set_attr_internal(box_, "VIEW", "media").unwrap();
+        assert_eq!(icon_for(&w, w.get(box_).unwrap()), "");
+
+        w.set_attr_internal(
+            box_,
+            "TEXT",
+            "# a line that is not an address, which is skipped\n\
+             https://www.youtube.com/watch?v=dQw4w9WgXcQ\n",
+        )
+        .unwrap();
+        assert_eq!(
+            icon_for(&w, w.get(box_).unwrap()),
+            "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        );
+
+        // A picture of its own wins. Somebody who has said what a thing looks
+        // like has said it, and its playlist does not get to argue.
+        w.set_attr_internal(box_, "PICTURE", "/assets/backgrounds/tavern.jpg").unwrap();
+        assert_eq!(
+            icon_for(&w, w.get(box_).unwrap()),
+            "/assets/backgrounds/tavern.jpg"
+        );
+        // And an icon of its own wins over both.
+        w.set_attr_internal(box_, "ICON", "/assets/backgrounds/library.jpg").unwrap();
+        assert_eq!(
+            icon_for(&w, w.get(box_).unwrap()),
+            "/assets/backgrounds/library.jpg"
+        );
+    }
+
+    #[test]
+    fn the_approval_queue_does_not_wear_whatever_is_first_in_it() {
+        // It is a media object whose playlist is everything waiting to be
+        // judged, so the rule above would dress it as whichever video happened
+        // to be at the front of a queue. That is nobody's idea of what that
+        // object is, and it would change under them as they worked.
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        crate::db::bootstrap::seed_admin_tools(&mut w);
+        let queue = w
+            .iter()
+            .find(|o| crate::net::music::is_queue(&w, o.id))
+            .map(|o| o.id)
+            .expect("no approval queue was seeded");
+        w.set_attr_internal(queue, "TEXT", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            .unwrap();
+        assert_eq!(icon_for(&w, w.get(queue).unwrap()), "");
     }
 
     #[test]
@@ -2409,10 +2514,10 @@ mod tests {
         w.set_attr_internal(thing, "PICTURE", "/picture/7").unwrap();
         w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
         w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T00:00:00Z").unwrap();
-        let before = icon_for(w.get(thing).unwrap());
+        let before = icon_for(&w, w.get(thing).unwrap());
 
         w.set_attr_internal(thing, "_PIC_AT", "2026-09-01T09:00:00Z").unwrap();
-        assert_ne!(before, icon_for(w.get(thing).unwrap()));
+        assert_ne!(before, icon_for(&w, w.get(thing).unwrap()));
     }
 
     #[test]
@@ -2427,7 +2532,7 @@ mod tests {
         w.set_attr_internal(thing, "PICTURE", "/assets/backgrounds/tavern.jpg")
             .unwrap();
         assert_eq!(
-            icon_for(w.get(thing).unwrap()),
+            icon_for(&w, w.get(thing).unwrap()),
             "/assets/backgrounds/tavern.jpg"
         );
     }
@@ -2442,7 +2547,7 @@ mod tests {
         let thing = w.create(ObjType::Thing, "Portrait", Dbref::GOD).unwrap();
         w.set_attr_internal(thing, "PICTURE", "/picture/7").unwrap();
         w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
-        let url = icon_for(w.get(thing).unwrap());
+        let url = icon_for(&w, w.get(thing).unwrap());
         assert!(!url.contains("pending"), "{url}");
         assert!(!url.contains("approved"), "{url}");
     }
