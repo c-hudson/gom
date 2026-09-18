@@ -320,6 +320,32 @@ pub fn is_reserved_attr_name(name: &str) -> bool {
     name.trim_start().starts_with('_')
 }
 
+/// How near a typed name came to one a thing answers to.
+///
+/// Ordered nearest first, which is the order they are tried in and the whole
+/// of what the ordering means: a thing called `shadow` is what `shadow`
+/// reaches, a `shadowbox` is what it reaches when nothing is called that, and
+/// a `theshadow` is what it reaches when nothing is called that either.
+///
+/// The three do not overlap. Each name is placed at the nearest degree it
+/// reaches and at no other, so a tie between two things at one degree is a
+/// tie a looser degree cannot break — which is what stops `shadow` picking a
+/// `shadowbox` in the room over the two things called `shadow` in your hands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Closeness {
+    /// The whole of one of its names: `shadow` for a `Shadow`.
+    Exact,
+    /// The start of a word of one of its names: `lamp` for a `Brass Lamp`.
+    Start,
+    /// Anywhere inside one of its names: `shadow` for a `theshadow`.
+    Inside,
+}
+
+impl Closeness {
+    /// Nearest first, for walking the degrees in the order they are preferred.
+    pub const ALL: [Closeness; 3] = [Closeness::Exact, Closeness::Start, Closeness::Inside];
+}
+
 /// Everything in the world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Object {
@@ -387,37 +413,46 @@ impl Object {
         }
     }
 
+    /// How near a typed name came to one of the names this thing answers to.
+    ///
+    /// `None` when it did not reach it at all. The nearest of every name and
+    /// alias, so a thing called `Brass Lamp` with the alias `lamp` is reached
+    /// exactly by the alias rather than approximately by the name.
+    pub fn how_close(&self, name: &str) -> Option<Closeness> {
+        let want = name.trim().to_lowercase();
+        if want.is_empty() {
+            return None;
+        }
+        let mut best: Option<Closeness> = None;
+        for candidate in self.all_names() {
+            // Folded once per name rather than compared byte by byte. The
+            // hand-rolled version this replaces sliced `word[..want.len()]`,
+            // which panics when that lands inside a character: a thing whose
+            // name began with an accented letter and somebody typing one
+            // letter at it was enough to bring the command down.
+            let candidate = candidate.to_lowercase();
+            let near = if candidate == want {
+                Closeness::Exact
+            } else if candidate.split_whitespace().any(|word| word.starts_with(&want)) {
+                Closeness::Start
+            } else if candidate.contains(&want) {
+                Closeness::Inside
+            } else {
+                continue;
+            };
+            best = Some(best.map_or(near, |had| had.min(near)));
+            if best == Some(Closeness::Exact) {
+                break;
+            }
+        }
+        best
+    }
+
     /// Does this object answer to `name`? Matches the name or any alias,
     /// case-insensitively. This is how `north`, `n` and `Oak Door` all reach
     /// the same exit.
     pub fn matches_name(&self, name: &str) -> bool {
-        let want = name.trim();
-        if want.is_empty() {
-            return false;
-        }
-        if self.name.eq_ignore_ascii_case(want) {
-            return true;
-        }
-        self.aliases.iter().any(|a| a.eq_ignore_ascii_case(want))
-    }
-
-    /// A looser match, used only when nothing matched exactly.
-    ///
-    /// `lamp` finds a `Brass Lamp`, because any word of any name may be
-    /// matched by its prefix. Kept separate from [`Object::matches_name`] so
-    /// callers can try every candidate exactly before settling for a near
-    /// miss — otherwise a thing actually called `lamp` could lose to a
-    /// `Brass Lamp` that merely happened to come first.
-    pub fn matches_name_partially(&self, name: &str) -> bool {
-        let want = name.trim();
-        if want.is_empty() {
-            return false;
-        }
-        self.all_names().any(|candidate| {
-            candidate
-                .split_whitespace()
-                .any(|word| word.len() >= want.len() && word[..want.len()].eq_ignore_ascii_case(want))
-        })
+        self.how_close(name) == Some(Closeness::Exact)
     }
 
     /// Every name this object answers to, primary name first.

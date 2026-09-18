@@ -361,6 +361,35 @@ answers its own clicks.
 
 Your own window also offers to change your password.
 
+## Naming a thing at the prompt
+
+Three degrees, tried in order, and the first that finds anything is the answer:
+
+| typed | reaches |
+|---|---|
+| `shadow` | a thing called **Shadow** |
+| `shadow` | a **shadowbox**, when nothing is called `shadow` |
+| `shadow` | a **theshadow**, when nothing is called that either |
+
+The whole of a name or an alias, then the start of any word in one, then
+anywhere inside one. The third degree was not there and a thing called
+`theshadow` was the result: one word, starting with `the`, so no part of its
+own name would reach it and `drop shadow` did nothing.
+
+Order matters more than the third degree does. Something called exactly what
+you typed beats something that merely begins with it, which beats something
+that merely contains it — so adding "anywhere inside" at the end takes nothing
+away from the two stricter questions asked before it. The degrees do not
+overlap, either: a name is placed at the nearest degree it reaches and at no
+other, which is what stops a `shadowbox` in the room being chosen over two
+things called `shadow` in your hands. Two of those are a tie, and a tie is
+something you settle by saying more — or by saying `#17`, which is never a tie
+and is the way out of one.
+
+Nearness of name is asked before nearness of place. A thing actually called
+`lamp` on the floor beats a `Brass Lamp` in your hands, or a name typed in full
+would lose to one that merely happened to be closer to hand.
+
 ## Renaming
 
 The properties window opens with the object's name in a field, for anyone who

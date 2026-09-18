@@ -465,12 +465,13 @@ fn holding(ctx: &Ctx<'_>, target: Dbref, name: &str) -> String {
 /// something you own and put elsewhere is unhelpful.
 fn owned_named(ctx: &Ctx<'_>, name: &str) -> Option<Dbref> {
     let actor = ctx.actor;
-    let mine: Vec<&crate::db::object::Object> =
-        ctx.world.iter().filter(|o| o.owner == actor).collect();
-    mine.iter()
-        .find(|o| o.matches_name(name))
-        .or_else(|| mine.iter().find(|o| o.matches_name_partially(name)))
+    let mine: Vec<Dbref> = ctx
+        .world
+        .iter()
+        .filter(|o| o.owner == actor)
         .map(|o| o.id)
+        .collect();
+    crate::cmd::look::nearest(ctx.world, &mine, name).first().copied()
 }
 
 /// Change your own password.

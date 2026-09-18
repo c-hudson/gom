@@ -36,20 +36,14 @@ pub static COMMANDS: &[Command] = &[
 
 /// Something the actor is carrying, by name.
 ///
-/// Exact first, then a near miss — the same order `look` uses, so `lamp` finds
-/// a `Brass Lamp` here exactly as it does everywhere else.
+/// The same degrees of nearness `look` uses and in the same order, so `lamp`
+/// finds a `Brass Lamp` here exactly as it does everywhere else — and
+/// `shadow` finds a `theshadow`, which is what it did not do: dropping
+/// something needed the start of one of its words, and a name run together
+/// has only the one word.
 fn carried(ctx: &Ctx<'_>, name: &str) -> Option<Dbref> {
-    let held = &ctx.world.get(ctx.actor)?.contents;
-    held.iter()
-        .copied()
-        .find(|id| ctx.world.get(*id).is_some_and(|o| o.matches_name(name)))
-        .or_else(|| {
-            held.iter().copied().find(|id| {
-                ctx.world
-                    .get(*id)
-                    .is_some_and(|o| o.matches_name_partially(name))
-            })
-        })
+    let held = ctx.world.get(ctx.actor)?.contents.clone();
+    look::nearest(ctx.world, &held, name).first().copied()
 }
 
 fn cmd_take(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
@@ -294,6 +288,28 @@ mod tests {
 
         assert_eq!(said(&mut w, &p, alice, "drop lamp"), "You drop Brass Lamp.");
         assert_eq!(w.get(lamp).unwrap().location, Dbref::LIMBO);
+    }
+
+    #[test]
+    fn a_name_run_together_can_be_dropped_by_a_word_in_it() {
+        // Reported exactly like this: `drop shadow` and nothing happened,
+        // with a thing called `theshadow` in hand. Dropping had a matcher of
+        // its own \u2014 the whole name, then the start of a word \u2014 and a name with
+        // no spaces in it has one word, which starts with "the".
+        let (mut w, p, alice, _, _) = scene();
+        let shadow = w.create(ObjType::Thing, "theshadow", alice).unwrap();
+        w.set_home(shadow, Dbref::LIMBO).unwrap();
+        w.move_to(shadow, alice).unwrap();
+        assert_eq!(said(&mut w, &p, alice, "drop shadow"), "You drop theshadow.");
+        assert_eq!(w.get(shadow).unwrap().location, Dbref::LIMBO);
+
+        // And the order still holds in the hand as it does in the room: what
+        // begins with the word beats what merely contains it.
+        let box_ = w.create(ObjType::Thing, "shadowbox", alice).unwrap();
+        w.set_home(box_, Dbref::LIMBO).unwrap();
+        w.move_to(box_, alice).unwrap();
+        w.move_to(shadow, alice).unwrap();
+        assert_eq!(said(&mut w, &p, alice, "drop shadow"), "You drop shadowbox.");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! calls [`show_room`] rather than reimplementing the description.
 
 use super::{Command, Ctx, CmdResult, fail};
-use crate::db::object::{Dbref, ObjType};
+use crate::db::object::{Closeness, Dbref, ObjType};
 use crate::db::world::World;
 
 pub static COMMANDS: &[Command] = &[Command {
@@ -30,9 +30,11 @@ fn cmd_look(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 /// what is lying about, then the ways out. Carrying beats lying about so that
 /// `look lamp` describes your own lamp rather than someone else's.
 ///
-/// Every candidate is tried for an exact name first, and only then for a
-/// partial one. Otherwise a thing actually named `lamp` could lose to a
-/// `Brass Lamp` that merely happened to be nearer.
+/// Every candidate is tried for the whole name first, then for the start of
+/// one of its words, then for anything inside one — so `shadow` is a `Shadow`
+/// before it is a `shadowbox`, and a `shadowbox` before it is a `theshadow`.
+/// Otherwise a thing actually named `lamp` could lose to a `Brass Lamp` that
+/// merely happened to be nearer.
 ///
 /// The first of [`candidates`], which is where the searching actually happens.
 /// When two things tie exactly — same place, matched the same way — this picks
@@ -48,9 +50,10 @@ pub fn resolve(world: &World, actor: Dbref, name: &str) -> Option<Dbref> {
 /// Empty when nothing answers to it, and longer than one only when the tie is
 /// a genuine one: two things in the same place, matched the same way, with
 /// nothing in the rules to separate them. The orderings [`resolve`] applies —
-/// nearest first, exact before partial — are decisions rather than coin
-/// tosses, so a lamp you are carrying and a lamp on the floor come back as one
-/// answer, not as an ambiguity.
+/// nearest first, and the whole name before the start of a word before
+/// anything inside one — are decisions rather than coin tosses, so a lamp you
+/// are carrying and a lamp on the floor come back as one answer, not as an
+/// ambiguity.
 ///
 /// Which makes this the thing to ask before doing something irreversible. A
 /// command that destroys should not pick between two identical names on the
@@ -80,19 +83,16 @@ pub fn candidates(world: &World, actor: Dbref, name: &str) -> Vec<Dbref> {
         return vec![dbref];
     }
 
-    // Nearest first, and within that, exact before partial. The first group
-    // with anything in it is the answer — everything in that group, because
-    // within a group there is nothing left to choose by.
-    for exact in [true, false] {
-        let hit = |id: &&Dbref| {
-            world.get(**id).is_some_and(|o| {
-                if exact {
-                    o.matches_name(name)
-                } else {
-                    o.matches_name_partially(name)
-                }
-            })
-        };
+    // How near the name came first, and within that, how near the thing is.
+    // The first group with anything in it is the answer — everything in that
+    // group, because within a group there is nothing left to choose by.
+    //
+    // Nearness of name outranks nearness of place, which is the older of the
+    // two decisions here: a thing actually called `lamp` on the floor beats a
+    // `Brass Lamp` in your hands, or a name typed in full would lose to one
+    // that merely happened to be closer to hand.
+    for near in Closeness::ALL {
+        let hit = |id: &&Dbref| world.get(**id).and_then(|o| o.how_close(name)) == Some(near);
         let Some(carrier) = world.get(actor) else {
             return Vec::new();
         };
@@ -110,6 +110,27 @@ pub fn candidates(world: &World, actor: Dbref, name: &str) -> Vec<Dbref> {
         let ways: Vec<Dbref> = room.exits.iter().filter(hit).copied().collect();
         if !ways.is_empty() {
             return ways;
+        }
+    }
+    Vec::new()
+}
+
+/// The things in a list a typed name comes nearest to.
+///
+/// For the lookups that search one place rather than the room and everything
+/// in it: what somebody is carrying, or everything they own. The degrees of
+/// [`Closeness`] in order, and the first that names anything at all is the
+/// answer — one thing back is a name that was understood, and several is a
+/// tie the person has to settle by saying more.
+pub fn nearest(world: &World, among: &[Dbref], name: &str) -> Vec<Dbref> {
+    for near in Closeness::ALL {
+        let group: Vec<Dbref> = among
+            .iter()
+            .copied()
+            .filter(|id| world.get(*id).and_then(|o| o.how_close(name)) == Some(near))
+            .collect();
+        if !group.is_empty() {
+            return group;
         }
     }
     Vec::new()
@@ -288,6 +309,84 @@ mod tests {
 
         // And nothing at all is nothing, not an ambiguity.
         assert!(candidates(&w, alice, "nothing like that").is_empty());
+    }
+
+    #[test]
+    fn a_name_run_together_is_still_reached_by_a_word_in_it() {
+        // Reported: `drop shadow` would not drop a thing called `theshadow`.
+        // Matching had two degrees, the whole name and the start of a word,
+        // and a name run together has exactly one word which starts with
+        // something else. So the name was unreachable by any part of itself,
+        // which for a thing somebody had named is a thing they cannot refer
+        // to.
+        let (mut w, alice, _) = scene();
+        let here = w.get(alice).unwrap().location;
+        let shadow = w.create(ObjType::Thing, "theshadow", alice).unwrap();
+        w.move_to(shadow, here).unwrap();
+        assert_eq!(candidates(&w, alice, "shadow"), vec![shadow]);
+        // Held as well as lying about, because dropping searches only what is
+        // in your hands and had a matcher of its own.
+        w.move_to(shadow, alice).unwrap();
+        assert_eq!(candidates(&w, alice, "shadow"), vec![shadow]);
+        assert_eq!(nearest(&w, &[shadow], "shadow"), vec![shadow]);
+
+        // Case is no more a barrier here than anywhere else.
+        assert_eq!(candidates(&w, alice, "SHADOW"), vec![shadow]);
+        // And it is the inside of the name, not a name that merely shares a
+        // letter with it.
+        assert!(candidates(&w, alice, "lantern").is_empty());
+    }
+
+    #[test]
+    fn the_nearest_degree_that_names_one_thing_is_the_answer() {
+        // The order matters as much as the third degree does: adding "any
+        // name with this inside it" to the end is only safe because the two
+        // stricter degrees are asked first and answered separately.
+        let (mut w, alice, _) = scene();
+        let here = w.get(alice).unwrap().location;
+        let inside = w.create(ObjType::Thing, "theshadow", alice).unwrap();
+        let start = w.create(ObjType::Thing, "shadowbox", alice).unwrap();
+        w.move_to(inside, here).unwrap();
+        w.move_to(start, here).unwrap();
+        // The one that begins with it, and only that one.
+        assert_eq!(candidates(&w, alice, "shadow"), vec![start]);
+
+        // And the whole name beats both.
+        let exact = w.create(ObjType::Thing, "shadow", alice).unwrap();
+        w.move_to(exact, here).unwrap();
+        assert_eq!(candidates(&w, alice, "shadow"), vec![exact]);
+
+        // A tie at one degree is not something a looser degree may break:
+        // two things called `sigil` stay two answers even though something
+        // else in the room has the word inside its name.
+        let one = w.create(ObjType::Thing, "sigil", alice).unwrap();
+        let two = w.create(ObjType::Thing, "sigil", alice).unwrap();
+        let loose = w.create(ObjType::Thing, "thesigilhere", alice).unwrap();
+        for id in [one, two, loose] {
+            w.move_to(id, here).unwrap();
+        }
+        assert_eq!(candidates(&w, alice, "sigil"), vec![one, two]);
+    }
+
+    #[test]
+    fn one_letter_typed_at_an_accented_name_does_not_bring_the_command_down() {
+        // The prefix test this replaces was `word[..want.len()]` guarded only
+        // by the byte length, so a name whose first character is two bytes
+        // wide and a one-letter guess sliced through the middle of it and
+        // panicked.
+        let (mut w, alice, _) = scene();
+        let here = w.get(alice).unwrap().location;
+        let thing = w.create(ObjType::Thing, "\u{c9}p\u{e9}e", alice).unwrap();
+        w.move_to(thing, here).unwrap();
+        let object = w.get(thing).unwrap();
+        // One letter that is not in the name at all, which is the shape that
+        // panicked: the byte length said the guess would fit and the slice
+        // landed inside the first character.
+        assert_eq!(object.how_close("a"), None);
+        // And folding case reaches it, which comparing ASCII never did.
+        assert_eq!(object.how_close("\u{e9}p\u{e9}e"), Some(Closeness::Exact));
+        assert_eq!(object.how_close("p\u{e9}e"), Some(Closeness::Inside));
+        assert_eq!(candidates(&w, alice, "\u{e9}p\u{e9}e"), vec![thing]);
     }
 
     fn run(world: &mut World, actor: Dbref, line: &str) -> Vec<String> {
@@ -639,13 +738,24 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_name_matches_a_word_start_not_the_middle() {
+    fn the_middle_of_a_name_is_the_last_thing_tried_and_not_the_first() {
+        // This used to say that the middle of a word reached nothing at all,
+        // and it was changed deliberately: a thing called `theshadow` had no
+        // part of its own name that would reach it. So the middle counts now
+        // — but last, and this is the test that it is still last.
         let (mut w, alice, _) = scene();
         let lamp = w.create(ObjType::Thing, "Brass Lamp", Dbref::GOD).unwrap();
         w.move_to(lamp, Dbref::LIMBO).unwrap();
+        assert_eq!(candidates(&w, alice, "amp"), vec![lamp]);
+
+        // A word beginning with it wins outright, however much later it was
+        // made and however many names have it buried inside them.
+        let amphora = w.create(ObjType::Thing, "Amphora", Dbref::GOD).unwrap();
+        w.move_to(amphora, Dbref::LIMBO).unwrap();
+        assert_eq!(candidates(&w, alice, "amp"), vec![amphora]);
         assert_eq!(
             run(&mut w, alice, "look amp"),
-            vec![r#"You see no "amp" here."#]
+            vec!["Amphora", "You see nothing special."]
         );
     }
 

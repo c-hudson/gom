@@ -293,6 +293,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.12 A typed word reaches a thing on the bar, and inside a folder
 - [x] 40.13 A portrait in a list is icon-sized, and the name has room
 - [x] 40.14 The board is drawn the way each player answered the challenge
+- [x] 40.15 A name is reached by any part of it, nearest part first
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4738,3 +4739,40 @@ the chore may outlive the reload that rebuilds it.
 - 40.14: `Watch` in the test module gained `heard`, text kept per session. The
   old single pile cannot tell one player's log from the other's, and telling
   them apart is the entire question here.
+- 40.15: Reported: `drop shadow` would not drop a thing called `theshadow`, and
+  the matching order wanted was exact, then `shadow*`, then `*shadow*`, taking
+  the first degree that names one thing.
+- 40.15: There were two degrees, not three: the whole name, then the start of
+  any word in it. A name run together has one word, and that word starts with
+  `the` — so no part of the thing's own name would reach it. `look`, `take`,
+  `examine`, `drop`, `give` and the `@` commands that reach anything you own
+  were all affected; the report happened to be about `drop`.
+- 40.15: One scale now, `Closeness` on the object, with `how_close` returning
+  the nearest degree a typed name reaches. `matches_name` is `== Exact` and the
+  old `matches_name_partially` is gone — every caller went through the new
+  `look::nearest` or through `candidates`, so keeping a second spelling of the
+  middle degree would have been a way for the three lookups to drift apart
+  again. They had already drifted: `drop` had a matcher of its own.
+- 40.15: The degrees are disjoint: a name is placed at the nearest degree it
+  reaches and at no other. That is what makes "the first degree that names one
+  thing" safe — a looser degree can never contain the nearer degree's members,
+  so it can never break a tie that a nearer one had. Without it, two things
+  called `shadow` in your hands would lose to a `shadowbox` in the room.
+- 40.15: Nearness of name still outranks nearness of place, which is the older
+  decision and is left alone: a thing actually called `lamp` on the floor beats
+  a `Brass Lamp` in your hands.
+- 40.15: A panic fixed on the way. The prefix test was
+  `word.len() >= want.len() && word[..want.len()]`, which checks the byte
+  length and then slices by bytes — so a name beginning with an accented letter
+  and a one-letter guess sliced through the middle of a character and brought
+  the command down. Folding both sides once with `to_lowercase` is correct for
+  every character and reaches accented names case-insensitively, which
+  comparing ASCII never did.
+- 40.15: One existing test said the middle of a word reaches nothing at all.
+  That was the old rule stated deliberately, so it was rewritten to state the
+  new one rather than deleted: the middle counts now, and the test is that it
+  still counts *last*.
+- 40.15: `drop sigil` with two `sigil`s in hand still drops one of them rather
+  than refusing. Dropping takes the first of the group, as it always has;
+  `candidates` is what reports a tie, and it is what the commands that cannot
+  be undone ask.
