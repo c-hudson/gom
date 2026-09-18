@@ -287,6 +287,16 @@ to the top, all of it. An outline shows where it would land before it lands.
 Filling stops at the taskbar, which is the floor and the one thing that can
 always be reached.
 
+**The world window has one grip**, the top-left, and while it is pinned along
+the bottom of the screen that grip is the whole of how it is resized: only the
+left edge and the top can move, because the other two are the corner it is
+anchored into. A pinned window nobody has resized is as tall as the room left
+under the map, and once somebody has dragged it, it is the height they chose.
+Both halves of that were wrong until recently — the grip wrote a height that
+was then thrown away, and the height that fills the space was worked out
+against a map that had not been drawn yet, so the window changed size whenever
+the desktop was replaced under it.
+
 Windows come back where they were left, at the size they were made. Icons have
 been remembered since the beginning and windows never were, so a desktop
 somebody had arranged came back arranged except for the part they had spent the

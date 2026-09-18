@@ -296,6 +296,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.15 A name is reached by any part of it, nearest part first
 - [x] 40.16 A media window shows its own video, and wears it as its icon
 - [x] 40.17 The four that won it are marked in the words as well
+- [x] 40.18 The text window keeps its size when the desktop is replaced
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4830,3 +4831,36 @@ the chore may outlive the reload that rebuilds it.
 - 40.17: Seen at a prompt and in a browser. Telnet shows `ESC[7mO ESC[0m` around
   each of the four; the page draws four spans with a background, which is the
   ANSI renderer doing what it already did for anything else a world says.
+- 40.18: Reported: when the desktop is updated, the size of the text window is
+  not retained. Two faults behind it, both real, and the reported one is the
+  second of them.
+- 40.18: A pinned window nobody has resized is as tall as the room left under
+  the map, so drawing it needs the map's height. A swap empties the map and
+  then replays what the page was last told in the order `CARRIED` is written
+  — the saved layout *before* the map. Measured against an empty corner the
+  window came out the height of the map too tall (448 to 606 on an 800-pixel
+  screen), and nothing measured it again. On a first load the server sends the
+  map before the layout, so that ordering had never shown.
+- 40.18: Fixed where the map is drawn rather than by reordering `CARRIED`: the
+  moment the map's own height changes is the moment the answer can have
+  changed, whatever put it there. Guarded on the height actually moving,
+  because `drawMap` runs on every step anybody takes.
+- 40.18: The second fault, found while reproducing the first: the one grip a
+  pinned window has wrote `geometry.height` and the pinned branch of
+  `applyGeometry` threw it away and filled the space again. So dragging the
+  corner of a pinned window — which is the arrangement it starts in — moved
+  its left edge and did nothing at all to its top. The width two lines above
+  had been doing this correctly all along, which is what marks it as an
+  oversight rather than a decision.
+- 40.18: Height stays one number across both arrangements, where width is two.
+  Width had to split because the pinned default is nine tenths of the screen
+  and the floating default is 420; the two heights are close enough that one
+  number carried between them is a size somebody would recognise.
+- 40.18: Measured in a browser, before and after, and both faults separately.
+  Before: with nothing resized, a desktop update took the window from 448 to
+  606; with a height dragged to 606, the drag did nothing until the update,
+  when it jumped. After: the drag takes effect at once, and the update changes
+  nothing in either case.
+- 40.18: And five comments carrying a literal `\u2014` instead of an em-dash were
+  fixed — four of them written earlier today by an edit script that did not
+  resolve its own escapes, and one older one beside them.

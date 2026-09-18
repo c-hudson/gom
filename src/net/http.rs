@@ -2393,12 +2393,45 @@ mod tests {
     }
 
     #[test]
+    fn the_text_window_keeps_its_size_when_the_desktop_is_replaced() {
+        // Reported: the size of the text window is not retained when the
+        // desktop updates. Two faults behind that, and both had to go.
+        //
+        // A pinned window nobody has resized is as tall as the room left under
+        // the map, so drawing it needs the map's height. A swap empties the map
+        // and then replays what the page was last told, in the order `CARRIED`
+        // is written — which puts the saved layout *before* the map. Measured
+        // against an empty corner it came out the height of the map too tall,
+        // and nothing measured it again. On a first load the server sends the
+        // map before the layout, so the ordering had never shown.
+        let js = asset("app.js");
+        let map = body_of(&js, "function drawMap(view) {");
+        assert!(
+            map.contains("mapWasTall"),
+            "the window is not measured again when the map is drawn: {map:.400}"
+        );
+
+        // The other fault: the one grip a pinned window has wrote a height and
+        // the pinned branch threw it away, so the handle moved the left edge
+        // and did nothing at all to the top.
+        let apply = body_of(&js, "function applyGeometry() {");
+        assert!(
+            !apply.contains("setProperty(\"--text-height\", pinnedHeight())"),
+            "a pinned window still ignores a height somebody dragged it to"
+        );
+        assert!(
+            apply.contains("? pinnedHeight()"),
+            "a pinned window nobody has resized no longer fills the space under the map"
+        );
+    }
+
+    #[test]
     fn the_screen_is_only_put_over_a_window_holding_its_own_video() {
         // Reported against a media object somebody had just made: its window
         // showed another object's video, rather than its own poster or
-        // nothing. The screen is one iframe reused by every media window \u2014
+        // nothing. The screen is one iframe reused by every media window —
         // re-parenting one reloads it, so it is positioned over a hole instead
-        // of living in it \u2014 and `stopTube` only pauses their player, which
+        // of living in it — and `stopTube` only pauses their player, which
         // keeps the frame of whatever it showed last. This asked whether the
         // engine *existed*, so a paused video counted as something worth
         // covering the new window with, and suppressed the poster for the

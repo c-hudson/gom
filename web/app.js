@@ -990,7 +990,25 @@ function makeApp(ctx, saved) {
         geometry.pinnedWidth ? geometry.pinnedWidth + "px" : PINNED_WIDTH
       );
       measureInput();
-      style.setProperty("--text-height", pinnedHeight());
+      // The height somebody dragged it to, and failing that as much of the
+      // room under the map as there is. The same shape as the width two lines
+      // up, and it was not: the grip wrote a height while pinned, this threw
+      // it away and filled the space again, so the one resize handle a pinned
+      // window has moved its left edge and did nothing at all to its top.
+      //
+      // Clamped here as well as where it is written, because a layout carried
+      // from a taller screen arrives without ever going through the grip.
+      style.setProperty(
+        "--text-height",
+        geometry.height === null
+          ? pinnedHeight()
+          : Math.round(
+              Math.max(
+                MIN_HEIGHT,
+                Math.min(geometry.height, window.innerHeight * MAX_HEIGHT_FRACTION)
+              )
+            ) + "px"
+      );
     } else if (floating) {
       // Out of the grid there is no row to take a size from, so it carries its
       // own. Minimised, it is only as tall as its bar.
@@ -3466,6 +3484,9 @@ function makeApp(ctx, saved) {
     return svg;
   }
 
+  /** How tall the map was when the window was last measured against it. */
+  let mapWasTall = -1;
+
   function drawMap(view) {
     mapPanel.replaceChildren();
 
@@ -3631,6 +3652,26 @@ function makeApp(ctx, saved) {
 
     frame.appendChild(grid);
     mapPanel.appendChild(frame);
+    // A pinned window nobody has resized is as tall as the room left under
+    // the map, so where the map ends is part of that answer — and the map is
+    // only this tall once it has been drawn.
+    //
+    // Which is why the text window changed size whenever the desktop was
+    // replaced. A swap empties the map and then replays what the page was
+    // last told, in the order that list happens to be written: the saved
+    // layout before the map. So the height was worked out against an empty
+    // corner, came out taller than it should be, and nothing measured it
+    // again — on a first load the server sends the map before the layout, so
+    // the same ordering had never shown.
+    //
+    // Only when the map's own height has moved, because that is the only
+    // thing here the window is measured against, and this runs on every step
+    // anybody takes.
+    const tall = Math.round(mapPanel.getBoundingClientRect().height);
+    if (tall !== mapWasTall) {
+      mapWasTall = tall;
+      applyGeometry();
+    }
   }
 
   bind(mapPanel, "click", function (event) {
@@ -6748,7 +6789,7 @@ have a description written";
    * is the bug a new media object arrived with: the screen is one iframe
    * reused by every media window, `stopTube` only pauses it, and a paused
    * player keeps the frame of whatever it showed last. So opening a second
-   * jukebox moved the first one's video into its window \u2014 and suppressed the
+   * jukebox moved the first one's video into its window — and suppressed the
    * poster for the video it was actually about, because a poster is only
    * drawn where the screen has nothing to put over it.
    *

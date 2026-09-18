@@ -1475,7 +1475,7 @@ fn icon_for(world: &World, object: &crate::db::object::Object) -> String {
 /// A jukebox with a video in it looks like a letter in a box, which says
 /// nothing about what is in it. It has a picture already: YouTube publishes
 /// one for every video at a plain address, and the media window is drawing
-/// exactly that as the poster behind the hole \u2014 so the icon and the window
+/// exactly that as the poster behind the hole — so the icon and the window
 /// agree, and a thing somebody dropped a video into looks like the video.
 ///
 /// Last, after `ICON` and `PICTURE`. Somebody who has given a thing a picture
@@ -2074,7 +2074,7 @@ mod tests {
     fn a_rooms_properties_show_the_picture_it_actually_wears() {
         // Reported as there being no way to ask a room for a description. The
         // window drew its picture from `PICTURE`; a room wears one as
-        // `BACKGROUND`, so a room's window had no picture in it at all \u2014 and
+        // `BACKGROUND`, so a room's window had no picture in it at all — and
         // therefore nothing to right-click.
         let (mut w, p, alice) = scene();
         let room = w.create(ObjType::Room, "Great Hall", alice).unwrap();
@@ -2443,7 +2443,7 @@ mod tests {
     fn a_media_object_wears_its_video_as_its_icon() {
         // Asked for: once a media object has a picture of what is in it, that
         // is its icon. A jukebox drawn as a letter in a box says nothing about
-        // what is in it, and the picture already existed \u2014 the media window
+        // what is in it, and the picture already existed — the media window
         // draws exactly this as the poster behind the hole.
         let mut w = World::new();
         crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
