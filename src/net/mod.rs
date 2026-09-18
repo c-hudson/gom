@@ -8575,6 +8575,91 @@ mod tests {
     }
 
     #[test]
+    fn the_four_that_won_it_are_marked_in_the_words_too() {
+        // The window rings them; the words said nothing, so a game finished at
+        // a prompt ended with a board somebody had to count across to see what
+        // had happened.
+        //
+        // Marked with `%xi` and `%xn`, which the server turns into inverse
+        // video on the way out. Inverse rather than a colour because the four
+        // are already red or blue, and zero-width rather than a bracket or a
+        // star because the board lines up under its numbers and a mark that
+        // took a column would push it out of true.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing_in_words(&mut h, &mut rx, game, ada, bob);
+        for column in ["1", "2", "3"] {
+            typed(&mut h, ada, 20, &format!("play {column}"));
+            typed(&mut h, bob, 21, &format!("play {column}"));
+        }
+        watch.heard.clear();
+        typed(&mut h, ada, 20, "play 4");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "over");
+
+        let board = watch.heard.get(&20).cloned().unwrap_or_default();
+        let row = board
+            .lines()
+            .find(|l| l.contains("\u{1b}[7m"))
+            .unwrap_or_else(|| panic!("nothing is marked in the words:\n{board}"));
+        // The four of them, each turned on and off again around its own piece.
+        assert_eq!(
+            row.matches("\u{1b}[7m").count(),
+            4,
+            "the marked run is not four long: {row:?}"
+        );
+        for piece in row.split("\u{1b}[7m").skip(1) {
+            assert!(
+                piece.starts_with("O\u{1b}[0m"),
+                "something other than the winning piece is marked: {row:?}"
+            );
+        }
+
+        // And the board still lines up, which is the whole reason for marking
+        // it this way: taking the marks out again gives the row it always was.
+        let bare = strip_ansi(row);
+        let numbers = board
+            .lines()
+            .map(strip_ansi)
+            .rev()
+            .find(|l| l.contains("1 2 3 4 5 6 7 8"))
+            .expect("no column numbers");
+        assert_eq!(
+            bare.find('O').expect("a disc"),
+            numbers.find('1').expect("a numeral"),
+            "the marked row does not line up:\n{bare}\n{numbers}"
+        );
+
+        // Nothing is marked while the game is still going on: there is no
+        // winning four to mark, and a board speckled with inverse video would
+        // be saying something that is not true yet.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let mut watch = playing_in_words(&mut h, &mut rx, game, ada, bob);
+        typed(&mut h, ada, 20, "play 4");
+        absorb(&mut rx, &mut watch);
+        let playing_on = watch.heard.get(&20).cloned().unwrap_or_default();
+        assert!(
+            !playing_on.contains("\u{1b}[7m"),
+            "an unfinished board is already marked:\n{playing_on}"
+        );
+    }
+
+    /// A line with the escapes taken out, for measuring what it draws as.
+    fn strip_ansi(line: &str) -> String {
+        let mut out = String::new();
+        let mut rest = line;
+        while let Some(at) = rest.find('\u{1b}') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            match rest.find('m') {
+                Some(end) => rest = &rest[end + 1..],
+                None => return out,
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
     fn the_question_is_asked_both_ways_because_nobody_has_answered_yet() {
         // The one place that has to do both. Which way somebody wants to be
         // shown the game is only knowable from the way they answer, so the

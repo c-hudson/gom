@@ -1521,9 +1521,24 @@ on draw
     repeat with r = 1 to 8
       put "|" into line
       repeat with c = 1 to 8
-        put word((r - 1) * 8 + c, b) into ch
+        put (r - 1) * 8 + c into spot
+        put word(spot, b) into ch
         if ch is "." then
           put " " into ch
+        end if
+        -- The four that won it, marked in the words as they are ringed in the
+        -- window. `%xi` is inverse video and `%xn` is back to normal; the
+        -- server turns both into the escapes a terminal wants on the way out.
+        -- They take up no room on the screen, so the board goes on lining up
+        -- under its numbers, which a bracket or a star would not.
+        put 0 into won
+        repeat with k = 1 to words(win)
+          if number(word(k, win)) is spot then
+            put 1 into won
+          end if
+        end repeat
+        if won is 1 then
+          put "%xi" & ch & "%xn" into ch
         end if
         put line & ch & "|" into line
       end repeat

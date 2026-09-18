@@ -558,6 +558,12 @@ In words it is the same board:
     1 2 3 4 5 6 7 8
 ```
 
+The four that won it are marked in the words as well as ringed in the window
+— `%xi` around each piece, which the server turns into inverse video on the
+way out. Inverse rather than a colour, because the pieces are already red and
+blue; and a code rather than a bracket or a star, because a code takes no room
+on the screen and the board has to go on lining up under its numbers.
+
 It is not special, and that is the point of it. The board is sixty-four cells
 in one of its own attributes, it draws itself with the same `panel` verbs the
 Approval Gallery uses, it announces itself to the room with `emit`, and it tells

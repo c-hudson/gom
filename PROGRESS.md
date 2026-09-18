@@ -295,6 +295,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.14 The board is drawn the way each player answered the challenge
 - [x] 40.15 A name is reached by any part of it, nearest part first
 - [x] 40.16 A media window shows its own video, and wears it as its icon
+- [x] 40.17 The four that won it are marked in the words as well
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
@@ -4808,3 +4809,24 @@ the chore may outlive the reload that rebuilds it.
 - 40.16: The approval queue is excluded. It is a media object whose playlist is
   everything waiting to be judged, so it would wear whichever video was at the
   front of a queue, and change under somebody as they worked through it.
+- 40.17: Asked for: highlight the winning move in the text output. The window
+  rings the four; the words said nothing, so a game finished at a prompt ended
+  with a board somebody had to count across to read.
+- 40.17: `%xi` and `%xn` around each of the four, which `colour::to_ansi` turns
+  into inverse video at the last moment before a line goes out. No language
+  change was needed and none was made — the `%x` scheme has been there all
+  along and a script can write it like any other text, which is worth knowing
+  because the lexer has no escape for ESC and a script otherwise cannot make
+  one.
+- 40.17: Inverse rather than a colour, because the pieces are already red and
+  blue in the window and a third colour in the words would be saying something
+  the board does not mean. And zero-width rather than brackets or stars: the
+  board lines up under its column numbers, and a mark that took a column would
+  push it out of true. The test takes the escapes out again and checks the
+  row still lines up, which is the part that would break silently.
+- 40.17: Nothing is marked while a game is going on, because `WIN` is empty
+  until there is a winning four. Tested, since a board speckled with inverse
+  video would be claiming something that is not true yet.
+- 40.17: Seen at a prompt and in a browser. Telnet shows `ESC[7mO ESC[0m` around
+  each of the four; the page draws four spans with a background, which is the
+  ANSI renderer doing what it already did for anything else a world says.
