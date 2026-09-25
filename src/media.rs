@@ -127,6 +127,11 @@ impl std::fmt::Display for MediaError {
 impl std::error::Error for MediaError {}
 
 pub fn bytes_in_words(count: usize) -> String {
+    // Under a kilobyte in bytes: a file sent to somebody can be a few hundred,
+    // and "0 KB" says it is empty.
+    if count < 1024 {
+        return format!("{count} bytes");
+    }
     if count >= 1024 * 1024 {
         format!("{:.1} MB", count as f64 / (1024.0 * 1024.0))
     } else {

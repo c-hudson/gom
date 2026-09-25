@@ -21,6 +21,7 @@ pub struct Config {
     pub web: Web,
     pub world: World,
     pub caption: Caption,
+    pub transfer: Transfer,
 }
 
 /// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
@@ -256,6 +257,60 @@ impl Caption {
     }
 }
 
+/// How a file one person drops on another is checked before it is offered.
+///
+/// Off as it ships, and off means off: with no `command` nobody can send
+/// anybody a file, rather than files going through unchecked. See
+/// [`crate::scan`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Transfer {
+    /// The virus checker. Empty turns sending files off.
+    pub command: String,
+    /// Its arguments. `{file}` becomes the path to the file.
+    pub args: Vec<String>,
+    /// How long to let it read one file before giving up and refusing it.
+    pub timeout_secs: u64,
+    /// The most a file sent to somebody may weigh.
+    ///
+    /// The scanner has limits of its own, and past them `clamd` skips a file
+    /// and calls it clean unless told otherwise — the README says which
+    /// settings have to agree with this one.
+    pub max_bytes: usize,
+    /// How long an offer waits to be accepted, and how long an accepted file
+    /// stays to be fetched again, before it is thrown away.
+    pub expire_secs: u64,
+    /// How many files one person may have being checked or waiting on an
+    /// answer at once.
+    pub outstanding_per_sender: usize,
+}
+
+impl Default for Transfer {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            // `--fdpass` hands clamd the open file rather than its name, so
+            // the daemon, running as its own user, need not be able to read
+            // this server's data directory.
+            args: vec!["--fdpass".into(), "--no-summary".into(), "{file}".into()],
+            timeout_secs: 120,
+            max_bytes: 64 * 1024 * 1024,
+            expire_secs: 86_400,
+            outstanding_per_sender: 3,
+        }
+    }
+}
+
+impl Transfer {
+    pub fn settings(&self) -> crate::scan::Settings {
+        crate::scan::Settings {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            timeout: std::time::Duration::from_secs(self.timeout_secs.max(1)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Script {
@@ -425,6 +480,15 @@ impl Config {
         self.db.dir.join("blobs")
     }
 
+    /// Directory holding files people are sending each other.
+    ///
+    /// Not under `blobs/`, and that is not tidiness. Everything there is swept
+    /// away unless the world names it, and is kept in snapshots and backups
+    /// when it does; a file nobody has checked yet should be neither.
+    pub fn transfer_dir(&self) -> PathBuf {
+        self.db.dir.join("transfers")
+    }
+
     /// Directory holding the audit log, one file per day.
     ///
     /// Beside the journal rather than inside it, because it is a different
@@ -488,6 +552,29 @@ impl Config {
                  would never be told which recording to describe"
             );
         }
+        if !self.transfer.command.trim().is_empty() {
+            anyhow::ensure!(
+                self.transfer.args.iter().any(|a| a.contains("{file}")),
+                "transfer.args never mentions {{file}}, so the checker would \
+                 never be told which file to read"
+            );
+            anyhow::ensure!(self.transfer.max_bytes > 0, "transfer.max_bytes must be > 0");
+            // The file crosses from the gate to the world in one frame, and a
+            // limit the frame cannot carry would refuse at the wrong place
+            // with the wrong message.
+            anyhow::ensure!(
+                self.transfer.max_bytes as u64 + 64 * 1024
+                    <= u64::from(crate::ipc::frame::MAX_FRAME),
+                "transfer.max_bytes is {}, and the most one frame between the \
+                 gate and the world can carry is {}",
+                self.transfer.max_bytes,
+                crate::ipc::frame::MAX_FRAME
+            );
+            anyhow::ensure!(
+                self.transfer.expire_secs >= 60,
+                "transfer.expire_secs must be at least 60"
+            );
+        }
         anyhow::ensure!(
             self.tls.cert.is_some() == self.tls.key.is_some(),
             "tls.cert and tls.key go together: name both, or neither and let \
@@ -545,6 +632,33 @@ mod tests {
         let mut c = Config::default();
         c.world.crowd_individual = 99;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn sending_files_is_off_until_a_checker_is_named() {
+        let c = Config::default();
+        assert!(!c.transfer.settings().configured());
+        c.validate().unwrap();
+    }
+
+    #[test]
+    fn a_checker_that_is_never_told_the_file_is_refused() {
+        let mut c = Config::default();
+        c.transfer.command = "clamdscan".into();
+        c.validate().unwrap();
+        c.transfer.args = vec!["--fdpass".into()];
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn a_limit_no_frame_can_carry_is_refused() {
+        let mut c = Config::default();
+        c.transfer.command = "clamdscan".into();
+        c.transfer.max_bytes = crate::ipc::frame::MAX_FRAME as usize;
+        assert!(c.validate().is_err());
+        // And the video limit, which is the default, fits.
+        c.transfer.max_bytes = c.web.max_upload_video_bytes;
+        c.validate().unwrap();
     }
 
     #[test]

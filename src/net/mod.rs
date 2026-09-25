@@ -18,6 +18,7 @@ pub mod telnet;
 pub mod tls;
 pub mod view;
 pub mod routes;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -180,6 +181,10 @@ pub struct Hub {
     /// the world knew where that file was. Held beside the captioner because
     /// the captioner is the only thing that asks.
     art: Option<std::path::PathBuf>,
+    /// Files on their way from one person to another. See [`transfer`].
+    transfers: Option<transfer::Transfers>,
+    /// What reads those files for viruses before anybody is offered one.
+    scanner: Option<crate::scan::Scanner>,
     /// How much each object's scripts have said. Cleared when nothing is
     /// running, so an object gets its allowance back once it is quiet.
     spoken: HashMap<Dbref, usize>,
@@ -349,6 +354,8 @@ impl Hub {
             fetcher: None,
             captioner: None,
             art: None,
+            transfers: None,
+            scanner: None,
             spoken: HashMap::new(),
             gate: None,
             stages: HashMap::new(),
@@ -450,6 +457,9 @@ impl Hub {
         // it knows — which after a restart is silence, honestly said rather
         // than left for somebody to work out from the quiet.
         self.tell_sound_here(who);
+        if client == crate::ipc::protocol::Client::Browser {
+            self.resend_transfers(who);
+        }
     }
 
     /// A browser has arrived, with a cookie the gate has already checked.
@@ -474,6 +484,8 @@ impl Hub {
         // them: playback is announced when somebody touches a control, and an
         // arrival was not in the room when that happened.
         self.tell_sound_here(who);
+        // Files waiting for them, or on their way from them.
+        self.resend_transfers(who);
     }
 
     /// Tell a browser who it is, and what this build will accept.
@@ -499,6 +511,13 @@ impl Hub {
                 // So the page can offer exactly the themes that exist, rather
                 // than keeping a list of its own that could drift from this one.
                 "themes": crate::db::attr::THEMES,
+                // Whether a face is somewhere a file can be dropped. Off when
+                // nothing is configured to check files, so the page does not
+                // offer a gesture the server will refuse.
+                "transfer": {
+                    "enabled": self.transfers_enabled(),
+                    "max_bytes": config.transfer.max_bytes,
+                },
                 // Same reasoning: the page tells somebody how long a password
                 // must be, and should be told rather than deciding for itself.
                 "password_min": crate::db::password::MIN_LENGTH,
@@ -737,6 +756,7 @@ impl Hub {
                 self.sound_control(session, who, Dbref::new(dbref), &action, at, track);
                 None
             }
+            ClientMessage::Transfer { id, action } => self.transfer_action(who, &id, &action),
             ClientMessage::Ping => Some(serde_json::json!({ "type": "pong" })),
         };
         if let Some(event) = answer {
@@ -3441,6 +3461,8 @@ impl Hub {
         // Not gated on there being a script running: a caption is something a
         // person asked for, and the scheduler being idle is the ordinary case.
         self.take_captions();
+        // And files the virus checker has finished with.
+        self.take_scans();
 
         // Scripts whose object has been destroyed under them.
         //

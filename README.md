@@ -749,6 +749,85 @@ queue is left out of this on purpose — it is a player whose playlist is
 everything waiting to be judged, so it would wear whichever video happened to
 be at the front of a queue.
 
+## Sending a file to somebody
+
+Drop a file from your own machine on somebody's face in the title bar, and it
+goes to them — but not straight away, and not at all unless it passes a virus
+checker first. Off as it ships: with no `[transfer] command` set, faces do not
+take files and the server refuses any that are sent anyway.
+
+What happens, in order:
+
+1. The file is kept under `data/transfers/`, and **only the sender** is told
+   it is being checked. The person it is for hears nothing yet.
+2. The checker reads it. Clean means exit status 0 *and* no line reporting a
+   detection; anything else — found something, could not connect to `clamd`,
+   ran out of time, would not start — is a refusal. The file is deleted and
+   the sender is told why, with the name of what was found if something was.
+   **The recipient never learns a refused file existed.**
+3. A clean file is offered: a window with the name, the size, and Accept and
+   Decline. A picture, a sound or a video also gets View. A picture is shown
+   as a copy made again from its pixels, the same way every uploaded picture
+   is, so nothing hidden in the file reaches the screen. A sound or a video is
+   played as it arrived, under the type its first bytes say it is.
+4. Accept downloads it. The download is **always** an attachment, typed
+   `application/octet-stream`, with `nosniff` and a sandboxing CSP, so a
+   browser cannot be talked into opening an HTML file as a page from this
+   server. Only the recipient can fetch it; anybody else, including the sender,
+   gets a 404 identical to one for an id that was never issued.
+5. It stays to be downloaded again until it expires — a day by default — and
+   is then deleted. Declining, or the sender taking it back, deletes it at once.
+
+Rules: the recipient must be connected and **in the same room** when it is
+sent (the faces are the people in your room, so that is what you can see).
+Guests cannot send. One person may have three files checking or waiting at
+once. The name the sender's machine gave the file is shown and used for the
+download, with the path, control characters, quotes and the characters that
+reverse text on screen (`invoice‮gpj.exe`) taken out.
+
+Files are kept apart from the world's own blob store on purpose. That store is
+swept of anything the world does not name, it keeps one copy of identical bytes
+for everybody, and what it holds goes into the journal and the nightly
+snapshot. Transfers are named by a random id, kept as one small JSON record
+each beside their bytes, and survive `@reload` and restarts; one that was being
+checked when the world went down is checked again when it comes back.
+
+### Setting up ClamAV
+
+```
+sudo apt install clamav-daemon clamdscan
+sudo systemctl enable --now clamav-freshclam clamav-daemon
+```
+
+Then, in `/etc/clamav/clamd.conf`, make its limits at least `max_bytes`, and
+turn on the setting that makes a file it will not read count as a detection:
+
+```
+MaxFileSize 64M
+MaxScanSize 256M
+StreamMaxLength 64M
+AlertExceedsMax yes
+```
+
+**`AlertExceedsMax` is the one that matters.** Without it, clamd skips a file
+larger than its limits and reports it `OK`, and that is a clean bill for a file
+nobody read. With it, the same file is reported as
+`Heuristics.Limits.Exceeded… FOUND` and refused. `MaxScanSize` is larger than
+the others because an archive is scanned as what it expands to.
+
+Check it with the EICAR test file, which every scanner recognises and which is
+harmless. It is not written out here, so that nothing on the machine this is
+checked out on flags the README: copy the 68-character string from eicar.org
+into `/tmp/eicar`, then
+
+```
+clamdscan --fdpass --no-summary /tmp/eicar; echo $?    # … FOUND, then 1
+```
+
+Adding this feature added routes to the gate and a new kind of message between
+the gate and the world, so the build it arrived in needs a full restart, not
+`@reload`.
+
 ## Windows a script can open
 
 When all a script has to do is *say* one thing, `alert` says it in a window
@@ -1015,6 +1094,10 @@ would be worse than none, because it would look ready.
 | `world.pending_pictures_per_player` | 2 | pictures one person may have waiting |
 | `web.max_upload_bytes` | 2 MB | the most an upload may weigh |
 | `web.max_upload_pixels` | 24,000,000 | the limit that actually protects the server |
+| `transfer.command` | empty | the virus checker; empty means files cannot be sent |
+| `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
+| `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |
+| `transfer.outstanding_per_sender` | 3 | files one person may have checking or waiting |
 
 ## Tests
 

@@ -1564,6 +1564,13 @@ function makeApp(ctx, saved) {
           limits.maxPixels = message.upload.max_pixels;
           limits.largestEdge = message.upload.largest_edge;
         }
+        // Whether a face takes a file, which is whether anything on the
+        // server is there to check one for viruses.
+        transferLimits.enabled = !!(message.transfer && message.transfer.enabled);
+        transferLimits.maxBytes = (message.transfer && message.transfer.max_bytes) || 0;
+        break;
+      case "transfer":
+        transferEvent(message);
         break;
       case "room":
         drawRoom(message);
@@ -1677,6 +1684,8 @@ function makeApp(ctx, saved) {
     face.className = "bar-face";
     face.dataset.dbref = entry.dbref;
     face.title = entry.name;
+    // `name` is taken below, for how long the name is.
+    face.dataset.who = entry.name;
     face.setAttribute("aria-label", entry.name);
     if (entry.icon) {
       paint(face, entry.icon, entry);
@@ -2879,6 +2888,8 @@ function makeApp(ctx, saved) {
 
   /** A size a person would recognise. */
   function inWords(bytes) {
+    // In bytes under a kilobyte, where "0 KB" would say it was empty.
+    if (bytes < 1024) return bytes + " bytes";
     if (bytes >= 1024 * 1024) {
       return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "") + " MB";
     }
@@ -3091,6 +3102,15 @@ function makeApp(ctx, saved) {
 
   /** The object underneath the pointer, if a picture can be dropped on it. */
   function dropTargetAt(target) {
+    // A face in the title bar: a file for that person, not a picture for
+    // anything. Asked first, because a face is never anything else. Not your
+    // own, and not the `+N` chip, which is a crowd and not a person.
+    const face = target.closest(".bar-face");
+    if (face) {
+      if (!transferLimits.enabled) return null;
+      if (me && Number(face.dataset.dbref) === me.dbref) return null;
+      return face;
+    }
     const cell = target.closest(".icon");
     if (cell) return cell;
     // An open window is a target too, so a picture can be dropped on something
@@ -3139,6 +3159,10 @@ function makeApp(ctx, saved) {
     if (!file) return;
     if (event.dataTransfer.files.length > 1) {
       write("One file at a time. Sending the first.", "error");
+    }
+    if (target.classList.contains("bar-face")) {
+      sendTransfer(file, Number(target.dataset.dbref), target);
+      return;
     }
     sendFile(file, Number(target.dataset.dbref), target);
   });
@@ -3351,6 +3375,237 @@ function makeApp(ctx, saved) {
       .finally(function () {
         if (target.classList) target.classList.remove("uploading");
       });
+  }
+
+  // ---- Files sent from one person to another ----
+  //
+  // Dropped on a face, checked for viruses by the server, and only then
+  // offered to the person whose face it was. Everything about who may send
+  // what is the server's; this sends the bytes and draws what it is told.
+
+  const transferLimits = { enabled: false, maxBytes: 0 };
+
+  /** Outgoing transfers, by id, for the Sending window. */
+  const sending = new Map();
+  /** Offers this page said yes to, so their download starts once and here. */
+  const accepting = new Set();
+
+  const SENDING = "transfers-out";
+
+  function sendTransfer(file, dbref, face) {
+    const to = face.dataset.who || "them";
+    if (transferLimits.maxBytes && file.size > transferLimits.maxBytes) {
+      showDialog({
+        text:
+          '"' + file.name + '" is ' + inWords(file.size) + ", and the most that " +
+          "can be sent is " + inWords(transferLimits.maxBytes) + ".",
+      });
+      return;
+    }
+    face.classList.add("uploading");
+    write("Sending " + file.name + " to " + to + "…");
+    fetch("/transfer/to/" + dbref + "?name=" + encodeURIComponent(file.name), {
+      method: "POST",
+      body: file,
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream" },
+    })
+      .then(function (response) {
+        return response.json().then(function (body) {
+          return { ok: response.ok, body: body };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) showDialog({ text: result.body.error || "That file was refused." });
+      })
+      .catch(function () {
+        showDialog({ text: '"' + file.name + '" could not be sent.' });
+      })
+      .finally(function () {
+        face.classList.remove("uploading");
+      });
+  }
+
+  function transferEvent(message) {
+    if (message.role === "sender") {
+      sending.set(message.id, message);
+      drawSending();
+    } else {
+      drawOffer(message);
+    }
+  }
+
+  /** Where a file on its way from here has got to, in words. */
+  function sentState(t) {
+    switch (t.state) {
+      case "scanning":
+        return "Checking it for viruses…";
+      case "offered":
+        return "Waiting for " + t.to + " to take it.";
+      case "accepted":
+        return t.to + " took it.";
+      case "declined":
+        return t.to + " said no.";
+      case "withdrawn":
+        return "Taken back.";
+      case "infected":
+        return "Refused: " + (t.reason || "the virus checker found something") + ".";
+      case "failed":
+        return "Refused: " + (t.reason || "it could not be checked") + ".";
+      case "expired":
+        return "Nobody took it in time.";
+      default:
+        return t.state;
+    }
+  }
+
+  function drawSending() {
+    const made = makeWindow({
+      key: SENDING,
+      title: "Sending",
+      className: "detail-transfer",
+      redraw: true,
+    });
+    const list = document.createElement("ul");
+    list.className = "transfer-list";
+    sending.forEach(function (t) {
+      const row = document.createElement("li");
+      row.className = "transfer-row transfer-" + t.state;
+      const name = document.createElement("span");
+      name.className = "transfer-name";
+      name.textContent = t.name + " → " + t.to;
+      const state = document.createElement("span");
+      state.className = "transfer-state";
+      state.textContent = sentState(t);
+      row.append(name, state);
+      if (t.state === "scanning" || t.state === "offered") {
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "transfer-button";
+        cancel.textContent = "Take back";
+        cancel.addEventListener("click", function () {
+          send({ type: "transfer", id: t.id, action: "cancel" });
+        });
+        row.appendChild(cancel);
+      }
+      list.appendChild(row);
+    });
+    made.body.appendChild(list);
+  }
+
+  function forgetFinished() {
+    sending.forEach(function (t, id) {
+      if (["scanning", "offered", "accepted"].indexOf(t.state) === -1) sending.delete(id);
+    });
+  }
+
+  /** An offer, from the other end, and what became of it. */
+  function drawOffer(t) {
+    const key = "transfer-" + t.id;
+    const live = t.state === "offered" || t.state === "accepted";
+    if (!live && !windows.has(key)) return;
+    const made = makeWindow({
+      key: key,
+      title: "A file from " + t.from,
+      className: "detail-transfer",
+      redraw: true,
+    });
+    if (live) opening.set(made.key, t);
+    else opening.delete(made.key);
+
+    const name = document.createElement("p");
+    name.className = "transfer-file";
+    name.textContent = t.name;
+    const facts = document.createElement("p");
+    facts.className = "transfer-facts";
+    const until = new Date(t.expires * 1000);
+    facts.textContent =
+      inWords(t.size) + " · checked for viruses · until " +
+      until.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    made.body.append(name, facts);
+
+    const shown = document.createElement("div");
+    shown.className = "transfer-view";
+    made.body.appendChild(shown);
+
+    const row = document.createElement("div");
+    row.className = "dialog-buttons transfer-buttons";
+    made.body.appendChild(row);
+
+    function button(label, primary, then) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = primary ? "dialog-ok" : "transfer-button";
+      b.textContent = label;
+      b.addEventListener("click", then);
+      row.appendChild(b);
+      return b;
+    }
+
+    if (!live) {
+      const said = {
+        declined: "You said no to it.",
+        withdrawn: t.from + " took it back.",
+        expired: "It was not taken in time, and has gone.",
+      }[t.state] || "It is no longer on offer.";
+      facts.textContent = said;
+      button("OK", true, made.close);
+      return;
+    }
+
+    if (t.view_url) {
+      const view = button("View", false, function () {
+        view.disabled = true;
+        showTransfer(shown, t);
+      });
+    }
+    if (t.state === "offered") {
+      button("Decline", false, function () {
+        send({ type: "transfer", id: t.id, action: "decline" });
+      });
+      button("Accept", true, function () {
+        accepting.add(t.id);
+        send({ type: "transfer", id: t.id, action: "accept" });
+      });
+      return;
+    }
+    // Accepted, so there is a file to fetch. Fetched at once only by the page
+    // that said yes; one arriving later is offered it again, not handed it.
+    if (t.url) {
+      if (accepting.delete(t.id)) download(t.url, t.name);
+      button("Download again", true, function () {
+        download(t.url, t.name);
+      });
+    }
+  }
+
+  /** Look at a sent picture, sound or video inside its offer. */
+  function showTransfer(into, t) {
+    into.textContent = "";
+    const kind = String(t.kind || "").split("/")[0];
+    let element;
+    if (kind === "image") {
+      element = document.createElement("img");
+      element.alt = t.name;
+    } else if (kind === "audio" || kind === "video") {
+      element = document.createElement(kind);
+      element.controls = true;
+      element.preload = "metadata";
+    } else {
+      return;
+    }
+    element.src = t.view_url;
+    into.appendChild(element);
+  }
+
+  function download(url, name) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   function sendPicture(file, dbref, target) {
@@ -4679,6 +4934,8 @@ function makeApp(ctx, saved) {
     windows.delete(key);
     opening.delete(key);
     restoreTo.delete(key);
+    // What has finished goes with the window that showed it: it has been seen.
+    if (key === SENDING) forgetFinished();
     // Whatever is on top now should look like it.
     let front = null;
     windows.forEach(function (other) {

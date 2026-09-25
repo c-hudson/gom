@@ -1500,3 +1500,206 @@ fn the_picture_editor_opens_a_chooser_rather_than_assuming() {
     assert_eq!(opened["name"], "Portrait", "{opened}");
     server.stop();
 }
+
+// ---- Files dropped on a face ----
+
+/// A stand-in for `clamdscan`: exits 1 on a file carrying the marker, 2 on one
+/// carrying the other marker, and 0 otherwise — what the real one does, for
+/// files that are not real viruses. A marker rather than the EICAR string, so
+/// nothing on a developer's machine flags this repository.
+fn fake_checker(server_dir: &std::path::Path) -> String {
+    let script = server_dir.join("fake-clamdscan");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         if grep -q GOM-TEST-INFECTED \"$1\"; then echo \"$1: Gom.Test.Marker FOUND\"; exit 1; fi\n\
+         if grep -q GOM-TEST-BROKEN \"$1\"; then echo 'ERROR: no daemon' >&2; exit 2; fi\n\
+         echo \"$1: OK\"\n",
+    )
+    .expect("writing the fake checker");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("making the fake checker runnable");
+    }
+    format!(
+        "[transfer]\ncommand = \"{}\"\nargs = [\"{{file}}\"]\n",
+        script.display()
+    )
+}
+
+/// A server that checks files with the stand-in above, and the directory it
+/// lives in, which has to outlast it.
+fn server_that_checks(label: &str) -> (Server, harness::Scratch) {
+    let scratch = harness::Scratch::new(label);
+    let extra = fake_checker(&scratch.path);
+    let server = Server::start_with(
+        label,
+        harness::Options {
+            data_dir: Some(scratch.path.clone()),
+            extra_config: extra,
+            ..harness::Options::default()
+        },
+    );
+    (server, scratch)
+}
+
+/// One HTTP exchange: the status line, the headers, and the body.
+fn exchange(server: &Server, request: &str, body: &[u8]) -> (String, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("setting a read timeout");
+    stream.write_all(request.as_bytes()).expect("sending the request");
+    stream.write_all(body).expect("sending the body");
+    stream.flush().expect("flushing");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    let split = reply
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(reply.len());
+    let head = String::from_utf8_lossy(&reply[..split]).into_owned();
+    let body = reply.get(split + 4..).map(<[u8]>::to_vec).unwrap_or_default();
+    let status = head.lines().next().unwrap_or_default().to_string();
+    (status, head, body)
+}
+
+fn send_file(server: &Server, cookie: &str, to: i64, name: &str, bytes: &[u8]) -> (String, Value) {
+    let (status, _, body) = exchange(
+        server,
+        &format!(
+            "POST /transfer/to/{to}?name={name} HTTP/1.1\r\nHost: localhost\r\n\
+             Connection: close\r\nCookie: {cookie}\r\n\
+             Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        ),
+        bytes,
+    );
+    let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, json)
+}
+
+fn get(server: &Server, cookie: &str, path: &str) -> (String, String, Vec<u8>) {
+    exchange(
+        server,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {cookie}\r\n\r\n"),
+        b"",
+    )
+}
+
+/// The next transfer event in a given state, ignoring the rest.
+fn transfer_in(socket: &mut Socket, state: &str, patience: Duration) -> Value {
+    let deadline = Instant::now() + patience;
+    while Instant::now() < deadline {
+        let event = socket.next_of("transfer", deadline.saturating_duration_since(Instant::now()));
+        if event["state"] == state {
+            return event;
+        }
+    }
+    panic!("no transfer reached {state:?}");
+}
+
+/// Ada, created by telnet, with a desktop; and God, with one too. Both stand
+/// in Limbo, which is where God lives and where new characters start.
+fn two_desktops(server: &Server) -> (Socket, i64, Socket, String) {
+    let mut telnet = server.telnet();
+    telnet.banner();
+    telnet.send_slow("create Ada swordfish99");
+    let mut ada = Socket::open(server, "Ada", "swordfish99");
+    let hello = ada.next_of("hello", Duration::from_secs(10));
+    let ada_ref = hello["dbref"].as_i64().expect("Ada has no dbref");
+    let god_cookie = log_in(server, "God", harness::GOD_PASSWORD);
+    let mut god = Socket::open(server, "God", harness::GOD_PASSWORD);
+    let hello = god.next_of("hello", Duration::from_secs(10));
+    assert_eq!(
+        hello["transfer"]["enabled"], true,
+        "the page was not told files can be sent: {hello}"
+    );
+    (ada, ada_ref, god, god_cookie)
+}
+
+#[test]
+fn a_file_dropped_on_a_face_is_checked_offered_and_fetched_only_by_its_recipient() {
+    let (server, _dir) = server_that_checks("transfer-clean");
+    let (mut ada, ada_ref, mut god, god_cookie) = two_desktops(&server);
+    let ada_cookie = log_in(&server, "Ada", "swordfish99");
+
+    let (status, body) = send_file(&server, &god_cookie, ada_ref, "notes.txt", b"plain words");
+    assert!(status.contains("200"), "{status} {body}\n{}", server.log());
+    let id = body["id"].as_str().expect("no id came back").to_string();
+
+    transfer_in(&mut god, "offered", Duration::from_secs(15));
+    let offer = transfer_in(&mut ada, "offered", Duration::from_secs(15));
+    assert_eq!(offer["id"], id.as_str());
+    assert_eq!(offer["name"], "notes.txt");
+    assert!(offer.get("view_url").is_none(), "a text file offered as something to view");
+
+    // Not before it is accepted.
+    let (status, head, _) = get(&server, &ada_cookie, &format!("/transfer/{id}/file"));
+    assert!(status.contains("404"), "{status}|{head}\n{}", server.log());
+
+    ada.send_raw(serde_json::json!({ "type": "transfer", "id": id, "action": "accept" }));
+    let taken = transfer_in(&mut ada, "accepted", Duration::from_secs(10));
+    let url = taken["url"].as_str().expect("no link to the file").to_string();
+
+    let (status, head, bytes) = get(&server, &ada_cookie, &url);
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(bytes, b"plain words");
+    let head = head.to_lowercase();
+    assert!(head.contains("content-disposition: attachment;"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(head.contains("content-type: application/octet-stream"), "{head}");
+
+    // Not to the sender, and not to anybody without a cookie.
+    let (status, _, _) = get(&server, &god_cookie, &url);
+    assert!(status.contains("404"), "{status}");
+    let (status, _, _) = get(&server, "gom_session=nothing", &url);
+    assert!(status.contains("401"), "{status}");
+    server.stop();
+}
+
+#[test]
+fn a_file_the_checker_refuses_is_never_offered() {
+    let (server, _dir) = server_that_checks("transfer-infected");
+    let (mut ada, ada_ref, mut god, god_cookie) = two_desktops(&server);
+
+    let (status, _) = send_file(&server, &god_cookie, ada_ref, "x.exe", b"MZ GOM-TEST-INFECTED");
+    assert!(status.contains("200"), "{status}");
+    let refused = transfer_in(&mut god, "infected", Duration::from_secs(15));
+    assert!(
+        refused["reason"].as_str().unwrap_or_default().contains("Gom.Test.Marker"),
+        "{refused}"
+    );
+
+    let (status, _) = send_file(&server, &god_cookie, ada_ref, "y.bin", b"GOM-TEST-BROKEN");
+    assert!(status.contains("200"), "{status}");
+    transfer_in(&mut god, "failed", Duration::from_secs(15));
+
+    // Ada hears of neither.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while let Some(event) = ada.next(deadline.saturating_duration_since(Instant::now())) {
+        assert_ne!(event["type"], "transfer", "Ada was told: {event}");
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    server.stop();
+}
+
+#[test]
+fn with_nothing_to_check_files_nothing_can_be_sent() {
+    let server = Server::start("transfer-off");
+    let mut god = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let hello = god.next_of("hello", Duration::from_secs(10));
+    assert_eq!(hello["transfer"]["enabled"], false, "{hello}");
+    let cookie = log_in(&server, "God", harness::GOD_PASSWORD);
+    let (status, body) = send_file(&server, &cookie, 1, "a.txt", b"hello");
+    assert!(status.contains("400"), "{status}");
+    assert!(
+        body["error"].as_str().unwrap_or_default().contains("not switched on"),
+        "{body}"
+    );
+    server.stop();
+}

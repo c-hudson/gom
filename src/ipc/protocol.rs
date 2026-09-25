@@ -26,7 +26,7 @@ use crate::net::Wire;
 /// symptom is a button that does nothing and a question that times out thirty
 /// seconds later. Refusing the handshake is the only place a mismatch can be
 /// reported as what it is.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Which side of the world a connection is on.
 ///
@@ -248,6 +248,36 @@ pub enum Call {
         #[serde(skip)]
         bytes: Vec<u8>,
     },
+    /// A file dropped on somebody, to be checked and offered to them.
+    ///
+    /// Not an `Upload`: nothing in the world is changed by it and nothing it
+    /// carries is kept in the world's store. See [`crate::net::transfer`].
+    Transfer {
+        who: Dbref,
+        to: Dbref,
+        /// What the sender's machine called it. Only ever a name to show.
+        #[serde(default)]
+        name: String,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// A file somebody has been sent, or the copy of it made for looking at.
+    ///
+    /// Named by the transfer's id, which is random and says nothing about
+    /// the file; whether `viewer` may have it is the world's question alone.
+    ///
+    /// `transfer` rather than `id`, because a call is flattened into a frame
+    /// that already has an `id` of its own — the question's — and two fields
+    /// of one name make a frame nobody can read.
+    TransferGet {
+        viewer: Dbref,
+        transfer: String,
+        /// The copy to look at in the page rather than the file itself.
+        #[serde(default)]
+        view: bool,
+        #[serde(default)]
+        span: Option<Span>,
+    },
 }
 
 /// What a [`Call`] is answered with. Always answered, including when the
@@ -281,6 +311,20 @@ pub enum Reply {
     /// `416` carrying the real length — and a `404` makes a browser give up on
     /// the element rather than ask again for something sensible.
     TooFar { total: u64 },
+    /// A file sent from one person to another, with the name it goes by.
+    ///
+    /// `Bytes` with a name, and its own reply rather than a field on that one
+    /// because nothing else served has a name worth putting in a download.
+    File {
+        name: String,
+        content_type: String,
+        #[serde(default)]
+        from: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
     /// An upload's JSON answer, ready to hand back as it stands.
     Uploaded { body: String },
     /// A route the world answered for itself.
@@ -411,6 +455,10 @@ impl ToWorld {
                 call: Call::Route { body, .. },
                 ..
             } => std::mem::take(body),
+            ToWorld::Ask {
+                call: Call::Transfer { bytes, .. },
+                ..
+            } => std::mem::take(bytes),
             _ => Vec::new(),
         };
         Ok(Parts {
@@ -430,6 +478,10 @@ impl ToWorld {
                 call: Call::Route { body, .. },
                 ..
             } => *body = parts.body,
+            ToWorld::Ask {
+                call: Call::Transfer { bytes, .. },
+                ..
+            } => *bytes = parts.body,
             _ => {}
         }
         Ok(message)
@@ -447,6 +499,10 @@ impl ToGate {
                 reply: Reply::Served { body, .. },
                 ..
             } => std::mem::take(body),
+            ToGate::Answer {
+                reply: Reply::File { bytes, .. },
+                ..
+            } => std::mem::take(bytes),
             _ => Vec::new(),
         };
         Ok(Parts {
@@ -466,6 +522,10 @@ impl ToGate {
                 reply: Reply::Served { body, .. },
                 ..
             } => *body = parts.body,
+            ToGate::Answer {
+                reply: Reply::File { bytes, .. },
+                ..
+            } => *bytes = parts.body,
             _ => {}
         }
         Ok(message)
@@ -583,6 +643,55 @@ mod tests {
         let parts = message.clone().encode().unwrap();
         assert_eq!(parts.body, bytes);
         assert_eq!(ToWorld::decode(parts).unwrap(), message);
+    }
+
+    #[test]
+    fn a_file_sent_to_somebody_travels_beside_the_message_both_ways() {
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+        let there = ToWorld::Ask {
+            id: 3,
+            call: Call::Transfer {
+                who: Dbref::new(5),
+                to: Dbref::new(6),
+                name: "notes.pdf".into(),
+                bytes: bytes.clone(),
+            },
+        };
+        let parts = there.clone().encode().unwrap();
+        assert_eq!(parts.body, bytes);
+        assert!(parts.head.len() < 200, "{} bytes of header", parts.head.len());
+        assert_eq!(ToWorld::decode(parts).unwrap(), there);
+
+        let back = ToGate::Answer {
+            id: 3,
+            reply: Reply::File {
+                name: "notes.pdf".into(),
+                content_type: "application/octet-stream".into(),
+                from: 0,
+                total: bytes.len() as u64,
+                bytes: bytes.clone(),
+            },
+        };
+        let parts = back.clone().encode().unwrap();
+        assert_eq!(parts.body, bytes);
+        assert_eq!(ToGate::decode(parts).unwrap(), back);
+    }
+
+    #[test]
+    fn asking_for_a_sent_file_survives_the_trip() {
+        // Its first shape had a field called `id`, which the frame it is
+        // flattened into already has, and it arrived as something the world
+        // could not read.
+        let message = ToWorld::Ask {
+            id: 4,
+            call: Call::TransferGet {
+                viewer: Dbref::new(2),
+                transfer: "0123456789abcdef0123456789abcdef".into(),
+                view: true,
+                span: Some(Span::Whence { first: 5, last: None }),
+            },
+        };
+        assert_eq!(there_and_back_to_world(message.clone()), message);
     }
 
     #[test]

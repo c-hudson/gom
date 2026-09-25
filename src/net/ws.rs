@@ -219,6 +219,12 @@ pub enum ClientMessage {
     /// across the same space is a bigger room. A request like any other —
     /// what it is clamped to is decided where it is answered.
     MapZoom { radius: i32 },
+    /// Accept, decline or withdraw a file sent from one person to another.
+    ///
+    /// The action is a word rather than a variant each, because which of them
+    /// this person may do depends on which end of the transfer they are, and
+    /// that is settled where it is answered.
+    Transfer { id: String, action: String },
     /// Keep-alive from the page.
     Ping,
 }

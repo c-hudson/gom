@@ -17,6 +17,7 @@ mod ipc;
 mod keys;
 mod net;
 mod perm;
+mod scan;
 mod session;
 
 use std::path::PathBuf;
@@ -849,6 +850,26 @@ async fn run_world(args: WorldArgs) -> Result<()> {
         hub.lock()
             .expect("hub lock")
             .attach_captioner(captioner, config.web.root.clone());
+    }
+    // Files sent from one person to another, and what checks them. Attached
+    // even with no checker, so that trying is refused with a sentence.
+    {
+        let settings = config.transfer.settings();
+        let (scanner, requests, answers) = crate::scan::Scanner::new(&settings);
+        if settings.configured() {
+            tracing::info!(command = %settings.command, "files sent between people are checked");
+        } else {
+            tracing::info!("sending files is off: no transfer.command to check them with");
+        }
+        tokio::spawn(crate::scan::run(requests, answers, settings));
+        let transfers = crate::net::transfer::Transfers::open(
+            &config.transfer_dir(),
+            crate::net::transfer::Limits::from_config(&config),
+        )
+        .context("opening the transfer store")?;
+        hub.lock()
+            .expect("hub lock")
+            .attach_transfers(transfers, scanner);
     }
     let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
     // Its own task rather than a turn inside the script ticker: a hundred

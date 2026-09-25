@@ -21,11 +21,13 @@ use super::protocol::Parts;
 
 /// The most a single message may be.
 ///
-/// Sized by what actually travels: an upload, capped by `web.max_upload_bytes`,
-/// plus room for the header. A peer that claims more than this is refused
-/// before anything is allocated — otherwise a corrupt or hostile length field
-/// would be an instruction to reserve four gigabytes.
-pub const MAX_FRAME: u32 = 64 * 1024 * 1024;
+/// Sized by what actually travels: the largest thing anybody may send, which is
+/// a 64 MB video or a 64 MB file handed to somebody, plus room for the header.
+/// It was exactly 64 MB once, which meant a video at exactly its limit could
+/// not cross — the header counts too. A peer that claims more than this is
+/// refused before anything is allocated — otherwise a corrupt or hostile
+/// length field would be an instruction to reserve four gigabytes.
+pub const MAX_FRAME: u32 = 80 * 1024 * 1024;
 
 /// The most a header may be. Headers describe; they do not carry.
 pub const MAX_HEAD: u32 = 1024 * 1024;

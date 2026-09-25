@@ -120,6 +120,9 @@ pub struct Options {
     pub journal_flush_secs: u64,
     /// An existing data directory to reuse, for testing restarts.
     pub data_dir: Option<PathBuf>,
+    /// More configuration, appended as written. For sections the harness
+    /// has no opinion about, like `[transfer]`.
+    pub extra_config: String,
 }
 
 impl Default for Options {
@@ -128,6 +131,7 @@ impl Default for Options {
             tls: false,
             journal_flush_secs: 2,
             data_dir: None,
+            extra_config: String::new(),
         }
     }
 }
@@ -177,12 +181,14 @@ impl Server {
                  dir = \"{dir}\"\n\
                  journal_flush_secs = {flush}\n\
                  [web]\n\
-                 root = \"{web}\"\n",
+                 root = \"{web}\"\n\
+                 {extra}",
                 port = port,
                 tls = options.tls,
                 dir = data_dir.display(),
                 flush = options.journal_flush_secs,
                 web = root.join("web").display(),
+                extra = options.extra_config,
             ),
         )
         .expect("writing the test configuration");

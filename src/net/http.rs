@@ -222,6 +222,18 @@ pub fn router(state: AppState) -> Router {
             post(upload)
                 .layer(crate::net::pictures::body_limit(&state.config)),
         )
+        // A file dropped on somebody, and that file fetched by them. The
+        // world decides everything, including whether sending is on at all;
+        // the limit here only stops a body larger than any answer could be
+        // before it is read.
+        .route(
+            "/transfer/to/{dbref}",
+            post(transfer_upload).layer(axum::extract::DefaultBodyLimit::max(
+                state.config.transfer.max_bytes + 64 * 1024,
+            )),
+        )
+        .route("/transfer/{id}/file", get(transfer_file))
+        .route("/transfer/{id}/view", get(transfer_view))
         .fallback(unmatched)
         .with_state(state)
 }
@@ -1738,6 +1750,166 @@ async fn upload(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct TransferQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// A file dropped on somebody's face.
+async fn transfer_upload(
+    State(state): State<AppState>,
+    UrlPath(dbref): UrlPath<i64>,
+    Query(query): Query<TransferQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    let reply = state
+        .link
+        .ask(Call::Transfer {
+            who,
+            to: Dbref::new(dbref),
+            name: query.name,
+            bytes: body.to_vec(),
+        })
+        .await;
+    match reply {
+        Reply::Uploaded { body } => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Reply::Refused { message } => picture_error(StatusCode::BAD_REQUEST, &message),
+        _ => picture_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The world is restarting. Try that again in a moment.",
+        ),
+    }
+}
+
+/// A file somebody was sent and has accepted.
+///
+/// Always a download, never something the browser shows: the type is
+/// `application/octet-stream` whatever the file is, and the sandbox means that
+/// even a browser talked into rendering it would run nothing in it.
+async fn transfer_file(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_transfer(&state, &id, false, &headers).await
+}
+
+/// The copy of a sent picture, sound or video to look at before deciding.
+async fn transfer_view(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_transfer(&state, &id, true, &headers).await
+}
+
+async fn serve_transfer(state: &AppState, id: &str, view: bool, headers: &HeaderMap) -> Response {
+    let Some(viewer) = requester(state, headers) else {
+        return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
+    };
+    // Anything that is not the shape of an id we issue is not one, and the
+    // world need not be asked.
+    if !crate::net::transfer::valid_id(id) {
+        return (StatusCode::NOT_FOUND, "There is no such file.").into_response();
+    }
+    let asked = wanted_span(headers);
+    let reply = state
+        .link
+        .ask(Call::TransferGet {
+            viewer,
+            transfer: id.to_string(),
+            view,
+            span: asked,
+        })
+        .await;
+    transfer_response(reply, asked.is_some(), view)
+}
+
+/// The headers every sent file goes out with.
+///
+/// Kept apart from the handler so the test can read them without a world.
+fn transfer_response(reply: Reply, partial: bool, view: bool) -> Response {
+    match reply {
+        Reply::File {
+            name,
+            content_type,
+            from,
+            total,
+            bytes,
+        } => {
+            let disposition = crate::net::transfer::content_disposition(
+                if view { "inline" } else { "attachment" },
+                &name,
+            );
+            let last = (from + bytes.len() as u64).saturating_sub(1);
+            let mut response = (
+                if partial {
+                    StatusCode::PARTIAL_CONTENT
+                } else {
+                    StatusCode::OK
+                },
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    // Somebody else's file, stored as it arrived. The type
+                    // named is the one this server decided on, and a browser
+                    // must not guess its way to a different one.
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    // Opened directly, as a download link sometimes is, it is
+                    // still a page with no script and no origin.
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "sandbox; default-src 'none'; img-src 'self'; media-src 'self'"
+                            .to_string(),
+                    ),
+                    (header::CACHE_CONTROL, "private, no-store".to_string()),
+                    (header::REFERRER_POLICY, "no-referrer".to_string()),
+                    (header::VARY, "Cookie".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+            if partial
+                && let Ok(value) = HeaderValue::from_str(&format!("bytes {from}-{last}/{total}"))
+            {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            response
+        }
+        Reply::TooFar { total } => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_RANGE, format!("bytes */{total}")),
+            ],
+            (),
+        )
+            .into_response(),
+        Reply::Away => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "2")],
+            "The world is restarting.",
+        )
+            .into_response(),
+        _ => (StatusCode::NOT_FOUND, "There is no such file.").into_response(),
+    }
+}
+
 /// The shape the page expects when an upload goes wrong.
 fn picture_error(status: StatusCode, message: &str) -> Response {
     (
@@ -2019,6 +2191,62 @@ mod tests {
         assert!(handler.contains("nosniff"), "audio is served without nosniff");
         assert!(handler.contains("RANGE_NOT_SATISFIABLE"), "no 416");
         assert!(handler.contains("bytes */{total}"), "416 does not say how long");
+    }
+
+    #[test]
+    fn a_file_somebody_was_sent_can_only_ever_be_a_download() {
+        let reply = Reply::File {
+            name: "report\".pdf".into(),
+            content_type: "application/octet-stream".into(),
+            from: 0,
+            total: 5,
+            bytes: b"hello".to_vec(),
+        };
+        let response = transfer_response(reply, false, false);
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        let got = |name: header::HeaderName| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert_eq!(got(header::CONTENT_TYPE), "application/octet-stream");
+        assert!(got(header::CONTENT_DISPOSITION).starts_with("attachment;"));
+        assert_eq!(got(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+        assert!(got(header::CONTENT_SECURITY_POLICY).starts_with("sandbox"));
+        assert!(got(header::CACHE_CONTROL).contains("no-store"));
+    }
+
+    #[test]
+    fn a_piece_of_a_sent_video_says_which_piece() {
+        let reply = Reply::File {
+            name: "clip.mp4".into(),
+            content_type: "video/mp4".into(),
+            from: 10,
+            total: 100,
+            bytes: vec![0; 20],
+        };
+        let response = transfer_response(reply, true, true);
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            response.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 10-29/100"
+        );
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("inline;")
+        );
+        assert_eq!(
+            transfer_response(Reply::NotFound, false, false).status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 40.1 — the rest of the upkeep chores: scripts on destroyed objects, the free list after a load, and blobs nothing points at.
+**NEXT:** 41.2 — run it against a real clamd (install clamav-daemon, set AlertExceedsMax, check EICAR end to end), then a headless-browser pass over the drop, the offer window and View.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -297,12 +297,16 @@ the chore may outlive the reload that rebuilds it.
 - [x] 40.16 A media window shows its own video, and wears it as its icon
 - [x] 40.17 The four that won it are marked in the words as well
 - [x] 40.18 The text window keeps its size when the desktop is replaced
+- [x] 40.19 The pinned text window is placed the same way for everybody
 - [—] 40.4 Bulk captioning — **cancelled.** Not wanted, and not to be picked up
   again: this line is here so that nobody reads an unticked box as work left to
   do. It was built and then withdrawn at the owner's word, which is the whole of
   why it is recorded at all rather than deleted. `@caption <container>=all`, the
   waiting line behind it, and the two siblings it came with — captioning on
   upload, and re-captioning a whole world — are all off the list.
+
+## Phase 41 — Handing somebody a file
+- [x] 41.1 A file dropped on a face is checked for viruses and offered
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4901,3 +4905,37 @@ the chore may outlive the reload that rebuilds it.
   Unpinned again, the dragged size comes back.
 - 40.19: The 40.18 tests that pinned the dragged-height behaviour were turned
   round rather than deleted, and say why.
+- 41.1: Asked for: drop files on a person to send them, with accept or download
+  offered, a view for pictures and media, and a virus check before anybody can
+  accept. Decided with the owner before starting: ClamAV through `clamdscan`,
+  title-bar faces as the only target, recipient online and in the room, off
+  and refusing when no checker is configured, 64 MB like a video.
+- 41.1: Built as `src/scan.rs` in the captioner's shape (bounded queue, one
+  runner, answers drained on the tick) and `src/net/transfer.rs` for the rest.
+  Clean needs exit 0 *and* no `FOUND` line; every other outcome refuses. The
+  recipient is told nothing until the file passes, and nothing at all if it
+  does not.
+- 41.1: Kept out of the world's blob store on purpose: the orphan sweep would
+  delete transfers, content-naming would let a declined offer delete somebody's
+  identical picture, and `put_blob` journals bytes nobody has checked. Its own
+  `Blobs` under `data/transfers/`, one JSON record per transfer, reloaded on
+  startup; a record still being checked is queued again, and stray files with
+  no record are removed.
+- 41.1: Deviations from the plan. `Reply::File` carries the name rather than a
+  new `Download` reply beside `Bytes`, and view and download share it. `sound`
+  was not split into a shared `ranged_bytes`: a transfer is immutable, so it
+  needs none of the `If-Range` handling, and `transfer_response` is short
+  enough to stand alone. The recipient need only be connected, not on a
+  browser — a terminal is told in words. `purge_on_download` was left out as
+  nothing asked for it.
+- 41.1: Found by the first integration test: `Call::TransferGet` had a field
+  called `id`, and a call is flattened into `ToWorld::Ask`, which has its own.
+  The frame could not be read and the world said only that the gate had sent
+  something it did not understand. Renamed `transfer`, and a round-trip test
+  says why.
+- 41.1: `MAX_FRAME` went from 64 to 80 MB. It counted the header too, so a
+  video at exactly its 64 MB limit could never have crossed either.
+- 41.1: `protocol::VERSION` is 3. This build needs a full restart, not
+  `@reload`, and the README says so. ClamAV is not installed on the machine this
+  was built on; the integration tests use a stand-in script that behaves like
+  `clamdscan` on a marker string.

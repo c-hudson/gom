@@ -136,3 +136,25 @@ crowd_thumbnails = 4
 # setting: more ground means smaller rooms on it, and at seven across each room
 # is too small to show its walls and its doorways.
 map_radius = 2
+
+# Files one person drops on another's face in the title bar.
+#
+# Every file is read by a virus checker before the person it was meant for is
+# told it exists; one the checker refuses, or cannot finish reading, is thrown
+# away and only the sender hears why. With no `command` — the default — nobody
+# can send anybody a file at all. There is no setting that lets files through
+# unchecked.
+#
+# ClamAV's `clamdscan`, talking to a running `clamd`, is what this was written
+# against (`apt install clamav-daemon clamdscan`). Its limits must agree with
+# `max_bytes`, and one of them is not optional — see the README, "Sending a file
+# to somebody". `--fdpass` hands clamd the open file, so it need not be able to
+# read this server's data directory. `{file}` becomes the path.
+#
+# [transfer]
+# command = "clamdscan"
+# args = ["--fdpass", "--no-summary", "{file}"]
+# timeout_secs = 120
+# max_bytes = 67108864       # 64 MB, the same as a video upload
+# expire_secs = 86400        # an offer waits a day, then goes
+# outstanding_per_sender = 3

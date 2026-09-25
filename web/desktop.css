@@ -4714,3 +4714,84 @@ html, body {
 .detail-profiles-list li { cursor: pointer; }
 .detail-profiles-list li:hover { color: var(--accent); }
 .detail-profiles-list li:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---- Files sent from one person to another ----
+ *
+ * A face takes a file the way an icon takes a picture, and says so the same
+ * way — only round, because it is. */
+.bar-face.drop-target {
+  border-radius: 50%;
+  outline-offset: 4px;
+}
+
+.detail-transfer { width: min(380px, 92vw); }
+.detail-transfer .detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.95rem 1rem 0.85rem;
+  cursor: default;
+}
+
+.transfer-file {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.transfer-facts {
+  margin: 0;
+  color: var(--ink);
+  opacity: 0.75;
+  font-size: 0.8rem;
+}
+
+.transfer-view:empty { display: none; }
+.transfer-view img,
+.transfer-view video {
+  display: block;
+  max-width: 100%;
+  max-height: 50vh;
+  margin: 0 auto;
+  border-radius: var(--radius);
+}
+.transfer-view audio { width: 100%; }
+
+.transfer-buttons { gap: 0.5rem; }
+
+.transfer-button {
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.transfer-button:disabled { opacity: 0.5; cursor: default; }
+.transfer-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.transfer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.transfer-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.15rem 0.6rem;
+  align-items: center;
+  font-size: 0.84rem;
+  color: var(--ink);
+}
+.transfer-row .transfer-name { overflow-wrap: anywhere; font-weight: 600; }
+.transfer-row .transfer-state { grid-column: 1; opacity: 0.8; font-size: 0.8rem; }
+.transfer-row .transfer-button { grid-column: 2; grid-row: 1 / span 2; }
+.transfer-infected .transfer-state,
+.transfer-failed .transfer-state { color: var(--danger, #c0392b); opacity: 1; }
