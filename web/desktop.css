@@ -1808,6 +1808,10 @@ html, body {
 .line-system { color: var(--accent); }
 .line-error  { color: var(--error); }
 
+/* Said again in other words. Quieter than the line, so the correction reads
+ * as a note on it rather than as part of what was said. */
+.line-edited { color: var(--ink-dim); font-size: 0.85em; }
+
 /* A web address somebody typed into the room.
  *
  * It keeps whatever colour the line already had rather than taking the accent,

@@ -296,6 +296,12 @@ pub struct Ctx<'a> {
     /// layer once the command has finished, so a command that fails partway
     /// through does not leave half of what it said on the record.
     pub remembered: Vec<Remembered>,
+    /// Something said that may be changed afterwards.
+    ///
+    /// Recorded rather than done, like the rest: which connections heard it is
+    /// only known once the session layer has delivered it, and that list is
+    /// what an edit is sent to.
+    pub spoken: Option<Spoken>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -341,6 +347,7 @@ impl<'a> Ctx<'a> {
             notice: None,
             caption_wanted: None,
             remembered: Vec::new(),
+            spoken: None,
         }
     }
 
@@ -370,6 +377,14 @@ impl<'a> Ctx<'a> {
         self.out.to_room(self.world, room, &[actor], text);
     }
 
+    /// Note that what was just said may be edited.
+    pub fn spoke(&mut self, speech: comm::Speech, text: impl Into<String>) {
+        self.spoken = Some(Spoken {
+            speech,
+            text: text.into(),
+        });
+    }
+
     /// Note something for the audit log.
     ///
     /// What is written down is what was *said*, not the line that was typed:
@@ -388,6 +403,13 @@ impl<'a> Ctx<'a> {
             text: text.into(),
         });
     }
+}
+
+/// What was said, and how, by a command whose words may be changed later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spoken {
+    pub speech: comm::Speech,
+    pub text: String,
 }
 
 /// One line a command wants written to the audit log.

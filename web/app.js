@@ -154,8 +154,15 @@ function makeApp(ctx, saved) {
   /** Lines that have arrived since it stopped, or since the last catch-up. */
   let waiting = 0;
 
-  /** Add one line, keeping the view pinned to the newest unless scrolled up. */
-  function write(text, kind) {
+  /**
+   * Add one line, keeping the view pinned to the newest unless scrolled up.
+   *
+   * `said` is the rest of the message when the line is something somebody
+   * said: its id, so it can be found again if it is changed, and — on the
+   * speaker's own screen — the words as typed and how long they may still be
+   * changed for.
+   */
+  function write(text, kind, said) {
     // Someone reading back through the log should not be yanked to the bottom
     // every time somebody else speaks.
     const atBottom =
@@ -164,6 +171,7 @@ function makeApp(ctx, saved) {
     const line = document.createElement("div");
     if (kind) line.className = "line-" + kind;
     paintAnsi(line, text);
+    if (said && said.said != null) markSaid(line, said);
     output.appendChild(line);
 
     // Scrolled away by hand: that is a decision, and it is the same one the
@@ -183,6 +191,104 @@ function makeApp(ctx, saved) {
       waiting += 1;
     }
     showWaiting();
+  }
+
+  /** Put the id, and for the speaker the words and the deadline, on a line. */
+  function markSaid(line, said) {
+    line.dataset.said = String(said.said);
+    if (typeof said.raw === "string") {
+      line.dataset.raw = said.raw;
+      line.dataset.until = String(Date.now() + (Number(said.left_ms) || 0));
+    }
+  }
+
+  /**
+   * New words for something already on the screen.
+   *
+   * Rewritten where it is, not moved to the bottom: it is a correction to a
+   * line people have read, and the conversation after it still follows it.
+   * Every copy, since a page that was swapped can hold one twice; and none at
+   * all is fine, since this page may not have been open when it was said.
+   */
+  function saidEdited(message) {
+    const lines = output.querySelectorAll('[data-said="' + String(Number(message.said)) + '"]');
+    for (const line of lines) {
+      line.textContent = "";
+      paintAnsi(line, message.text || "");
+      const mark = document.createElement("span");
+      mark.className = "line-edited";
+      mark.textContent = " (edited)";
+      line.appendChild(mark);
+      if (typeof message.raw === "string") markSaid(line, message);
+    }
+  }
+
+  /** Whether a line is the viewer's own and may still be changed. */
+  function editable(line) {
+    return !!line && typeof line.dataset.raw === "string" && Number(line.dataset.until) > Date.now();
+  }
+
+  /**
+   * A window to change something said.
+   *
+   * One line, as it was typed, so Enter saves and there is no newline to
+   * refuse. The server decides whether it is too late; checking here as well
+   * only saves sending something certain to be turned down.
+   */
+  function editSaid(line) {
+    const id = Number(line.dataset.said);
+    const made = makeWindow({ key: "edit-said", title: "Edit message", className: "detail-edit-said" });
+    const wrap = document.createElement("div");
+    wrap.className = "value-editor";
+
+    const field = document.createElement("textarea");
+    field.className = "value-field";
+    field.rows = 3;
+    field.value = line.dataset.raw || "";
+    field.setAttribute("aria-label", "New words");
+    wrap.appendChild(field);
+
+    const keys = document.createElement("div");
+    keys.className = "value-keys";
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "value-key";
+    drop.textContent = "Cancel";
+    drop.addEventListener("click", made.close);
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "value-key value-go";
+    save.textContent = "Save";
+    function go() {
+      const text = field.value.replace(/[\r\n]+/g, " ").trim();
+      if (!text) return;
+      made.close();
+      if (!editable(line)) {
+        showDialog({ text: "It is too late to change that." });
+        return;
+      }
+      if (text === line.dataset.raw) return;
+      send({ type: "edit_said", said: id, text: text });
+    }
+    save.addEventListener("click", go);
+    field.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!event.shiftKey) go();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        made.close();
+      }
+    });
+    keys.append(drop, save);
+    wrap.appendChild(keys);
+    made.body.appendChild(wrap);
+
+    raise(made.panel);
+    after(0, function () {
+      field.focus();
+      field.select();
+    });
   }
 
   /** Say how many lines are below, or take the bar away. */
@@ -1514,7 +1620,10 @@ function makeApp(ctx, saved) {
     if (CARRIED.indexOf(message.type) !== -1) last[message.type] = message;
     switch (message.type) {
       case "text":
-        write(message.text);
+        write(message.text, undefined, message);
+        break;
+      case "said_edited":
+        saidEdited(message);
         break;
       case "error":
         // Every one of these came from the desktop rather than from the input
@@ -2682,6 +2791,18 @@ function makeApp(ctx, saved) {
         showMenu(event.clientX, event.clientY, menu);
         return;
       }
+    }
+
+    // Something the viewer said, while it can still be changed. Anything
+    // else in the log keeps the browser's menu, and so does this once the
+    // ten minutes are up.
+    const spoken = event.target.closest("#output > [data-raw]");
+    if (editable(spoken)) {
+      event.preventDefault();
+      showMenu(event.clientX, event.clientY, [
+        { label: "Edit", run: function () { editSaid(spoken); } },
+      ]);
+      return;
     }
 
     // Inside a window or the text log, the browser's own menu is the right

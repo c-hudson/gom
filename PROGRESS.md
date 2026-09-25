@@ -310,6 +310,9 @@ the chore may outlive the reload that rebuilds it.
 - [x] 41.2 Checked by a real clamd, and switched on here
 - [x] 41.3 Nobody on only a terminal is sent a file, unless there is a link to send them
 
+## Phase 42 — Taking back what you said
+- [x] 42.1 Something said can be changed for ten minutes, and says it was
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -4968,3 +4971,32 @@ the chore may outlive the reload that rebuilds it.
   Somebody with a page open as well is offered it on the page, not by link.
 - 41.3: `Call::TransferGet.viewer` became an `Option` and grew a `key`, so
   `protocol::VERSION` is 4 and this needs a full restart again, not `@reload`.
+- 42.1: Asked for: right-click something you said, Edit, change it in a
+  window, for ten minutes, marked "(edited)" afterwards; a terminal is given
+  it again. Decided with the owner before starting: say, pose, semipose,
+  whisper and page, and nothing else; a page rewrites the line where it is and
+  a terminal gets a second line; and only the connections that heard the
+  original are told, not whoever is in the room by then.
+- 42.1: No line carried anything but its words, so a thing said now does. The
+  four commands word their lines through one `comm::render` and leave a
+  `Spoken` on the `Ctx`, and the hub delivers it with `deliver_said` instead of
+  `deliver_from`. The routing both use is `routes`, split out of `deliver_from`
+  so they cannot come to disagree. A page is sent the same words as a `text`
+  event with a `said` id, and the speaker's own pages the words as typed and
+  the time left; a terminal is sent exactly the line it always was.
+- 42.1: Kept in the hub by id with every session that heard it, for ten
+  minutes and not saved. After a restart an edit is "too late", which is the
+  answer it would have had shortly anyway. Somebody else's id gets the same
+  answer as an old one, so ids cannot be probed. The ten minutes run from the
+  first saying, not the last edit.
+- 42.1: The audit log is not rewritten. The edit is a second entry, of the same
+  kind and to the same person, ending in "(edited)". `say_heard` scripts are
+  not run again: a correction is not something new said.
+- 42.1: The keyboard route to the menu (ContextMenu, Shift+F10) was not given
+  Edit. A line in the log cannot take the focus, so the key never lands on
+  one.
+- 42.1: No protocol change; `@reload` is enough. Checked in two headless
+  browsers and a terminal: all four ways of talking offered Edit, the window
+  opened holding the words as typed, and after Save both pages rewrote the
+  line with a quieter "(edited)" and the terminal had the new one underneath.
+  Somebody else's line, and one's own past its time, got the browser's menu.

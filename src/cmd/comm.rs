@@ -49,15 +49,61 @@ pub static COMMANDS: &[Command] = &[
     },
 ];
 
+/// Which of the four ways of talking a line was said in, and to whom.
+///
+/// Kept so that a line can be worded again after it has been changed. The
+/// words are the only thing an edit may touch: who said it, how, and to whom
+/// stay exactly as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Speech {
+    Say,
+    Pose { spaced: bool },
+    Whisper { to: String },
+    Page { to: String },
+}
+
+impl Speech {
+    /// What the audit log calls it, and who it was to.
+    pub fn kind(&self) -> (Kind, Option<String>) {
+        match self {
+            Speech::Say | Speech::Pose { .. } => (Kind::Speech, None),
+            Speech::Whisper { to } | Speech::Page { to } => (Kind::Page, Some(to.clone())),
+        }
+    }
+}
+
+/// The line somebody sees for something said.
+///
+/// `own` is the speaker's own copy, in the second person. One function for
+/// the first time a line is said and for every time it is changed, so an
+/// edited line can never read differently from how it would have read had it
+/// been typed that way.
+pub fn render(speech: &Speech, speaker: &str, text: &str, own: bool) -> String {
+    match (speech, own) {
+        (Speech::Say, true) => format!("You say, \"{text}\""),
+        (Speech::Say, false) => format!("{speaker} says, \"{text}\""),
+        // The poser sees exactly what everyone else sees, so there is never
+        // any doubt about how it read.
+        (Speech::Pose { spaced: true }, _) => format!("{speaker} {text}"),
+        (Speech::Pose { spaced: false }, _) => format!("{speaker}{text}"),
+        (Speech::Whisper { to }, true) => format!("You whisper, \"{text}\" to {to}."),
+        (Speech::Whisper { .. }, false) => format!("{speaker} whispers, \"{text}\""),
+        (Speech::Page { to }, true) => format!("You page {to}: {text}"),
+        (Speech::Page { .. }, false) => format!("{speaker} pages: {text}"),
+    }
+}
+
 fn cmd_say(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let text = args.trim();
     if text.is_empty() {
         return Err(CmdError::NeedsArgument("say <text>"));
     }
     let name = ctx.actor_name();
-    ctx.reply(format!("You say, \"{text}\""));
-    ctx.announce(format!("{name} says, \"{text}\""));
+    let speech = Speech::Say;
+    ctx.reply(render(&speech, &name, text, true));
+    ctx.announce(render(&speech, &name, text, false));
     ctx.remember(Kind::Speech, None, text);
+    ctx.spoke(speech, text);
     Ok(())
 }
 
@@ -79,18 +125,14 @@ fn pose(ctx: &mut Ctx<'_>, args: &str, spaced: bool) -> CmdResult {
         return Err(CmdError::NeedsArgument("pose <action>"));
     }
     let name = ctx.actor_name();
-    let line = if spaced {
-        format!("{name} {text}")
-    } else {
-        format!("{name}{text}")
-    };
-    // The poser sees exactly what everyone else sees, so there is never any
-    // doubt about how it read.
+    let speech = Speech::Pose { spaced };
+    let line = render(&speech, &name, text, false);
     ctx.reply(line.clone());
     ctx.announce(line.clone());
     // The whole line, name and all: a pose *is* the sentence, and recording
     // only the tail would leave "waves" with nobody waving.
     ctx.remember(Kind::Speech, None, line);
+    ctx.spoke(speech, text);
     Ok(())
 }
 
@@ -121,12 +163,13 @@ fn cmd_whisper(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
 
     let speaker = ctx.actor_name();
     let target_name = ctx.world.expect(target)?.name.clone();
-    ctx.reply(format!("You whisper, \"{text}\" to {target_name}."));
-    ctx.out
-        .to(target, format!("{speaker} whispers, \"{text}\""));
+    let speech = Speech::Whisper { to: target_name.clone() };
+    ctx.reply(render(&speech, &speaker, text, true));
+    ctx.out.to(target, render(&speech, &speaker, text, false));
     // A whisper is directed speech, so it is logged as a page rather than as
     // something the room heard — because the room did not hear it.
     ctx.remember(Kind::Page, Some(target_name), text);
+    ctx.spoke(speech, text);
     Ok(())
 }
 
@@ -159,9 +202,11 @@ fn cmd_page(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
 
     let speaker = ctx.actor_name();
-    ctx.reply(format!("You page {target_name}: {text}"));
-    ctx.out.to(target, format!("{speaker} pages: {text}"));
+    let speech = Speech::Page { to: target_name.clone() };
+    ctx.reply(render(&speech, &speaker, text, true));
+    ctx.out.to(target, render(&speech, &speaker, text, false));
     ctx.remember(Kind::Page, Some(target_name), text);
+    ctx.spoke(speech, text);
     Ok(())
 }
 

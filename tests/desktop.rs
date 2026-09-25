@@ -1765,3 +1765,49 @@ fn own_dbref(telnet: &mut harness::Telnet) -> i64 {
         .next()
         .unwrap_or_else(|| panic!("no dbref in:\n{said}"))
 }
+
+/// The next line in the text window that was said, skipping the room's own.
+fn said_line(socket: &mut Socket) -> serde_json::Value {
+    loop {
+        let line = socket.next_of("text", Duration::from_secs(5));
+        if line.get("said").is_some() {
+            return line;
+        }
+    }
+}
+
+#[test]
+fn something_said_can_be_changed_and_everybody_who_heard_it_is_told() {
+    let server = Server::start("edit-said");
+    let mut telnet = server.telnet();
+    telnet.banner();
+    telnet.send_slow("create Ada swordfish99");
+    let mut ada = Socket::open(&server, "Ada", "swordfish99");
+    ada.next_of("hello", Duration::from_secs(10));
+    let mut god = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    god.next_of("hello", Duration::from_secs(10));
+    telnet.read_for(Duration::from_millis(300));
+
+    ada.command("say helo");
+    let own = said_line(&mut ada);
+    assert_eq!(own["raw"], "helo", "{own}");
+    let id = own["said"].as_u64().expect("the line has no id");
+    let heard = said_line(&mut god);
+    assert_eq!(heard["said"].as_u64(), Some(id), "{heard}");
+    assert!(heard.get("raw").is_none(), "God was given Ada's words to change");
+    // Ada's terminal is her other window, and hears it as the room did.
+    harness::says(&telnet.read_for(Duration::from_secs(2)), "Ada says, \"helo\"");
+
+    ada.send_raw(serde_json::json!({ "type": "edit_said", "said": id, "text": "hello" }));
+    let changed = god.next_of("said_edited", Duration::from_secs(5));
+    assert_eq!(changed["said"].as_u64(), Some(id));
+    assert_eq!(changed["text"], "Ada says, \"hello\"");
+    let mine = ada.next_of("said_edited", Duration::from_secs(5));
+    assert_eq!(mine["text"], "You say, \"hello\"");
+    harness::says(&telnet.read_for(Duration::from_secs(2)), "Ada says, \"hello\" (edited)");
+
+    // God may not change what Ada said.
+    god.send_raw(serde_json::json!({ "type": "edit_said", "said": id, "text": "mine" }));
+    let refused = god.next_of("error", Duration::from_secs(5));
+    assert_eq!(refused["text"], "It is too late to change that.");
+}

@@ -289,6 +289,35 @@ pub struct Hub {
     panel_drafts: HashMap<Dbref, crate::net::panel::Draft>,
     /// Panels currently on somebody's screen, by the name they answer to.
     open_panels: HashMap<String, crate::net::panel::Open>,
+    /// Things said recently enough to be changed, by the id their lines carry.
+    ///
+    /// Held rather than saved: ten minutes is shorter than anything worth
+    /// writing down, and after a restart the page is told it is too late —
+    /// which is the same answer it would have had a few minutes later anyway.
+    said: HashMap<u64, Said>,
+    /// The id the next thing said will be given.
+    next_said: u64,
+}
+
+/// How long something said may still be changed.
+pub const EDIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Something said, and every connection that heard it.
+///
+/// The connections rather than the people: an edit goes to exactly the lines
+/// that were written, so somebody who walked in afterwards, or opened a second
+/// window since, is not handed a correction to a thing they never saw.
+#[derive(Debug, Clone)]
+struct Said {
+    speaker: Dbref,
+    /// The speaker's name as it was said, so a rename in the meantime does not
+    /// put a different name on the corrected line.
+    name: String,
+    speech: cmd::comm::Speech,
+    text: String,
+    at: std::time::Instant,
+    /// Each connection, and whether its copy was the speaker's own wording.
+    heard: Vec<(u64, bool)>,
 }
 
 /// Why a login did not succeed.
@@ -372,6 +401,8 @@ impl Hub {
             restart_wanted: None,
             live: std::collections::HashSet::new(),
             browsers: std::collections::HashSet::new(),
+            said: HashMap::new(),
+            next_said: 1,
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -602,6 +633,7 @@ impl Hub {
                 None
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
+            ClientMessage::EditSaid { said, text } => self.edit_said(who, said, &text),
             ClientMessage::PlaceIcons { at } => self.place_icons(who, &at),
             ClientMessage::Screen { w, h } => self.screen_is(session, w, h),
             ClientMessage::SetName { dbref, name, aliases } => {
@@ -1798,8 +1830,31 @@ impl Hub {
     /// With no origin — a script, a scheduler tick, a `@boot` — every line
     /// goes to every connection, since there is no "the one you asked from".
     fn deliver_from(&self, out: &Output, actor: Dbref, origin: Option<u64>) {
+        for (session, delivery) in self.routes(out, actor, origin) {
+            self.send_text_to_session(session, &delivery.text);
+        }
+    }
+
+    /// Which connection each line of a command's output is for.
+    ///
+    /// Split from sending so that a line somebody may edit goes to exactly the
+    /// same places as every other line, and the places can be kept.
+    fn routes<'o>(
+        &self,
+        out: &'o Output,
+        actor: Dbref,
+        origin: Option<u64>,
+    ) -> Vec<(u64, &'o cmd::Delivery)> {
+        let mut routes = Vec::new();
         for delivery in out.deliveries() {
-            match delivery.audience {
+            let everywhere = || {
+                self.presence
+                    .sessions_for(delivery.to)
+                    .iter()
+                    .map(|s| s.id)
+                    .collect::<Vec<u64>>()
+            };
+            let sessions = match delivery.audience {
                 // What the room heard, meant for the actor's *other* windows.
                 // Dropped entirely when nothing was typed, or the person would
                 // be told twice.
@@ -1808,23 +1863,129 @@ impl Hub {
                     if delivery.to != actor {
                         continue;
                     }
-                    self.send_text_except(delivery.to, &delivery.text, Some(origin));
+                    everywhere().into_iter().filter(|s| *s != origin).collect()
                 }
                 // Addressed to somebody who asked for nothing: all their
                 // connections, exactly as before.
-                Audience::Room => self.send_text(delivery.to, &delivery.text),
+                Audience::Room => everywhere(),
                 // Second person. Only where it was asked for — unless it was
                 // not asked for anywhere, or this is somebody other than the
                 // person who typed, who is being told something about
                 // themselves and should hear it wherever they are.
                 Audience::Personal => match origin {
-                    Some(origin) if delivery.to == actor => {
-                        self.send_text_to_session(origin, &delivery.text)
-                    }
-                    _ => self.send_text(delivery.to, &delivery.text),
+                    Some(origin) if delivery.to == actor => vec![origin],
+                    _ => everywhere(),
                 },
+            };
+            routes.extend(sessions.into_iter().map(|s| (s, delivery)));
+        }
+        routes
+    }
+
+    /// Deliver something said, with an id on every line a page gets.
+    ///
+    /// A terminal gets exactly the line it always did. A page gets the same
+    /// words as a `text` event carrying the id, so that the line can be found
+    /// again if it is changed — and the speaker's own pages get the words as
+    /// typed, and how long is left, so they can offer to change it.
+    fn deliver_said(&mut self, out: &Output, actor: Dbref, origin: Option<u64>, spoken: cmd::Spoken) {
+        // Old ones go when a new one arrives: nothing else needs them gone
+        // sooner, and it keeps the map to ten minutes of talk.
+        self.said.retain(|_, said| said.at.elapsed() < EDIT_WINDOW);
+        let id = self.next_said;
+        self.next_said += 1;
+        let mut heard = Vec::new();
+        for (session, delivery) in self.routes(out, actor, origin) {
+            if !self.live.contains(&session) {
+                continue;
+            }
+            let own = delivery.to == actor && delivery.audience == Audience::Personal;
+            if self.browsers.contains(&session) {
+                let mut event = serde_json::json!({
+                    "type": "text",
+                    "text": crate::colour::to_ansi(&delivery.text),
+                    "said": id,
+                });
+                if delivery.to == actor {
+                    event["raw"] = serde_json::json!(spoken.text);
+                    event["left_ms"] = serde_json::json!(EDIT_WINDOW.as_millis() as u64);
+                }
+                self.send_event(session, event);
+            } else {
+                self.send_text_to_session(session, &delivery.text);
+            }
+            heard.push((session, own));
+        }
+        let name = self.world.get(actor).map_or_else(|| "Someone".to_string(), |o| o.name.clone());
+        self.said.insert(
+            id,
+            Said {
+                speaker: actor,
+                name,
+                speech: spoken.speech,
+                text: spoken.text,
+                at: std::time::Instant::now(),
+                heard,
+            },
+        );
+    }
+
+    /// Change the words of something said, for everybody who heard it.
+    ///
+    /// A page has the line already and rewrites it; a terminal cannot take
+    /// back what it printed, so it is given the new line underneath, marked.
+    /// Refused in the same words whether it is too old, never existed, or
+    /// belongs to somebody else — the last two should not be told apart.
+    fn edit_said(&mut self, who: Dbref, id: u64, text: &str) -> Option<serde_json::Value> {
+        let refuse = |why: &str| Some(serde_json::json!({ "type": "error", "text": why }));
+        let text = text.trim();
+        if text.is_empty() {
+            return refuse("There is nothing to say.");
+        }
+        if text.contains('\n') || text.contains('\r') {
+            return refuse("Something said is one line.");
+        }
+        let Some(said) = self.said.get_mut(&id).filter(|said| {
+            said.speaker == who && said.at.elapsed() < EDIT_WINDOW
+        }) else {
+            return refuse("It is too late to change that.");
+        };
+        if said.text == text {
+            return None;
+        }
+        said.text = text.to_string();
+        let said = said.clone();
+        let left = EDIT_WINDOW.saturating_sub(said.at.elapsed());
+        for &(session, own) in &said.heard {
+            if !self.live.contains(&session) {
+                continue;
+            }
+            let line = cmd::comm::render(&said.speech, &said.name, &said.text, own);
+            if self.browsers.contains(&session) {
+                let mut event = serde_json::json!({
+                    "type": "said_edited",
+                    "said": id,
+                    "text": crate::colour::to_ansi(&line),
+                });
+                if self.presence.sessions_for(who).iter().any(|s| s.id == session) {
+                    event["raw"] = serde_json::json!(said.text);
+                    event["left_ms"] = serde_json::json!(left.as_millis() as u64);
+                }
+                self.send_event(session, event);
+            } else {
+                self.send_text_to_session(session, &format!("{line} (edited)"));
             }
         }
+        // On the record as a line of its own: the log is written once and
+        // never rewritten, and what was first said stays said.
+        let (kind, target) = said.speech.kind();
+        let recorded = match said.speech {
+            // A pose is logged as the whole sentence, as it was the first time.
+            cmd::comm::Speech::Pose { .. } => cmd::comm::render(&said.speech, &said.name, &said.text, false),
+            _ => said.text.clone(),
+        };
+        self.remember(kind, who, target, format!("{recorded} (edited)"));
+        None
     }
 
     /// Send one line to every connection a player holds.
@@ -2754,7 +2915,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, spoken, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2801,6 +2962,7 @@ impl Hub {
                 ctx.notice.clone(),
                 ctx.caption_wanted.clone(),
                 std::mem::take(&mut ctx.remembered),
+                ctx.spoken.take(),
                 outcome,
             )
         };
@@ -2830,7 +2992,12 @@ impl Hub {
         // `deliver` routes through `presence`, so a message sent after the
         // sessions are gone reaches nobody. `@boot`'s "You have been
         // disconnected." and `quit`'s "Goodbye." were both going nowhere.
-        self.deliver_from(&out, who, origin);
+        //
+        // Something said goes the same way, with an id a page can change it by.
+        match spoken {
+            Some(spoken) => self.deliver_said(&out, who, origin, spoken),
+            None => self.deliver_from(&out, who, origin),
+        }
         // What the page asked for on somebody's behalf, and was refused. To
         // the connection that asked and no other: their other windows did not
         // do this and have no answer coming.
@@ -9772,15 +9939,17 @@ mod tests {
         (h, rx)
     }
 
+    /// Every line written to a text window, including the ones a page is sent
+    /// as a `text` event because they were said and carry an id.
     fn lines(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<String> {
         let mut out = Vec::new();
         while let Ok(frame) = rx.try_recv() {
-            if let ToGate::Send {
-                wire: Wire::Text(text),
-                ..
-            } = frame
-            {
-                out.push(text);
+            match frame {
+                ToGate::Send { wire: Wire::Text(text), .. } => out.push(text),
+                ToGate::Send { wire: Wire::Event(event), .. } if event["type"] == "text" => {
+                    out.push(event["text"].as_str().unwrap_or_default().to_string())
+                }
+                _ => {}
             }
         }
         out
@@ -9943,6 +10112,176 @@ mod tests {
         // picture to fit is the size the server will actually take.
         assert!(hello["upload"]["max_bytes"].is_number());
         assert!(hello["themes"].is_array());
+    }
+
+    /// Ada and Bob on pages, God at a terminal, all three in Limbo.
+    fn three_in_a_room() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref) {
+        let (mut h, mut rx) = wired();
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        h.browser_opened(10, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(11, bob, "10.0.0.2", &Config::default());
+        h.opened(12, "10.0.0.3", "GOM");
+        assert!(h.input(12, "connect God opensesame"));
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        while rx.try_recv().is_ok() {}
+        (h, rx, ada, bob)
+    }
+
+    /// Every frame, by session.
+    fn frames(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<(u64, Wire)> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { session, wire } = frame {
+                out.push((session, wire));
+            }
+        }
+        out
+    }
+
+    fn said_to(frames: &[(u64, Wire)], want: u64) -> Vec<serde_json::Value> {
+        frames
+            .iter()
+            .filter_map(|(session, wire)| match wire {
+                Wire::Event(event) if *session == want => Some(event.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text_to(frames: &[(u64, Wire)], want: u64) -> Vec<String> {
+        frames
+            .iter()
+            .filter_map(|(session, wire)| match wire {
+                Wire::Text(line) if *session == want => Some(line.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn say(h: &mut Hub, session: u64, line: &str) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Cmd { line: line.into(), quiet: false },
+        );
+    }
+
+    fn edit(h: &mut Hub, session: u64, said: u64, text: &str) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::EditSaid { said, text: text.into() },
+        );
+    }
+
+    #[test]
+    fn something_said_carries_an_id_to_a_page_and_nothing_new_to_a_terminal() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello");
+        let sent = frames(&mut rx);
+
+        let own = &said_to(&sent, 10)[0];
+        assert_eq!(own["type"], "text");
+        assert_eq!(own["text"], "You say, \"hello\"");
+        assert_eq!(own["raw"], "hello");
+        assert!(own["left_ms"].as_u64().unwrap() > 0);
+        let id = own["said"].as_u64().unwrap();
+
+        let heard = &said_to(&sent, 11)[0];
+        assert_eq!(heard["text"], "Ada says, \"hello\"");
+        assert_eq!(heard["said"].as_u64(), Some(id));
+        assert!(heard.get("raw").is_none(), "Bob was given Ada's words to edit");
+
+        assert_eq!(text_to(&sent, 12), vec!["Ada says, \"hello\"".to_string()]);
+        assert!(said_to(&sent, 12).is_empty());
+    }
+
+    #[test]
+    fn an_edit_is_rewritten_on_a_page_and_repeated_at_a_terminal() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say helo");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        edit(&mut h, 10, id, "hello");
+        let sent = frames(&mut rx);
+
+        let own = &said_to(&sent, 10)[0];
+        assert_eq!(own["type"], "said_edited");
+        assert_eq!(own["text"], "You say, \"hello\"");
+        assert_eq!(own["raw"], "hello");
+        let heard = &said_to(&sent, 11)[0];
+        assert_eq!(heard["type"], "said_edited");
+        assert_eq!(heard["said"].as_u64(), Some(id));
+        assert_eq!(heard["text"], "Ada says, \"hello\"");
+        assert_eq!(text_to(&sent, 12), vec!["Ada says, \"hello\" (edited)".to_string()]);
+    }
+
+    #[test]
+    fn each_way_of_talking_is_worded_again_the_same_way() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        for (line, new, own, heard) in [
+            (":waves", "bows", "Ada bows", "Ada bows"),
+            (";'s hat", "'s cap", "Ada's cap", "Ada's cap"),
+            ("page Bob=hi", "yo", "You page Bob: yo", "Ada pages: yo"),
+            ("whisper Bob=hi", "yo", "You whisper, \"yo\" to Bob.", "Ada whispers, \"yo\""),
+        ] {
+            say(&mut h, 10, line);
+            let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+            edit(&mut h, 10, id, new);
+            let sent = frames(&mut rx);
+            assert_eq!(said_to(&sent, 10)[0]["text"], own, "{line}");
+            assert_eq!(said_to(&sent, 11)[0]["text"], heard, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_the_connections_that_heard_it_are_told_of_an_edit() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        h.world.move_to(Dbref::GOD, Dbref::MASTER).unwrap();
+        say(&mut h, 10, "say hello");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        // God walks in afterwards, and Bob opens a second page.
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        let bob = h.world.player_by_name("Bob").unwrap();
+        h.browser_opened(13, bob, "10.0.0.2", &Config::default());
+        let _ = frames(&mut rx);
+
+        edit(&mut h, 10, id, "hi");
+        let sent = frames(&mut rx);
+        assert!(text_to(&sent, 12).is_empty(), "God never heard it");
+        assert!(said_to(&sent, 13).is_empty(), "that page never had the line");
+        assert_eq!(said_to(&sent, 11).len(), 1);
+    }
+
+    #[test]
+    fn an_edit_is_refused_to_anybody_else_after_ten_minutes_and_when_empty() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        let refused = |h: &mut Hub, rx: &mut mpsc::UnboundedReceiver<ToGate>, session, text: &str| {
+            edit(h, session, id, text);
+            let sent = frames(rx);
+            assert!(
+                sent.iter().all(|(_, wire)| !matches!(wire, Wire::Event(e) if e["type"] == "said_edited"))
+                    && text_to(&sent, 12).is_empty(),
+                "a refused edit reached somebody"
+            );
+            said_to(&sent, session)
+        };
+
+        let bob = refused(&mut h, &mut rx, 11, "mine now");
+        assert_eq!(bob.len(), 1);
+        assert_eq!(bob[0]["type"], "error");
+        assert_eq!(bob[0]["text"], "It is too late to change that.");
+
+        let empty = refused(&mut h, &mut rx, 10, "   ");
+        assert_eq!(empty[0]["type"], "error");
+
+        let said = h.said.get_mut(&id).unwrap();
+        said.at -= EDIT_WINDOW;
+        let late = refused(&mut h, &mut rx, 10, "hi");
+        assert_eq!(late[0]["text"], "It is too late to change that.");
     }
 
     #[test]

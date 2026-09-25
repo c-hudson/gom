@@ -2355,6 +2355,21 @@ mod tests {
     }
 
     #[test]
+    fn a_line_somebody_said_offers_to_be_edited_before_the_log_keeps_its_menu() {
+        // The text window gives the browser's own menu to everything in it,
+        // for copy and paste. The viewer's own words, while they may still be
+        // changed, are the one exception — so they must be looked for first.
+        let js = asset("app.js");
+        let at = js.find("bind(document, \"contextmenu\"").expect("no context menu");
+        let menu = &js[at..];
+        let edit = menu.find("#output > [data-raw]").expect("no Edit on a line");
+        let bail = menu.find("#textwindow").expect("the log no longer keeps its menu");
+        assert!(edit < bail, "the log's own menu is chosen before a line is looked at");
+        let receiving = body_of(&js, "function receive(message) {");
+        assert!(receiving.contains("case \"said_edited\""), "an edit is never drawn");
+    }
+
+    #[test]
     fn there_is_one_message_window_and_it_cannot_stack() {
         // One key, so a second message replaces the first rather than piling
         // up. A window that stacked would let a script in a loop paper over
@@ -8589,7 +8604,7 @@ mod tests {
         // holding their words for a keypress means answering a minute late.
         // What stops is the *following*, never the arriving.
         let js = asset("app.js");
-        let writing = body_of(&js, "function write(text, kind) {");
+        let writing = body_of(&js, "function write(text, kind, said) {");
         assert!(
             writing.contains("output.appendChild(line)"),
             "the line no longer arrives before anything is decided: {writing}"
@@ -8673,7 +8688,7 @@ mod tests {
         // colour since before any of this was a web page. Printed, `[1;31m`
         // in the middle of a sentence is not a colour, it is a fault.
         let js = asset("app.js");
-        let writing = body_of(&js, "function write(text, kind) {");
+        let writing = body_of(&js, "function write(text, kind, said) {");
         assert!(
             writing.contains("paintAnsi(line, text)"),
             "a line is still printed exactly as it arrived: {writing}"

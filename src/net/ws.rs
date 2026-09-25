@@ -58,6 +58,8 @@ pub enum ClientMessage {
     PanelOpen { id: String, item: String },
     /// A double-click on an object's icon. Answered in step 7.3.
     Open { dbref: i64 },
+    /// New words for something the person said, by the id its line carries.
+    EditSaid { said: u64, text: String },
     /// Where things have been put on the desktop.
     ///
     /// A list rather than one at a time, because tidying a room places every
@@ -461,6 +463,12 @@ mod tests {
     fn a_command_frame_is_understood() {
         let m = parse(r#"{"type":"cmd","line":"say hello"}"#).unwrap();
         assert!(matches!(m, ClientMessage::Cmd { line, quiet: false } if line == "say hello"));
+    }
+
+    #[test]
+    fn an_edit_frame_is_understood() {
+        let m = parse(r#"{"type":"edit_said","said":7,"text":"hello"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::EditSaid { said: 7, text } if text == "hello"));
     }
 
     #[test]
