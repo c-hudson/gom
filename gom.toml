@@ -125,7 +125,7 @@ session_ttl_secs = 86400
 # "https://gom.example.org:4201". Only needed for a link sent as text: somebody
 # on a terminal is offered a file as a link rather than an Accept button, and
 # with this empty they cannot be sent files at all.
-public_url = ""
+public_url = "https://teenymush.dynu.net:4201"
 
 [world]
 master_room = 0
