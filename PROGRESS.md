@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 41.2 — run it against a real clamd (install clamav-daemon, set AlertExceedsMax, check EICAR end to end), then a headless-browser pass over the drop, the offer window and View.
+**NEXT:** 41.3 — whatever is asked for next. The live server needs a full restart (not @reload) to pick up step 41.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -307,6 +307,7 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 41 — Handing somebody a file
 - [x] 41.1 A file dropped on a face is checked for viruses and offered
+- [x] 41.2 Checked by a real clamd, and switched on here
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4939,3 +4940,13 @@ the chore may outlive the reload that rebuilds it.
   `@reload`, and the README says so. ClamAV is not installed on the machine this
   was built on; the integration tests use a stand-in script that behaves like
   `clamdscan` on a marker string.
+- 41.2: ClamAV installed by the owner. `clamd.conf` raised to `MaxFileSize 64M`,
+  `MaxScanSize 256M`, `StreamMaxLength 64M`, with `AlertExceedsMax true` added;
+  `gom.toml`'s `[transfer]` switched on with `/usr/bin/clamdscan`. The daemon
+  had not started after install because its start condition wanted the
+  signatures, which freshclam had not finished fetching; a restart was all it
+  needed. Checked directly: a clean file exits 0, EICAR exits 1 as
+  `Eicar-Test-Signature`, and a 70 MB file is `Heuristics.Limits.Exceeded.
+  MaxFileSize FOUND` rather than OK. Then the two-browser pass again against
+  the real daemon: all as in 41.1, EICAR refused by name, nothing reached the
+  recipient, and only the accepted transfer was left on disk.
