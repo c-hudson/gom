@@ -4864,3 +4864,40 @@ the chore may outlive the reload that rebuilds it.
 - 40.18: And five comments carrying a literal `\u2014` instead of an em-dash were
   fixed — four of them written earlier today by an edit script that did not
   resolve its own escapes, and one older one beside them.
+- 40.19: Reported: the pinning of the text window is not right — connected to
+  find it pinned and lying over half the map. Asked for instead: room for the
+  column of icons on the left, a stop seven or so pixels under the map on top,
+  and a pinned size that is the same for everybody unless they unpin.
+- 40.19: The height was the fault reported. 40.18 had the pinned branch take a
+  height somebody had dragged, and a height dragged on one screen is the wrong
+  height on another — and the layout rides on the character between machines,
+  which is the whole point of it being there. Taken back: pinned, nothing saved
+  is read. The height is measured from the map down to the input every time;
+  `height` and `width` are the floating window's and wait for the unpin, which
+  is when they come back.
+- 40.19: The width was wrong on its own. `calc(100% - 10px)` on a `position:
+  fixed` box is the screen, not the grid column its comment said it was, so
+  the window ran under the icons. The stylesheet now holds it by both edges:
+  `left` is the desktop's padding, the icon column and the gap after it, and
+  `right` is the gap. The column's width is `--icons-width`, said once and
+  read by the grid and the pinned rule both. `PINNED_WIDTH` and the saved
+  `pinnedWidth` are gone; a layout still carrying one is read past.
+- 40.19: The seven. `BELOW_MAP` was seventeen, "set after looking at it", and
+  the gap it produced measured seven — because `pinnedHeight` worked down from
+  the bottom of the screen and forgot the `--gap` the input hangs above it, so
+  the window was ten too tall and the seventeen was making up for it. It is
+  measured to the input's own top now, and the constant is the seven that was
+  asked for and means what it says. The 85% ceiling went with it: on a tall
+  screen it moved the top away from the map, which is the one edge this
+  exists to place.
+- 40.19: The grip is hidden while pinned, and refused if anything reaches it —
+  pointer, keyboard, and the three corners. It used to stay, unmarked, and
+  move the left edge.
+- 40.19: Measured in a headless browser at 1280x800, 900x600 and 1600x1000:
+  icons to window 10, map to window 7, window to edge 10, input to bottom 10,
+  every time — with a fresh layout, with a saved one claiming 700 tall and
+  1200 wide, and after unpinning, dragging the corner up 350 and across 200,
+  pinning again and reloading so the character's copy is what draws it.
+  Unpinned again, the dragged size comes back.
+- 40.19: The 40.18 tests that pinned the dragged-height behaviour were turned
+  round rather than deleted, and say why.

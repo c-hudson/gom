@@ -116,6 +116,11 @@
      then kept for ever, and the map came back a few pixels wide with a single
      square in it. */
   --map-width: 180px;
+  /* How wide the column of icons down the left is. Said here rather than in
+     the grid alone because the pinned world window starts where this column
+     ends, and a number that two rules depend on is a number that is written
+     once. */
+  --icons-width: 130px;
   /* The map's measurements. Layout rather than appearance, so they are said
      once here and no theme restates them: how wide a wall is does not change
      with the colour of it.
@@ -376,7 +381,7 @@ html, body {
   /* icons | middle. The map is no longer one of the columns — it is pinned to
      the corner of the *screen*, out of the grid entirely — so the room it used
      to take is given back to the middle. */
-  grid-template-columns: minmax(90px, 130px) 1fr;
+  grid-template-columns: minmax(90px, var(--icons-width)) 1fr;
   /* The empty row between the shortcuts and the text window is deliberate:
      it is where the room shows through, and it absorbs whatever height the
      text window is not using. */
@@ -1081,31 +1086,22 @@ html, body {
 #textwindow-grip:hover,
 #desktop.resizing #textwindow-grip { border-color: var(--accent); }
 
-/* Pinned, the mark goes.
+/* Pinned, the grip goes.
  *
  * A bracket in the corner says "this window is yours to size", and pinned it is
- * not: the layout decides where it starts and stops, all but its width, and a
- * mark promising the rest is a mark that lies about three of the four edges.
- * The corner still works — the width is still somebody's to set, and the
- * detail windows have carried four working grips and no marks since they were
- * written, which is the same bargain — but nothing draws attention to it while
- * the window is not the sort of thing you size.
- *
- * The cursor stops lying with it. `nwse` is two directions and only one of them
- * moves while pinned, so it says `ew`, which is what the drag actually does.
+ * not: the layout decides all four edges — the icon column, the screen's edge,
+ * the map and the input — and a pinned window is the one size for everybody.
+ * The grip used to stay, unmarked, and move the left edge; that was a size
+ * somebody could set and then carry to a screen it did not fit, which is how
+ * a pinned window came to be found lying over half the map. Unpinning is how
+ * you get a window you can size, and the grip comes back with it.
  *
  * The other three corners need no rule: they are `display: none` unless the
  * window is floating, which is the same thing said one step earlier. */
-#desktop.text-pinned #textwindow-grip,
-#desktop.text-pinned #textwindow-grip:hover,
-#desktop.text-pinned.resizing #textwindow-grip {
-  border-color: transparent;
-  cursor: ew-resize;
-}
+#desktop.text-pinned #textwindow-grip { display: none; }
 
 /* While dragging, the pointer must not select text under it. */
 #desktop.resizing { user-select: none; cursor: nwse-resize; }
-#desktop.resizing.text-pinned { cursor: ew-resize; }
 
 /* A folder an icon is about to be dropped into. The same outline a picture
    being dropped on something gets, for the same reason: it has to read at a
@@ -3242,16 +3238,26 @@ html, body {
  * It was centred, which meant the gap at its side was whatever was left over —
  * 64px against the bottom's 10 on a wide screen — and the window did not sit
  * in a corner so much as float near one. Anchored bottom-right, the two
- * margins are one number, and the edges that move are the other two: the top
- * and the left. Which is what the grips below now offer. */
+ * margins are one number.
+ *
+ * The left edge is where the icon column ends: the desktop's padding, the
+ * column, and the gap after it. It used to be a width — all of the screen but
+ * ten pixels — and `100%` on a fixed box is the screen, not the column the
+ * window came from, so it ran under the icons and covered them. Held by both
+ * edges rather than by a width, so a browser being resized needs nothing from
+ * the script; and one rule for the log and the box, so they are one width.
+ *
+ * Nothing here is anybody's to change. A pinned window is the one size for
+ * everybody — from the icons to the edge, from under the map to the input —
+ * and unpinning it is how you get a window you can size. */
 #desktop.text-pinned #textwindow,
 #desktop.text-pinned #inputbar {
   position: fixed;
   right: var(--gap);
-  left: auto;
+  left: calc(var(--gap) * 2 + var(--icons-width));
+  width: auto;
+  max-width: none;
   transform: none;
-  width: var(--text-width);
-  max-width: calc(100% - var(--gap) * 2);
   z-index: 5;
   margin: 0;
   justify-self: auto;
@@ -3294,16 +3300,11 @@ html, body {
 /* Its bar is a label rather than a handle, so it must not say otherwise. */
 #desktop.text-pinned #textwindow-bar { cursor: default; }
 
-/* All three corner grips go. The bottom edge is where it is pinned and the
-   right edge is too, now that it is anchored into that corner — and a grip
-   that could not move anything would be a control that lied.
-   What is left is the top-left, and nothing has to be turned on for it:
-   `#textwindow-grip` has always been that corner, which is why `.grip-nw` is
-   hidden on this window in every arrangement. It moves the one edge that is
-   free: wider or narrower from the left. The top is not free either — the
-   pinned height is measured from the map down to the input rather than
-   dragged — which is why the corner shows no mark and an `ew` cursor while
-   the window is pinned. See `#textwindow-grip` above. */
+/* The three corner grips go, as the top-left one does under `#textwindow-grip`
+   above: every edge of a pinned window is the layout's, and a grip that could
+   not move anything would be a control that lied. `.grip-nw` is hidden on this
+   window in every arrangement, because `#textwindow-grip` has always been
+   that corner. */
 #desktop.text-pinned #textwindow > .grip-sw,
 #desktop.text-pinned #textwindow > .grip-se,
 #desktop.text-pinned #textwindow > .grip-ne { display: none; }

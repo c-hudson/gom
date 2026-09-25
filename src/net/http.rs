@@ -2411,17 +2411,16 @@ mod tests {
             "the window is not measured again when the map is drawn: {map:.400}"
         );
 
-        // The other fault: the one grip a pinned window has wrote a height and
-        // the pinned branch threw it away, so the handle moved the left edge
-        // and did nothing at all to the top.
+        // The other fault found then — the grip wrote a height while pinned
+        // and the pinned branch threw it away — was answered by letting the
+        // pinned branch take it. That was the wrong answer, and the next step
+        // took it back: a pinned window is the one size for everybody, and it
+        // is measured, not read from a layout. So the size survives a swap for
+        // the plainer reason that nothing but the map decides it.
         let apply = body_of(&js, "function applyGeometry() {");
         assert!(
-            !apply.contains("setProperty(\"--text-height\", pinnedHeight())"),
-            "a pinned window still ignores a height somebody dragged it to"
-        );
-        assert!(
-            apply.contains("? pinnedHeight()"),
-            "a pinned window nobody has resized no longer fills the space under the map"
+            apply.contains("setProperty(\"--text-height\", pinnedHeight())"),
+            "a pinned window no longer fills the space under the map"
         );
     }
 
@@ -3672,6 +3671,10 @@ mod tests {
             .expect("nothing pins the window");
         assert!(rule.contains("position: fixed"), "{rule}");
         assert!(rule.contains("right: var(--gap)"), "{rule}");
+        assert!(
+            rule.contains("left: calc(var(--gap) * 2 + var(--icons-width))"),
+            "it does not start where the icon column ends:\n{rule}"
+        );
         assert!(css.contains("#desktop.text-pinned #inputbar { bottom: var(--gap); }"));
     }
 
@@ -4835,9 +4838,14 @@ mod tests {
             .and_then(|rest| rest.split('}').next())
             .expect("nothing pins the window");
         // One rule for both, so there is one width and no second place for it
-        // to be set differently.
+        // to be set differently. Held by both edges rather than given a width:
+        // the icon column on the left and the screen on the right, and a
+        // browser being resized keeps that true without the script.
         assert!(pinned.contains("#desktop.text-pinned #inputbar"), "{pinned}");
-        assert!(pinned.contains("width: var(--text-width)"), "{pinned}");
+        assert!(pinned.contains("left: calc("), "{pinned}");
+        assert!(pinned.contains("right: var(--gap)"), "{pinned}");
+        assert!(pinned.contains("width: auto"), "{pinned}");
+        assert!(!pinned.contains("--text-width"), "a pinned width of its own:\n{pinned}");
 
         // And floating, where the script does the placing, the box is given
         // the window's measured width rather than one of its own.
@@ -4888,38 +4896,67 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_window_shows_no_mark_saying_it_can_be_sized() {
-        // A bracket in the corner says "this window is yours to size", and
-        // pinned it is not: the layout decides three of its four edges, and the
-        // height is measured from the map down to the input rather than
-        // dragged. The corner still works — the width is still somebody's to
-        // set — but nothing draws attention to it, which is the bargain the
-        // detail windows have kept since they were written.
+    fn a_pinned_window_is_one_size_for_everybody() {
+        // Reported: connected to find the world window pinned and lying over
+        // half the map. The pinned branch took a height somebody had dragged,
+        // and a height dragged on one screen is the wrong height on another.
+        // Asked for instead: a pinned window that is the one size for
+        // everybody, with unpinning as the way to get a window you size.
         let css = asset("desktop.css");
+        let js = asset("app.js");
+
+        // Nothing saved is read while pinned. The height is measured from the
+        // map; `height` and `width` are the floating window's and wait.
+        let pinned_branch = |js: &str| {
+            body_of(js, "function applyGeometry() {")
+                .split("if (pinned) {")
+                .nth(1)
+                .and_then(|rest| rest.split("} else if (floating) {").next())
+                .expect("no pinned branch")
+                .to_string()
+        };
+        let pinned = pinned_branch(&js);
         assert!(
-            css.contains("#desktop.text-pinned #textwindow-grip,")
-                && css.contains("#desktop.text-pinned #textwindow-grip:hover,")
-                && css.contains("#desktop.text-pinned.resizing #textwindow-grip {"),
-            "the mark is still drawn on a pinned window, or is drawn again on \
-             hover or mid-drag"
+            pinned.contains("setProperty(\"--text-height\", pinnedHeight())"),
+            "the pinned height is not measured from the map:\n{pinned}"
         );
-        let marked = css
-            .split("#desktop.text-pinned.resizing #textwindow-grip {")
-            .nth(1)
-            .and_then(|rest| rest.split('}').next())
-            .expect("no rule for the pinned grip");
+        // Read without its comments, which name the two fields in order to
+        // say that they are not read — and this is what checks that.
+        let pinned = pinned_branch(&code_only(&js));
         assert!(
-            marked.contains("border-color: transparent"),
-            "the pinned grip still wears a border: {marked}"
+            !pinned.contains("geometry.height") && !pinned.contains("geometry.width"),
+            "a pinned window still takes a size somebody saved:\n{pinned}"
         );
-        // And the cursor stops promising two directions when only one moves.
+        // And there is no saved pinned width, because nothing can write one.
         assert!(
-            marked.contains("cursor: ew-resize"),
-            "the pinned corner still offers a two-way resize: {marked}"
+            !js.contains("geometry.pinnedWidth"),
+            "a pinned window still has a width somebody can carry about"
+        );
+
+        // The grip goes with it — hidden, and refused if anything reaches it.
+        // It used to stay, unmarked, and move the left edge.
+        assert!(
+            css.contains("#desktop.text-pinned #textwindow-grip { display: none; }"),
+            "a pinned window still offers its corner"
         );
         assert!(
-            css.contains("#desktop.resizing.text-pinned { cursor: ew-resize; }"),
-            "the desktop still says nwse while a pinned window is being sized"
+            !css.contains("ew-resize"),
+            "the stylesheet still promises a one-way resize on a pinned window"
+        );
+        let down = body_of(&js, "bind(grip, \"pointerdown\", function (event) {");
+        assert!(
+            down.contains("geometry.pinned) return;"),
+            "the grip still drags a pinned window:\n{down}"
+        );
+        let keys = body_of(&js, "bind(grip, \"keydown\", function (event) {");
+        assert!(
+            keys.contains("if (geometry.pinned) return;"),
+            "the keyboard still sizes a pinned window:\n{keys}"
+        );
+        let corners = body_of(&js, "const worldSize = function (width, height, left, top) {");
+        assert!(
+            corners.contains("if (geometry.pinned) return;"),
+            "a corner still sizes a pinned window:\n{corners}"
         );
 
         // Floating, the marks come back: that is when the window really is
@@ -7251,6 +7288,7 @@ mod tests {
                 name.as_str(),
                 "--text-height"
                     | "--text-width"
+                    | "--icons-width"
                     | "--map-size"
                     | "--map-width"
                     | "--map-gutter"
@@ -8196,12 +8234,25 @@ mod tests {
     #[test]
     fn the_pinned_window_leaves_room_for_the_icons_and_stops_under_the_map() {
         let js = asset("app.js");
-        // All but ten pixels of what it is given. The desktop's grid already
-        // keeps a column for the icons, so this only has to say the gap.
+        let css = asset("desktop.css");
+        // Its left edge is where the icon column ends, and the column's width
+        // is one number the grid and the pinned window both read. It was a
+        // width — all of the screen but ten pixels — and `100%` on a fixed box
+        // is the screen, not the column, so it ran under the icons.
         assert!(
-            js.contains("const PINNED_WIDTH = \"calc(100% - 10px)\""),
-            "the pinned window is still a fraction of the whole screen"
+            css.contains("grid-template-columns: minmax(90px, var(--icons-width)) 1fr;"),
+            "the icon column's width is not the number the pinned window reads"
         );
+        assert!(
+            css.contains("left: calc(var(--gap) * 2 + var(--icons-width));"),
+            "the pinned window does not start where the icons end"
+        );
+        assert!(
+            !js.contains("PINNED_WIDTH"),
+            "the script still has a width of its own for the pinned window"
+        );
+        // Seven pixels under the map, which is what was asked for.
+        assert!(js.contains("const BELOW_MAP = 7;"), "the gap under the map is not seven");
         // And measured against the map rather than against the screen: the
         // map's height follows its own width, which nobody writes down.
         let tall = body_of(&js, "function pinnedHeight() {");
@@ -8214,9 +8265,23 @@ mod tests {
             "a map carried off to the middle of the screen still pushes the \
              window about: {tall}"
         );
+        // Down to the input rather than to the bottom of the screen: the input
+        // hangs a `--gap` above it, and a height worked out from the screen
+        // came out that gap too tall and ran up over the map. Measured in a
+        // browser, the gap under the map was minus three until this.
         assert!(
-            tall.contains("MIN_HEIGHT") && tall.contains("MAX_HEIGHT_FRACTION"),
-            "a short screen can leave nowhere to read, or swallow the room: {tall}"
+            tall.contains("form.getBoundingClientRect()") && tall.contains("input.top"),
+            "the height is measured to the screen's edge rather than to the input: {tall}"
+        );
+        assert!(
+            tall.contains("MIN_HEIGHT"),
+            "a short screen can leave nowhere to read: {tall}"
+        );
+        // And no ceiling: on a tall screen it moved the top away from the map,
+        // which is the one edge this exists to place.
+        assert!(
+            !tall.contains("MAX_HEIGHT_FRACTION"),
+            "a tall screen still pushes the pinned window away from the map: {tall}"
         );
     }
 

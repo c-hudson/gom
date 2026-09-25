@@ -595,34 +595,17 @@ function makeApp(ctx, saved) {
   const MAX_HEIGHT_FRACTION = 0.85;
 
   /**
-   * How wide the pinned window starts.
-   *
-   * A percentage rather than pixels, so it is still nine tenths of the screen
-   * on the next screen. Somebody who resizes it gets a number instead, kept in
-   * `pinnedWidth`, and that is theirs until they change it.
-   */
-  /**
-   * How wide the pinned window is, when nobody has said otherwise.
-   *
-   * All but ten pixels of the room it is given. The desktop's grid already
-   * keeps a column down the left for the icons, so "all of it" starts where
-   * the icons end; the ten is the gap between the two, which is the only part
-   * this has to say out loud.
-   *
-   * It was nine tenths of the screen, measured from the left edge rather than
-   * from the icons — so on a wide screen it ran under them and on a narrow one
-   * it left a stripe of room showing for no reason.
-   */
-  const PINNED_WIDTH = "calc(100% - 10px)";
-
-  /**
    * How far below the map's bottom edge the pinned window starts.
    *
-   * Seventeen rather than the ten it began as, and not for a reason anybody
-   * can derive: ten was a guess and looked tight against the map's rounded
-   * corner. This is what it was set to after looking at it.
+   * Seven, which is what was asked for. It was seventeen, set by eye; before
+   * that ten, which was a guess.
+   *
+   * The pinned window's other three edges are the stylesheet's: the icon
+   * column on the left, the screen's edge on the right, the input below. This
+   * is the one the stylesheet cannot place, because the map's height is not
+   * a number it knows — see `pinnedHeight`.
    */
-  const BELOW_MAP = 17;
+  const BELOW_MAP = 7;
 
   /**
    * The most of the screen this window may take when it has to be made to fit.
@@ -707,13 +690,19 @@ function makeApp(ctx, saved) {
    * handed back as a number the stylesheet can subtract.
    */
   /**
-   * How tall the pinned window is: from ten pixels under the map to the input.
+   * How tall the pinned window is: from `BELOW_MAP` under the map to the input.
    *
    * Measured rather than written down, because the map's height is not a
    * number anybody controls — it follows its own width, and that follows the
    * panel. A fraction of the screen was what this used to be, which on a short
    * screen ran up behind the map and on a tall one left a band of room nobody
    * asked for.
+   *
+   * The whole of the pinned height, too. It is not a default that a dragged
+   * height overrides: a pinned window is the one size for everybody, and the
+   * height somebody dragged it to is kept for when they unpin it. A height
+   * carried from one screen to another is how a pinned window was found
+   * lying over half the map.
    *
    * Only while the map is in its corner. Carried off somewhere else it is no
    * longer the thing the window has to stay clear of, and the old fraction is
@@ -724,12 +713,20 @@ function makeApp(ctx, saved) {
     if (geometry.mapAt) return fallback;
     const map = mapPanel.getBoundingClientRect();
     if (map.height <= 0) return fallback;
-    const below = form.offsetHeight || 0;
-    const tall = window.innerHeight - below - map.bottom - BELOW_MAP;
-    // Never so short that there is nowhere to read, and never so tall that it
-    // swallows the room behind it.
-    const most = window.innerHeight * MAX_HEIGHT_FRACTION;
-    return Math.round(Math.max(MIN_HEIGHT, Math.min(tall, most))) + "px";
+    // Down to where the input starts, which is where the pinned log stops.
+    // Measured rather than taken from the screen's height, because the input
+    // hangs a `--gap` above the bottom and the screen's height does not know
+    // that: worked out from the screen, the window came out that gap too
+    // tall and ran up over the map by it, which is what the old seventeen
+    // was quietly making up for.
+    const input = form.getBoundingClientRect();
+    const floor = input.height > 0 ? input.top : window.innerHeight;
+    const tall = floor - map.bottom - BELOW_MAP;
+    // Never so short that there is nowhere to read. No ceiling any more: the
+    // fraction of the screen this was held under was written for a window
+    // that filled the screen, and on a tall one it moved the top away from
+    // the map, which is the one edge this exists to place.
+    return Math.round(Math.max(MIN_HEIGHT, tall)) + "px";
   }
 
   function measureInput() {
@@ -762,13 +759,11 @@ function makeApp(ctx, saved) {
     /// that is the default, and unpinning gives back the window that can be
     /// carried about, which is what it used to be and always.
     pinned: true,
-    /// How wide it is *while pinned*, or null for the nine tenths it starts at.
-    ///
-    /// Kept apart from `width` so that pinning does not take the size somebody
-    /// chose for the floating window and unpinning gives it back. They are two
-    /// shapes for two arrangements, and one number could only be right for one
-    /// of them.
-    pinnedWidth: null,
+    /// `height` and `width` are the floating window's. Pinned, the window has
+    /// no size of its own to keep: it is the one size for everybody, and the
+    /// two numbers wait here for it to be unpinned. There was a `pinnedWidth`
+    /// once, which the grip wrote while pinned; a layout that still carries
+    /// one is read past.
     // Where the world window and the map have been dragged to, if they have.
     // Null means "wherever the layout puts you", which is where they start.
     textAt: null,
@@ -806,7 +801,6 @@ function makeApp(ctx, saved) {
     if (typeof saved.height === "number") geometry.height = saved.height;
     if (typeof saved.width === "number") geometry.width = saved.width;
     if (typeof saved.pinned === "boolean") geometry.pinned = saved.pinned;
-    if (typeof saved.pinnedWidth === "number") geometry.pinnedWidth = saved.pinnedWidth;
     if (typeof saved.theme === "string") geometry.theme = saved.theme;
     if (isPoint(saved.textAt)) geometry.textAt = saved.textAt;
     if (isPoint(saved.mapAt)) geometry.mapAt = saved.mapAt;
@@ -906,7 +900,6 @@ function makeApp(ctx, saved) {
     if (typeof ui.height === "number") geometry.height = ui.height;
     if (typeof ui.width === "number") geometry.width = ui.width;
     if (typeof ui.pinned === "boolean") geometry.pinned = ui.pinned;
-    if (typeof ui.pinnedWidth === "number") geometry.pinnedWidth = ui.pinnedWidth;
     if (typeof ui.minimized === "boolean") geometry.minimized = ui.minimized;
     if (isPoint(ui.textAt) || ui.textAt === null) geometry.textAt = ui.textAt;
     if (isPoint(ui.mapAt) || ui.mapAt === null) geometry.mapAt = ui.mapAt;
@@ -942,10 +935,11 @@ function makeApp(ctx, saved) {
       style.removeProperty("--text-height");
     }
     // Cleared rather than left, and that is not tidiness. The pinned window
-    // sets this to nine tenths of the screen; unpinning without taking it back
-    // left a docked window nine tenths of the *screen* wide inside a column
-    // that is narrower than that, which is a page with scrollbars on it to
-    // reach a window it put there itself.
+    // used to set this to nine tenths of the screen; unpinning without taking
+    // it back left a docked window nine tenths of the *screen* wide inside a
+    // column that is narrower than that, which is a page with scrollbars on
+    // it to reach a window it put there itself. Pinned, the stylesheet holds
+    // the window by its edges and this is not read at all.
     if (geometry.width !== null) {
       style.setProperty("--text-width", geometry.width + "px");
     } else {
@@ -977,38 +971,24 @@ function makeApp(ctx, saved) {
     desktop.classList.toggle("map-pinned", !geometry.mapAt);
 
     if (pinned) {
-      // Left to the stylesheet, which centres it and hangs it off the bottom
-      // — so a browser being resized needs nothing from here. Only the two
-      // measurements nobody else knows are set: how wide it is, and how tall
-      // the input turned out to be, which decides where the log stops.
+      // Left to the stylesheet, which holds it between the icon column and
+      // the screen's edge and hangs it off the bottom — so a browser being
+      // resized needs nothing from here. Only the two measurements the
+      // stylesheet cannot know are set: how tall the input turned out to be,
+      // which decides where the log stops, and how tall the log is, which is
+      // measured down from the map.
+      //
+      // Nothing that was saved is read. A pinned window is the one size for
+      // everybody; `geometry.height` and `geometry.width` are the floating
+      // window's and wait for it to be unpinned. It used to take a dragged
+      // height here, and a height dragged on one screen and carried to
+      // another put the window over half the map.
       textwindow.style.width = "";
       textwindow.style.height = "";
       place(form, null);
       form.style.width = "";
-      style.setProperty(
-        "--text-width",
-        geometry.pinnedWidth ? geometry.pinnedWidth + "px" : PINNED_WIDTH
-      );
       measureInput();
-      // The height somebody dragged it to, and failing that as much of the
-      // room under the map as there is. The same shape as the width two lines
-      // up, and it was not: the grip wrote a height while pinned, this threw
-      // it away and filled the space again, so the one resize handle a pinned
-      // window has moved its left edge and did nothing at all to its top.
-      //
-      // Clamped here as well as where it is written, because a layout carried
-      // from a taller screen arrives without ever going through the grip.
-      style.setProperty(
-        "--text-height",
-        geometry.height === null
-          ? pinnedHeight()
-          : Math.round(
-              Math.max(
-                MIN_HEIGHT,
-                Math.min(geometry.height, window.innerHeight * MAX_HEIGHT_FRACTION)
-              )
-            ) + "px"
-      );
+      style.setProperty("--text-height", pinnedHeight());
     } else if (floating) {
       // Out of the grid there is no row to take a size from, so it carries its
       // own. Minimised, it is only as tall as its bar.
@@ -1294,7 +1274,9 @@ function makeApp(ctx, saved) {
   let drag = null;
 
   bind(grip, "pointerdown", function (event) {
-    if (geometry.minimized) return;
+    // Pinned, the window is not anybody's to size — the stylesheet hides the
+    // grip, and this is the same answer for anything that reaches it anyway.
+    if (geometry.minimized || geometry.pinned) return;
     event.preventDefault();
     const box = textwindow.getBoundingClientRect();
     drag = {
@@ -1317,16 +1299,8 @@ function makeApp(ctx, saved) {
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
 
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
-    const wide = Math.round(Math.max(MIN_WIDTH, width));
-    if (geometry.pinned) {
-      // One for one. It used to be two, because a centred window moved both
-      // edges at once; anchored into the corner, only the left one moves and
-      // doubling made the edge run away from the hand dragging it.
-      geometry.pinnedWidth = Math.min(wide, window.innerWidth);
-    } else {
-      geometry.width = wide;
-    }
-    if (!geometry.pinned && geometry.textAt) {
+    geometry.width = Math.round(Math.max(MIN_WIDTH, width));
+    if (geometry.textAt) {
       // Grow up and to the left, exactly as it does inside the grid, by moving
       // the corner the grip is holding rather than the one opposite it.
       geometry.textAt = {
@@ -1354,17 +1328,13 @@ function makeApp(ctx, saved) {
   // above — and driven through the same geometry the top-left grip writes, so
   // there is one idea of how big this window is however it was made that size.
   const worldSize = function (width, height, left, top) {
+    // Only a floating window has corners to drag: pinned, the size is the
+    // layout's and these grips are not shown.
+    if (geometry.pinned) return;
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
-    const wide = Math.round(Math.max(MIN_WIDTH, width));
-    // Two shapes for two arrangements. Pinning must not take the size somebody
-    // chose for the floating window, and unpinning has to give it back.
-    if (geometry.pinned) {
-      geometry.pinnedWidth = Math.min(wide, window.innerWidth);
-    } else {
-      geometry.width = wide;
-    }
+    geometry.width = Math.round(Math.max(MIN_WIDTH, width));
     geometry.height = Math.round(Math.max(MIN_HEIGHT, Math.min(height, ceiling)));
-    if (!geometry.pinned && geometry.textAt) geometry.textAt = { x: left, y: top };
+    if (geometry.textAt) geometry.textAt = { x: left, y: top };
     applyGeometry();
   };
   worldSize.finished = saveGeometry;
@@ -1372,6 +1342,7 @@ function makeApp(ctx, saved) {
 
   // The grip is focusable, so the keyboard can resize too.
   bind(grip, "keydown", function (event) {
+    if (geometry.pinned) return;
     const step = event.shiftKey ? 40 : 10;
     const box = textwindow.getBoundingClientRect();
     const ceiling = window.innerHeight * MAX_HEIGHT_FRACTION;
