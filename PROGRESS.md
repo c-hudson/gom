@@ -5108,3 +5108,13 @@ the chore may outlive the reload that rebuilds it.
 - 43.4: The pictures are larger than 43.1 measured (about 25 KB, not 13),
   because a room with things in it deflates worse than a wall. Recorded, with
   `doom.fps`, in the README. Sound is not done.
+- 43.4: Reported on the first real server: "the wad file is not found". A copy
+  runs in `data/doom`, so it can keep its saved-games folder there, and it was
+  handed `doom.wad` as written. `data/doom/freedoom2.wad`, read from inside
+  `data/doom`, is not there. Every test had used absolute paths. The program,
+  the data and the run directory are made absolute before anything moves.
+- 43.4: The same report left a copy running for good. On a fatal error the
+  engine opens a zenity dialog on the machine's screen and waits for OK. Copies
+  are now started with `-nogui`, so an error goes to the copy's log and the
+  copy exits, and the game loses that player instead of waiting forever.
+  Checked with the server's own relative config: 35 pictures a second.

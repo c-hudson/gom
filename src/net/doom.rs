@@ -60,12 +60,17 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_config(config: &crate::config::Config) -> Self {
+        // Made whole here, against where the server was started. A copy runs
+        // in `run_dir`, and `data/doom/freedoom2.wad` read from there is
+        // `data/doom/data/doom/freedoom2.wad` — which is how every game on the
+        // first real server failed to start.
+        let whole = |path: &std::path::Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         Settings {
-            program: config.doom.program(),
-            wad: config.doom.wad.clone(),
+            program: whole(&config.doom.program()),
+            wad: whole(&config.doom.wad),
             fps: config.doom.fps.clamp(1, TICS_PER_SECOND),
             skill: config.doom.skill.clamp(1, 5),
-            run_dir: config.db.dir.join("doom"),
+            run_dir: whole(&config.db.dir.join("doom")),
         }
     }
 }
@@ -245,6 +250,11 @@ impl Copy {
             .arg(&settings.wad)
             .args(["-warp", "1", "-skill", &settings.skill.to_string()])
             .args(["-gomslot", &slot.to_string(), "-gomplayers", "0"])
+            // An error is said on stderr, which goes to the log, and ends the
+            // copy. Without this the engine puts up a dialog box on whatever
+            // screen the server's machine has, and waits for somebody there
+            // to press OK.
+            .arg("-nogui")
             .current_dir(&settings.run_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -644,6 +654,17 @@ mod tests {
             assert!(!said.contains("consistency failure"), "copy {slot} fell out of step:\n{said}");
         }
         let _ = std::fs::remove_dir_all(run_dir);
+    }
+
+    #[test]
+    fn paths_from_the_config_are_made_whole_before_a_copy_moves_elsewhere() {
+        let mut config = crate::config::Config::default();
+        config.db.dir = PathBuf::from("data");
+        let settings = Settings::from_config(&config);
+        assert!(settings.wad.is_absolute(), "{}", settings.wad.display());
+        assert!(settings.run_dir.is_absolute());
+        assert!(settings.program.is_absolute());
+        assert!(settings.wad.ends_with("data/doom/freedoom2.wad"));
     }
 
     #[test]
