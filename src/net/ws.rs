@@ -60,6 +60,16 @@ pub enum ClientMessage {
     Open { dbref: i64 },
     /// New words for something the person said, by the id its line carries.
     EditSaid { said: u64, text: String },
+    /// Something pressed in a Doom window: `start`, `join`, `leave`, `watch`
+    /// a seat, or `close` the window.
+    Doom {
+        dbref: i64,
+        act: String,
+        #[serde(default)]
+        deathmatch: bool,
+        #[serde(default)]
+        seat: Option<u8>,
+    },
     /// Where things have been put on the desktop.
     ///
     /// A list rather than one at a time, because tidying a room places every

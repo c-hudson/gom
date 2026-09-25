@@ -102,6 +102,8 @@ pub const VIEWS: &[&str] = &[
     "media",
     "profiles",
     "profilefolder",
+    // A game of Doom, played in the server; see `net::doom_table`.
+    "doom",
 ];
 
 #[derive(Debug, Clone, Copy)]

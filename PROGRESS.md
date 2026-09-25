@@ -316,7 +316,7 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 43 — Doom in a room
 - [x] 43.1 One copy of Doom per player, kept in step by whoever drives them
 - [x] 43.2 The gate runs the game, and frames reach a page without the world
-- [ ] 43.3 A Doom in the room: start, join, watch, leave
+- [x] 43.3 A Doom in the room: start, join, watch, leave
 - [ ] 43.4 A window to play it in
 
 ## Phase 39 — A calculator, written the way anybody could have written one
@@ -5064,3 +5064,23 @@ the chore may outlive the reload that rebuilds it.
   each see only their own view at 35 pictures a second, somebody watching sees
   what they watch, a third arrives two seconds in and is playing a moment
   later, the copies never disagree, and an empty table stops the pictures.
+- 43.3: A Doom beside the Media Player in Limbo, and anything else whose
+  `VIEW` is `doom` (a new value on the list). Double-clicking one opens its
+  window; the window asks the world to start (co-operative or deathmatch),
+  join, leave, watch a seat or close (`ClientMessage::Doom`). Four seats; the
+  fifth person is told they can watch.
+- 43.3: `src/net/doom_table.rs` keeps only what people chose — who took which
+  seat, whose eyes each watcher picked, who shut the window — and works out
+  the rest after every command, from `push_views`, out of who is actually
+  standing in the room. So walking out, a teleport, a disconnection or a
+  `@boot` all take somebody out of the game without any of them knowing there
+  is one. The gate is told only when the table changes.
+- 43.3: Everybody in the room with a page open is a watcher unless they shut
+  the window, which is what "everybody in the room can see it" comes to. A
+  terminal is not sent pictures on anybody's account, and everybody, page or
+  terminal, is told in words when a game starts, when somebody joins or
+  leaves, and when it is over.
+- 43.3: Starting with no game data says where to get it rather than failing
+  out of sight. `fetch-art --doom` fetches Freedoom 0.13.0, takes the one file
+  it needs out of the zip, checks its SHA-256 and puts it where `[doom] wad`
+  looks. Not committed: 28 MB, for a feature a server may never use.

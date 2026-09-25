@@ -424,6 +424,30 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // Beside the Media Player: another thing you go and stand beside with
+    // other people, rather than carry about.
+    match existing(world, "doom") {
+        Some(id) => {
+            if refresh(world, id, write_doom) {
+                tracing::info!("Doom has been brought up to date");
+            }
+        }
+        None => {
+            let beside = existing(world, "sound-player")
+                .and_then(|player| world.get(player).map(|o| o.location))
+                .filter(|where_| world.exists(*where_))
+                .unwrap_or(Dbref::LIMBO);
+            if world.exists(beside)
+                && let Ok(id) = world.create(ObjType::Thing, "Doom", god)
+            {
+                added += 1;
+                world.move_to(id, beside).expect("somewhere to put it");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "doom");
+                write_doom(world, id);
+            }
+        }
+    }
+
     // Its own thing beside the Gallery, not a section of it. A sound cannot be
     // blurred, so a queue of them has nothing in common with a wall of blurred
     // pictures except the word "pending" — and one window that did both would
@@ -799,6 +823,23 @@ fn write_sound_approval(world: &mut World, id: Dbref) {
     // Seen by the people who can act on it, the same rule the Admin object
     // uses: being able to see it and being able to use it are one question.
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@approve");
+    stamp_script(world, id, "");
+}
+
+/// Doom, for up to four people in a room and anybody else there to watch.
+///
+/// A view and nothing else, like the Media Player: what it is, is its `VIEW`,
+/// and the game runs in the server rather than in a script.
+fn write_doom(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Doom, for up to four people in this room. Double-click it to start a \
+         game or join one; everybody else here with the desktop open watches. \
+         Arrows or WASD move, Ctrl or a click fires, Space opens doors, Shift \
+         runs, 1 to 7 change weapons, Tab shows the map, T talks.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", crate::net::doom_table::VIEW);
     stamp_script(world, id, "");
 }
 
@@ -1977,10 +2018,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 14,
+            seeded, 15,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player, the Calculator and Trash"
+             Four, the Media Player, Doom, the Calculator and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2571,17 +2612,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            13,
+            14,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
              Media Approval, Profiles, All Profiles, Connect Four, the \
-             Sound Player and the Calculator"
+             Sound Player, Doom and the Calculator"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 13, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 14, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -2593,6 +2634,7 @@ mod tests {
             "Connect Four",
             "Calculator",
             "Media Player",
+            "Doom",
             "Media Approval",
             "Profiles",
             "All Profiles",

@@ -20,6 +20,7 @@ pub mod view;
 pub mod routes;
 pub mod transfer;
 pub mod doom;
+pub mod doom_table;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -298,6 +299,10 @@ pub struct Hub {
     said: HashMap<u64, Said>,
     /// The id the next thing said will be given.
     next_said: u64,
+    /// Games of Doom, by room. See [`doom_table`].
+    doom: HashMap<Dbref, doom_table::Game>,
+    /// Where Doom's game data is, once the server has said.
+    doom_wad: Option<std::path::PathBuf>,
 }
 
 /// How long something said may still be changed.
@@ -404,6 +409,8 @@ impl Hub {
             browsers: std::collections::HashSet::new(),
             said: HashMap::new(),
             next_said: 1,
+            doom: HashMap::new(),
+            doom_wad: None,
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -635,6 +642,12 @@ impl Hub {
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
             ClientMessage::EditSaid { said, text } => self.edit_said(who, said, &text),
+            ClientMessage::Doom { dbref, act, deathmatch, seat } => {
+                match doom_table::Act::parse(&act, deathmatch, seat) {
+                    Some(act) => self.doom_act(who, Dbref::new(dbref), act),
+                    None => None,
+                }
+            }
             ClientMessage::PlaceIcons { at } => self.place_icons(who, &at),
             ClientMessage::Screen { w, h } => self.screen_is(session, w, h),
             ClientMessage::SetName { dbref, name, aliases } => {
@@ -3909,6 +3922,11 @@ impl Hub {
             }));
         }
 
+        // A Doom opens its own window, whatever else it has.
+        if doom_table::is_doom(&self.world, target) {
+            return self.doom_opened(who, target);
+        }
+
         // An object told to be a folder shows a folder even if it has a
         // handler. Only one left to work itself out, or asked to be a script,
         // answers its own double-click.
@@ -3998,6 +4016,8 @@ impl Hub {
             self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world, who));
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
         }
+        // Whoever has walked out of a game of Doom, or into the room of one.
+        self.keep_doom();
     }
 
     /// Give anything newly arrived in an occupied room a place on the desktop.
@@ -10129,6 +10149,16 @@ mod tests {
         (h, rx, ada, bob)
     }
 
+    /// The sends among some frames already taken, by session.
+    fn frames_of(sent: &[ToGate]) -> Vec<(u64, Wire)> {
+        sent.iter()
+            .filter_map(|f| match f {
+                ToGate::Send { session, wire } => Some((*session, wire.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every frame, by session.
     fn frames(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<(u64, Wire)> {
         let mut out = Vec::new();
@@ -10283,6 +10313,149 @@ mod tests {
         said.at -= EDIT_WINDOW;
         let late = refused(&mut h, &mut rx, 10, "hi");
         assert_eq!(late[0]["text"], "It is too late to change that.");
+    }
+
+    /// A Doom in Limbo, and a server that believes it has the game data.
+    fn a_doom(h: &mut Hub) -> Dbref {
+        let doom = h.world.create(ObjType::Thing, "Doom", Dbref::GOD).unwrap();
+        h.world.move_to(doom, Dbref::LIMBO).unwrap();
+        h.world.set_attr(doom, "VIEW", "doom", Dbref::GOD).unwrap();
+        h.plays_doom(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+        doom
+    }
+
+    fn doom_tables(sent: &[ToGate]) -> Vec<crate::ipc::protocol::DoomTable> {
+        sent.iter()
+            .filter_map(|f| match f {
+                ToGate::Doom(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<ToGate>) -> Vec<ToGate> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            out.push(frame);
+        }
+        out
+    }
+
+    fn doom(h: &mut Hub, session: u64, thing: Dbref, act: &str, seat: Option<u8>) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Doom {
+                dbref: thing.as_i64(),
+                act: act.into(),
+                deathmatch: false,
+                seat,
+            },
+        );
+    }
+
+    #[test]
+    fn a_game_of_doom_seats_whoever_joins_and_everybody_else_here_watches() {
+        let (mut h, mut rx, ada, bob) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        let cyd = a_player(&mut h, "Cyd");
+        h.browser_opened(14, cyd, "10.0.0.4", &Config::default());
+        let _ = drain(&mut rx);
+
+        doom(&mut h, 10, thing, "start", None);
+        let sent = drain(&mut rx);
+        let table = doom_tables(&sent).pop().expect("the gate was not told");
+        assert_eq!(table.players, [Some(ada), None, None, None]);
+        // Bob and Cyd have pages and watch Ada; God is on a terminal and is
+        // told in words instead.
+        let mut watchers = table.watchers.clone();
+        watchers.sort();
+        assert_eq!(watchers, vec![(bob, 0), (cyd, 0)]);
+        assert!(
+            text_to(&frames_of(&sent), 12).iter().any(|l| l.contains("starts a co-operative game of Doom")),
+            "the terminal was not told"
+        );
+        // Every page in the room is told to open the window.
+        for session in [10, 11, 14] {
+            assert!(
+                said_to(&frames_of(&sent), session).iter().any(|e| e["type"] == "doom" && e["running"] == true),
+                "session {session} was not shown the game"
+            );
+        }
+
+        doom(&mut h, 11, thing, "join", None);
+        let table = doom_tables(&drain(&mut rx)).pop().unwrap();
+        assert_eq!(table.players, [Some(ada), Some(bob), None, None]);
+        assert_eq!(table.watchers, vec![(cyd, 0)]);
+
+        // Cyd would rather watch Bob, then shuts the window.
+        doom(&mut h, 14, thing, "watch", Some(1));
+        assert_eq!(doom_tables(&drain(&mut rx)).pop().unwrap().watchers, vec![(cyd, 1)]);
+        doom(&mut h, 14, thing, "close", None);
+        assert!(doom_tables(&drain(&mut rx)).pop().unwrap().watchers.is_empty());
+
+        // Nothing changed, nothing sent.
+        h.push_views();
+        assert!(doom_tables(&drain(&mut rx)).is_empty());
+    }
+
+    #[test]
+    fn walking_out_leaves_the_game_and_the_last_one_out_ends_it() {
+        let (mut h, mut rx, ada, bob) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        doom(&mut h, 10, thing, "start", None);
+        doom(&mut h, 11, thing, "join", None);
+        let _ = drain(&mut rx);
+
+        h.world.move_to(ada, Dbref::MASTER).unwrap();
+        h.push_views();
+        let sent = drain(&mut rx);
+        assert_eq!(doom_tables(&sent).pop().unwrap().players, [None, Some(bob), None, None]);
+        assert!(text_to(&frames_of(&sent), 12).iter().any(|l| l == "Ada leaves the game of Doom."));
+
+        say(&mut h, 11, "home");
+        h.world.move_to(bob, Dbref::MASTER).unwrap();
+        h.push_views();
+        let sent = drain(&mut rx);
+        let last = doom_tables(&sent).pop().unwrap();
+        assert!(last.players.iter().all(Option::is_none), "the game is still being played");
+        assert!(text_to(&frames_of(&sent), 12).iter().any(|l| l == "The game of Doom is over."));
+        assert!(h.doom.is_empty());
+    }
+
+    #[test]
+    fn four_seats_and_no_more() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        let mut sessions = vec![10, 11];
+        for (n, name) in ["Dee", "Eve", "Fay"].iter().enumerate() {
+            let who = a_player(&mut h, name);
+            let session = 20 + n as u64;
+            h.browser_opened(session, who, "10.0.0.9", &Config::default());
+            sessions.push(session);
+        }
+        doom(&mut h, sessions[0], thing, "start", None);
+        for session in &sessions[1..] {
+            doom(&mut h, *session, thing, "join", None);
+        }
+        let sent = drain(&mut rx);
+        assert!(doom_tables(&sent).pop().unwrap().players.iter().all(Option::is_some));
+        let refused = said_to(&frames_of(&sent), sessions[4]);
+        assert!(
+            refused.iter().any(|e| e["type"] == "error" && e["text"].as_str().unwrap().contains("All four seats")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn with_no_game_data_starting_says_so() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        h.plays_doom(std::path::PathBuf::from("/nowhere/freedoom2.wad"));
+        doom(&mut h, 10, thing, "start", None);
+        let sent = drain(&mut rx);
+        assert!(doom_tables(&sent).is_empty());
+        assert!(said_to(&frames_of(&sent), 10).iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("fetch-art --doom")));
     }
 
     #[test]

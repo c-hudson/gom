@@ -852,6 +852,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
             .expect("hub lock")
             .attach_captioner(captioner, config.web.root.clone());
     }
+    hub.lock().expect("hub lock").plays_doom(config.doom.wad.clone());
     // Files sent from one person to another, and what checks them. Attached
     // even with no checker, so that trying is refused with a sentence.
     {
