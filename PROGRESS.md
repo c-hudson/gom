@@ -315,7 +315,7 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 43 — Doom in a room
 - [x] 43.1 One copy of Doom per player, kept in step by whoever drives them
-- [ ] 43.2 The gate runs the game, and frames reach a page without the world
+- [x] 43.2 The gate runs the game, and frames reach a page without the world
 - [ ] 43.3 A Doom in the room: start, join, watch, leave
 - [ ] 43.4 A window to play it in
 
@@ -5039,3 +5039,28 @@ the chore may outlive the reload that rebuilds it.
   frame drawn every tic, against the 35 wanted, and a frame deflates to about
   13 KB. Three players, one arriving at tic 400: three different views, the
   others' marines visible, no consistency failure.
+- 43.2: `src/net/doom.rs`, in the gate. The world will say, for a room, who is
+  in which of the four seats and who is watching whom (`ToGate::Doom`, the
+  whole table every time, so a lost or repeated order changes nothing), and the
+  gate makes its copies match: a new seat gets a copy that replays the game
+  and then says so, an emptied one loses its copy, and an empty table ends the
+  game. A new world ends every game, since it would never know to end them.
+- 43.2: Pictures never go near the world. A copy's picture is deflated once,
+  with the palette in front of it, and handed to every connection of everybody
+  looking through that player's eyes. Each browser connection holds the newest
+  picture and nothing else (`tokio::sync::watch`), beside its ordinary queue,
+  so a page that cannot keep up sees fewer pictures rather than older ones and
+  nothing piles up behind it. The palette goes with every picture because a
+  palette sent on its own could be the one that is skipped.
+- 43.2: Keys go the other way just as directly: binary WebSocket frames, which
+  were ignored until now, go from the gate to the game of whoever is on that
+  connection. Only `k` and `m` get through to C. A command a copy builds loses
+  its special buttons on the way through, so nobody can pause or save the game
+  for the other three.
+- 43.2: `[doom]` in `gom.toml`: `wad` (Freedoom Phase 2 by default, under
+  `data/doom`), `program` (beside the server by default), `fps`, `skill`.
+  `protocol::VERSION` is 5: a full restart, not `@reload`.
+- 43.2: Tested against the real program when the data is present: two people
+  each see only their own view at 35 pictures a second, somebody watching sees
+  what they watch, a third arrives two seconds in and is playing a moment
+  later, the copies never disagree, and an empty table stops the pictures.

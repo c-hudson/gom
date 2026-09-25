@@ -26,7 +26,7 @@ use crate::net::Wire;
 /// symptom is a button that does nothing and a question that times out thirty
 /// seconds later. Refusing the handshake is the only place a mismatch can be
 /// reported as what it is.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Which side of the world a connection is on.
 ///
@@ -423,6 +423,23 @@ pub enum ToGate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<Dbref>,
     },
+    /// Who is playing Doom in one room, and who is watching whom.
+    ///
+    /// The whole of it every time, rather than "Ada joined": the gate makes
+    /// what it has match what it is told, so an order lost or repeated puts
+    /// nothing out of step. Nobody playing ends the game.
+    Doom(DoomTable),
+}
+
+/// One room's game of Doom, as the world wants it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoomTable {
+    pub room: Dbref,
+    pub deathmatch: bool,
+    /// Doom's four players, by slot. Green, indigo, brown, red.
+    pub players: [Option<Dbref>; 4],
+    /// Everybody else in the room, and which player they are looking through.
+    pub watchers: Vec<(Dbref, u8)>,
 }
 
 /// A byte range, as HTTP means one, before anything has resolved it.
@@ -549,6 +566,17 @@ mod tests {
 
     fn there_and_back_to_gate(message: ToGate) -> ToGate {
         ToGate::decode(message.encode().expect("encodes")).expect("decodes")
+    }
+
+    #[test]
+    fn a_game_of_doom_survives_the_trip() {
+        let message = ToGate::Doom(DoomTable {
+            room: Dbref::new(2),
+            deathmatch: true,
+            players: [Some(Dbref::new(1)), None, Some(Dbref::new(9)), None],
+            watchers: vec![(Dbref::new(12), 2)],
+        });
+        assert_eq!(there_and_back_to_gate(message.clone()), message);
     }
 
     #[test]

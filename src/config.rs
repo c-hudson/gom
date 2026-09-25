@@ -22,6 +22,7 @@ pub struct Config {
     pub world: World,
     pub caption: Caption,
     pub transfer: Transfer,
+    pub doom: Doom,
 }
 
 /// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
@@ -254,6 +255,50 @@ impl Caption {
                 prompt: self.sound_prompt.clone(),
             },
         }
+    }
+}
+
+/// Doom, played in a room.
+///
+/// On as it ships, and quiet about it: with no game data where `wad` says, the
+/// Doom in a room says so when somebody tries it and nothing else happens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Doom {
+    /// The game data. Freedoom Phase 2 as it ships; `fetch-art --doom` puts it
+    /// here. Any Doom II IWAD works.
+    pub wad: PathBuf,
+    /// The program that plays it. Empty means `gom-doom` beside the server's
+    /// own binary, which is where `cargo build` puts it.
+    pub program: PathBuf,
+    /// Pictures a second, at most. Doom thinks 35 times a second whatever this
+    /// says; fewer pictures is less to send, and 20 still plays well.
+    pub fps: u32,
+    /// 1 to 5, as the game's own menu counts them. 3 is "Hurt me plenty".
+    pub skill: u8,
+}
+
+impl Default for Doom {
+    fn default() -> Self {
+        Self {
+            wad: PathBuf::from("data/doom/freedoom2.wad"),
+            program: PathBuf::new(),
+            fps: 35,
+            skill: 3,
+        }
+    }
+}
+
+impl Doom {
+    /// Where `gom-doom` is.
+    pub fn program(&self) -> PathBuf {
+        if !self.program.as_os_str().is_empty() {
+            return self.program.clone();
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("gom-doom")))
+            .unwrap_or_else(|| PathBuf::from("gom-doom"))
     }
 }
 

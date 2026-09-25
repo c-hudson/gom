@@ -291,21 +291,45 @@ async fn run(
     let _ = config;
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
+    // Pictures of a game, newest only. See `Connection::video`.
+    let (video, mut pictures) = tokio::sync::watch::channel::<Option<std::sync::Arc<[u8]>>>(None);
 
     // Output goes through a channel for the same reason telnet's does: a slow
     // browser must never stall a command that other people are waiting on.
+    //
+    // Pictures come through a second one that holds only the newest, so a
+    // page that cannot keep up misses pictures rather than falling behind —
+    // and words are never stuck behind a queue of pictures.
     let pump = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            let payload = match message {
-                Wire::Text(text) => json!({ "type": "text", "text": text }),
-                Wire::Event(event) => event,
-            };
-            let encoded = match serde_json::to_string(&payload) {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            if sink.send(Message::Text(encoded.into())).await.is_err() {
-                break;
+        let mut watching = true;
+        loop {
+            tokio::select! {
+                message = rx.recv() => {
+                    let Some(message) = message else { break };
+                    let payload = match message {
+                        Wire::Text(text) => json!({ "type": "text", "text": text }),
+                        Wire::Event(event) => event,
+                    };
+                    let encoded = match serde_json::to_string(&payload) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    if sink.send(Message::Text(encoded.into())).await.is_err() {
+                        break;
+                    }
+                }
+                changed = pictures.changed(), if watching => {
+                    if changed.is_err() {
+                        watching = false;
+                        continue;
+                    }
+                    let picture = pictures.borrow_and_update().clone();
+                    if let Some(picture) = picture
+                        && sink.send(Message::Binary(picture.to_vec().into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
             }
         }
         let _ = sink.close().await;
@@ -327,6 +351,7 @@ async fn run(
         Some(who),
         Some(token),
     );
+    gate.gives_pictures(session_id, video);
     link.session(
         session_id,
         SessionEvent::Opened {
@@ -365,9 +390,12 @@ async fn run(
                     },
                 );
             }
+            // Keys for a game of Doom. The only thing a page sends as bytes,
+            // and handled here rather than in the world: thirty-five a second
+            // of them have no business waiting on the world's lock.
+            Message::Binary(bytes) => gate.doom_input(session_id, &bytes),
             Message::Close(_) => break,
-            // Pings and pongs are answered by the library; binary frames are
-            // not part of this protocol.
+            // Pings and pongs are answered by the library.
             _ => {}
         }
     }

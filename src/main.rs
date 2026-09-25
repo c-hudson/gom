@@ -736,6 +736,7 @@ async fn run() -> Result<()> {
     // So that `@reload`, which is a command and therefore runs in the world,
     // can reach the half that actually holds the certificate.
     gate.holds_certificates(Arc::clone(&certificates));
+    gate.plays_doom(net::doom::Settings::from_config(&config));
 
     let supervisor = tokio::spawn(net::supervise::run(
         Arc::clone(&link),

@@ -17,12 +17,15 @@
 //     'a'  ask       [tic u32] — build this player's command for that tic
 //     't'  tic       [tic u32][in game mask u8][flags u8][4 × command]
 //                    flags bit 0: draw a frame afterwards
+//     'y'  sync      [anything] — answered with the same, once everything
+//                    before it has been done
 //     'q'  quit
 // To the server:
 //     'r'  ready     [slot u8] — the level is loaded
 //     'c'  command   [tic u32][command]
 //     'f'  frame     [320 × 200 palette indices]
 //     'p'  palette   [256 × RGB]
+//     'y'  synced    [whatever the sync carried]
 //
 // A command is eight bytes: forward i8, side i8, turn i16 LE, chat u8,
 // buttons u8, consistency u8, zero.
@@ -358,6 +361,7 @@ int gom_doom_main(int argc, char **argv)
             case 'm': post_mouse(payload, len); break;
             case 'a': build_command(payload, len); break;
             case 't': run_tic(payload, len); break;
+            case 'y': send_message('y', payload, len); break;
             case 'q': return 0;
             default: fail("an unknown message arrived");
         }

@@ -55,6 +55,12 @@ struct Connection {
     /// player would sit in `who` until they happened to type. This is the
     /// signal that actually ends a connection.
     closer: Option<oneshot::Sender<()>>,
+    /// Where pictures go, for a page showing a game of Doom.
+    ///
+    /// The newest picture only, never a queue: a page that cannot keep up is
+    /// sent fewer pictures rather than older ones, and nothing piles up in
+    /// memory behind it. Only a browser has one.
+    video: Option<tokio::sync::watch::Sender<Option<Arc<[u8]>>>>,
 }
 
 /// The connections, and the way to reach them.
@@ -82,6 +88,11 @@ pub struct Gate {
     /// not have to log in again because the world was replaced. Sessions were
     /// only ever kept in memory, so a restart used to end every one of them.
     logins: Mutex<crate::net::http::WebSessions>,
+    /// Every game of Doom being played, by room.
+    doom: crate::net::doom::Hall,
+    /// This gate, for handing to a game so it can put pictures on screens.
+    /// Set once, when the gate is made.
+    me: std::sync::Weak<Gate>,
     /// The next session id.
     ///
     /// Handed out here rather than by the world, because a connection has to
@@ -96,16 +107,53 @@ impl Gate {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn new() -> (Arc<Gate>, mpsc::UnboundedSender<ToGate>, mpsc::UnboundedReceiver<ToGate>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Arc::new(Gate::default()), tx, rx)
+        (Gate::made(), tx, rx)
     }
 
     /// A gate with nothing on the other end yet, and the link a supervisor
     /// will point at each world in turn.
     pub fn start() -> (Arc<Gate>, Arc<crate::ipc::link::WorldLink>) {
-        (
-            Arc::new(Gate::default()),
-            crate::ipc::link::WorldLink::detached(),
-        )
+        (Gate::made(), crate::ipc::link::WorldLink::detached())
+    }
+
+    fn made() -> Arc<Gate> {
+        Arc::new_cyclic(|me| Gate {
+            me: me.clone(),
+            ..Gate::default()
+        })
+    }
+
+    /// Say where Doom and its data are. Until this is called no game starts.
+    pub fn plays_doom(&self, settings: crate::net::doom::Settings) {
+        self.doom.configure(settings);
+    }
+
+    /// Where pictures for one page go.
+    pub fn gives_pictures(
+        &self,
+        session: u64,
+        video: tokio::sync::watch::Sender<Option<Arc<[u8]>>>,
+    ) {
+        if let Ok(mut connections) = self.connections.lock()
+            && let Some(connection) = connections.get_mut(&session)
+        {
+            connection.video = Some(video);
+        }
+    }
+
+    /// A key or mouse movement a page sent for a game of Doom.
+    ///
+    /// Straight to the game, never through the world: it is who is on the
+    /// connection that decides which player it moves, and the gate knows that.
+    pub fn doom_input(&self, session: u64, input: &[u8]) {
+        let who = self
+            .connections
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&session).and_then(|c| c.who));
+        if let Some(who) = who {
+            self.doom.input(who, input);
+        }
     }
 
     /// Note the build a world greeted with, and report a finished restart to
@@ -229,6 +277,7 @@ impl Gate {
                     host: host.to_string(),
                     who,
                     token,
+                    video: None,
                 },
             );
         }
@@ -302,6 +351,9 @@ impl Gate {
                 // arm is inside it.
                 let build = hello.build.clone();
                 drop(connections);
+                // A new world knows nothing of any game being played, and
+                // would never say when one should end.
+                self.doom.stop_all();
                 self.world_greeted(&build);
             }
             ToGate::GoingDown { who, .. } => {
@@ -357,9 +409,32 @@ impl Gate {
                     tracing::info!(player = %who, sessions = forgotten, "web sessions ended");
                 }
             }
-            // `Hello`, `Answer` and `GoingDown` are the link's business and
-            // never reach here.
+            ToGate::Doom(table) => {
+                drop(connections);
+                if let Some(me) = self.me.upgrade() {
+                    self.doom.table(table, me);
+                }
+            }
+            // `Answer` is the link's business and never reaches here.
             _ => {}
+        }
+    }
+}
+
+/// Where a game of Doom puts its pictures and says its piece.
+impl crate::net::doom::Screens for Gate {
+    fn show(&self, who: Dbref, frame: Arc<[u8]>) {
+        let Ok(connections) = self.connections.lock() else { return };
+        for connection in connections.values().filter(|c| c.who == Some(who)) {
+            if let Some(video) = &connection.video {
+                video.send_replace(Some(Arc::clone(&frame)));
+            }
+        }
+    }
+
+    fn say(&self, who: Dbref, text: &str) {
+        if let Ok(connections) = self.connections.lock() {
+            self.say_to(&connections, who, text);
         }
     }
 }
@@ -382,6 +457,29 @@ mod tests {
         let (closer, closed) = oneshot::channel();
         gate.attach(1, out, Some(closer), Client::Telnet, "10.0.0.1", None);
         (gate, heard, closed)
+    }
+
+    #[test]
+    fn a_page_behind_on_pictures_is_given_the_newest_and_nothing_older() {
+        use crate::net::doom::Screens;
+        let (gate, _tx, _rx) = Gate::new();
+        let ada = Dbref::new(10);
+        let (out, _heard) = mpsc::unbounded_channel();
+        gate.attach(4, out, None, Client::Browser, "10.0.0.1", Some(ada));
+        let (video, mut pictures) = tokio::sync::watch::channel(None);
+        gate.gives_pictures(4, video);
+
+        for n in 1..=3u8 {
+            gate.show(ada, Arc::from(vec![n]));
+        }
+        // Three were shown before the page looked; it sees one, the last.
+        assert!(pictures.has_changed().unwrap());
+        assert_eq!(pictures.borrow_and_update().as_deref(), Some(&[3u8][..]));
+        assert!(!pictures.has_changed().unwrap());
+
+        // Nobody else's pictures.
+        gate.show(Dbref::new(11), Arc::from(vec![9u8]));
+        assert!(!pictures.has_changed().unwrap());
     }
 
     #[test]

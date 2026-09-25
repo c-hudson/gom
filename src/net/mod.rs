@@ -19,6 +19,7 @@ pub mod tls;
 pub mod view;
 pub mod routes;
 pub mod transfer;
+pub mod doom;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
