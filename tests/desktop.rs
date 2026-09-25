@@ -1532,8 +1532,13 @@ fn fake_checker(server_dir: &std::path::Path) -> String {
 /// A server that checks files with the stand-in above, and the directory it
 /// lives in, which has to outlast it.
 fn server_that_checks(label: &str) -> (Server, harness::Scratch) {
+    server_that_checks_with(label, "")
+}
+
+/// The same, with more lines for the `[web]` section the harness writes last.
+fn server_that_checks_with(label: &str, web: &str) -> (Server, harness::Scratch) {
     let scratch = harness::Scratch::new(label);
-    let extra = fake_checker(&scratch.path);
+    let extra = format!("{web}{}", fake_checker(&scratch.path));
     let server = Server::start_with(
         label,
         harness::Options {
@@ -1702,4 +1707,61 @@ fn with_nothing_to_check_files_nothing_can_be_sent() {
         "{body}"
     );
     server.stop();
+}
+
+#[test]
+fn somebody_on_a_terminal_is_sent_a_link_or_not_sent_the_file() {
+    // With no public address there is no link to send, so it is refused.
+    let (server, _dir) = server_that_checks("transfer-terminal-refused");
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    let god = log_in(&server, "God", harness::GOD_PASSWORD);
+    let (status, body) = send_file(&server, &god, own_dbref(&mut ada), "notes.txt", b"words");
+    assert!(status.contains("400"), "{status} {body}");
+    assert!(body["error"].as_str().unwrap_or_default().contains("terminal"), "{body}");
+    server.stop();
+
+    // With one, the offer arrives as a line with a link in it, and following
+    // the link — with no cookie at all — is taking the file.
+    let (server, _dir) = server_that_checks_with(
+        "transfer-terminal-link",
+        "public_url = \"https://gom.example.org:4201\"\n",
+    );
+    let mut ada = server.telnet();
+    ada.banner();
+    ada.send_slow("create Ada swordfish99");
+    let god = log_in(&server, "God", harness::GOD_PASSWORD);
+    let (status, body) = send_file(&server, &god, own_dbref(&mut ada), "notes.txt", b"words");
+    assert!(status.contains("200"), "{status} {body}");
+
+    let mut said = String::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline && !said.contains("key=") {
+        said.push_str(&ada.read_for(Duration::from_millis(500)));
+    }
+    let link = said
+        .split_whitespace()
+        .find(|w| w.starts_with("https://gom.example.org:4201/transfer/"))
+        .unwrap_or_else(|| panic!("no link was sent:\n{said}"));
+    let path = link.trim_start_matches("https://gom.example.org:4201");
+    let (status, head, bytes) = exchange(
+        &server,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        b"",
+    );
+    assert!(status.contains("200"), "{status}\n{head}");
+    assert_eq!(bytes, b"words");
+    assert!(head.to_lowercase().contains("content-disposition: attachment;"), "{head}");
+    server.stop();
+}
+
+/// A character's own dbref, from examining themselves.
+fn own_dbref(telnet: &mut harness::Telnet) -> i64 {
+    let said = telnet.send_slow("examine me");
+    said.split(|c: char| !c.is_ascii_digit() && c != '#')
+        .filter_map(|w| w.strip_prefix('#'))
+        .filter_map(|n| n.parse().ok())
+        .next()
+        .unwrap_or_else(|| panic!("no dbref in:\n{said}"))
 }

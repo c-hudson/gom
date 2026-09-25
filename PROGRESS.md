@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 41.3 — whatever is asked for next. The live server needs a full restart (not @reload) to pick up step 41.
+**NEXT:** 41.4 — whatever is asked for next. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -308,6 +308,7 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 41 — Handing somebody a file
 - [x] 41.1 A file dropped on a face is checked for viruses and offered
 - [x] 41.2 Checked by a real clamd, and switched on here
+- [x] 41.3 Nobody on only a terminal is sent a file, unless there is a link to send them
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -4950,3 +4951,20 @@ the chore may outlive the reload that rebuilds it.
   MaxFileSize FOUND` rather than OK. Then the two-browser pass again against
   the real daemon: all as in 41.1, EICAR refused by name, nothing reached the
   recipient, and only the accepted transfer was left on disk.
+- 41.3: Asked for: no files to somebody connected by telnet, unless they can be
+  given a URL to click. Neither half existed. The world did not know which
+  sessions were browsers (it forgot the moment a connection opened) — now a
+  set beside `live`, filled in `browser_opened` and a browser `rejoined`,
+  emptied in `detach`. And the server did not know its own address, which it
+  cannot work out behind a router or a proxy — now `web.public_url`, empty by
+  default.
+- 41.3: With no page open and no `public_url`, a send is refused before any
+  bytes are kept, and the sender is told why. With one, the recipient is sent
+  a line carrying `<public_url>/transfer/<id>/file?key=<key>`. The key is 128
+  random bits kept on the record, separate from the id, compared without an
+  early exit, and good only for the file (not the view). Following it with no
+  cookie at all is accepting: the sender is told, and it keeps working until
+  the offer expires. Logging in again on a terminal says the link again.
+  Somebody with a page open as well is offered it on the page, not by link.
+- 41.3: `Call::TransferGet.viewer` became an `Option` and grew a `key`, so
+  `protocol::VERSION` is 4 and this needs a full restart again, not `@reload`.

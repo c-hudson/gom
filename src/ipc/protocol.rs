@@ -26,7 +26,7 @@ use crate::net::Wire;
 /// symptom is a button that does nothing and a question that times out thirty
 /// seconds later. Refusing the handshake is the only place a mismatch can be
 /// reported as what it is.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Which side of the world a connection is on.
 ///
@@ -270,8 +270,14 @@ pub enum Call {
     /// that already has an `id` of its own — the question's — and two fields
     /// of one name make a frame nobody can read.
     TransferGet {
-        viewer: Dbref,
+        /// Whoever the cookie says, if there was one. A link followed from a
+        /// terminal has none, and is let in by `key` or not at all.
+        #[serde(default)]
+        viewer: Option<Dbref>,
         transfer: String,
+        /// The secret a link sent as text carries in place of a cookie.
+        #[serde(default)]
+        key: Option<String>,
         /// The copy to look at in the page rather than the file itself.
         #[serde(default)]
         view: bool,
@@ -685,8 +691,9 @@ mod tests {
         let message = ToWorld::Ask {
             id: 4,
             call: Call::TransferGet {
-                viewer: Dbref::new(2),
+                viewer: Some(Dbref::new(2)),
                 transfer: "0123456789abcdef0123456789abcdef".into(),
+                key: Some("fedcba9876543210fedcba9876543210".into()),
                 view: true,
                 span: Some(Span::Whence { first: 5, last: None }),
             },

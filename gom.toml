@@ -121,6 +121,11 @@ sound_args = ["-f", "{sound}", "-p", "{prompt}"]
 [web]
 root = "web"
 session_ttl_secs = 86400
+# This server's address as people outside reach it, e.g.
+# "https://gom.example.org:4201". Only needed for a link sent as text: somebody
+# on a terminal is offered a file as a link rather than an Accept button, and
+# with this empty they cannot be sent files at all.
+public_url = ""
 
 [world]
 master_room = 0

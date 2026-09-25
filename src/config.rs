@@ -374,6 +374,15 @@ pub struct Web {
     /// there is no second measure behind it — video is stored exactly as it
     /// arrived, so bytes are the only thing there is to count.
     pub max_upload_video_bytes: usize,
+    /// Where people reach this server from outside, as a browser would be
+    /// pointed at it: `https://gom.example.org:4201`.
+    ///
+    /// The server cannot work this out. It is listening on an address, not a
+    /// name, and behind a router or a proxy the address is not the one anybody
+    /// types. Needed only for a link sent as text — a file offered to somebody
+    /// on a terminal — and empty means there is no such link to give, so files
+    /// are not sent to anybody who could only get them that way.
+    pub public_url: String,
 }
 
 impl Default for Web {
@@ -385,6 +394,7 @@ impl Default for Web {
             max_upload_pixels: 24_000_000,
             max_upload_audio_bytes: 12 * 1024 * 1024,
             max_upload_video_bytes: 64 * 1024 * 1024,
+            public_url: String::new(),
         }
     }
 }
@@ -575,6 +585,13 @@ impl Config {
                 "transfer.expire_secs must be at least 60"
             );
         }
+        let public = self.web.public_url.trim();
+        anyhow::ensure!(
+            public.is_empty()
+                || ((public.starts_with("https://") || public.starts_with("http://"))
+                    && !public.contains(char::is_whitespace)),
+            "web.public_url must be a web address starting https:// or http://, got {public:?}"
+        );
         anyhow::ensure!(
             self.tls.cert.is_some() == self.tls.key.is_some(),
             "tls.cert and tls.key go together: name both, or neither and let \
@@ -659,6 +676,17 @@ mod tests {
         // And the video limit, which is the default, fits.
         c.transfer.max_bytes = c.web.max_upload_video_bytes;
         c.validate().unwrap();
+    }
+
+    #[test]
+    fn a_public_address_is_a_web_address_or_nothing() {
+        let mut c = Config::default();
+        c.web.public_url = "https://gom.example.org:4201".into();
+        c.validate().unwrap();
+        c.web.public_url = "gom.example.org".into();
+        assert!(c.validate().is_err());
+        c.web.public_url = "https://a b".into();
+        assert!(c.validate().is_err());
     }
 
     #[test]

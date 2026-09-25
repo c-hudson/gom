@@ -261,6 +261,11 @@ pub struct Hub {
     /// inferred from `presence`, because a connection exists before anybody has
     /// logged in on it and the two are not the same question.
     live: std::collections::HashSet<u64>,
+    /// Which of those connections are a browser rather than a terminal.
+    ///
+    /// Asked by whatever has something only a page can show — a file offered
+    /// to somebody has an Accept button, and a terminal has nowhere to put one.
+    browsers: std::collections::HashSet<u64>,
     /// The last view of each kind each session was sent, as a hash.
     ///
     /// Views are recomputed after every command and sent only when they differ.
@@ -366,6 +371,7 @@ impl Hub {
             swept: 0,
             restart_wanted: None,
             live: std::collections::HashSet::new(),
+            browsers: std::collections::HashSet::new(),
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -385,6 +391,7 @@ impl Hub {
 
     pub fn detach(&mut self, session_id: u64) {
         self.live.remove(&session_id);
+        self.browsers.remove(&session_id);
         self.forget_views(session_id);
     }
 
@@ -432,6 +439,9 @@ impl Hub {
         config: &Config,
     ) {
         self.attach(session);
+        if client == crate::ipc::protocol::Client::Browser {
+            self.browsers.insert(session);
+        }
         self.hosts.insert(session, host.to_string());
         self.presence.connect_with_id(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
@@ -468,6 +478,7 @@ impl Hub {
     /// through the login prompt, while a browser has already proved who it is.
     pub fn browser_opened(&mut self, session: u64, who: Dbref, host: &str, config: &Config) {
         self.attach(session);
+        self.browsers.insert(session);
         self.hosts.insert(session, host.to_string());
         self.log_in_as(who, host, session);
         self.stages.insert(session, Stage::Playing { who });
@@ -813,6 +824,9 @@ impl Hub {
                         self.announce_arrival(who, Some(session));
                         self.show_surroundings(who, Some(session));
                         self.push_views();
+                        // Offers waiting, told again: a link sent as text went
+                        // with the connection it was written to.
+                        self.remind_of_transfers(who);
                         tracing::info!(%host, player = %who, "connected");
                         true
                     }

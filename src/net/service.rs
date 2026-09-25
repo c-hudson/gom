@@ -236,9 +236,17 @@ impl WorldEars for Service {
             Call::TransferGet {
                 viewer,
                 transfer,
+                key,
                 view,
                 span,
-            } => crate::net::transfer::answer_get(&self.hub, viewer, &transfer, view, span),
+            } => crate::net::transfer::answer_get(
+                &self.hub,
+                viewer,
+                &transfer,
+                key.as_deref(),
+                view,
+                span,
+            ),
         }
     }
 }

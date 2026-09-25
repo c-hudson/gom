@@ -778,6 +778,17 @@ What happens, in order:
 5. It stays to be downloaded again until it expires — a day by default — and
    is then deleted. Declining, or the sender taking it back, deletes it at once.
 
+**Somebody on a terminal** has no window and no Accept button. They can be
+sent a file only if the server knows its own web address — `web.public_url`,
+say `https://gom.example.org:4201` — because what they are sent instead is a
+line of text with a link in it. Opening the link in a browser downloads the
+file and counts as accepting it. The link carries a random key of its own
+(not the transfer's id), works for nobody else's transfer, lasts only as long
+as the offer, and is said again if they log in again before taking it. With
+no `public_url`, a file for somebody who is only on a terminal is refused
+before it is sent, with the reason. Somebody on a page as well as a terminal is
+offered it on the page, and the terminal gets a line saying so.
+
 Rules: the recipient must be connected and **in the same room** when it is
 sent (the faces are the people in your room, so that is what you can see).
 Guests cannot send. One person may have three files checking or waiting at
@@ -1094,6 +1105,7 @@ would be worse than none, because it would look ready.
 | `world.pending_pictures_per_player` | 2 | pictures one person may have waiting |
 | `web.max_upload_bytes` | 2 MB | the most an upload may weigh |
 | `web.max_upload_pixels` | 24,000,000 | the limit that actually protects the server |
+| `web.public_url` | empty | this server's address from outside, for links sent as text |
 | `transfer.command` | empty | the virus checker; empty means files cannot be sent |
 | `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
 | `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |

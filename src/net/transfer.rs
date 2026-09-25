@@ -102,6 +102,11 @@ pub struct Record {
     pub state: State,
     pub created: i64,
     pub expires: i64,
+    /// The secret in the link a recipient on a terminal is sent, which does
+    /// the work a cookie does for a browser. Random and unrelated to the id,
+    /// so the id in a page's address says nothing that would open the link.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 impl Record {
@@ -124,6 +129,9 @@ pub struct Limits {
     pub outstanding: usize,
     /// How large a picture may be decoded to make the copy to look at.
     pub media: crate::media::Limits,
+    /// This server's address from outside, with no trailing slash. Empty
+    /// when nobody has said, and then no link can be sent as text.
+    pub public_url: String,
 }
 
 impl Limits {
@@ -136,6 +144,7 @@ impl Limits {
                 max_bytes: config.transfer.max_bytes,
                 max_pixels: config.web.max_upload_pixels,
             },
+            public_url: config.web.public_url.trim().trim_end_matches('/').to_string(),
         }
     }
 }
@@ -379,6 +388,15 @@ pub fn answer_transfer(
         if !hub.presence.is_connected(to) {
             return refused(format!("{} is not connected.", recipient.name));
         }
+        // A terminal has no Accept button. It can be sent a link instead, but
+        // only if this server knows the address to put in one.
+        if !hub.on_a_page(to) && transfers.limits.public_url.is_empty() {
+            return refused(format!(
+                "{} is on a terminal, which has nowhere to accept a file, and this \
+                 server has no web address to send them a link with.",
+                recipient.name
+            ));
+        }
         if world.get(who).map(|o| o.location) != Some(recipient.location) {
             return refused(format!("{} is not here.", recipient.name));
         }
@@ -427,6 +445,7 @@ pub fn answer_transfer(
         state: State::Scanning,
         created,
         expires: created + limits.expire_secs,
+        key: Some(new_id()),
     };
     let id = record.id.clone();
     let Some(transfers) = hub.transfers.as_mut() else {
@@ -466,19 +485,37 @@ pub fn answer_transfer(
 /// an id that was never issued, so asking cannot tell anybody which is which.
 pub fn answer_get(
     hub: &crate::net::Shared,
-    viewer: Dbref,
+    viewer: Option<Dbref>,
     id: &str,
+    key: Option<&str>,
     view: bool,
     span: Option<Span>,
 ) -> Reply {
     let (errand, name) = {
-        let Ok(hub) = hub.lock() else {
+        let Ok(mut hub) = hub.lock() else {
             return Reply::Away;
         };
         let Some(transfers) = hub.transfers.as_ref() else {
             return Reply::NotFound;
         };
-        let Some(record) = transfers.records.get(id).filter(|r| r.to == viewer) else {
+        let Some(record) = transfers.records.get(id) else {
+            return Reply::NotFound;
+        };
+        let by_cookie = viewer == Some(record.to);
+        let by_link = !view
+            && matches!((key, record.key.as_deref()), (Some(given), Some(kept)) if same(given, kept));
+        if !by_cookie && !by_link {
+            return Reply::NotFound;
+        }
+        // Following the link is saying yes: it is the only way somebody on a
+        // terminal has of saying it, and the file is on its way to them.
+        if by_link && record.state == State::Offered {
+            hub.link_followed(id);
+        }
+        let Some(transfers) = hub.transfers.as_ref() else {
+            return Reply::NotFound;
+        };
+        let Some(record) = transfers.records.get(id) else {
             return Reply::NotFound;
         };
         let (hash, content_type) = if view {
@@ -527,6 +564,12 @@ pub fn answer_get(
         },
         other => other,
     }
+}
+
+/// Two secrets compared without stopping at the first difference, so how long
+/// a wrong guess takes to refuse says nothing about how much of it was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Which end of a transfer somebody is.
@@ -676,18 +719,10 @@ impl Hub {
                 }
                 self.tell_transfer(&record, Role::Sender, None);
                 self.tell_transfer(&record, Role::Recipient, None);
-                // In words as well, for a recipient on a terminal, who has no
-                // window to be offered anything in and should at least know.
-                let from = self.world.get(record.from).map(|o| o.name.clone()).unwrap_or_default();
-                self.send_text(
-                    record.to,
-                    &format!(
-                        "{from} would like to send you {} ({}). It has been checked for \
-                         viruses. Accept it on the desktop.",
-                        record.name,
-                        crate::media::bytes_in_words(record.size as usize)
-                    ),
-                );
+                // In words as well. On a page it is a line beside the window;
+                // on a terminal it is the whole offer, with the link that
+                // takes the place of a button.
+                self.offer_in_words(&record);
             }
             Verdict::Infected(found) => {
                 let reason = format!("it contains {found}");
@@ -790,6 +825,79 @@ impl Hub {
         }
     }
 
+    /// Whether this person has a page open, rather than only a terminal.
+    pub(crate) fn on_a_page(&self, who: Dbref) -> bool {
+        self.presence
+            .sessions_for(who)
+            .iter()
+            .any(|s| self.browsers.contains(&s.id))
+    }
+
+    /// The link sent to a recipient on a terminal, if there can be one.
+    fn link_for(&self, record: &Record) -> Option<String> {
+        let base = &self.transfers.as_ref()?.limits.public_url;
+        let key = record.key.as_ref()?;
+        if base.is_empty() {
+            return None;
+        }
+        Some(format!("{base}/transfer/{}/file?key={key}", record.id))
+    }
+
+    /// An offer taken by following its link.
+    fn link_followed(&mut self, id: &str) {
+        let Some(transfers) = self.transfers.as_mut() else {
+            return;
+        };
+        let Some(record) = transfers.records.get_mut(id) else {
+            return;
+        };
+        record.state = State::Accepted;
+        let record = record.clone();
+        if let Err(e) = transfers.save(&record) {
+            tracing::error!("a transfer could not be written down: {e:#}");
+        }
+        self.tell_transfer(&record, Role::Sender, None);
+        self.tell_transfer(&record, Role::Recipient, None);
+    }
+
+    /// Say an offer to somebody in words, with its link if they need one.
+    fn offer_in_words(&self, record: &Record) {
+        let from = self.world.get(record.from).map(|o| o.name.clone()).unwrap_or_default();
+        let size = crate::media::bytes_in_words(record.size as usize);
+        let words = match self.link_for(record).filter(|_| !self.on_a_page(record.to)) {
+            Some(link) => format!(
+                "{from} would like to send you {} ({size}). It has been checked for \
+                 viruses. To take it, open this link in a browser — it is yours \
+                 alone, so do not pass it on: {link}",
+                record.name
+            ),
+            None => format!(
+                "{from} would like to send you {} ({size}). It has been checked for \
+                 viruses. Accept it on the desktop.",
+                record.name
+            ),
+        };
+        self.send_text(record.to, &words);
+    }
+
+    /// Say again, in words, every offer waiting for somebody who has just
+    /// arrived on a terminal — the link they were sent went with the
+    /// connection it was sent on.
+    pub(crate) fn remind_of_transfers(&self, who: Dbref) {
+        let Some(transfers) = self.transfers.as_ref() else {
+            return;
+        };
+        let mut waiting: Vec<&Record> = transfers
+            .records
+            .values()
+            .filter(|r| r.to == who && r.state == State::Offered)
+            .collect();
+        waiting.sort_by_key(|r| r.created);
+        for record in waiting {
+            self.offer_in_words(record);
+        }
+    }
+
     /// Whether files can be sent here at all, for the page.
     pub(crate) fn transfers_enabled(&self) -> bool {
         self.transfers.is_some() && self.scanner.as_ref().is_some_and(|s| s.configured())
@@ -880,6 +988,7 @@ mod tests {
             expire_secs: 60,
             outstanding: 3,
             media: crate::media::Limits::default(),
+            public_url: String::new(),
         }
     }
 
@@ -897,6 +1006,7 @@ mod tests {
             state: State::Offered,
             created: 0,
             expires: 60,
+            key: None,
         }
     }
 
@@ -963,6 +1073,12 @@ mod tests {
 
     /// Ada and Bob in Limbo, each on a browser: Ada on session 1, Bob on 2.
     fn scene(configured: bool) -> Scene {
+        scene_with(configured, true, "")
+    }
+
+    /// The same, with Bob on a browser or only on a terminal, and this
+    /// server's public address or none.
+    fn scene_with(configured: bool, bob_on_a_page: bool, public_url: &str) -> Scene {
         let mut w = crate::db::world::World::new();
         crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
         crate::perm::profile::seed(&mut w);
@@ -975,7 +1091,13 @@ mod tests {
         h.world.move_to(bob, Dbref::LIMBO).unwrap();
         let config = crate::config::Config::default();
         h.browser_opened(1, ada, "10.0.0.1", &config);
-        h.browser_opened(2, bob, "10.0.0.2", &config);
+        if bob_on_a_page {
+            h.browser_opened(2, bob, "10.0.0.2", &config);
+        } else {
+            h.log_in_as(bob, "10.0.0.2", 2);
+            h.attach(2);
+            h.stages.insert(2, crate::net::Stage::Playing { who: bob });
+        }
         let settings = Settings {
             command: if configured { "clamdscan".into() } else { String::new() },
             args: vec!["{file}".into()],
@@ -983,7 +1105,9 @@ mod tests {
         };
         let (scanner, requests, answers) = Scanner::new(&settings);
         let dir = scratch();
-        h.attach_transfers(Transfers::open(&dir, limits()).unwrap(), scanner);
+        let mut limits = limits();
+        limits.public_url = public_url.to_string();
+        h.attach_transfers(Transfers::open(&dir, limits).unwrap(), scanner);
         let mut scene = Scene {
             hub: Arc::new(Mutex::new(h)),
             rx,
@@ -1074,7 +1198,7 @@ mod tests {
         assert!(to_bob[0].1.get("url").is_none(), "a download link before it was accepted");
 
         // Nothing to fetch until it is taken, for anybody.
-        assert_eq!(answer_get(&s.hub, s.bob, &id, false, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(s.bob), &id, None, false, None), Reply::NotFound);
 
         // Ada cannot accept on Bob's behalf.
         assert!(s.act(s.ada, &id, "accept").is_some());
@@ -1083,7 +1207,7 @@ mod tests {
         let bob = heard.iter().find(|(session, _)| *session == 2).unwrap();
         assert_eq!(bob.1["url"], format!("/transfer/{id}/file"));
 
-        match answer_get(&s.hub, s.bob, &id, false, None) {
+        match answer_get(&s.hub, Some(s.bob), &id, None, false, None) {
             Reply::File {
                 name,
                 content_type,
@@ -1097,10 +1221,10 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // Not to the sender, and not to God either.
-        assert_eq!(answer_get(&s.hub, s.ada, &id, false, None), Reply::NotFound);
-        assert_eq!(answer_get(&s.hub, Dbref::GOD, &id, false, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(s.ada), &id, None, false, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(Dbref::GOD), &id, None, false, None), Reply::NotFound);
         // Not a view either: it is not a picture.
-        assert_eq!(answer_get(&s.hub, s.bob, &id, true, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(s.bob), &id, None, true, None), Reply::NotFound);
     }
 
     #[test]
@@ -1115,7 +1239,7 @@ mod tests {
         assert!(heard[0].1["reason"].as_str().unwrap().contains("EICAR"));
         assert_eq!(s.files(), 0, "the file was kept");
         assert!(s.act(s.bob, &id, "accept").is_some());
-        assert_eq!(answer_get(&s.hub, s.bob, &id, false, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(s.bob), &id, None, false, None), Reply::NotFound);
     }
 
     #[test]
@@ -1187,7 +1311,7 @@ mod tests {
         let heard = s.heard();
         let bob = heard.iter().find(|(session, _)| *session == 2).unwrap();
         assert_eq!(bob.1["view_url"], format!("/transfer/{id}/view"));
-        match answer_get(&s.hub, s.bob, &id, true, None) {
+        match answer_get(&s.hub, Some(s.bob), &id, None, true, None) {
             Reply::File { content_type, bytes, .. } => {
                 assert!(content_type.starts_with("image/"));
                 assert_ne!(bytes, png, "the picture was shown as it arrived");
@@ -1271,5 +1395,102 @@ mod tests {
             heard.iter().any(|(session, e)| *session == 9 && e["id"] == id.as_str()),
             "{heard:?}"
         );
+    }
+
+    impl Scene {
+        /// Every line of text sent to one session since last asked, dropping
+        /// everything else.
+        fn said_to(&mut self, session: u64) -> Vec<String> {
+            let mut out = Vec::new();
+            while let Ok(frame) = self.rx.try_recv() {
+                if let ToGate::Send {
+                    session: to,
+                    wire: Wire::Text(text),
+                } = frame
+                    && to == session
+                {
+                    out.push(text);
+                }
+            }
+            out
+        }
+    }
+
+    fn link_in(lines: &[String]) -> Option<String> {
+        lines
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .find(|w| w.starts_with("https://"))
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn nobody_on_only_a_terminal_is_sent_a_file_without_a_link_to_send_them() {
+        let s = scene_with(true, false, "");
+        let why = refusal(s.send(b"hello"));
+        assert!(why.contains("terminal"), "{why}");
+    }
+
+    #[test]
+    fn somebody_on_a_terminal_is_sent_a_link_that_takes_the_file() {
+        let mut s = scene_with(true, false, "https://gom.example.org:4201");
+        let (id, _) = s.sent(b"hello there");
+        s.said_to(2);
+        s.answer(&id, Verdict::Clean);
+        let said = s.said_to(2);
+        let link = link_in(&said).unwrap_or_else(|| panic!("no link in {said:?}"));
+        let prefix = format!("https://gom.example.org:4201/transfer/{id}/file?key=");
+        assert!(link.starts_with(&prefix), "{link}");
+        let key = link[prefix.len()..].to_string();
+        assert!(valid_id(&key));
+        assert_ne!(key, id, "the key is the id");
+
+        // A wrong key, or the right one for looking rather than taking, opens
+        // nothing — and nobody's cookie stands in for Bob's.
+        let wrong = "0".repeat(32);
+        assert_eq!(answer_get(&s.hub, None, &id, Some(&wrong), false, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, None, &id, Some(&key), true, None), Reply::NotFound);
+        assert_eq!(answer_get(&s.hub, Some(s.ada), &id, None, false, None), Reply::NotFound);
+
+        // The right one hands over the file, and counts as saying yes.
+        s.heard();
+        match answer_get(&s.hub, None, &id, Some(&key), false, None) {
+            Reply::File { bytes, .. } => assert_eq!(bytes, b"hello there"),
+            other => panic!("{other:?}"),
+        }
+        let heard = s.heard();
+        assert!(
+            heard.iter().any(|(session, e)| *session == 1 && e["state"] == "accepted"),
+            "Ada was not told: {heard:?}"
+        );
+        // And keeps working until it runs out, for a download that broke.
+        assert!(matches!(
+            answer_get(&s.hub, None, &id, Some(&key), false, None),
+            Reply::File { .. }
+        ));
+        s.hub.lock().unwrap().expire_transfers(now() + 61);
+        assert_eq!(answer_get(&s.hub, None, &id, Some(&key), false, None), Reply::NotFound);
+    }
+
+    #[test]
+    fn somebody_on_a_page_is_not_sent_the_link() {
+        let mut s = scene_with(true, true, "https://gom.example.org");
+        let (id, _) = s.sent(b"hello");
+        s.said_to(2);
+        s.answer(&id, Verdict::Clean);
+        let said = s.said_to(2);
+        assert!(link_in(&said).is_none(), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("Accept it on the desktop")), "{said:?}");
+    }
+
+    #[test]
+    fn a_terminal_that_comes_back_is_given_the_link_again() {
+        let mut s = scene_with(true, false, "https://gom.example.org");
+        let (id, _) = s.sent(b"hello");
+        s.answer(&id, Verdict::Clean);
+        s.said_to(2);
+        s.hub.lock().unwrap().remind_of_transfers(s.bob);
+        let said = s.said_to(2);
+        assert!(link_in(&said).is_some_and(|l| l.contains(&id)), "{said:?}");
     }
 }

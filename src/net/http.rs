@@ -1799,9 +1799,17 @@ async fn transfer_upload(
 async fn transfer_file(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
+    Query(query): Query<TransferKey>,
     headers: HeaderMap,
 ) -> Response {
-    serve_transfer(&state, &id, false, &headers).await
+    serve_transfer(&state, &id, query.key, false, &headers).await
+}
+
+/// `?key=` — the secret in a link sent as text to somebody on a terminal.
+#[derive(Deserialize, Default)]
+struct TransferKey {
+    #[serde(default)]
+    key: Option<String>,
 }
 
 /// The copy of a sent picture, sound or video to look at before deciding.
@@ -1810,13 +1818,23 @@ async fn transfer_view(
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve_transfer(&state, &id, true, &headers).await
+    serve_transfer(&state, &id, None, true, &headers).await
 }
 
-async fn serve_transfer(state: &AppState, id: &str, view: bool, headers: &HeaderMap) -> Response {
-    let Some(viewer) = requester(state, headers) else {
+async fn serve_transfer(
+    state: &AppState,
+    id: &str,
+    key: Option<String>,
+    view: bool,
+    headers: &HeaderMap,
+) -> Response {
+    // A cookie, or a link's key in place of one. With neither there is nobody
+    // to ask about. Which of them opens which file is the world's question.
+    let viewer = requester(state, headers);
+    let key = key.filter(|k| crate::net::transfer::valid_id(k));
+    if viewer.is_none() && key.is_none() {
         return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
-    };
+    }
     // Anything that is not the shape of an id we issue is not one, and the
     // world need not be asked.
     if !crate::net::transfer::valid_id(id) {
@@ -1828,6 +1846,7 @@ async fn serve_transfer(state: &AppState, id: &str, view: bool, headers: &Header
         .ask(Call::TransferGet {
             viewer,
             transfer: id.to_string(),
+            key,
             view,
             span: asked,
         })
