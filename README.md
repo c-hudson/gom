@@ -839,6 +839,47 @@ Adding this feature added routes to the gate and a new kind of message between
 the gate and the world, so the build it arrived in needs a full restart, not
 `@reload`.
 
+## Doom
+
+There is a Doom in Limbo, beside the Media Player. Double-click it and start a
+game, co-operative or deathmatch. Anybody else in the room who has the desktop
+open gets the game's window straight away, watching whoever is playing. Up to
+four people can press **Join** and play, and the rest watch whichever player
+they pick. Walking out of the room takes you out of the game, and when the last
+player leaves the game is over. Somebody at a terminal is told in words, since
+a terminal cannot show a picture.
+
+The game runs on the server, not in the browser. Each player has their own
+copy of the game, `gom-doom`, and every copy is handed every player's moves
+for every tic, which is how Doom's own network game kept four PCs in step.
+Each copy draws what its own player sees, and each browser is sent that
+picture 35 times a second.
+
+It needs the game data, which is not committed:
+
+```sh
+cargo run --release --bin fetch-art -- --doom    # Freedoom, into data/doom/
+```
+
+Freedoom is BSD-licensed, and any Doom II IWAD works in its place (set
+`doom.wad`). `cargo build --release` builds `gom-doom` next to `gom`, which is
+where the server looks for it.
+
+`gom-doom` is doomgeneric (GPL-2), vendored in `doom/c` with every change made
+to it marked `[GOM]`. It is a separate program in its own package, and the
+server talks to it over a pipe. None of it is linked into `gom`.
+
+**Bandwidth.** A picture is about 25 KB once deflated, so a player or watcher
+receives roughly 0.9 MB/s at the full 35 pictures a second. On a home network
+that is nothing. Over the internet, what runs out is the server's upload: four
+players and two watchers need about 5 MB/s. `doom.fps` lowers the rate (20
+still plays well). A browser that cannot keep up is sent only the newest
+picture, so it sees fewer pictures, not older ones, and nothing piles up on
+the server.
+
+This build changed the messages between the gate and the world, so it needs a
+full restart, not `@reload`.
+
 ## Windows a script can open
 
 When all a script has to do is *say* one thing, `alert` says it in a window
@@ -1110,6 +1151,10 @@ would be worse than none, because it would look ready.
 | `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
 | `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |
 | `transfer.outstanding_per_sender` | 3 | files one person may have checking or waiting |
+| `doom.wad` | `data/doom/freedoom2.wad` | Doom's game data; `fetch-art --doom` puts Freedoom here |
+| `doom.fps` | 35 | pictures a second sent to each player and watcher |
+| `doom.skill` | 3 | 1 to 5, as Doom's own menu counts them |
+| `doom.program` | beside `gom` | the `gom-doom` program |
 
 ## Tests
 

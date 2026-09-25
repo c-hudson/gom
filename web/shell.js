@@ -95,6 +95,7 @@ function ready() {
 
 const ctx = {
   send: send,
+  sendBytes: sendBytes,
   progress: progress,
   ready: ready,
   /** The world said goodbye: the close that follows is a logout. */
@@ -113,12 +114,23 @@ function send(message) {
   return false;
 }
 
+/** Bytes rather than words: keys for a game of Doom, and nothing else. */
+function sendBytes(bytes) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(bytes);
+    return true;
+  }
+  return false;
+}
+
 // ---- The socket ----
 
 function connect() {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   progress("Connecting…", 0.2);
   socket = new WebSocket(scheme + "//" + location.host + "/ws");
+  // Pictures of a game arrive as bytes, and are wanted as bytes.
+  socket.binaryType = "arraybuffer";
 
   socket.addEventListener("open", function () {
     retryIn = 500;
@@ -130,6 +142,12 @@ function connect() {
   });
 
   socket.addEventListener("message", function (event) {
+    // A picture. Nothing is kept for a desktop still loading: pictures come
+    // thirty-five a second and only the newest was ever worth anything.
+    if (typeof event.data !== "string") {
+      if (app && app.picture) app.picture(event.data);
+      return;
+    }
     let message;
     try {
       message = JSON.parse(event.data);

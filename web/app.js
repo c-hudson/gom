@@ -1709,6 +1709,9 @@ function makeApp(ctx, saved) {
       case "sound":
         hearSound(message);
         break;
+      case "doom":
+        showDoom(message);
+        break;
       case "profiles":
         showProfiles(message);
         break;
@@ -5039,6 +5042,12 @@ function makeApp(ctx, saved) {
         send({ type: "sound", dbref: heard.dbref, action: "closed" });
       }
     }
+    // Shutting the game's window is an answer too: no more pictures, and a
+    // player gives up their seat. Not said for a game that has already ended.
+    if (key === DOOM && doomState && doomState.running) {
+      doomLetGo();
+      doomSend("close");
+    }
     const panel = windows.get(key);
     if (panel) {
       // Taken out of the record at once and off the screen a moment later, so
@@ -5235,6 +5244,284 @@ have a description written";
         made.body.appendChild(describe(view));
     }
   }
+
+  // ---- Doom ----
+  //
+  // The game runs on the server; this is a window onto one player's copy of
+  // it. Pictures arrive as bytes — the palette and the picture deflated
+  // together — and keys go back as bytes, straight to the game. Everything
+  // else (who is in which seat, who is watching whom) arrives as a `doom`
+  // message like any other.
+
+  const DOOM = "doom";
+  /** The last thing said about the game in this room. */
+  let doomState = null;
+  /** The canvas and what draws on it, made once and moved between redraws. */
+  let doomScreen = null;
+  /** A picture is being unpacked; the newest to arrive meanwhile waits here. */
+  let doomBusy = false;
+  let doomNext = null;
+  /** Pictures drawn in the last second, for the title. */
+  let doomShown = 0;
+  let doomRate = 0;
+  /** Keys held down, so they can all be let go when the window loses focus. */
+  const doomHeld = new Map();
+
+  // What each key on a keyboard is to Doom. By `code`, so it is the key in
+  // that place whatever the layout says is printed on it.
+  const DOOM_KEYS = {
+    ArrowUp: 0xad, KeyW: 0xad,
+    ArrowDown: 0xaf, KeyS: 0xaf,
+    ArrowLeft: 0xac,
+    ArrowRight: 0xae,
+    KeyA: 0xa0, KeyD: 0xa1,
+    ControlLeft: 0xa3, ControlRight: 0xa3,
+    Space: 0xa2, KeyE: 0xa2,
+    ShiftLeft: 0xb6, ShiftRight: 0xb6,
+    AltLeft: 0xb8, AltRight: 0xb8,
+    Tab: 9, Enter: 13, Escape: 27, Backspace: 0x7f,
+  };
+
+  /** A game's state, from the server. Opens, redraws or shuts the window. */
+  function showDoom(message) {
+    doomState = message;
+    const open = windows.has(DOOM);
+    if (!message.running) {
+      // A game ending shuts nothing that is not open, and one asked for with
+      // a double-click opens on the way to starting one.
+      if (open || message.opened) drawDoom();
+      return;
+    }
+    if (message.closed && !open) return;
+    drawDoom();
+  }
+
+  function doomSend(act, extra) {
+    if (!doomState) return;
+    send(Object.assign({ type: "doom", dbref: doomState.dbref, act: act }, extra || {}));
+  }
+
+  function doomTitle() {
+    const state = doomState || {};
+    if (!state.running) return "Doom";
+    const kind = state.deathmatch ? "deathmatch" : "co-op";
+    return "Doom — " + kind + (doomRate ? " · " + doomRate + " fps" : "");
+  }
+
+  function makeDoomScreen() {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 200;
+    canvas.className = "doom-screen";
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "Doom. Click to play with the mouse.");
+    const pen = canvas.getContext("2d");
+    const image = pen.createImageData(320, 200);
+    const pixels = new Uint32Array(image.data.buffer);
+    const colours = new Uint32Array(256);
+
+    function key(event, down) {
+      if (!doomState || doomState.seat == null) return;
+      let code = DOOM_KEYS[event.code];
+      let ch = 0;
+      if (event.key && event.key.length === 1 && event.key.charCodeAt(0) < 128) {
+        ch = event.key.charCodeAt(0);
+        if (code === undefined) code = event.key.toLowerCase().charCodeAt(0);
+      }
+      if (code === undefined) return;
+      // Everything, including Tab and Space: while this has the focus, keys
+      // are the game's and not the page's.
+      event.preventDefault();
+      if (down) {
+        if (event.repeat) return;
+        doomHeld.set(event.code, code);
+      } else {
+        doomHeld.delete(event.code);
+      }
+      ctx.sendBytes(new Uint8Array([107, down ? 1 : 0, code, ch]));
+    }
+    canvas.addEventListener("keydown", function (event) {
+      key(event, true);
+    });
+    canvas.addEventListener("keyup", function (event) {
+      key(event, false);
+    });
+    // Anything held is let go, or a marine walks on into the lava while
+    // somebody reads a message in another window.
+    canvas.addEventListener("blur", doomLetGo);
+
+    // The mouse turns, once it is caught: the first click catches it and
+    // Escape lets it go, which is the browser's rule and not Doom's.
+    let buttons = 0;
+    function mouse(dx) {
+      const turn = Math.max(-32768, Math.min(32767, Math.round(dx * 4)));
+      ctx.sendBytes(new Uint8Array([109, buttons, turn & 255, (turn >> 8) & 255, 0, 0]));
+    }
+    canvas.addEventListener("mousedown", function (event) {
+      canvas.focus();
+      if (!doomState || doomState.seat == null) return;
+      if (document.pointerLockElement !== canvas) {
+        if (canvas.requestPointerLock) canvas.requestPointerLock();
+        return;
+      }
+      if (event.button === 0) buttons |= 1;
+      mouse(0);
+    });
+    canvas.addEventListener("mouseup", function (event) {
+      if (event.button === 0) buttons &= ~1;
+      mouse(0);
+    });
+    canvas.addEventListener("mousemove", function (event) {
+      if (document.pointerLockElement !== canvas) return;
+      if (event.movementX) mouse(event.movementX);
+    });
+
+    return {
+      canvas: canvas,
+      /** Draw one unpacked picture: 768 bytes of palette, then 64000 pixels. */
+      draw: function (bytes) {
+        for (let i = 0; i < 256; i++) {
+          // ABGR in memory, which is RGBA on every little-endian machine.
+          colours[i] =
+            0xff000000 | (bytes[i * 3 + 2] << 16) | (bytes[i * 3 + 1] << 8) | bytes[i * 3];
+        }
+        for (let i = 0; i < 64000; i++) pixels[i] = colours[bytes[768 + i]];
+        pen.putImageData(image, 0, 0);
+      },
+    };
+  }
+
+  /** Let go of every key held down in the game. */
+  function doomLetGo() {
+    for (const code of doomHeld.values()) {
+      ctx.sendBytes(new Uint8Array([107, 0, code, 0]));
+    }
+    doomHeld.clear();
+    if (doomScreen && document.pointerLockElement === doomScreen.canvas) {
+      document.exitPointerLock();
+    }
+  }
+
+  /** The window, as the last message said things are. */
+  function drawDoom() {
+    const state = doomState || {};
+    const hadFocus = doomScreen && document.activeElement === doomScreen.canvas;
+    const made = makeWindow({
+      key: DOOM,
+      title: doomTitle(),
+      className: "detail-doom",
+      redraw: true,
+    });
+    const body = made.body;
+
+    if (!state.running) {
+      const about = document.createElement("p");
+      about.className = "doom-about";
+      about.textContent =
+        "Up to four people in this room can play; everybody else here watches.";
+      body.appendChild(about);
+      const row = document.createElement("div");
+      row.className = "doom-buttons";
+      for (const [label, deathmatch] of [["Start co-op", false], ["Start deathmatch", true]]) {
+        const start = document.createElement("button");
+        start.type = "button";
+        start.className = "value-key value-go";
+        start.textContent = label;
+        start.addEventListener("click", function () {
+          doomSend("start", { deathmatch: deathmatch });
+        });
+        row.appendChild(start);
+      }
+      body.appendChild(row);
+      raise(made.panel);
+      return;
+    }
+
+    // The four seats. A seat somebody is in can be clicked to watch them.
+    const seats = document.createElement("div");
+    seats.className = "doom-seats";
+    (state.players || []).forEach(function (name, seat) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "doom-seat doom-" + (state.colours || [])[seat];
+      if (seat === state.seat) chip.classList.add("doom-you");
+      if (seat === state.watching) chip.classList.add("doom-watched");
+      chip.textContent = name || "empty";
+      chip.disabled = !name || state.seat != null;
+      chip.title = name ? "Watch " + name : "Nobody is playing " + (state.colours || [])[seat];
+      chip.addEventListener("click", function () {
+        doomSend("watch", { seat: seat });
+      });
+      seats.appendChild(chip);
+    });
+    const join = document.createElement("button");
+    join.type = "button";
+    join.className = "value-key" + (state.seat == null ? " value-go" : "");
+    join.textContent = state.seat == null ? "Join" : "Leave";
+    join.disabled = state.seat == null && (state.players || []).every(Boolean);
+    join.addEventListener("click", function () {
+      doomSend(state.seat == null ? "join" : "leave");
+    });
+    seats.appendChild(join);
+    body.appendChild(seats);
+
+    if (!doomScreen) doomScreen = makeDoomScreen();
+    body.appendChild(doomScreen.canvas);
+
+    const help = document.createElement("p");
+    help.className = "doom-help";
+    help.textContent =
+      state.seat != null
+        ? "Click the picture to play. Arrows or WASD move, Ctrl or click fires, Space opens, Shift runs, 1–7 weapons, Tab map, T talks."
+        : "Watching. Press Join to play.";
+    body.appendChild(help);
+
+    if (hadFocus || state.seat != null) {
+      after(0, function () {
+        if (doomScreen) doomScreen.canvas.focus();
+      });
+    }
+  }
+
+  /** A picture from the game: `F`, the seat, the tic, and the rest deflated. */
+  function doomPicture(buffer) {
+    if (!doomScreen || !windows.has(DOOM)) return;
+    const head = new Uint8Array(buffer, 0, 2);
+    if (head[0] !== 70) return;
+    if (doomBusy) {
+      doomNext = buffer;
+      return;
+    }
+    doomBusy = true;
+    const packed = new Blob([new Uint8Array(buffer, 6)]);
+    new Response(packed.stream().pipeThrough(new DecompressionStream("deflate-raw")))
+      .arrayBuffer()
+      .then(function (unpacked) {
+        const bytes = new Uint8Array(unpacked);
+        if (bytes.length === 768 + 64000 && doomScreen) {
+          doomScreen.draw(bytes);
+          doomShown += 1;
+        }
+      })
+      .catch(function () {})
+      .then(function () {
+        doomBusy = false;
+        const next = doomNext;
+        doomNext = null;
+        if (next) doomPicture(next);
+      });
+  }
+
+  // How many pictures a second are getting through, in the title, because it
+  // is the first thing anybody asks about a game streamed over a network.
+  every(1000, function () {
+    const rate = doomShown;
+    doomShown = 0;
+    if (rate === doomRate || !windows.has(DOOM)) return;
+    doomRate = rate;
+    const title = windows.get(DOOM).querySelector(".detail-title");
+    if (title) title.textContent = doomTitle();
+  });
 
   // ---- A person's window ----
   //
@@ -9504,6 +9791,7 @@ have a description written";
 
   return {
     receive: receive,
+    picture: doomPicture,
     opened: opened,
     closed: closed,
     note: sayLine,
@@ -9536,6 +9824,11 @@ export function detach() {
 
 export function receive(message) {
   if (live) live.receive(message);
+}
+
+/** A picture from a game of Doom, as the bytes it arrived as. */
+export function picture(buffer) {
+  if (live) live.picture(buffer);
 }
 
 export function opened() {

@@ -94,7 +94,12 @@ impl Hub {
             game.closed.remove(&who);
         }
         self.keep_doom();
-        Some(self.doom_event(room, who, thing))
+        // Marked as asked for, so the page opens the window even when there
+        // is no game yet — a game ending is also "not running", and that one
+        // should not open anything.
+        let mut event = self.doom_event(room, who, thing);
+        event["opened"] = serde_json::json!(true);
+        Some(event)
     }
 
     /// Something pressed in the window.

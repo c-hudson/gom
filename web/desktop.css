@@ -4799,3 +4799,48 @@ html, body {
 .transfer-row .transfer-button { grid-column: 2; grid-row: 1 / span 2; }
 .transfer-infected .transfer-state,
 .transfer-failed .transfer-state { color: var(--danger, #c0392b); opacity: 1; }
+
+/* ---- Doom ----
+ *
+ * A picture 320 by 200, shown at 4:3 because that is the shape Doom was drawn
+ * for: its pixels were taller than they were wide. Pixelated rather than
+ * smoothed, because a blurred Doom looks like a mistake and a blocky one looks
+ * like Doom.
+ */
+.detail-doom { width: 660px; }
+.detail-doom .detail-body { display: flex; flex-direction: column; gap: 8px; }
+.doom-screen {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  border-radius: 4px;
+  outline: none;
+  cursor: crosshair;
+}
+.doom-screen:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.doom-seats, .doom-buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.doom-seat {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--edge);
+  border-left-width: 6px;
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.doom-seat:disabled { cursor: default; color: var(--ink-dim); }
+.doom-seat.doom-you, .doom-seat.doom-watched { background: var(--accent-faint); }
+.doom-green { border-left-color: #3fa34d; }
+.doom-indigo { border-left-color: #6a6aa8; }
+.doom-brown { border-left-color: #8a5a2b; }
+.doom-red { border-left-color: #c43a2f; }
+.doom-help, .doom-about { margin: 0; color: var(--ink-dim); font-size: 0.85em; }

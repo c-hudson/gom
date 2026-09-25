@@ -317,7 +317,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 43.1 One copy of Doom per player, kept in step by whoever drives them
 - [x] 43.2 The gate runs the game, and frames reach a page without the world
 - [x] 43.3 A Doom in the room: start, join, watch, leave
-- [ ] 43.4 A window to play it in
+- [x] 43.4 A window to play it in
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5084,3 +5084,27 @@ the chore may outlive the reload that rebuilds it.
   out of sight. `fetch-art --doom` fetches Freedoom 0.13.0, takes the one file
   it needs out of the zip, checks its SHA-256 and puts it where `[doom] wad`
   looks. Not committed: 28 MB, for a feature a server may never use.
+- 43.4: The Doom window. With no game it offers co-op or deathmatch. With one
+  it shows the four seats in Doom's colours (click a seat to watch it), Join or
+  Leave, and the picture: a 320×200 canvas at 4:3 and pixelated, since that is
+  the shape Doom was drawn for. A game starting opens the window for everybody
+  in the room with a page; shutting it stops the pictures and, for a player,
+  gives up the seat.
+- 43.4: Pictures are unpacked with `DecompressionStream("deflate-raw")`, one at
+  a time, with only the newest waiting. Keys go by `code`, so WASD is WASD on
+  any layout. Held keys are let go when the window loses focus, or a marine
+  walks on into the lava. Clicking the picture catches the mouse for turning.
+- 43.4: Found in a browser and nowhere else: the desktop handed `picture` to
+  the shell, but the module the shell imports did not pass it on. Every
+  picture arrived and none was drawn. There is a test for it now. The name
+  scanner in the page tests also learned that `0xff` is a number and not a
+  zero followed by a name.
+- 43.4: Two headless browsers and a terminal, same room. Ada double-clicked
+  Doom and started co-op, God's window opened by itself watching her, and God
+  joined. Both received 35 pictures a second at about 0.9–1.0 MB/s each, and
+  each saw their own view: Ada walked and turned and took damage, God fired.
+  The terminal was told when the game started, when God joined, and when God
+  shut the window and so left.
+- 43.4: The pictures are larger than 43.1 measured (about 25 KB, not 13),
+  because a room with things in it deflates worse than a wall. Recorded, with
+  `doom.fps`, in the README. Sound is not done.

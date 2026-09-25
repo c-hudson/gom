@@ -2355,6 +2355,20 @@ mod tests {
     }
 
     #[test]
+    fn pictures_of_a_game_reach_the_desktop_as_bytes() {
+        // Found in a browser, not by any test: the desktop handed `picture` to
+        // the shell, but the module the shell imports did not pass it on, so
+        // every picture arrived and none was drawn. A black window at 35
+        // frames a second.
+        let shell = asset("shell.js");
+        assert!(shell.contains("binaryType = \"arraybuffer\""), "pictures would arrive as Blobs");
+        assert!(shell.contains("app.picture(event.data)"));
+        let js = asset("app.js");
+        assert!(js.contains("export function picture(buffer)"), "the module does not pass pictures on");
+        assert!(js.contains("picture: doomPicture"), "the desktop does not hand pictures out");
+    }
+
+    #[test]
     fn a_line_somebody_said_offers_to_be_edited_before_the_log_keeps_its_menu() {
         // The text window gives the browser's own menu to everything in it,
         // for copy and paste. The viewer's own words, while they may still be
@@ -6900,6 +6914,14 @@ mod tests {
                 i += 1;
             } else if c.is_whitespace() {
                 i += 1;
+            } else if c.is_ascii_digit() {
+                // A number, letters and all: `0xff` is one, not a zero and a
+                // name `xff` that nothing declared.
+                let start = i;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                out.push((chars[start..i].iter().collect::<String>(), line));
             } else if c.is_alphabetic() || c == '_' || c == '$' {
                 let start = i;
                 while i < chars.len()
@@ -7062,6 +7084,7 @@ mod tests {
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
             "encodeURIComponent", "decodeURIComponent", "Event", "CustomEvent",
             "isFinite", "performance", "Audio", "URL",
+            "Uint8Array", "Uint32Array", "Response", "DecompressionStream",
         ]
         .into_iter()
         .collect();
