@@ -57,3 +57,10 @@ path = "src/main.rs"
 [[bin]]
 name = "fetch-art"
 path = "src/bin/fetch_art.rs"
+
+# `gom-doom` lives in its own package, because it is GPL-2 and `gom` is not
+# built from any of it. Listed as a default member so that `cargo build
+# --release` at the top builds both programs.
+[workspace]
+members = [".", "doom"]
+default-members = [".", "doom"]

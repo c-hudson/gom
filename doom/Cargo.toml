@@ -1,0 +1,13 @@
+[package]
+name = "gom-doom"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Doom for GOM: doomgeneric, driven over a pipe by the server"
+
+[[bin]]
+name = "gom-doom"
+path = "src/main.rs"
+
+[build-dependencies]
+cc = "1"

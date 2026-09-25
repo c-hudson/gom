@@ -131,6 +131,20 @@ static void LoadGameSettings(net_gamesettings_t *settings)
     {
         playeringame[i] = i < settings->num_players;
     }
+
+    // [GOM] Always a network game, so people can arrive and leave and
+    // multiplayer things are on the map; the players are whoever the
+    // server says.
+    {
+        extern int gom_mode, gom_slot, gom_players;
+        if (gom_mode)
+        {
+            netgame = true;
+            consoleplayer = gom_slot;
+            for (i = 0; i < MAXPLAYERS; ++i)
+                playeringame[i] = (gom_players >> i) & 1;
+        }
+    }
 }
 
 // Save the game settings from global variables to the specified

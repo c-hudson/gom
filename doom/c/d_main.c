@@ -113,6 +113,11 @@ int             startloadgame;
 
 boolean		advancedemo;
 
+// [GOM] Run by the server rather than by a clock: see gom.c.
+int             gom_mode;
+int             gom_slot;
+int             gom_players = 1;
+
 // Store demo, do not accept any inputs
 boolean         storedemo;
 
@@ -146,7 +151,8 @@ void D_ProcessEvents (void)
 	
     while ((ev = D_PopEvent()) != NULL)
     {
-	if (M_Responder (ev))
+	// [GOM] No menu: it could quit, pause or save for everybody.
+	if (!gom_mode && M_Responder (ev))
 	    continue;               // menu ate the event
 	G_Responder (ev);
     }
@@ -437,7 +443,9 @@ void D_DoomLoop (void)
 
     main_loop_started = true;
 
-    TryRunTics();
+    // [GOM] No tics on the clock: the server says when each one happens.
+    if (!gom_mode)
+        TryRunTics();
 
     I_SetWindowTitle(gamedescription);
     I_GraphicsCheckCommandLine();
@@ -455,7 +463,8 @@ void D_DoomLoop (void)
         wipegamestate = gamestate;
     }
 
-    doomgeneric_Tick();
+    if (!gom_mode)
+        doomgeneric_Tick();
 }
 
 

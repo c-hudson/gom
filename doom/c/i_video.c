@@ -318,6 +318,10 @@ void I_UpdateNoBlit (void)
 // I_FinishUpdate
 //
 
+void gom_frame(const unsigned char *screen);
+void gom_palette(const unsigned char *rgb);
+extern int gom_mode;
+
 void I_FinishUpdate (void)
 {
     int y;
@@ -332,6 +336,13 @@ void I_FinishUpdate (void)
     x_offset     = (((s_Fb.xres - (SCREENWIDTH  * fb_scaling)) * s_Fb.bits_per_pixel/8)) / 2; // XXX: siglent FB hack: /4 instead of /2, since it seems to handle the resolution in a funny way
     //x_offset     = 0;
     x_offset_end = ((s_Fb.xres - (SCREENWIDTH  * fb_scaling)) * s_Fb.bits_per_pixel/8) - x_offset;
+
+    // [GOM] The picture as palette indices, to the server.
+    if (gom_mode)
+    {
+        gom_frame((const unsigned char *) I_VideoBuffer);
+        return;
+    }
 
     /* DRAW SCREEN */
     line_in  = (unsigned char *) I_VideoBuffer;
@@ -417,6 +428,19 @@ void I_SetPalette (byte* palette)
     palette_changed = true;
 
 #endif  // CMAP256
+
+    // [GOM] The colours, after gamma, to the server.
+    if (gom_mode)
+    {
+        unsigned char rgb[768];
+        for (i = 0; i < 256; ++i)
+        {
+            rgb[i * 3] = colors[i].r;
+            rgb[i * 3 + 1] = colors[i].g;
+            rgb[i * 3 + 2] = colors[i].b;
+        }
+        gom_palette(rgb);
+    }
 }
 
 // Given an RGB value, find the closest matching palette index.

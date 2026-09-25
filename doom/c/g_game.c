@@ -17,6 +17,7 @@
 
 
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
@@ -948,7 +949,9 @@ void G_Ticker (void)
 		if (gametic > BACKUPTICS 
 		    && consistancy[i][buf] != cmd->consistancy) 
 		{ 
-		    I_Error ("consistency failure (%i should be %i)",
+		    // [GOM] Said, not fatal: ending the game for everybody
+		    // helps nobody.
+		    fprintf (stderr, "consistency failure (%i should be %i)\n",
 			     cmd->consistancy, consistancy[i][buf]); 
 		} 
 		if (players[i].mo) 
@@ -1006,6 +1009,14 @@ void G_Ticker (void)
     { 
       case GS_LEVEL: 
 	P_Ticker (); 
+	// [GOM] A copy catching up for somebody who has not arrived yet has
+	// no status bar, map or messages to keep: they are set up when their
+	// marine appears. None of the three touches the game itself.
+	{
+	    extern int gom_mode;
+	    if (gom_mode && !playeringame[consoleplayer])
+		break;
+	}
 	ST_Ticker (); 
 	AM_Ticker (); 
 	HU_Ticker ();            
@@ -1261,7 +1272,9 @@ void G_DoReborn (int playernum)
 	// respawn at the start
 
 	// first dissasociate the corpse 
-	players[playernum].mo->player = NULL;   
+	// [GOM] Somebody who has just arrived has none.
+	if (players[playernum].mo)
+	    players[playernum].mo->player = NULL;   
 		 
 	// spawn at random spot if in death match 
 	if (deathmatch) 

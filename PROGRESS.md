@@ -313,6 +313,12 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 42 — Taking back what you said
 - [x] 42.1 Something said can be changed for ten minutes, and says it was
 
+## Phase 43 — Doom in a room
+- [x] 43.1 One copy of Doom per player, kept in step by whoever drives them
+- [ ] 43.2 The gate runs the game, and frames reach a page without the world
+- [ ] 43.3 A Doom in the room: start, join, watch, leave
+- [ ] 43.4 A window to play it in
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -5000,3 +5006,36 @@ the chore may outlive the reload that rebuilds it.
   opened holding the words as typed, and after Save both pages rewrote the
   line with a quieter "(edited)" and the terminal had the new one underneath.
   Somebody else's line, and one's own past its time, got the browser's menu.
+- 43.1: Asked for: Doom in the server, at a reasonable frame rate, that
+  everybody in the room can see. Decided with the owner: everybody in the room
+  plays (Doom has four players; a fifth watches), it runs on the server and
+  pictures are sent, a terminal is told in words, and the data is Freedoom.
+- 43.1: The engine is doomgeneric, vendored unchanged into `doom/c` in its own
+  commit, so every change for GOM is a diff of its own. It is GPL-2 and built
+  into a separate program, `gom-doom`, in its own workspace package; `gom`
+  links none of it. `cargo build --release` at the top builds both.
+- 43.1: Not one process holding four players, as planned, but one process per
+  player running the same game — what Doom's own network game did across four
+  PCs. The status bar, messages, automap and face are all per-console state in
+  the engine, and taking them apart per player would have been most of the
+  work; this way each copy has its own and none needed touching. Whoever drives
+  them collects each player's command for a tic and hands every copy the whole
+  set. Doom's simulation costs nothing next to its drawing, so four copies are
+  four times nothing.
+- 43.1: Somebody arriving late gets a copy that replays every tic so far
+  without drawing, then is put in the game on the same tic in every copy — as
+  a respawn, which in a network game finds them a free start. Four hundred
+  tics replay in about a hundredth of a second. Somebody leaving takes their
+  marine with them.
+- 43.1: The patches, each marked `[GOM]`: no menu (it could quit, pause or
+  save for everybody); no tics on a clock of the engine's own; always a network
+  game, with the player and the players from the command line; a respawn for
+  somebody with no body yet; a desync said on stderr rather than fatal; the
+  status bar, map and messages not ticked for a player not yet there (it
+  crashed, with nobody to point at); and the finished picture and palette
+  handed to `gom.c` rather than scaled into a true-colour buffer. No melt
+  between levels: it runs on the clock.
+- 43.1: Measured, one player, Freedoom MAP01: 2,210 tics a second with a
+  frame drawn every tic, against the 35 wanted, and a frame deflates to about
+  13 KB. Three players, one arriving at tic 400: three different views, the
+  others' marines visible, no consistency failure.
