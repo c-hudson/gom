@@ -234,8 +234,43 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/transfer/{id}/file", get(transfer_file))
         .route("/transfer/{id}/view", get(transfer_view))
+        // Doom's sound effects, out of the game data. The gate's alone: the
+        // game runs there, and the world has never heard of a WAD.
+        .route("/doom/sfx/{name}", get(doom_sample))
         .fallback(unmatched)
         .with_state(state)
+}
+
+/// One of Doom's sound effects, for somebody logged in.
+///
+/// Logged in, although Freedoom's are free to give away: the data is whatever
+/// the operator put there, and a commercial IWAD's sounds are not.
+async fn doom_sample(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    if requester(&state, &headers).is_none() {
+        return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
+    }
+    let gate = Arc::clone(&state.gate);
+    let found = tokio::task::spawn_blocking(move || gate.doom_sample(&name))
+        .await
+        .ok()
+        .flatten();
+    match found {
+        Some(wav) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "audio/wav"),
+                // The same name is the same sound for as long as the data is
+                // the same data, which is as long as anybody keeps a page open.
+                (axum::http::header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            wav.to_vec(),
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "No such sound.").into_response(),
+    }
 }
 
 /// Read one cookie out of a request's headers.
@@ -7084,7 +7119,7 @@ mod tests {
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
             "encodeURIComponent", "decodeURIComponent", "Event", "CustomEvent",
             "isFinite", "performance", "Audio", "URL",
-            "Uint8Array", "Uint32Array", "Response", "DecompressionStream",
+            "Uint8Array", "Uint32Array", "Response", "DecompressionStream", "AudioContext",
         ]
         .into_iter()
         .collect();

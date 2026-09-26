@@ -318,6 +318,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 43.2 The gate runs the game, and frames reach a page without the world
 - [x] 43.3 A Doom in the room: start, join, watch, leave
 - [x] 43.4 A window to play it in
+- [x] 43.5 Sound effects, heard from where each player stands
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5118,3 +5119,30 @@ the chore may outlive the reload that rebuilds it.
   are now started with `-nogui`, so an error goes to the copy's log and the
   copy exits, and the game loses that player instead of waiting forever.
   Checked with the server's own relative config: 35 pictures a second.
+- 43.5: Asked for: sound. Effects only; music is Doom's MUS note data, would
+  need a synthesiser in the page, and is left for later.
+- 43.5: No audio crosses the network. Each copy's engine keeps doing the work
+  it always did, choosing a channel and working out volume and separation from
+  its own player's position. `gom.c` gives it a sound module that turns each
+  start, change and stop into a few bytes instead of playing anything. They go
+  out just before the next picture, and the gate sends them to that player's
+  viewers as a `doom_sound` message on the ordinary queue, not beside the
+  pictures: a skipped picture is harmless, but a skipped gunshot is a sound
+  nobody heard. The module reports a channel as playing for the length of its
+  sample, read from the sample's own header, so the engine frees channels and
+  moves sounds with their sources as it always did.
+- 43.5: The page fetches each sample once, `/doom/sfx/<name>`. The gate reads
+  just that lump out of the WAD (its directory and the lump, not 28 MB) and
+  turns Doom's own format into a WAV with the sixteen bytes of padding at
+  either end left off. Logged in only: the data is whatever the operator put
+  there. Played with Web Audio, sixteen channels, a gain and a stereo panner
+  each. Any press in the window wakes the audio, since a browser will not let a
+  page make a sound before one. Sound on / Sound off is remembered per browser.
+- 43.5: Found reading the code, before it could happen: `S_StartSound` works
+  out volume from this copy's own player's body, and a copy catching up for
+  somebody not yet in the game has no body. It had not crashed only because
+  nothing near a replayed start had made a sound. Now it hears nothing until
+  its player arrives.
+- 43.5: Checked in two browsers: Ada fired four shots, and both Ada and God
+  (watching her) played four pistol samples of half a second each. With the
+  sound turned off, Ada played none. Without a cookie a sample is refused.

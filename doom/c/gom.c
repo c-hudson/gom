@@ -25,6 +25,10 @@
 //     'c'  command   [tic u32][command]
 //     'f'  frame     [320 × 200 palette indices]
 //     'p'  palette   [256 × RGB]
+//     'S'  sounds    [events], since the last frame, sent just before it:
+//                    's' start  [channel][volume][separation][len][name]
+//                    'u' update [channel][volume][separation]
+//                    'x' stop   [channel]
 //     'y'  synced    [whatever the sync carried]
 //
 // A command is eight bytes: forward i8, side i8, turn i16 LE, chat u8,
@@ -48,8 +52,13 @@
 #include "d_player.h"
 #include "d_ticcmd.h"
 #include "g_game.h"
+#include "i_sound.h"
 #include "i_video.h"
 #include "m_argv.h"
+#include "m_misc.h"
+#include "s_sound.h"
+#include "w_wad.h"
+#include "z_zone.h"
 #include "p_local.h"
 
 #define COMMAND_BYTES 8
@@ -205,6 +214,141 @@ void gom_palette(const uint8_t *rgb)
     send_message('p', rgb, 768);
 }
 
+// ---- Sound ----
+//
+// Nothing is played here: the server has no speakers, and the people
+// listening are somewhere else. Each sound becomes a few bytes saying which
+// sample, on which channel, how loud and how far to one side — worked out, by
+// the engine, from where this copy's own player is standing — and the page
+// plays Doom's own samples, which it fetches once.
+
+#define SOUND_CHANNELS 16
+
+// The tic each channel's sound ends on, so the engine can ask whether one is
+// still playing: it frees channels, and moves sounds with their sources, on
+// the strength of the answer.
+static int sound_ends[SOUND_CHANNELS];
+static uint8_t sounds[4096];
+static uint32_t sounds_len;
+
+static void sound_event(const uint8_t *bytes, uint32_t len)
+{
+    // A copy not drawing — catching up, or between pictures at a low frame
+    // rate — keeps them until it next draws. Past this many, a burst is
+    // dropped rather than grown without limit.
+    if (sounds_len + len > sizeof sounds)
+        return;
+    memcpy(sounds + sounds_len, bytes, len);
+    sounds_len += len;
+}
+
+static void send_sounds(void)
+{
+    if (sounds_len)
+        send_message('S', sounds, sounds_len);
+    sounds_len = 0;
+}
+
+static sfxinfo_t *real_sound(sfxinfo_t *sfx)
+{
+    return sfx->link ? sfx->link : sfx;
+}
+
+static boolean gom_sound_init(boolean use_prefix)
+{
+    (void) use_prefix;
+    return gom_mode != 0;
+}
+
+static void gom_sound_shutdown(void) {}
+static void gom_sound_update(void) {}
+static void gom_sound_cache(sfxinfo_t *all, int count)
+{
+    (void) all;
+    (void) count;
+}
+
+static int gom_sound_lump(sfxinfo_t *sfx)
+{
+    char name[16];
+    M_snprintf(name, sizeof name, "ds%s", real_sound(sfx)->name);
+    return W_CheckNumForName(name);
+}
+
+static int gom_sound_start(sfxinfo_t *sfx, int channel, int vol, int sep)
+{
+    uint8_t event[5 + 8];
+    const char *name = real_sound(sfx)->name;
+    size_t len = strlen(name);
+    int lump = gom_sound_lump(sfx);
+    int tics = 35;
+
+    if (channel < 0 || channel >= SOUND_CHANNELS || lump < 0 || len > 8)
+        return -1;
+
+    // How long it lasts, from its own header: format 3, rate, sample count.
+    if (W_LumpLength(lump) >= 8)
+    {
+        const uint8_t *data = W_CacheLumpNum(lump, PU_STATIC);
+        uint32_t rate = data[2] | (data[3] << 8);
+        uint32_t samples = le32(data + 4);
+        if (data[0] == 3 && rate > 0)
+            tics = (int) (samples * 35 / rate) + 1;
+        W_ReleaseLumpNum(lump);
+    }
+    sound_ends[channel] = gametic + tics;
+
+    event[0] = 's';
+    event[1] = (uint8_t) channel;
+    event[2] = (uint8_t) vol;
+    event[3] = (uint8_t) sep;
+    event[4] = (uint8_t) len;
+    memcpy(event + 5, name, len);
+    sound_event(event, 5 + (uint32_t) len);
+    return channel;
+}
+
+static void gom_sound_params(int channel, int vol, int sep)
+{
+    uint8_t event[4] = { 'u', (uint8_t) channel, (uint8_t) vol, (uint8_t) sep };
+    if (channel >= 0 && channel < SOUND_CHANNELS)
+        sound_event(event, sizeof event);
+}
+
+static void gom_sound_stop(int channel)
+{
+    uint8_t event[2] = { 'x', (uint8_t) channel };
+    if (channel < 0 || channel >= SOUND_CHANNELS)
+        return;
+    sound_ends[channel] = 0;
+    sound_event(event, sizeof event);
+}
+
+static boolean gom_sound_playing(int channel)
+{
+    return channel >= 0 && channel < SOUND_CHANNELS
+        && gametic < sound_ends[channel];
+}
+
+static snddevice_t gom_sound_devices[] = {
+    SNDDEVICE_SB, SNDDEVICE_PAS, SNDDEVICE_GUS, SNDDEVICE_WAVEBLASTER,
+    SNDDEVICE_SOUNDCANVAS, SNDDEVICE_AWE32,
+};
+
+sound_module_t gom_sound_module = {
+    gom_sound_devices,
+    sizeof gom_sound_devices / sizeof gom_sound_devices[0],
+    gom_sound_init,
+    gom_sound_shutdown,
+    gom_sound_lump,
+    gom_sound_update,
+    gom_sound_params,
+    gom_sound_start,
+    gom_sound_stop,
+    gom_sound_playing,
+    gom_sound_cache,
+};
+
 // ---- The loop ----
 
 static void run_tic(const uint8_t *payload, uint32_t len)
@@ -254,8 +398,15 @@ static void run_tic(const uint8_t *payload, uint32_t len)
     G_Ticker();
     gametic++;
 
+    // Sounds follow whatever made them, and channels whose sound has ended
+    // are freed. Only with a body to hear from.
+    if (playeringame[consoleplayer] && players[consoleplayer].mo)
+        S_UpdateSounds(players[consoleplayer].mo);
+
     if (flags & 1)
     {
+        // Heard just before the picture they go with.
+        send_sounds();
         // No melt between levels: it runs on the clock, for a second, and
         // every copy would sit in it while the others waited.
         wipegamestate = gamestate;
@@ -340,6 +491,9 @@ int gom_doom_main(int argc, char **argv)
         fail("-gomslot must be 0 to 3");
 
     doomgeneric_Create(argc, argv);
+    // As loud as the engine goes: how loud it is to somebody listening is
+    // their page's business, and a quiet start only throws away resolution.
+    S_SetSfxVolume(127);
 
     slot = (uint8_t) gom_slot;
     send_message('r', &slot, 1);
@@ -361,7 +515,11 @@ int gom_doom_main(int argc, char **argv)
             case 'm': post_mouse(payload, len); break;
             case 'a': build_command(payload, len); break;
             case 't': run_tic(payload, len); break;
-            case 'y': send_message('y', payload, len); break;
+            case 'y':
+                // Whatever was heard while catching up was heard by nobody.
+                sounds_len = 0;
+                send_message('y', payload, len);
+                break;
             case 'q': return 0;
             default: fail("an unknown message arrived");
         }

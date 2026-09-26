@@ -400,6 +400,13 @@ void S_StartSound(void *origin_p, int sfx_id)
     origin = (mobj_t *) origin_p;
     volume = snd_SfxVolume;
 
+    // [GOM] Nobody to hear it: a copy catching up for somebody who has not
+    // arrived yet, whose own player has no body to stand anywhere.
+    if (players[consoleplayer].mo == NULL)
+    {
+        return;
+    }
+
     // check for bogus sound #
     if (sfx_id < 1 || sfx_id > NUMSFX)
     {

@@ -141,6 +141,11 @@ impl Gate {
         }
     }
 
+    /// One of Doom's sound effects, as a WAV file.
+    pub fn doom_sample(&self, name: &str) -> Option<Arc<[u8]>> {
+        self.doom.sample(name)
+    }
+
     /// A key or mouse movement a page sent for a game of Doom.
     ///
     /// Straight to the game, never through the world: it is who is on the
@@ -435,6 +440,13 @@ impl crate::net::doom::Screens for Gate {
     fn say(&self, who: Dbref, text: &str) {
         if let Ok(connections) = self.connections.lock() {
             self.say_to(&connections, who, text);
+        }
+    }
+
+    fn sounds(&self, who: Dbref, event: serde_json::Value) {
+        let Ok(connections) = self.connections.lock() else { return };
+        for connection in connections.values().filter(|c| c.who == Some(who) && c.video.is_some()) {
+            let _ = connection.out.send(Wire::Event(event.clone()));
         }
     }
 }

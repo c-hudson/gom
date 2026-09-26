@@ -71,11 +71,15 @@ static int snd_mport = 0;
 
 // Compiled-in sound modules:
 
+// [GOM] Sounds become messages to the server: see gom.c.
+extern sound_module_t gom_sound_module;
+
 static sound_module_t *sound_modules[] = 
 {
     #ifdef FEATURE_SOUND
     &DG_sound_module,
     #endif
+    &gom_sound_module,
     NULL,
 };
 

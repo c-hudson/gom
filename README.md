@@ -855,6 +855,15 @@ for every tic, which is how Doom's own network game kept four PCs in step.
 Each copy draws what its own player sees, and each browser is sent that
 picture 35 times a second.
 
+**Sound.** The server sends no audio. Each copy reports the sounds its
+player would hear: which of Doom's samples to play, how loud, and how far to
+one side, all worked out by the engine from where that player is standing. The
+browser plays those samples itself, fetching each from `/doom/sfx/<name>` the
+first time it is needed, so a watcher hears the game from the eyes they are
+watching through. A browser will not make a sound until the page has been
+clicked, so click the picture first. **Sound on / Sound off** in the window
+turns it off, and the setting is remembered. There is no music yet.
+
 It needs the game data, which is not committed:
 
 ```sh

@@ -1712,6 +1712,9 @@ function makeApp(ctx, saved) {
       case "doom":
         showDoom(message);
         break;
+      case "doom_sound":
+        hearDoom(message);
+        break;
       case "profiles":
         showProfiles(message);
         break;
@@ -5048,6 +5051,9 @@ function makeApp(ctx, saved) {
       doomLetGo();
       doomSend("close");
     }
+    if (key === DOOM) {
+      for (const number of Array.from(doomChannels.keys())) doomSilence(number);
+    }
     const panel = windows.get(key);
     if (panel) {
       // Taken out of the record at once and off the screen a moment later, so
@@ -5282,6 +5288,132 @@ have a description written";
     Tab: 9, Enter: 13, Escape: 27, Backspace: 0x7f,
   };
 
+  // ---- Doom's sound ----
+  //
+  // The server sends no audio. Each copy of the game says which of Doom's
+  // samples to play, on which of its channels, how loud and how far to one
+  // side — worked out from where that player is standing — and the samples are
+  // fetched once, by name, and played here.
+
+  const DOOM_MUTED = "gom.doom.muted";
+  let doomAudio = null;
+  const doomSamples = new Map();
+  const doomChannels = new Map();
+  let doomMuted = false;
+  try {
+    doomMuted = localStorage.getItem(DOOM_MUTED) === "1";
+  } catch (e) {
+    doomMuted = false;
+  }
+
+  /**
+   * The audio context, made or woken up. Only from something the person did:
+   * a browser will not let a page make a sound before that, and a context
+   * made earlier sits silent.
+   */
+  function doomHearing() {
+    if (doomMuted) return;
+    if (!doomAudio) {
+      try {
+        doomAudio = new AudioContext();
+      } catch (e) {
+        return;
+      }
+    }
+    if (doomAudio.state === "suspended") doomAudio.resume();
+  }
+
+  function doomSample(name) {
+    if (!doomSamples.has(name)) {
+      doomSamples.set(
+        name,
+        fetch("/doom/sfx/" + encodeURIComponent(name), { credentials: "same-origin" })
+          .then(function (answer) {
+            if (!answer.ok) throw new Error("no such sound");
+            return answer.arrayBuffer();
+          })
+          .then(function (bytes) {
+            return doomAudio.decodeAudioData(bytes);
+          })
+          .catch(function () {
+            return null;
+          })
+      );
+    }
+    return doomSamples.get(name);
+  }
+
+  /** Doom's loudness, 0 to 127, and its separation, 0 left to 254 right. */
+  function doomLevel(channel, volume, sep) {
+    channel.gain.gain.value = Math.max(0, Math.min(1, volume / 127)) * 0.8;
+    channel.pan.pan.value = Math.max(-1, Math.min(1, (sep - 128) / 127));
+  }
+
+  function doomSilence(number) {
+    const channel = doomChannels.get(number);
+    if (!channel) return;
+    doomChannels.delete(number);
+    channel.stopped = true;
+    if (channel.source) {
+      try {
+        channel.source.stop();
+      } catch (e) {
+        // Already over.
+      }
+    }
+  }
+
+  function hearDoom(message) {
+    if (doomMuted || !doomAudio || doomAudio.state !== "running") return;
+    if (!doomState || !windows.has(DOOM)) return;
+    for (const heard of message.sounds || []) {
+      if (heard.stop) {
+        doomSilence(heard.c);
+      } else if (heard.n) {
+        doomSilence(heard.c);
+        // The channel exists at once, so a change of loudness or a stop that
+        // arrives before the sample has loaded still has something to act on.
+        const channel = {
+          source: null,
+          stopped: false,
+          gain: doomAudio.createGain(),
+          pan: doomAudio.createStereoPanner(),
+        };
+        channel.gain.connect(channel.pan).connect(doomAudio.destination);
+        doomLevel(channel, heard.v, heard.s);
+        doomChannels.set(heard.c, channel);
+        doomSample(heard.n).then(function (buffer) {
+          if (!buffer || channel.stopped || !doomAudio) return;
+          const source = doomAudio.createBufferSource();
+          source.buffer = buffer;
+          source.connect(channel.gain);
+          source.onended = function () {
+            if (doomChannels.get(heard.c) === channel) doomChannels.delete(heard.c);
+          };
+          channel.source = source;
+          source.start();
+        });
+      } else {
+        const channel = doomChannels.get(heard.c);
+        if (channel) doomLevel(channel, heard.v, heard.s);
+      }
+    }
+  }
+
+  function doomSetMuted(muted) {
+    doomMuted = muted;
+    try {
+      localStorage.setItem(DOOM_MUTED, muted ? "1" : "0");
+    } catch (e) {
+      // Kept for this page, then; nothing else is lost.
+    }
+    if (muted) {
+      for (const number of Array.from(doomChannels.keys())) doomSilence(number);
+    } else {
+      doomHearing();
+    }
+  }
+
   /** A game's state, from the server. Opens, redraws or shuts the window. */
   function showDoom(message) {
     doomState = message;
@@ -5463,7 +5595,21 @@ have a description written";
       doomSend(state.seat == null ? "join" : "leave");
     });
     seats.appendChild(join);
+    const sound = document.createElement("button");
+    sound.type = "button";
+    sound.className = "value-key doom-sound";
+    sound.textContent = doomMuted ? "Sound off" : "Sound on";
+    sound.setAttribute("aria-pressed", doomMuted ? "false" : "true");
+    sound.addEventListener("click", function () {
+      doomSetMuted(!doomMuted);
+      sound.textContent = doomMuted ? "Sound off" : "Sound on";
+      sound.setAttribute("aria-pressed", doomMuted ? "false" : "true");
+    });
+    seats.appendChild(sound);
     body.appendChild(seats);
+    // Any press in the window is permission to make a sound, which a browser
+    // will not give a page until somebody has done something.
+    body.addEventListener("pointerdown", doomHearing);
 
     if (!doomScreen) doomScreen = makeDoomScreen();
     body.appendChild(doomScreen.canvas);
@@ -9696,6 +9842,12 @@ have a description written";
    * line that has been said, which is more than a reload manages.
    */
   function detach() {
+    // A desktop being replaced takes its sound with it; the next one makes
+    // its own when somebody next presses something.
+    if (doomAudio) {
+      doomAudio.close();
+      doomAudio = null;
+    }
     bindings.forEach(function (one) {
       one[0].removeEventListener(one[1], one[2], one[3]);
     });

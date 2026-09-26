@@ -81,6 +81,8 @@ pub trait Screens: Send + Sync + 'static {
     fn show(&self, who: Dbref, frame: Arc<[u8]>);
     /// Tell somebody something, wherever they are.
     fn say(&self, who: Dbref, text: &str);
+    /// Sounds to play, on every page they have open with a game showing.
+    fn sounds(&self, who: Dbref, event: serde_json::Value);
 }
 
 /// Something a running game is told.
@@ -98,6 +100,10 @@ pub struct Hall {
     /// Which room each player is playing in, so a key can be sent to the right
     /// game without asking the world.
     playing: Mutex<HashMap<Dbref, Dbref>>,
+    /// Sound effects already turned into something a browser can play, by
+    /// name. `None` for a name the data does not have, so it is not looked
+    /// for twice.
+    samples: Mutex<HashMap<String, Option<Arc<[u8]>>>>,
 }
 
 impl Hall {
@@ -152,6 +158,27 @@ impl Hall {
         }
     }
 
+    /// One of Doom's sound effects, as a WAV file, by the name the engine
+    /// calls it (`pistol`, `oof`). `None` for a name that is not a sound in
+    /// the game data, or for no game data at all.
+    pub fn sample(&self, name: &str) -> Option<Arc<[u8]>> {
+        let name = name.to_ascii_lowercase();
+        if name.is_empty() || name.len() > 6 || !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        if let Some(known) = self.samples.lock().ok()?.get(&name) {
+            return known.clone();
+        }
+        let wad = self.settings.lock().ok()?.as_ref()?.wad.clone();
+        let found = read_lump(&wad, &format!("DS{}", name.to_ascii_uppercase()))
+            .and_then(|lump| wav_from_dmx(&lump))
+            .map(Arc::from);
+        if let Ok(mut samples) = self.samples.lock() {
+            samples.insert(name, found.clone());
+        }
+        found
+    }
+
     /// End every game. For a world being replaced: the new one will not know
     /// any of them are being played.
     pub fn stop_all(&self) {
@@ -164,6 +191,78 @@ impl Hall {
             playing.clear();
         }
     }
+}
+
+/// One lump out of a WAD, by name: the last of that name, as Doom reads them.
+///
+/// Only the directory and the one lump are read, not the whole 28 MB.
+fn read_lump(wad: &std::path::Path, wanted: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(wad).ok()?;
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head).ok()?;
+    if &head[1..4] != b"WAD" {
+        return None;
+    }
+    let count = u32::from_le_bytes(head[4..8].try_into().ok()?) as usize;
+    let at = u32::from_le_bytes(head[8..12].try_into().ok()?) as u64;
+    if count > 100_000 {
+        return None;
+    }
+    let mut directory = vec![0u8; count * 16];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut directory).ok()?;
+    let (pos, size) = directory.chunks_exact(16).rev().find_map(|entry| {
+        let name = &entry[8..16];
+        let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(8)];
+        name.eq_ignore_ascii_case(wanted.as_bytes()).then(|| {
+            (
+                u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]) as u64,
+                u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize,
+            )
+        })
+    })?;
+    if size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut lump = vec![0u8; size];
+    file.seek(SeekFrom::Start(pos)).ok()?;
+    file.read_exact(&mut lump).ok()?;
+    Some(lump)
+}
+
+/// A Doom sound lump as a WAV file.
+///
+/// Doom's own format is eight bytes of header — 3, the rate, the number of
+/// samples — then unsigned 8-bit mono, with sixteen bytes of padding at each
+/// end that were never meant to be heard. A WAV of the same samples is a
+/// header away, and every browser can play one.
+fn wav_from_dmx(lump: &[u8]) -> Option<Vec<u8>> {
+    if lump.len() < 8 || lump[0] != 3 || lump[1] != 0 {
+        return None;
+    }
+    let rate = u16::from_le_bytes([lump[2], lump[3]]) as u32;
+    let count = u32::from_le_bytes([lump[4], lump[5], lump[6], lump[7]]) as usize;
+    let data = lump.get(8..8 + count.min(lump.len() - 8))?;
+    let data = if data.len() > 32 { &data[16..data.len() - 16] } else { data };
+    if rate == 0 || data.is_empty() {
+        return None;
+    }
+    let mut wav = Vec::with_capacity(44 + data.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes()); // bytes a second, at one a sample
+    wav.extend_from_slice(&1u16.to_le_bytes()); // bytes a frame
+    wav.extend_from_slice(&8u16.to_le_bytes()); // bits a sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(data);
+    Some(wav)
 }
 
 /// One message to a copy: `[kind][length u32 LE][payload]`.
@@ -227,6 +326,44 @@ fn picture(slot: u8, tic: u32, palette: &[u8], frame: &[u8]) -> Arc<[u8]> {
     deflate.finish().unwrap_or_default().into()
 }
 
+/// A copy's sounds, as a page is sent them: which channel, what to play, how
+/// loud (0–127) and how far to one side (0 left, 128 centre, 254 right).
+///
+/// Words rather than bytes, and on the ordinary queue rather than beside the
+/// pictures: a picture may be skipped for a page that cannot keep up, and a
+/// sound skipped with it would be a gunshot nobody heard. They are few enough
+/// that it costs nothing.
+fn sounds_event(slot: u8, bytes: &[u8]) -> Option<serde_json::Value> {
+    let mut heard = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match &bytes[at..] {
+            [b's', channel, volume, sep, len, rest @ ..] if rest.len() >= *len as usize => {
+                let name = &rest[..*len as usize];
+                // Six letters or so, as the engine names them. Anything else
+                // is not passed on to a page that will ask for it by name.
+                if !name.is_empty() && name.iter().all(|c| c.is_ascii_alphanumeric()) {
+                    heard.push(serde_json::json!({
+                        "c": channel, "v": volume, "s": sep,
+                        "n": String::from_utf8_lossy(name).to_ascii_lowercase(),
+                    }));
+                }
+                at += 5 + *len as usize;
+            }
+            [b'u', channel, volume, sep, ..] => {
+                heard.push(serde_json::json!({ "c": channel, "v": volume, "s": sep }));
+                at += 4;
+            }
+            [b'x', channel, ..] => {
+                heard.push(serde_json::json!({ "c": channel, "stop": true }));
+                at += 2;
+            }
+            _ => break,
+        }
+    }
+    (!heard.is_empty()).then(|| serde_json::json!({ "type": "doom_sound", "seat": slot, "sounds": heard }))
+}
+
 /// One player's copy of the game.
 struct Copy {
     who: Dbref,
@@ -235,6 +372,8 @@ struct Copy {
     /// Caught up with everybody else and playing.
     live: bool,
     palette: Vec<u8>,
+    /// Sounds heard since the last picture, as the copy sent them.
+    sounds: Vec<u8>,
     _child: Child,
 }
 
@@ -301,6 +440,7 @@ impl Copy {
             from,
             live: false,
             palette: vec![0; PALETTE_BYTES],
+            sounds: Vec::new(),
             _child: child,
         })
     }
@@ -320,7 +460,9 @@ impl Copy {
             if got == kind {
                 return Some(payload);
             }
-            if got == b'p' && payload.len() == PALETTE_BYTES {
+            if got == b'S' {
+                self.sounds.extend_from_slice(&payload);
+            } else if got == b'p' && payload.len() == PALETTE_BYTES {
                 self.palette = payload;
             }
         }
@@ -522,8 +664,12 @@ impl Game {
                 continue;
             };
             let shown = picture(slot as u8, tic, &copy.palette, &frame);
+            let heard = sounds_event(slot as u8, &std::mem::take(&mut copy.sounds));
             for who in self.viewers(slot) {
                 self.screens.show(who, Arc::clone(&shown));
+                if let Some(heard) = &heard {
+                    self.screens.sounds(who, heard.clone());
+                }
             }
         }
     }
@@ -562,6 +708,7 @@ mod tests {
     struct Caught {
         pictures: Mutex<Vec<(Dbref, Arc<[u8]>)>>,
         said: Mutex<Vec<(Dbref, String)>>,
+        heard: Mutex<Vec<(Dbref, serde_json::Value)>>,
     }
 
     impl Screens for Caught {
@@ -570,6 +717,9 @@ mod tests {
         }
         fn say(&self, who: Dbref, text: &str) {
             self.said.lock().unwrap().push((who, text.to_string()));
+        }
+        fn sounds(&self, who: Dbref, event: serde_json::Value) {
+            self.heard.lock().unwrap().push((who, event));
         }
     }
 
@@ -595,6 +745,17 @@ mod tests {
         let mut out = Vec::new();
         flate2::read::DeflateDecoder::new(&picture[6..]).read_to_end(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn the_pistol_is_in_the_game_data() {
+        let Some(settings) = real() else { return };
+        let hall = Hall::default();
+        hall.configure(settings);
+        let pistol = hall.sample("pistol").expect("no pistol");
+        assert_eq!(&pistol[..4], b"RIFF");
+        assert!(pistol.len() > 1000);
+        assert!(hall.sample("nosuchsound").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -665,6 +826,46 @@ mod tests {
         assert!(settings.run_dir.is_absolute());
         assert!(settings.program.is_absolute());
         assert!(settings.wad.ends_with("data/doom/freedoom2.wad"));
+    }
+
+    #[test]
+    fn a_doom_sound_becomes_a_wav_without_its_padding() {
+        let mut lump = vec![3, 0, 0x11, 0x2b]; // 11025 a second
+        let samples: Vec<u8> = (0..100).collect();
+        lump.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        lump.extend_from_slice(&samples);
+        let wav = wav_from_dmx(&lump).unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 11025);
+        assert_eq!(&wav[44..], &samples[16..84]);
+        assert!(wav_from_dmx(b"not a sound").is_none());
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_sound_is_not_looked_for() {
+        let hall = Hall::default();
+        assert!(hall.sample("../../etc").is_none());
+        assert!(hall.sample("").is_none());
+        assert!(hall.sample("toolongname").is_none());
+    }
+
+    #[test]
+    fn sounds_are_read_into_words_and_nothing_strange_gets_through() {
+        let mut bytes = vec![b'x', 0];
+        bytes.extend_from_slice(&[b's', 0, 127, 128, 6]);
+        bytes.extend_from_slice(b"pistol");
+        bytes.extend_from_slice(&[b'u', 3, 40, 20]);
+        bytes.extend_from_slice(&[b's', 1, 9, 9, 3]);
+        bytes.extend_from_slice(b"../");
+        let event = sounds_event(2, &bytes).unwrap();
+        assert_eq!(event["seat"], 2);
+        let heard = event["sounds"].as_array().unwrap();
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert_eq!(heard[0]["stop"], true);
+        assert_eq!(heard[1]["n"], "pistol");
+        assert_eq!(heard[1]["s"], 128);
+        assert_eq!(heard[2]["v"], 40);
+        assert!(sounds_event(0, &[]).is_none());
     }
 
     #[test]
