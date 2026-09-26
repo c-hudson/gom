@@ -76,6 +76,9 @@ pub enum ClientMessage {
         body: String,
         #[serde(default)]
         read: bool,
+        /// Tokens for files already uploaded for this letter.
+        #[serde(default)]
+        attachments: Vec<String>,
     },
     /// Something pressed in a Doom window: `start`, `join`, `leave`, `watch`
     /// a seat, or `close` the window.

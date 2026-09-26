@@ -309,6 +309,8 @@ pub struct Hub {
     mail_settings: crate::config::Mail,
     /// When each person last sent letters, for the limit on how many.
     mail_sent: HashMap<Dbref, Vec<i64>>,
+    /// Letters waiting for their files to be checked.
+    mail_held: Vec<mailroom::Held>,
 }
 
 /// How long something said may still be changed.
@@ -420,6 +422,7 @@ impl Hub {
             mail: None,
             mail_settings: crate::config::Mail::default(),
             mail_sent: HashMap::new(),
+            mail_held: Vec::new(),
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -579,6 +582,14 @@ impl Hub {
                     "enabled": self.transfers_enabled(),
                     "max_bytes": config.transfer.max_bytes,
                 },
+                // Whether a letter can carry files, and how many and how large.
+                "mail": {
+                    "files": self.mail.is_some()
+                        && self.scanner.as_ref().is_some_and(|s| s.configured()),
+                    "max_attachment_bytes": config.mail.max_attachment_bytes,
+                    "max_attachments": config.mail.max_attachments,
+                    "max_letter_bytes": config.mail.max_letter_bytes,
+                },
                 // Same reasoning: the page tells somebody how long a password
                 // must be, and should be told rather than deciding for itself.
                 "password_min": crate::db::password::MIN_LENGTH,
@@ -653,14 +664,14 @@ impl Hub {
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
             ClientMessage::EditSaid { said, text } => self.edit_said(who, said, &text),
-            ClientMessage::Mail { act, folder, id, to, subject, body, read } => {
+            ClientMessage::Mail { act, folder, id, to, subject, body, read, attachments } => {
                 let folder = crate::mail::Folder::parse(&folder).unwrap_or(crate::mail::Folder::Inbox);
                 let ask = match act.as_str() {
                     "list" => Some(mailroom::Ask::List { folder }),
                     "read" => Some(mailroom::Ask::Read { id }),
                     "delete" => Some(mailroom::Ask::Delete { id }),
                     "mark" => Some(mailroom::Ask::Mark { id, read }),
-                    "send" => Some(mailroom::Ask::Send { to, subject, body }),
+                    "send" => Some(mailroom::Ask::Send { to, subject, body, attachments }),
                     _ => None,
                 };
                 ask.and_then(|ask| self.mail_asked(who, ask))
@@ -10536,6 +10547,7 @@ mod tests {
                 subject: subject.into(),
                 body: body.into(),
                 read: false,
+                attachments: Vec::new(),
             },
         );
     }
@@ -10560,7 +10572,7 @@ mod tests {
         let id = h.mail.as_ref().unwrap().folder(cyd, crate::mail::Folder::Inbox)[0].id.clone();
         h.act(15, crate::net::ws::ClientMessage::Mail {
             act: "read".into(), folder: String::new(), id, to: String::new(),
-            subject: String::new(), body: String::new(), read: false,
+            subject: String::new(), body: String::new(), read: false, attachments: Vec::new(),
         });
         let opened = said_to(&frames(&mut rx), 15);
         let opened = opened.iter().find(|e| e["type"] == "mail").unwrap();
@@ -10592,7 +10604,7 @@ mod tests {
         let id = h.mail.as_ref().unwrap().folder(_bob, crate::mail::Folder::Inbox)[0].id.clone();
         h.act(11, crate::net::ws::ClientMessage::Mail {
             act: "read".into(), folder: String::new(), id, to: String::new(),
-            subject: String::new(), body: String::new(), read: false,
+            subject: String::new(), body: String::new(), read: false, attachments: Vec::new(),
         });
         let after = said_to(&frames(&mut rx), 11);
         assert_eq!(badge(&after), Some(serde_json::Value::Null));
@@ -10634,6 +10646,81 @@ mod tests {
         let text = refused.iter().find(|e| e["type"] == "error").unwrap()["text"].as_str().unwrap().to_string();
         assert!(text.contains("is a guest"), "{text}");
         assert!(text.contains("\"Nobody\"") && text.contains("\"Zed\""), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file put aside for Ada's next letter, as the upload route would.
+    fn staged_for(h: &mut Hub, owner: Dbref, name: &str) -> String {
+        let mail = h.mail.as_mut().unwrap();
+        let hash = mail.files.put(name.as_bytes()).unwrap();
+        mail.stage(crate::mail::Staged {
+            owner,
+            name: name.into(),
+            size: name.len() as u64,
+            content_type: "text/plain".into(),
+            hash,
+            check: crate::mail::Check::Checking,
+            at: crate::mail::now(),
+        })
+    }
+
+    fn send_with(h: &mut Hub, session: u64, to: &str, subject: &str, tokens: Vec<String>) {
+        h.act(session, crate::net::ws::ClientMessage::Mail {
+            act: "send".into(), folder: String::new(), id: String::new(), to: to.into(),
+            subject: subject.into(), body: "see attached".into(), read: false, attachments: tokens,
+        });
+    }
+
+    #[test]
+    fn a_letter_waits_for_its_files_to_be_checked_and_goes_when_they_pass() {
+        let (mut h, mut rx, ada, bob, dir) = with_mail("held");
+        let token = staged_for(&mut h, ada, "notes.txt");
+        send_with(&mut h, 10, "Bob", "Notes", vec![token.clone()]);
+        let answer = said_to(&frames(&mut rx), 10);
+        assert!(answer.iter().any(|e| e["sent"].as_str().unwrap_or_default().contains("as soon as its files")),
+            "{answer:?}");
+        assert_eq!(h.unread_mail(bob), 0, "it went before its file was checked");
+
+        h.mail_scanned(&token, crate::scan::Verdict::Clean);
+        let told = frames(&mut rx);
+        assert!(said_to(&told, 10).iter().any(|e| e["type"] == "mail_attachment" && e["state"] == "clean"));
+        assert!(text_to(&told, 10).iter().any(|l| l.contains("\"Notes\" has been sent")));
+        assert_eq!(h.unread_mail(bob), 1);
+        let letter = h.mail.as_ref().unwrap().folder(bob, crate::mail::Folder::Inbox)[0].clone();
+        assert_eq!(letter.attachments.len(), 1);
+        assert_eq!(letter.attachments[0].name, "notes.txt");
+        assert!(h.mail.as_ref().unwrap().staged.is_empty(), "the file stayed staged");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_letter_whose_file_is_refused_is_not_sent_and_says_which() {
+        let (mut h, mut rx, ada, bob, dir) = with_mail("refused");
+        let good = staged_for(&mut h, ada, "fine.txt");
+        let bad = staged_for(&mut h, ada, "bad.txt");
+        send_with(&mut h, 10, "Bob", "Both", vec![good.clone(), bad.clone()]);
+        let _ = frames(&mut rx);
+        h.mail_scanned(&good, crate::scan::Verdict::Clean);
+        h.mail_scanned(&bad, crate::scan::Verdict::Infected("Eicar".into()));
+        let told = frames(&mut rx);
+        let dialog = said_to(&told, 10).into_iter().find(|e| e["type"] == "dialog").expect("Ada was not told");
+        let text = dialog["text"].as_str().unwrap();
+        assert!(text.contains("\"Both\" was not sent") && text.contains("bad.txt") && text.contains("Eicar"), "{text}");
+        assert_eq!(h.unread_mail(bob), 0);
+        assert!(h.mail.as_ref().unwrap().staged.is_empty(), "the files were kept after all");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn somebody_elses_file_cannot_be_sent_with_your_letter() {
+        let (mut h, mut rx, _ada, bob, dir) = with_mail("theirs");
+        let token = staged_for(&mut h, bob, "bobs.txt");
+        h.mail_scanned(&token, crate::scan::Verdict::Clean);
+        let _ = frames(&mut rx);
+        send_with(&mut h, 10, "Bob", "Stolen", vec![token]);
+        let answer = said_to(&frames(&mut rx), 10);
+        assert!(answer.iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("no longer there")), "{answer:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

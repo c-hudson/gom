@@ -4935,3 +4935,14 @@ html, body {
   color: var(--ink);
 }
 .mail-text { resize: vertical; min-height: 140px; }
+.mail-attaching { align-items: center; }
+.mail-file-drop {
+  margin-left: 4px;
+  border: 0;
+  background: none;
+  color: var(--ink-dim);
+  font: inherit;
+  cursor: pointer;
+}
+.mail-sending, .mail-checking { opacity: 0.75; }
+.mail-refused { border-color: var(--danger); color: var(--danger); }

@@ -319,7 +319,7 @@ pub fn content_disposition(kind: &str, name: &str) -> String {
 
 /// What kind of thing the bytes say they are, if it is one that can be looked
 /// at in a page.
-fn kind_of(bytes: &[u8]) -> Option<String> {
+pub(crate) fn kind_of(bytes: &[u8]) -> Option<String> {
     if let Some(t) = crate::net::pictures::audio_type(bytes)
         .or_else(|| crate::net::pictures::video_type(bytes))
     {
@@ -681,6 +681,13 @@ impl Hub {
             None => return,
         };
         for answer in answers {
+            // The checker serves letters as well as transfers, and says which
+            // by the id it was asked with.
+            if let Some(token) = answer.id.strip_prefix("mail:") {
+                let token = token.to_string();
+                self.mail_scanned(&token, answer.verdict);
+                continue;
+            }
             self.scanned(answer);
         }
         let now = now();

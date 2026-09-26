@@ -6,7 +6,8 @@
 //! they are not.
 
 use crate::db::object::{Dbref, ObjType};
-use crate::mail::{Draft, Folder, Letter};
+use crate::ipc::protocol::{Reply, Span};
+use crate::mail::{Check, Draft, Folder, Letter, Staged};
 
 use super::Hub;
 
@@ -16,12 +17,30 @@ pub const VIEW: &str = "messages";
 /// How long the send limit looks back.
 const RATE_WINDOW_SECS: i64 = 600;
 
+/// How long a file uploaded for a letter waits to be sent before it is let go.
+const STAGED_SECS: i64 = 3600;
+
+/// A letter that is waiting for its attachments to be checked.
+///
+/// Everything about it was settled when it was sent — who it is to, what it
+/// says — so a check that finishes after somebody has changed their name or
+/// left a profile still sends the letter that was written.
+#[derive(Debug, Clone)]
+pub struct Held {
+    who: Dbref,
+    recipients: Vec<Dbref>,
+    written: Vec<String>,
+    subject: String,
+    body: String,
+    tokens: Vec<String>,
+}
+
 /// What somebody asked of their mail, from a page or a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
     List { folder: Folder },
     Read { id: String },
-    Send { to: String, subject: String, body: String },
+    Send { to: String, subject: String, body: String, attachments: Vec<String> },
     Delete { id: String },
     Mark { id: String, read: bool },
 }
@@ -158,6 +177,7 @@ impl Hub {
         to: &str,
         subject: &str,
         body: &str,
+        attachments: &[String],
     ) -> Result<String, String> {
         if self.mail.is_none() {
             return Err("Messages are not kept on this server.".into());
@@ -179,6 +199,42 @@ impl Hub {
         }
         let (recipients, written) = self.address(who, to)?;
 
+        // The files, if any: this person's, not refused, and few and small
+        // enough. Checked before the rate limit is spent on a letter that
+        // cannot go.
+        let mut tokens: Vec<String> = Vec::new();
+        for token in attachments {
+            if !tokens.contains(token) {
+                tokens.push(token.clone());
+            }
+        }
+        if tokens.len() > self.mail_settings.max_attachments {
+            return Err(format!(
+                "A letter may carry {} files at most.",
+                self.mail_settings.max_attachments
+            ));
+        }
+        let mut total = 0u64;
+        for token in &tokens {
+            let staged = self.mail.as_ref().and_then(|m| m.staged.get(token));
+            match staged {
+                Some(s) if s.owner == who => {
+                    if let Check::Refused(why) = &s.check {
+                        return Err(format!("\"{}\" cannot be sent: {why}", s.name));
+                    }
+                    total += s.size;
+                }
+                _ => return Err("One of the files is no longer there. Attach it again.".into()),
+            }
+        }
+        if total > self.mail_settings.max_letter_bytes as u64 {
+            return Err(format!(
+                "Those files come to {}, and a letter may carry {} in all.",
+                crate::media::bytes_in_words(total as usize),
+                crate::media::bytes_in_words(self.mail_settings.max_letter_bytes)
+            ));
+        }
+
         // Held for ten minutes, per sender, and forgotten by a new world.
         let now = crate::mail::now();
         let most = self.mail_settings.per_ten_minutes.max(1);
@@ -191,25 +247,123 @@ impl Hub {
         }
         sent.push(now);
 
-        let from_name = self.world.get(who).map_or_else(|| "Someone".into(), |o| o.name.clone());
-        let draft = Draft {
-            from: who,
-            from_name: from_name.clone(),
+        let held = Held {
+            who,
             recipients,
-            to: written.clone(),
+            written: written.clone(),
             subject: if subject.is_empty() { "(no subject)".into() } else { subject.into() },
             body: body.into(),
-            attachments: Vec::new(),
+            tokens,
         };
-        let heading = draft.subject.clone();
+        let heading = held.subject.clone();
+        // Anything still being checked holds the letter until it has been.
+        let waiting = held.tokens.iter().any(|t| {
+            self.mail.as_ref().and_then(|m| m.staged.get(t)).is_some_and(|s| s.check == Check::Checking)
+        });
+        if waiting {
+            self.mail_held.push(held);
+            return Ok(format!(
+                "Your message \"{heading}\" will go to {} as soon as its files have been checked.",
+                written.join(", ")
+            ));
+        }
+        self.deliver_held(held)?;
+        Ok(format!("Your message \"{heading}\" was sent to {}.", written.join(", ")))
+    }
+
+    /// Put a letter whose files have all passed into everybody's mailbox.
+    fn deliver_held(&mut self, held: Held) -> Result<(), String> {
+        let from_name = self.world.get(held.who).map_or_else(|| "Someone".into(), |o| o.name.clone());
+        let attachments = match self.mail.as_mut() {
+            Some(mail) => mail.attach(held.who, &held.tokens)?,
+            None => return Err("Messages are not kept on this server.".into()),
+        };
+        let draft = Draft {
+            from: held.who,
+            from_name: from_name.clone(),
+            recipients: held.recipients,
+            to: held.written,
+            subject: held.subject.clone(),
+            body: held.body,
+            attachments,
+        };
         let delivered = match self.mail.as_mut() {
-            Some(mail) => mail.deliver(draft, now),
+            Some(mail) => mail.deliver(draft, crate::mail::now()),
             None => Vec::new(),
         };
         for (owner, _) in &delivered {
-            self.tell_new_mail(*owner, &from_name, &heading);
+            self.tell_new_mail(*owner, &from_name, &held.subject);
         }
-        Ok(format!("Your message \"{heading}\" was sent to {}.", written.join(", ")))
+        Ok(())
+    }
+
+    /// The checker's answer about a file for a letter.
+    ///
+    /// The sender's page is told, so the file shows as ready or refused; then
+    /// any letter that was waiting on it goes, or is not sent at all.
+    pub(crate) fn mail_scanned(&mut self, token: &str, verdict: crate::scan::Verdict) {
+        let Some(staged) = self.mail.as_mut().and_then(|m| m.staged.get_mut(token)) else {
+            return;
+        };
+        staged.check = match verdict {
+            crate::scan::Verdict::Clean => Check::Clean,
+            crate::scan::Verdict::Infected(name) => Check::Refused(format!("the virus checker found {name} in it.")),
+            crate::scan::Verdict::Failed(_) => Check::Refused("the virus checker could not read it.".into()),
+        };
+        let (owner, name, check) = (staged.owner, staged.name.clone(), staged.check.clone());
+        let (state, reason) = match &check {
+            Check::Clean => ("clean", String::new()),
+            Check::Refused(why) => ("refused", why.clone()),
+            Check::Checking => ("checking", String::new()),
+        };
+        let event = serde_json::json!({
+            "type": "mail_attachment", "token": token, "name": name, "state": state, "reason": reason,
+        });
+        for session in self.presence.sessions_for(owner).to_vec() {
+            if self.browsers.contains(&session.id) {
+                self.send_event(session.id, event.clone());
+            }
+        }
+        self.settle_held();
+    }
+
+    /// Send, or give up on, every held letter whose files are all decided.
+    fn settle_held(&mut self) {
+        let held = std::mem::take(&mut self.mail_held);
+        for letter in held {
+            let checks: Vec<(String, Option<Check>)> = letter
+                .tokens
+                .iter()
+                .map(|t| {
+                    let staged = self.mail.as_ref().and_then(|m| m.staged.get(t));
+                    (staged.map(|s| s.name.clone()).unwrap_or_default(), staged.map(|s| s.check.clone()))
+                })
+                .collect();
+            let refused = checks.iter().find_map(|(name, check)| match check {
+                Some(Check::Refused(why)) => Some(format!("\"{name}\" was refused: {why}")),
+                None => Some("one of its files is no longer there".to_string()),
+                _ => None,
+            });
+            if let Some(why) = refused {
+                let said = format!("Your message \"{}\" was not sent: {why}", letter.subject);
+                for token in &letter.tokens {
+                    if let Some(mail) = self.mail.as_mut() {
+                        mail.unstage(token);
+                    }
+                }
+                self.show_dialog(letter.who, "", &said);
+                continue;
+            }
+            if checks.iter().any(|(_, c)| *c == Some(Check::Checking)) {
+                self.mail_held.push(letter);
+                continue;
+            }
+            let (who, subject) = (letter.who, letter.subject.clone());
+            match self.deliver_held(letter) {
+                Ok(()) => self.send_text(who, &format!("Your message \"{subject}\" has been sent.")),
+                Err(why) => self.show_dialog(who, "", &format!("Your message \"{subject}\" was not sent: {why}")),
+            }
+        }
     }
 
     /// Somebody has a new letter. Told now if they are here; if they are not,
@@ -280,7 +434,7 @@ impl Hub {
                 self.push_views();
                 Some(self.mail_event(who, folder, None))
             }
-            Ask::Send { to, subject, body } => match self.send_mail(who, &to, &subject, &body) {
+            Ask::Send { to, subject, body, attachments } => match self.send_mail(who, &to, &subject, &body, &attachments) {
                 Ok(said) => {
                     let mut event = self.mail_event(who, Folder::Sent, None);
                     event["sent"] = serde_json::json!(said);
@@ -371,12 +525,16 @@ impl Hub {
                     lines.push(if attachment.gone_at.is_some() {
                         format!("[{} — removed]", attachment.name)
                     } else {
-                        format!("[attached: {} — open Messages on the desktop to download it]", attachment.name)
+                        format!(
+                            "[attached: {} ({}) — open Messages on the desktop to download it]",
+                            attachment.name,
+                            crate::media::bytes_in_words(attachment.size as usize)
+                        )
                     });
                 }
                 lines
             }
-            MailAsk::Send { to, subject, body } => match self.send_mail(who, &to, &subject, &body) {
+            MailAsk::Send { to, subject, body } => match self.send_mail(who, &to, &subject, &body, &[]) {
                 Ok(said) | Err(said) => vec![said],
             },
             MailAsk::Reply { n, body } => {
@@ -392,7 +550,7 @@ impl Hub {
                 } else {
                     format!("Re: {}", letter.subject)
                 };
-                match self.send_mail(who, &to, &subject, &body) {
+                match self.send_mail(who, &to, &subject, &body, &[]) {
                     Ok(said) | Err(said) => vec![said],
                 }
             }
@@ -416,6 +574,14 @@ impl Hub {
             return;
         }
         mail.last_swept = now;
+        // Files uploaded for a letter that was never sent. Any letter still
+        // held for its checks keeps what it names.
+        let held: Vec<String> = self.mail_held.iter().flat_map(|h| h.tokens.clone()).collect();
+        for token in mail.stale(now - STAGED_SECS) {
+            if !held.contains(&token) {
+                mail.unstage(&token);
+            }
+        }
         let gone = mail.expire(now);
         if gone > 0 {
             tracing::info!(gone, "attachments past their time were removed");
@@ -429,4 +595,117 @@ pub fn is_messages(world: &crate::db::world::World, id: Dbref) -> bool {
         && world
             .attr_value(id, "VIEW")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case(VIEW))
+}
+
+/// The world's half of `POST /mail/attach`: keep a file aside for a letter and
+/// have it checked. Runs on a blocking task, taking the lock twice and not
+/// holding it while the bytes are written.
+pub fn answer_attach(hub: &crate::net::Shared, who: Dbref, name: &str, bytes: Vec<u8>) -> Reply {
+    let refused = |message: String| Reply::Refused { message };
+    let (files, settings) = {
+        let Ok(hub) = hub.lock() else { return Reply::Away };
+        let (Some(mail), Some(scanner)) = (hub.mail.as_ref(), hub.scanner.as_ref()) else {
+            return refused("Files cannot be sent with letters here.".into());
+        };
+        if !scanner.configured() {
+            return refused(
+                "Files cannot be sent with letters here: there is nothing to check them for viruses.".into(),
+            );
+        }
+        if hub.is_guest(who) || !crate::perm::may_run(&hub.world, who, "@mail") {
+            return refused("You cannot send messages.".into());
+        }
+        let settings = hub.mail_settings.clone();
+        if bytes.is_empty() {
+            return refused("That file is empty.".into());
+        }
+        if bytes.len() > settings.max_attachment_bytes {
+            return refused(format!(
+                "That file is {}, and the most a letter's file may be is {}.",
+                crate::media::bytes_in_words(bytes.len()),
+                crate::media::bytes_in_words(settings.max_attachment_bytes)
+            ));
+        }
+        let (count, size) = mail.staged_by(who);
+        if count >= settings.max_attachments {
+            return refused(format!("A letter may carry {} files at most.", settings.max_attachments));
+        }
+        if size + bytes.len() as u64 > settings.max_letter_bytes as u64 {
+            return refused(format!(
+                "That would make {} of files, and a letter may carry {} in all.",
+                crate::media::bytes_in_words(size as usize + bytes.len()),
+                crate::media::bytes_in_words(settings.max_letter_bytes)
+            ));
+        }
+        (mail.files.clone(), settings)
+    };
+    let _ = settings;
+
+    let hash = match files.put(&bytes) {
+        Ok(hash) => hash,
+        Err(e) => {
+            tracing::error!("a letter's file could not be kept: {e:#}");
+            return refused("The file could not be kept. Try again in a moment.".into());
+        }
+    };
+    let content_type = crate::net::transfer::kind_of(&bytes).unwrap_or_else(|| "application/octet-stream".into());
+    let size = bytes.len() as u64;
+    drop(bytes);
+
+    let Ok(mut hub) = hub.lock() else { return Reply::Away };
+    let name = crate::net::transfer::clean_name(name);
+    let Some(mail) = hub.mail.as_mut() else { return Reply::Away };
+    let token = mail.stage(Staged {
+        owner: who,
+        name: name.clone(),
+        size,
+        content_type,
+        hash: hash.clone(),
+        check: Check::Checking,
+        at: crate::mail::now(),
+    });
+    let request = crate::scan::Request {
+        id: format!("mail:{token}"),
+        store: files,
+        hash,
+        picture: false,
+        limits: crate::media::Limits::default(),
+    };
+    if !hub.scanner.as_ref().is_some_and(|s| s.send(request)) {
+        if let Some(mail) = hub.mail.as_mut() {
+            mail.unstage(&token);
+        }
+        return refused("The virus checker is busy. Try again in a minute.".into());
+    }
+    Reply::Uploaded {
+        body: serde_json::json!({ "token": token, "name": name, "size": size }).to_string(),
+    }
+}
+
+/// The world's half of `/mail/<letter>/file/<n>`: a file from a letter, for
+/// the owner of that copy and nobody else, and only while it is kept.
+pub fn answer_file(hub: &crate::net::Shared, viewer: Dbref, letter: &str, n: usize, span: Option<Span>) -> Reply {
+    let (errand, name) = {
+        let Ok(hub) = hub.lock() else { return Reply::Away };
+        let Some(mail) = hub.mail.as_ref() else { return Reply::NotFound };
+        let Some(attachment) = mail.get(viewer, letter).and_then(|l| l.attachments.get(n)) else {
+            return Reply::NotFound;
+        };
+        let Some(hash) = attachment.blob.as_deref().and_then(crate::db::blob::BlobHash::parse) else {
+            return Reply::NotFound;
+        };
+        (
+            crate::net::pictures::Errand {
+                store: mail.files.clone(),
+                hash,
+                // Always a download: somebody else's file, never shown.
+                content_type: "application/octet-stream".into(),
+            },
+            attachment.name.clone(),
+        )
+    };
+    match crate::net::pictures::run_errand(Some(errand), span) {
+        Reply::Bytes { content_type, from, total, bytes, .. } => Reply::File { name, content_type, from, total, bytes },
+        other => other,
+    }
 }

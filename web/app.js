@@ -1676,6 +1676,12 @@ function makeApp(ctx, saved) {
             limits.maxAnimationBytes = message.upload.max_animation_bytes;
           }
         }
+        if (message.mail) {
+          mailLimits.files = !!message.mail.files;
+          mailLimits.maxAttachmentBytes = message.mail.max_attachment_bytes;
+          mailLimits.maxAttachments = message.mail.max_attachments;
+          mailLimits.maxLetterBytes = message.mail.max_letter_bytes;
+        }
         // Whether a face takes a file, which is whether anything on the
         // server is there to check one for viruses.
         transferLimits.enabled = !!(message.transfer && message.transfer.enabled);
@@ -1721,6 +1727,11 @@ function makeApp(ctx, saved) {
       case "mail":
         showMail(message);
         break;
+      case "mail_attachment": {
+        const upload = mailUploads.get(message.token);
+        if (upload) upload.settle(message.state, message.reason);
+        break;
+      }
       case "mail_arrived":
         // Kept up to date while it is open; the badge takes care of itself.
         if (windows.has(MAIL)) {
@@ -5731,6 +5742,11 @@ have a description written";
 
   const MAIL = "mail";
   const MAIL_COMPOSE = "mail-compose";
+  /** Whether a letter can carry files here, and how many and how large. */
+  const mailLimits = { files: false, maxAttachmentBytes: 0, maxAttachments: 0, maxLetterBytes: 0 };
+  /** Files uploaded for the letter being written, by token, so the checker's
+   *  answer can find the chip it belongs to. */
+  const mailUploads = new Map();
   /** The last word from the server about this person's mail. */
   let mailState = null;
 
@@ -5944,6 +5960,113 @@ have a description written";
     text.value = start.body || "";
     sheet.appendChild(text);
 
+    // Files, when this server can check them. Each goes up the moment it is
+    // chosen, so it is being checked while the letter is still being written.
+    const attached = [];
+    if (mailLimits.files) {
+      const files = document.createElement("div");
+      files.className = "mail-files mail-attaching";
+      const pick = document.createElement("input");
+      pick.type = "file";
+      pick.multiple = true;
+      pick.hidden = true;
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "value-key";
+      add.textContent = "Attach files";
+      add.addEventListener("click", function () {
+        pick.click();
+      });
+      pick.addEventListener("change", function () {
+        for (const file of Array.from(pick.files || [])) attachFile(file);
+        pick.value = "";
+      });
+      const limit = document.createElement("span");
+      limit.className = "mail-hint";
+      limit.textContent =
+        "Up to " + mailLimits.maxAttachments + " files, " + inWords(mailLimits.maxAttachmentBytes) +
+        " each. They are checked for viruses, and kept for two weeks.";
+      files.append(add, pick, limit);
+      sheet.appendChild(files);
+
+      function attachFile(file) {
+        const live = attached.filter(function (a) { return a.state !== "refused"; });
+        const total = live.reduce(function (sum, a) { return sum + a.size; }, 0);
+        let refused = "";
+        if (live.length >= mailLimits.maxAttachments) {
+          refused = "A letter may carry " + mailLimits.maxAttachments + " files at most.";
+        } else if (file.size > mailLimits.maxAttachmentBytes) {
+          refused = '"' + file.name + '" is ' + inWords(file.size) + ", and the most is " +
+            inWords(mailLimits.maxAttachmentBytes) + ".";
+        } else if (total + file.size > mailLimits.maxLetterBytes) {
+          refused = "That would be more than " + inWords(mailLimits.maxLetterBytes) + " of files in one letter.";
+        }
+        if (refused) {
+          showDialog({ text: refused });
+          return;
+        }
+        const entry = { token: null, name: file.name, size: file.size, state: "sending" };
+        attached.push(entry);
+        const chip = document.createElement("span");
+        chip.className = "mail-file mail-sending";
+        const label = document.createElement("span");
+        const drop = document.createElement("button");
+        drop.type = "button";
+        drop.className = "mail-file-drop";
+        drop.textContent = "×";
+        drop.setAttribute("aria-label", "Remove " + file.name);
+        drop.addEventListener("click", function () {
+          attached.splice(attached.indexOf(entry), 1);
+          if (entry.token) mailUploads.delete(entry.token);
+          chip.remove();
+        });
+        chip.append(label, drop);
+        files.insertBefore(chip, add);
+        entry.settle = function (state, reason) {
+          entry.state = state;
+          chip.className = "mail-file mail-" + state;
+          label.textContent =
+            file.name + " — " +
+            (state === "sending" ? "sending…" : state === "checking" ? "checking…" :
+              state === "clean" ? inWords(file.size) : "refused: " + reason);
+        };
+        entry.settle("sending");
+        fetch("/mail/attach?name=" + encodeURIComponent(file.name), {
+          method: "POST",
+          body: file,
+          credentials: "same-origin",
+        })
+          .then(function (response) {
+            return response.json().then(function (body) {
+              return { ok: response.ok, body: body };
+            });
+          })
+          .then(function (result) {
+            if (!result.ok) {
+              entry.settle("refused", result.body.error || "it could not be sent");
+              return;
+            }
+            entry.token = result.body.token;
+            mailUploads.set(entry.token, entry);
+            // The answer may already have come; if not, it is on its way.
+            if (entry.state === "sending") entry.settle("checking");
+          })
+          .catch(function () {
+            entry.settle("refused", "it could not be sent");
+          });
+      }
+      made.panel.addEventListener("dragover", function (event) {
+        event.preventDefault();
+      });
+      made.panel.addEventListener("drop", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        for (const file of Array.from((event.dataTransfer && event.dataTransfer.files) || [])) {
+          attachFile(file);
+        }
+      });
+    }
+
     const keys = document.createElement("div");
     keys.className = "value-keys";
     const cancel = document.createElement("button");
@@ -5964,9 +6087,22 @@ have a description written";
         to.focus();
         return;
       }
+      if (attached.some(function (a) { return a.state === "sending"; })) {
+        showDialog({ text: "A file is still on its way. Send again in a moment." });
+        return;
+      }
       // Stays open until the server says it went, so a refusal — a name it
-      // does not know — leaves what was written where it can be fixed.
-      mailAsk("send", { to: to.value, subject: subject.value, body: text.value });
+      // does not know — leaves what was written where it can be fixed. Files
+      // still being checked go with it: the server holds the letter until
+      // they have been.
+      mailAsk("send", {
+        to: to.value,
+        subject: subject.value,
+        body: text.value,
+        attachments: attached
+          .filter(function (a) { return a.token && a.state !== "refused"; })
+          .map(function (a) { return a.token; }),
+      });
     });
     made.body.appendChild(sheet);
     raise(made.panel);

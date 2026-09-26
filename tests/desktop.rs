@@ -1811,3 +1811,78 @@ fn something_said_can_be_changed_and_everybody_who_heard_it_is_told() {
     let refused = god.next_of("error", Duration::from_secs(5));
     assert_eq!(refused["text"], "It is too late to change that.");
 }
+
+fn attach(server: &Server, cookie: &str, name: &str, bytes: &[u8]) -> (String, Value) {
+    let (status, _, body) = exchange(
+        server,
+        &format!(
+            "POST /mail/attach?name={name} HTTP/1.1\r\nHost: localhost\r\n\
+             Connection: close\r\nCookie: {cookie}\r\n\
+             Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        ),
+        bytes,
+    );
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[test]
+fn a_letter_carries_a_checked_file_to_its_reader_and_an_infected_one_stops_it() {
+    let (server, _dir) = server_that_checks("mail-attach");
+    let (mut ada, _ada_ref, mut god, god_cookie) = two_desktops(&server);
+    let ada_cookie = log_in(&server, "Ada", "swordfish99");
+
+    let (status, body) = attach(&server, &ada_cookie, "notes.txt", b"plain words");
+    assert!(status.contains("200"), "{status} {body}\n{}", server.log());
+    let token = body["token"].as_str().expect("no token").to_string();
+    let checked = ada.next_of("mail_attachment", Duration::from_secs(15));
+    assert_eq!(checked["state"], "clean", "{checked}");
+
+    ada.send_raw(serde_json::json!({
+        "type": "mail", "act": "send", "to": "God", "subject": "Notes",
+        "body": "see attached", "attachments": [token],
+    }));
+    let sent = ada.next_of("mail", Duration::from_secs(5));
+    assert!(sent["sent"].as_str().unwrap_or_default().contains("was sent to God"), "{sent}");
+
+    god.send_raw(serde_json::json!({ "type": "mail", "act": "list" }));
+    let inbox = god.next_of("mail", Duration::from_secs(5));
+    let letter = inbox["letters"][0].clone();
+    assert_eq!(letter["subject"], "Notes");
+    assert_eq!(letter["attachments"], 1);
+    let id = letter["id"].as_str().unwrap().to_string();
+
+    let (status, head, file) = get(&server, &god_cookie, &format!("/mail/{id}/file/0"));
+    assert!(status.contains("200"), "{status}|{head}");
+    assert_eq!(file, b"plain words");
+    assert!(head.to_lowercase().contains("content-disposition: attachment"), "{head}");
+    // Ada's cookie on God's copy is nobody's business.
+    let (status, _, _) = get(&server, &ada_cookie, &format!("/mail/{id}/file/0"));
+    assert!(status.contains("404"), "{status}");
+
+    // An infected file: the letter does not go, and Ada is told.
+    let (status, body) = attach(&server, &ada_cookie, "bad.txt", b"GOM-TEST-INFECTED");
+    assert!(status.contains("200"), "{status} {body}");
+    let token = body["token"].as_str().unwrap().to_string();
+    ada.send_raw(serde_json::json!({
+        "type": "mail", "act": "send", "to": "God", "subject": "Bad",
+        "body": "x", "attachments": [token],
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut told = String::new();
+    while Instant::now() < deadline && told.is_empty() {
+        let Some(event) = ada.next(deadline.saturating_duration_since(Instant::now())) else {
+            continue;
+        };
+        let text = event["text"].as_str().unwrap_or_default();
+        if (event["type"] == "error" || event["type"] == "dialog")
+            && (text.contains("not sent") || text.contains("cannot be sent"))
+        {
+            told = text.to_string();
+        }
+    }
+    assert!(told.contains("bad.txt"), "Ada was not told why: {told:?}");
+    god.send_raw(serde_json::json!({ "type": "mail", "act": "list" }));
+    let inbox = god.next_of("mail", Duration::from_secs(5));
+    assert_eq!(inbox["letters"].as_array().unwrap().len(), 1, "the infected letter arrived");
+}

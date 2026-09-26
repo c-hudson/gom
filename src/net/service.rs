@@ -233,6 +233,12 @@ impl WorldEars for Service {
                 name,
                 bytes,
             } => crate::net::transfer::answer_transfer(&self.hub, who, to, &name, bytes),
+            Call::MailAttach { who, name, bytes } => {
+                crate::net::mailroom::answer_attach(&self.hub, who, &name, bytes)
+            }
+            Call::MailFile { viewer, letter, n, span } => {
+                crate::net::mailroom::answer_file(&self.hub, viewer, &letter, n, span)
+            }
             Call::TransferGet {
                 viewer,
                 transfer,

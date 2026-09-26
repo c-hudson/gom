@@ -859,6 +859,47 @@ Adding this feature added routes to the gate and a new kind of message between
 the gate and the world, so the build it arrived in needs a full restart, not
 `@reload`.
 
+## Messages
+
+Letters for people who are not here. **Messages** is on everybody's shortcut
+bar, and a red count on it says how many are unread. Write to anybody with a
+character, connected or not: they are told the moment it arrives if they are
+here, and told how many are waiting when they next log in. Right-click
+somebody's icon for "Send a message".
+
+A letter has a subject, a body and up to five files, 25 MB each and 50 MB in
+all. Files are checked for viruses by the same checker as files sent between
+people (`[transfer] command`), and a letter waits until its files have passed.
+If one fails, the letter is not sent and the sender is told which file. With
+no checker configured, letters still go; files do not. **Files are kept for two
+weeks**, then removed; the letter stays, with a note at the end saying what
+was removed and when.
+
+To everybody holding a profile, write `@builder` (or any profile's name) in the
+To line. Only somebody allowed `@wall` may. Guests have no mailbox. One person
+may send 20 letters in ten minutes. A mailbox holds 500 letters; past that the
+oldest letters already read go, never unread ones.
+
+From a terminal:
+
+```
+@mail                          # your inbox; * marks unread
+@mail 3                        # read one
+@mail Ada, Bob=Tea/Four o'clock?   # send: names=subject/text
+@mail/reply 3=Yes.             # answer one
+@mail/delete 3
+@mail/sent                     # what you have sent
+```
+
+A terminal sees a letter's files by name and is told to open the desktop to
+download them.
+
+Letters are kept as files under `data/mail/`, not in the world: the journal
+records the whole of an attribute on every change, so a mailbox in one would
+be copied into it twice for every letter. This build added two kinds of
+message between the gate and the world, so it needs a full restart, not
+`@reload`.
+
 ## Doom
 
 There is a Doom in Limbo, beside the Media Player. Double-click it and start a
@@ -1183,6 +1224,12 @@ would be worse than none, because it would look ready.
 | `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
 | `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |
 | `transfer.outstanding_per_sender` | 3 | files one person may have checking or waiting |
+| `mail.mailbox_cap` | 500 | letters one person may hold |
+| `mail.attachment_days` | 14 | days a letter's files are kept |
+| `mail.max_attachment_bytes` | 25 MB | the most one file may weigh |
+| `mail.max_attachments` | 5 | files per letter |
+| `mail.max_letter_bytes` | 50 MB | all of one letter's files together |
+| `mail.per_ten_minutes` | 20 | letters one person may send in ten minutes |
 | `doom.wad` | `data/doom/freedoom2.wad` | Doom's game data; `fetch-art --doom` puts Freedoom here |
 | `doom.fps` | 35 | pictures a second sent to each player and watcher |
 | `doom.skill` | 3 | 1 to 5, as Doom's own menu counts them |

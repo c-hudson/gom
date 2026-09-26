@@ -326,7 +326,7 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 45 — Messages
 - [x] 45.1 Letters that wait: the store, groups, @mail, and being told
 - [x] 45.2 The Messages window
-- [ ] 45.3 Attachments, checked, and taken away after two weeks
+- [x] 45.3 Attachments, checked, and taken away after two weeks
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5253,3 +5253,36 @@ the chore may outlive the reload that rebuilds it.
   came pre-filled and quoted, and Ada got her badge. "Nobody" was refused by
   name with the draft kept. On a phone the window opens from 8 to 367 pixels
   of 390.
+- 45.3: A file goes up the moment it is chosen, to `POST /mail/attach`. It is
+  kept aside under a token (`Staged`, in memory, not saved: a letter still
+  being written does not outlive the world) and handed to the virus checker
+  the transfers use. The checker's answers come back on one channel for both,
+  told apart by an id of `mail:<token>`. The page hears each file's verdict and
+  shows it on the file's chip.
+- 45.3: Sending checks that every file is the sender's and not refused, and
+  that there are few and small enough, before the rate limit is spent. If all
+  have passed, the letter goes. If any is still being checked, the letter is
+  held, with everything about it already settled, and goes when they have all
+  passed. If one fails, the letter is not sent at all, and the sender is told
+  in a window which file and what the checker said. Files put aside and never
+  sent go after an hour.
+- 45.3: `/mail/<letter>/file/<n>` is for the owner of that copy and nobody
+  else, always as a download, with the headers a file sent between people has
+  (`nosniff`, a sandbox, no caching). Ranges work, through the same errand the
+  pictures and transfers use.
+- 45.3: Two new calls from the gate to the world, `MailAttach` (its bytes in
+  the frame's body, like `Transfer`) and `MailFile`. `protocol::VERSION` is 6:
+  a full restart, not `@reload`.
+- 45.3: Not done from the plan: a picture sent by letter is not shown in the
+  page's viewer, only downloaded, and a terminal is not sent a link to a
+  letter's file even with `web.public_url` set. It is told the name and size
+  and to open the desktop. Both are small to add on the transfer's pattern.
+- 45.3: Tested end to end with the stand-in checker. Ada attached a file,
+  heard it pass, and sent it. God downloaded exactly what was sent, as an
+  attachment, and Ada's cookie on God's copy was a 404. An infected file
+  stopped its letter, with Ada told the file's name. In two browsers, a file
+  chosen in the compose window went up, was checked, and showed its size with
+  a way to remove it; God's list showed the paperclip, and the file came down
+  as `report.txt`. Separately, a letter sent while its file was still being
+  checked arrived once the file passed, and one whose second file failed did
+  not arrive at all.

@@ -26,7 +26,7 @@ use crate::net::Wire;
 /// symptom is a button that does nothing and a question that times out thirty
 /// seconds later. Refusing the handshake is the only place a mismatch can be
 /// reported as what it is.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Which side of the world a connection is on.
 ///
@@ -261,6 +261,26 @@ pub enum Call {
         #[serde(skip)]
         bytes: Vec<u8>,
     },
+    /// A file to go with a letter, to be checked before it can.
+    ///
+    /// Kept aside until the letter is sent; see [`crate::mail`].
+    MailAttach {
+        who: Dbref,
+        /// What the sender's machine called it. Only ever a name to show.
+        #[serde(default)]
+        name: String,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// A file that came with a letter, for the owner of that copy only.
+    MailFile {
+        viewer: Dbref,
+        /// `letter` rather than `id`, for the reason `TransferGet` says.
+        letter: String,
+        n: usize,
+        #[serde(default)]
+        span: Option<Span>,
+    },
     /// A file somebody has been sent, or the copy of it made for looking at.
     ///
     /// Named by the transfer's id, which is random and says nothing about
@@ -482,6 +502,10 @@ impl ToWorld {
                 call: Call::Transfer { bytes, .. },
                 ..
             } => std::mem::take(bytes),
+            ToWorld::Ask {
+                call: Call::MailAttach { bytes, .. },
+                ..
+            } => std::mem::take(bytes),
             _ => Vec::new(),
         };
         Ok(Parts {
@@ -503,6 +527,10 @@ impl ToWorld {
             } => *body = parts.body,
             ToWorld::Ask {
                 call: Call::Transfer { bytes, .. },
+                ..
+            } => *bytes = parts.body,
+            ToWorld::Ask {
+                call: Call::MailAttach { bytes, .. },
                 ..
             } => *bytes = parts.body,
             _ => {}
@@ -566,6 +594,25 @@ mod tests {
 
     fn there_and_back_to_gate(message: ToGate) -> ToGate {
         ToGate::decode(message.encode().expect("encodes")).expect("decodes")
+    }
+
+    #[test]
+    fn a_letters_file_crosses_in_the_body_and_its_fetch_by_name() {
+        let bytes = vec![7u8; 5000];
+        let there = ToWorld::Ask {
+            id: 3,
+            call: Call::MailAttach { who: Dbref::new(5), name: "a.pdf".into(), bytes: bytes.clone() },
+        };
+        let parts = there.clone().encode().unwrap();
+        assert_eq!(parts.body, bytes);
+        assert!(parts.head.len() < 200, "the file went in the head");
+        assert_eq!(ToWorld::decode(parts).unwrap(), there);
+
+        let fetch = ToWorld::Ask {
+            id: 4,
+            call: Call::MailFile { viewer: Dbref::new(5), letter: "abc".into(), n: 1, span: None },
+        };
+        assert_eq!(there_and_back_to_world(fetch.clone()), fetch);
     }
 
     #[test]

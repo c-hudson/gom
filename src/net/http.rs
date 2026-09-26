@@ -233,6 +233,15 @@ pub fn router(state: AppState) -> Router {
             )),
         )
         .route("/transfer/{id}/file", get(transfer_file))
+        // A file for a letter, and a file from one. The world decides who may,
+        // and checks every file before it can be sent.
+        .route(
+            "/mail/attach",
+            post(mail_attach).layer(axum::extract::DefaultBodyLimit::max(
+                state.config.mail.max_attachment_bytes + 64 * 1024,
+            )),
+        )
+        .route("/mail/{letter}/file/{n}", get(mail_file))
         .route("/transfer/{id}/view", get(transfer_view))
         // Doom's sound effects, out of the game data. The gate's alone: the
         // game runs there, and the world has never heard of a WAD.
@@ -1824,6 +1833,53 @@ async fn transfer_upload(
             "The world is restarting. Try that again in a moment.",
         ),
     }
+}
+
+/// A file uploaded to go with a letter, before the letter is sent.
+async fn mail_attach(
+    State(state): State<AppState>,
+    Query(query): Query<TransferQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
+    };
+    let reply = state
+        .link
+        .ask(Call::MailAttach { who, name: query.name, bytes: body.to_vec() })
+        .await;
+    match reply {
+        Reply::Uploaded { body } => {
+            (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
+        Reply::Refused { message } => picture_error(StatusCode::BAD_REQUEST, &message),
+        _ => picture_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The world is restarting. Try that again in a moment.",
+        ),
+    }
+}
+
+/// A file from a letter, for whoever owns that copy of it. Always a download,
+/// with the same headers a file sent between people goes out with.
+async fn mail_file(
+    State(state): State<AppState>,
+    UrlPath((letter, n)): UrlPath<(String, usize)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(viewer) = requester(&state, &headers) else {
+        return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
+    };
+    if !crate::mail::valid_id(&letter) {
+        return (StatusCode::NOT_FOUND, "There is no such file.").into_response();
+    }
+    let asked = wanted_span(&headers);
+    let reply = state
+        .link
+        .ask(Call::MailFile { viewer, letter, n, span: asked })
+        .await;
+    transfer_response(reply, asked.is_some(), false)
 }
 
 /// A file somebody was sent and has accepted.

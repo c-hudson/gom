@@ -56,6 +56,31 @@ pub struct Attachment {
     pub gone_at: Option<i64>,
 }
 
+/// Where a file on its way into a letter has got to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Checking,
+    Clean,
+    /// Refused, and why, in words for the sender.
+    Refused(String),
+}
+
+/// A file uploaded for a letter that has not been sent yet.
+///
+/// Held in memory only. A letter being written does not survive the world
+/// being replaced — the page is told the upload is gone and can make it again
+/// — and a file nothing names is cleared away the next time the store opens.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    pub owner: Dbref,
+    pub name: String,
+    pub size: u64,
+    pub content_type: String,
+    pub hash: BlobHash,
+    pub check: Check,
+    pub at: i64,
+}
+
 /// One copy of one letter, in one person's mailbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Letter {
@@ -132,6 +157,8 @@ pub struct Mail {
     pub limits: Limits,
     /// When attachments were last looked at for their age.
     pub last_swept: i64,
+    /// Files uploaded for letters not yet sent, by the token the page holds.
+    pub staged: HashMap<String, Staged>,
 }
 
 impl Mail {
@@ -166,6 +193,7 @@ impl Mail {
             letters,
             limits,
             last_swept: 0,
+            staged: HashMap::new(),
         };
         // Files no letter names: a send cut off between the file and the
         // letters, or letters deleted by hand. Nobody can ever open them.
@@ -183,6 +211,65 @@ impl Mail {
         self.letters
             .values()
             .any(|l| l.attachments.iter().any(|a| a.blob.as_deref() == Some(hash)))
+            || self.staged.values().any(|s| s.hash.as_str() == hash)
+    }
+
+    /// Put a file aside for a letter, under a new token.
+    pub fn stage(&mut self, staged: Staged) -> String {
+        let token = new_id();
+        self.staged.insert(token.clone(), staged);
+        token
+    }
+
+    /// Files one person has put aside and not yet sent: how many, and how much.
+    pub fn staged_by(&self, owner: Dbref) -> (usize, u64) {
+        self.staged
+            .values()
+            .filter(|s| s.owner == owner)
+            .fold((0, 0), |(n, size), s| (n + 1, size + s.size))
+    }
+
+    /// Let go of a file put aside, and its bytes if nothing else has them.
+    pub fn unstage(&mut self, token: &str) -> Option<Staged> {
+        let staged = self.staged.remove(token)?;
+        if !self.uses(staged.hash.as_str()) {
+            let _ = self.files.purge(&staged.hash);
+        }
+        Some(staged)
+    }
+
+    /// Turn files put aside into a letter's attachments. Every one must be
+    /// this person's and must have passed; otherwise nothing is taken.
+    pub fn attach(&mut self, owner: Dbref, tokens: &[String]) -> Result<Vec<Attachment>, String> {
+        for token in tokens {
+            match self.staged.get(token) {
+                Some(s) if s.owner == owner && s.check == Check::Clean => {}
+                Some(s) if s.owner == owner => {
+                    return Err(format!("\"{}\" has not been checked yet.", s.name));
+                }
+                _ => return Err("One of the files is no longer there. Attach it again.".into()),
+            }
+        }
+        Ok(tokens
+            .iter()
+            .filter_map(|token| self.staged.remove(token))
+            .map(|s| Attachment {
+                name: s.name,
+                size: s.size,
+                content_type: s.content_type,
+                blob: Some(s.hash.as_str().to_string()),
+                gone_at: None,
+            })
+            .collect())
+    }
+
+    /// Files put aside and never sent, older than `before`.
+    pub fn stale(&self, before: i64) -> Vec<String> {
+        self.staged
+            .iter()
+            .filter(|(_, s)| s.at < before)
+            .map(|(token, _)| token.clone())
+            .collect()
     }
 
     fn save(&self, letter: &Letter) -> anyhow::Result<()> {
