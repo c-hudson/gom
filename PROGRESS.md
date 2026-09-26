@@ -320,6 +320,9 @@ the chore may outlive the reload that rebuilds it.
 - [x] 43.4 A window to play it in
 - [x] 43.5 Sound effects, heard from where each player stands
 
+## Phase 44 — Pictures that move
+- [x] 44.1 Animated GIFs stay animated, in their windows and on their icons
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -5146,3 +5149,42 @@ the chore may outlive the reload that rebuilds it.
 - 43.5: Checked in two browsers: Ada fired four shots, and both Ada and God
   (watching her) played four pistol samples of half a second each. With the
   sound turned off, Ada played none. Without a cookie a sample is refused.
+- 44.1: Asked for: animated GIFs. Decided with the owner: they move in the
+  picture window and on the icon, not as a background. Limits are 8 MB, 480
+  pixels and 300 frames.
+- 44.1: Every upload used to keep only its first frame. `media::derive` now
+  sends a GIF with more than one frame, for anything but a background, to
+  `derive_animation`. The file is refused before any decoding if it has too
+  many bytes, too many frames, a canvas over the pixel limit, or too much of
+  both together. The frame count and size are read by walking the GIF's own
+  blocks, because the decoder's count costs decoding every frame. Then each
+  frame is decoded, shrunk and written into a new GIF, one at a time, so 300
+  frames take the memory of one. The blur and a still poster, used by the
+  describer, come from the first frame. `_PIC_TYPE` gains `image/gif`, and
+  `_PIC_POSTER` is a blob the orphan sweep and removal both know about.
+- 44.1: `image`'s own GIF encoder writes every frame whole, on top of the
+  last. That made a 3.1 MB upload into 8.5 MB, and it would have smeared
+  anything see-through, because a transparent pixel showed the frame before.
+  The `gif` crate is now used directly: each opaque frame is cropped to what
+  changed, with unchanged pixels inside the box made transparent. A frame
+  that is itself see-through is written whole and cleared once shown.
+  "Unchanged" means within six levels of what is on screen, because frames
+  with their own palettes give an unmoving background slightly different
+  colours every time.
+- 44.1: Measured, not guessed: shrinking a frame smoothly turns its 256
+  colours into thousands, which then have to be quantised back down, slowly
+  and lossily. On 300 frames of 500 pixels that took 8 s and made 8.5 MB;
+  nearest neighbour took 3.4 s and made 3.7 MB. Animations are shrunk by
+  nearest neighbour.
+- 44.1: The first test fixture, 400 frames at 700 pixels, took more than ten
+  minutes to make in a test build. The work limit became a field on `Limits`
+  so a test can trip it with a tiny file.
+- 44.1: The page never draws a GIF onto a canvas, which keeps one frame. It
+  sends the file as it is, or refuses one over 8 MB with a reason. A GIF
+  dropped as a background, which the browser has not shrunk, is allowed the
+  animation's byte limit and kept as its first frame. The Picture Editor
+  needed nothing: it sets zoom and focus and never redraws the pixels.
+- 44.1: In a browser: God made a Spinner and dropped a 24-frame GIF on it.
+  The picture and the thumbnail are both `image/gif` with 24 frames, the full
+  one 11 KB against 13 KB uploaded, and the icon on the desktop was different
+  in two screenshots taken a third of a second apart.

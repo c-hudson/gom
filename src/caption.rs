@@ -110,7 +110,12 @@ pub fn subject_of(world: &World, id: Dbref) -> Option<Subject> {
     // An uploaded picture first and regardless of which attribute shows it.
     // `_PIC_FULL` is the one place the bytes are recorded, so an object that
     // has one has exactly one.
-    if let Some(hash) = BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()) {
+    //
+    // An animation is described from its first frame, kept as a still for
+    // exactly this: a describer handed a GIF may read one frame or none.
+    if let Some(hash) = BlobHash::parse(object.attr_value("_PIC_POSTER").unwrap_or_default())
+        .or_else(|| BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()))
+    {
         return Some(Subject::Uploaded(hash));
     }
     // Then a sound, which only a jukebox has and which is described by a

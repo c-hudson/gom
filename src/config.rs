@@ -403,6 +403,14 @@ pub struct Web {
     /// This is the limit that protects the server, not the one above: a picture
     /// can be small on the wire and enormous once decoded.
     pub max_upload_pixels: u64,
+    /// The most an animated GIF may weigh. Its own number because an animation
+    /// is many pictures, and the picture limit holds few of them.
+    pub max_animation_bytes: usize,
+    /// Longest edge an animation is kept at. Every frame is stored and sent,
+    /// so this is smaller than a still's.
+    pub animation_edge: u32,
+    /// The most frames an animation may have.
+    pub max_animation_frames: usize,
     /// The most an uploaded sound may weigh.
     ///
     /// Its own number because a song is not a photograph: three minutes of
@@ -437,6 +445,9 @@ impl Default for Web {
             session_ttl_secs: 86_400,
             max_upload_bytes: 2 * 1024 * 1024,
             max_upload_pixels: 24_000_000,
+            max_animation_bytes: 8 * 1024 * 1024,
+            animation_edge: 480,
+            max_animation_frames: 300,
             max_upload_audio_bytes: 12 * 1024 * 1024,
             max_upload_video_bytes: 64 * 1024 * 1024,
             public_url: String::new(),
@@ -559,6 +570,10 @@ impl Config {
         crate::media::Limits {
             max_bytes: self.web.max_upload_bytes,
             max_pixels: self.web.max_upload_pixels,
+            max_animation_bytes: self.web.max_animation_bytes,
+            animation_edge: self.web.animation_edge,
+            max_frames: self.web.max_animation_frames,
+            ..crate::media::Limits::default()
         }
     }
 

@@ -557,6 +557,7 @@ impl Hub {
                     "max_bytes": config.web.max_upload_bytes,
                     "max_pixels": config.web.max_upload_pixels,
                     "largest_edge": crate::media::LARGEST_EDGE,
+                    "max_animation_bytes": config.web.max_animation_bytes,
                 },
                 // So the page can offer exactly the themes that exist, rather
                 // than keeping a list of its own that could drift from this one.
@@ -3536,6 +3537,10 @@ impl Hub {
                 .attr_value(about, "_SND_TYPE")
                 .unwrap_or("audio/mpeg")
                 .to_string(),
+            // An animation's first frame, which is always a PNG.
+            _ if !self.world.attr_value(about, "_PIC_POSTER").unwrap_or_default().is_empty() => {
+                "image/png".to_string()
+            }
             _ => self
                 .world
                 .attr_value(about, "_PIC_TYPE")

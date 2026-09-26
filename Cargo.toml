@@ -10,6 +10,10 @@ axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 crc32fast = "1.5.1"
 flate2 = "1.1.10"
+# The same GIF encoder `image` uses, used directly for animations: `image`'s
+# own writes every frame whole and over the last, which makes them large and
+# smears anything see-through.
+gif = { version = "0.14.1", features = ["color_quant"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 hyper = { version = "1.11.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["tokio", "server", "server-graceful", "service"] }

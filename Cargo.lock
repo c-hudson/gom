@@ -762,6 +762,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures-util",
+ "gif",
  "hyper",
  "hyper-util",
  "image",

@@ -2390,6 +2390,19 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_is_never_drawn_onto_a_canvas_before_it_is_sent() {
+        // A canvas keeps one frame. A GIF shrunk that way arrived at the
+        // server already still, and no rebuilding there could bring the rest
+        // of it back.
+        let js = asset("app.js");
+        let shrinking = body_of(&js, "function shrinkToFit(file) {");
+        let gif = shrinking.find("image/gif").expect("GIFs are not looked for");
+        let canvas = shrinking.find("createImageBitmap").expect("nothing is drawn at all");
+        assert!(gif < canvas, "a GIF reaches the canvas before it is turned away from it");
+        assert!(shrinking.contains("maxAnimationBytes"));
+    }
+
+    #[test]
     fn pictures_of_a_game_reach_the_desktop_as_bytes() {
         // Found in a browser, not by any test: the desktop handed `picture` to
         // the shell, but the module the shell imports did not pass it on, so

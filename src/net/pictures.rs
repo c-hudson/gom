@@ -500,6 +500,16 @@ fn keep(
     let blur = world
         .put_blob(derived.blur.clone())
         .map_err(|e| e.to_string())?;
+    // Only an animation has one. A still replacing an animation clears it, so
+    // nothing goes on describing a picture that is no longer there.
+    let poster = match &derived.poster {
+        Some(poster) => world
+            .put_blob(poster.clone())
+            .map_err(|e| e.to_string())?
+            .as_str()
+            .to_string(),
+        None => String::new(),
+    };
 
     // Someone who could already approve pictures has, in effect, approved this
     // one by uploading it.
@@ -516,6 +526,7 @@ fn keep(
         ("_PIC_FULL", full.as_str().to_string()),
         ("_PIC_THUMB", thumb.as_str().to_string()),
         ("_PIC_BLUR", blur.as_str().to_string()),
+        ("_PIC_POSTER", poster),
         ("_PIC_TYPE", derived.content_type.to_string()),
         ("_PIC_STATE", state.to_string()),
         ("_PIC_BY", who.to_string()),
@@ -576,11 +587,20 @@ fn served_to(
 
     let which = if want_thumb { "_PIC_THUMB" } else { "_PIC_FULL" };
     let hash = BlobHash::parse(object.attr_value(which).unwrap_or_default())?;
-    let content_type = match object.attr_value("_PIC_TYPE").unwrap_or_default() {
+    Some((hash, stored_type(object)))
+}
+
+/// What kind of file an object's full picture and thumbnail are.
+///
+/// One of the three this server writes, and nothing else: the attribute is
+/// the server's own, but what a browser is told should not be a string read
+/// back out of the world.
+fn stored_type(object: &crate::db::object::Object) -> &'static str {
+    match object.attr_value("_PIC_TYPE").unwrap_or_default() {
         "image/png" => "image/png",
+        "image/gif" => "image/gif",
         _ => "image/jpeg",
-    };
-    Some((hash, content_type))
+    }
 }
 
 /// Serve an object's picture, or the blurred stand-in for it.
@@ -717,10 +737,7 @@ pub fn answer_splash(hub: &crate::net::Hub, config: &crate::config::Config) -> R
         let Some(hash) = BlobHash::parse(object.attr_value("_PIC_FULL").unwrap_or_default()) else {
             return Reply::NotFound;
         };
-        let content_type = match object.attr_value("_PIC_TYPE").unwrap_or_default() {
-            "image/png" => "image/png",
-            _ => "image/jpeg",
-        };
+        let content_type = stored_type(object);
         return match hub.world.blobs().map(|store| store.get(&hash)) {
             Some(Ok(Some(bytes))) => Reply::Bytes {
                 content_type: content_type.to_string(),
@@ -834,7 +851,7 @@ pub fn remove(world: &mut crate::db::world::World, target: Dbref) -> Result<usiz
     let Some(object) = world.get(target) else {
         return Err(format!("There is no object {target}."));
     };
-    let hashes: Vec<BlobHash> = ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR"]
+    let hashes: Vec<BlobHash> = ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_PIC_POSTER"]
         .iter()
         .filter_map(|name| BlobHash::parse(object.attr_value(name).unwrap_or_default()))
         .collect();
@@ -860,7 +877,10 @@ pub fn remove(world: &mut crate::db::world::World, target: Dbref) -> Result<usiz
             removed += 1;
         }
     }
-    for name in ["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_PIC_STATE", "_PIC_TYPE", "_PIC_BY", "_PIC_AT"] {
+    for name in [
+        "_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_PIC_POSTER", "_PIC_STATE", "_PIC_TYPE", "_PIC_BY",
+        "_PIC_AT",
+    ] {
         world
             .set_attr_internal(target, name, "")
             .map_err(|e| e.to_string())?;
@@ -1391,6 +1411,62 @@ mod tests {
         w.set_attr_internal(thing, "_PIC_TYPE", "image/png").unwrap();
         let (_, content_type) = served_to(&w, ada, thing, false, false).unwrap();
         assert_eq!(content_type, "image/png");
+    }
+
+    /// A three-frame animated GIF, made the slow way but small.
+    fn little_animation() -> Vec<u8> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let mut out = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut out, 30);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for n in 0..3u8 {
+                let picture = image::RgbaImage::from_pixel(16, 16, image::Rgba([n * 80, 20, 200, 255]));
+                let delay = image::Delay::from_numer_denom_ms(100, 1);
+                encoder.encode_frame(image::Frame::from_parts(picture, 0, 0, delay)).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_animation_is_kept_as_one_and_its_blur_is_not() {
+        let (_dir, mut w, thing, ada, _vera) = scene("approved");
+        let derived =
+            media::derive(&little_animation(), media::Purpose::Picture, &media::Limits::default()).unwrap();
+        assert_eq!(derived.frames, 3);
+        // Kept by somebody who may moderate, so it is approved at once.
+        keep(&mut w, thing, Dbref::GOD, "PICTURE", &derived).unwrap();
+        for thumb in [false, true] {
+            let (_, content_type) = served_to(&w, ada, thing, thumb, false).unwrap();
+            assert_eq!(content_type, "image/gif", "thumb: {thumb}");
+        }
+        let poster = w.attr_value(thing, "_PIC_POSTER").unwrap_or_default().to_string();
+        assert!(!poster.is_empty(), "no poster was kept");
+        // Waiting to be approved, it is the still blur like anything else.
+        w.set_attr_internal(thing, "_PIC_STATE", "pending").unwrap();
+        let (_, content_type) = served_to(&w, ada, thing, false, false).unwrap();
+        assert_eq!(content_type, "image/jpeg");
+
+        // A still in its place takes the poster away with the animation.
+        let still = media::derive(&solid_png(), media::Purpose::Picture, &media::Limits::default()).unwrap();
+        keep(&mut w, thing, Dbref::GOD, "PICTURE", &still).unwrap();
+        assert_eq!(w.attr_value(thing, "_PIC_POSTER").unwrap_or_default(), "");
+
+        // And removing a picture removes its poster's file with it.
+        let animated = media::derive(&little_animation(), media::Purpose::Picture, &media::Limits::default()).unwrap();
+        keep(&mut w, thing, Dbref::GOD, "PICTURE", &animated).unwrap();
+        let poster = BlobHash::parse(w.attr_value(thing, "_PIC_POSTER").unwrap_or_default()).unwrap();
+        remove(&mut w, thing).unwrap();
+        assert!(w.blobs().unwrap().get(&poster).unwrap().is_none(), "the poster was left behind");
+    }
+
+    fn solid_png() -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9])))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
     }
 
     #[test]

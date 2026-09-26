@@ -143,6 +143,10 @@ impl Limits {
             media: crate::media::Limits {
                 max_bytes: config.transfer.max_bytes,
                 max_pixels: config.web.max_upload_pixels,
+                // A file sent to somebody is limited by what a file may weigh,
+                // animated or not.
+                max_animation_bytes: config.transfer.max_bytes,
+                ..config.media_limits()
             },
             public_url: config.web.public_url.trim().trim_end_matches('/').to_string(),
         }

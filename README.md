@@ -490,6 +490,26 @@ it is sent** rather than refused, which costs nothing in the stored result
 since the server was going to scale it anyway. The page is told the limits when
 it connects, so it can never disagree with the server about them.
 
+**Animated GIFs stay animated**, in the picture's window and on its icon. A
+room's background is kept still whatever it came as, because something moving
+behind everything all the time is tiring. An animation is rebuilt like any
+other picture: every frame is decoded and written into a new GIF with the
+timing it had, so comments and anything hidden in the file are gone. Only the
+part of each frame that changed is stored, so the result is usually no larger
+than what was uploaded. Frames are shrunk to fit 480 pixels, by nearest
+neighbour rather than smoothed. Smoothing turns a frame's 256 colours into
+thousands, which then have to be crushed back down slowly and lossily; in a
+measured 300-frame upload, nearest neighbour took 3.4 s against 8 s and made a
+file less than half the size.
+
+Limits: 8 MB and 300 frames, each frame within the pixel limit, and not too
+much of both at once (roughly 300 frames of 700 × 700). The browser never
+shrinks a GIF itself, since a canvas keeps only one frame; one over 8 MB is
+refused before it is sent. The blur shown until approval is still, since a
+blur that moved would give away some of what it hides. An icon whose animation
+would pass 1 MB stays still. An animation is described (`@caption`) from its
+first frame.
+
 ## Connect Four
 
 A game for two in room 2, written in GOMTalk like anything anybody else would
@@ -1156,6 +1176,9 @@ would be worse than none, because it would look ready.
 | `web.max_upload_bytes` | 2 MB | the most an upload may weigh |
 | `web.max_upload_pixels` | 24,000,000 | the limit that actually protects the server |
 | `web.public_url` | empty | this server's address from outside, for links sent as text |
+| `web.max_animation_bytes` | 8 MB | the most an animated GIF may weigh |
+| `web.animation_edge` | 480 | longest edge an animation is kept at |
+| `web.max_animation_frames` | 300 | the most frames an animation may have |
 | `transfer.command` | empty | the virus checker; empty means files cannot be sent |
 | `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
 | `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |

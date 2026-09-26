@@ -1672,6 +1672,9 @@ function makeApp(ctx, saved) {
           limits.maxBytes = message.upload.max_bytes;
           limits.maxPixels = message.upload.max_pixels;
           limits.largestEdge = message.upload.largest_edge;
+          if (message.upload.max_animation_bytes) {
+            limits.maxAnimationBytes = message.upload.max_animation_bytes;
+          }
         }
         // Whether a face takes a file, which is whether anything on the
         // server is there to check one for viruses.
@@ -3011,6 +3014,7 @@ function makeApp(ctx, saved) {
     maxBytes: 2 * 1024 * 1024,
     maxPixels: 24000000,
     largestEdge: 1440,
+    maxAnimationBytes: 8 * 1024 * 1024,
   };
 
   /** A size a person would recognise. */
@@ -3342,6 +3346,21 @@ function makeApp(ctx, saved) {
    * Resolves with the blob to send, or rejects if it cannot be read at all.
    */
   function shrinkToFit(file) {
+    // A GIF is never drawn onto a canvas here: that keeps one frame and
+    // throws the rest away. It goes as it is, and the server — which rebuilds
+    // it frame by frame anyway — makes it smaller. One too large to send is
+    // refused now, with a reason, rather than flattened without one.
+    if (file.type === "image/gif" || /\.gif$/i.test(file.name || "")) {
+      if (file.size <= limits.maxAnimationBytes) {
+        return Promise.resolve({ blob: file, scaled: false, type: "image/gif" });
+      }
+      return Promise.resolve({
+        refused:
+          '"' + file.name + '" is ' + inWords(file.size) + ", and the most a GIF may be is " +
+          inWords(limits.maxAnimationBytes) + ". Save it smaller or shorter first.",
+      });
+    }
+
     const most = limits.maxBytes;
 
     return createImageBitmap(file).then(function (bitmap) {
@@ -3752,6 +3771,10 @@ function makeApp(ctx, saved) {
         return { blob: file, scaled: false };
       })
       .then(function (made) {
+        if (made.refused) {
+          write(made.refused, "error");
+          return null;
+        }
         if (made.scaled) {
           write(
             '"' + file.name + '" was larger than ' + inWords(limits.maxBytes) +
@@ -3772,11 +3795,13 @@ function makeApp(ctx, saved) {
         });
       })
       .then(function (response) {
+        if (!response) return null;
         return response.json().then(function (body) {
           return { ok: response.ok, body: body };
         });
       })
       .then(function (result) {
+        if (!result) return;
         if (!result.ok) {
           write(result.body.error || "That picture was refused.", "error");
           return;

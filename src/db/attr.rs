@@ -370,6 +370,14 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         doc: "Stored blurred stand-in, shown until the picture is approved.",
     },
     AttrSpec {
+        name: "_PIC_POSTER",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "For an animated picture, its first frame as a still, by content hash.",
+    },
+    AttrSpec {
         name: "_PIC_STATE",
         applies_to: applies::TANGIBLE,
         kind: AttrKind::Line,
@@ -730,7 +738,7 @@ pub const SET_BY_TOOL: &[&str] = &["ICON", "PICTURE", "ZOOM", "FOCUS_X", "FOCUS_
 /// adds it here. The compiler cannot check this — nothing about an
 /// [`AttrSpec`] says "this is a hash" — but a test walks the registry and
 /// fails on a name that looks like one and is not listed.
-pub const HOLDS_BLOB: &[&str] = &["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_SND_FULL"];
+pub const HOLDS_BLOB: &[&str] = &["_PIC_FULL", "_PIC_THUMB", "_PIC_BLUR", "_PIC_POSTER", "_SND_FULL"];
 
 /// Whether this attribute's value is the name of a blob.
 ///
