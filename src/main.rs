@@ -12,6 +12,7 @@ mod db;
 mod exe;
 mod history;
 mod lang;
+mod mail;
 mod media;
 mod ipc;
 mod keys;
@@ -853,6 +854,12 @@ async fn run_world(args: WorldArgs) -> Result<()> {
             .attach_captioner(captioner, config.web.root.clone());
     }
     hub.lock().expect("hub lock").plays_doom(config.doom.wad.clone());
+    // Letters, kept beside the world like transfers are.
+    {
+        let mail = crate::mail::Mail::open(&config.mail_dir(), crate::mail::Limits::from_config(&config))
+            .context("opening the mail store")?;
+        hub.lock().expect("hub lock").attach_mail(mail, config.mail.clone());
+    }
     // Files sent from one person to another, and what checks them. Attached
     // even with no checker, so that trying is refused with a sentence.
     {

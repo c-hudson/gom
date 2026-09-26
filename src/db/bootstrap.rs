@@ -424,6 +424,25 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // On everybody's shortcut bar, since a letter can arrive wherever you are.
+    // Seen by whoever may use `@mail`, which leaves guests out: a guest's
+    // character is emptied and handed on, and would have nowhere to keep one.
+    match existing(world, "messages") {
+        Some(id) => {
+            if refresh(world, id, write_messages) {
+                tracing::info!("Messages has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Messages", god) {
+                added += 1;
+                world.move_to(id, master).expect("the master room exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "messages");
+                write_messages(world, id);
+            }
+        }
+    }
+
     // Beside the Media Player: another thing you go and stand beside with
     // other people, rather than carry about.
     match existing(world, "doom") {
@@ -823,6 +842,23 @@ fn write_sound_approval(world: &mut World, id: Dbref) {
     // Seen by the people who can act on it, the same rule the Admin object
     // uses: being able to see it and being able to use it are one question.
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@approve");
+    stamp_script(world, id, "");
+}
+
+/// Messages: letters to people who are not here, kept until they read them.
+///
+/// A view and nothing else, like Profiles: what it opens is decided by its
+/// `VIEW`, and the letters are kept beside the world rather than on it.
+fn write_messages(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Your letters. Write to anybody with a character, here or not, and they \
+         are told when they next arrive. Double-click to open. From a terminal, \
+         @mail does the same.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", crate::net::mailroom::VIEW);
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@mail");
     stamp_script(world, id, "");
 }
 
@@ -2018,10 +2054,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 15,
+            seeded, 16,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player, Doom, the Calculator and Trash"
+             Four, the Media Player, Doom, Messages, the Calculator and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2612,17 +2648,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            14,
+            15,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
              Media Approval, Profiles, All Profiles, Connect Four, the \
-             Sound Player, Doom and the Calculator"
+             Sound Player, Doom, Messages and the Calculator"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 14, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 15, "all of them should come back");
         for name in [
             "Admin",
             "Logout",
@@ -2635,6 +2671,7 @@ mod tests {
             "Calculator",
             "Media Player",
             "Doom",
+            "Messages",
             "Media Approval",
             "Profiles",
             "All Profiles",

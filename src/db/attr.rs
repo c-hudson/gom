@@ -104,6 +104,8 @@ pub const VIEWS: &[&str] = &[
     "profilefolder",
     // A game of Doom, played in the server; see `net::doom_table`.
     "doom",
+    // A mailbox; see `net::mailroom`.
+    "messages",
 ];
 
 #[derive(Debug, Clone, Copy)]

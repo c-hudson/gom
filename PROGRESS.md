@@ -323,6 +323,11 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 44 — Pictures that move
 - [x] 44.1 Animated GIFs stay animated, in their windows and on their icons
 
+## Phase 45 — Messages
+- [x] 45.1 Letters that wait: the store, groups, @mail, and being told
+- [ ] 45.2 The Messages window
+- [ ] 45.3 Attachments, checked, and taken away after two weeks
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -5188,3 +5193,42 @@ the chore may outlive the reload that rebuilds it.
   The picture and the thumbnail are both `image/gif` with 24 frames, the full
   one 11 KB against 13 KB uploaded, and the icon on the desktop was different
   in two screenshots taken a third of a second apart.
+- 45.1: Asked for: mail. Decided with the owner: a subject, a body and
+  attachments; attachments deleted after two weeks with the letter kept and a
+  note added to it; sent to people or to everybody holding a profile; usable
+  from a terminal; kept until deleted, with a cap.
+- 45.1: Not in attributes. The journal keeps the whole value before and after
+  every write, so a mailbox in one would be copied into the log twice for every
+  letter (the argument `history.rs` makes about transcripts). `src/mail.rs`
+  keeps one JSON file per copy under `data/mail/letters`, in the transfer
+  store's shape: written beside itself and renamed, read back on start, with
+  half-written and unreadable files cleared away. Sending to three people
+  writes four copies, one in each inbox and one in the sender's Sent. Each is
+  its owner's to read, mark and delete. Attached files are kept once, by
+  content, and go when no copy names them.
+- 45.1: The cap (500) lets the oldest *read* letters go, never unread ones. A
+  mailbox with nothing read in it grows rather than losing somebody's news
+  before they have seen it.
+- 45.1: `src/net/mailroom.rs`, the world's half. A To line is names, split on
+  commas and spaces, each a character's in full, or `@profile` for everybody
+  holding it. A profile needs the `@wall` permission, so nobody else can mail
+  everybody. Everything wrong is said at once: guests (who have no mailbox,
+  since their characters are emptied and handed on), each unknown name,
+  a group not allowed. Twenty letters per sender per ten minutes.
+- 45.1: Somebody here is told at once: a notice that goes away by itself on a
+  page, a line on a terminal. HAVEN keeps the letter and the count and skips
+  the interruption. Somebody who is not here is told how many are waiting
+  when they log in, on a page or a terminal, but not when the world is merely
+  replaced under them. The unread count is a badge on Messages, added to the
+  shortcut bar where it is built, so the bar's own comparison sends it only
+  when it changes.
+- 45.1: `@mail`, `@mail <n>`, `@mail <names>=<subject>/<text>`, `@mail/sent`,
+  `@mail/reply <n>=<text>` and `@mail/delete <n>`. The dispatcher has no
+  switches, so each is a command of its own. They record what they want and
+  the hub does it, since the letters are the hub's. Given to the builder and
+  player profiles; existing worlds gain them from `upgrade_builtin` on the next
+  start. Not the guest profile, and Messages is `VISIBLE_TO @mail`, so guests
+  do not see it.
+- 45.1: Messages is seeded into the master room, on everybody's bar, with
+  `VIEW messages`. Its window comes in 45.2; a double-click already answers
+  with the inbox as a `mail` event.

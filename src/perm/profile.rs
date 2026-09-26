@@ -230,6 +230,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
+                "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -249,6 +250,7 @@ pub fn builtin() -> Vec<Profile> {
                 // one a script would be an odd place to draw a line.
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
+                "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
             ]),
             read: Scope::Everything,
             write: Scope::Own,

@@ -21,6 +21,7 @@ pub mod routes;
 pub mod transfer;
 pub mod doom;
 pub mod doom_table;
+pub mod mailroom;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -303,6 +304,11 @@ pub struct Hub {
     doom: HashMap<Dbref, doom_table::Game>,
     /// Where Doom's game data is, once the server has said.
     doom_wad: Option<std::path::PathBuf>,
+    /// Letters, kept beside the world. See [`crate::mail`].
+    mail: Option<crate::mail::Mail>,
+    mail_settings: crate::config::Mail,
+    /// When each person last sent letters, for the limit on how many.
+    mail_sent: HashMap<Dbref, Vec<i64>>,
 }
 
 /// How long something said may still be changed.
@@ -411,6 +417,9 @@ impl Hub {
             next_said: 1,
             doom: HashMap::new(),
             doom_wad: None,
+            mail: None,
+            mail_settings: crate::config::Mail::default(),
+            mail_sent: HashMap::new(),
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -536,6 +545,7 @@ impl Hub {
         self.tell_sound_here(who);
         // Files waiting for them, or on their way from them.
         self.resend_transfers(who);
+        self.remind_of_mail(who);
     }
 
     /// Tell a browser who it is, and what this build will accept.
@@ -643,6 +653,18 @@ impl Hub {
             }
             ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
             ClientMessage::EditSaid { said, text } => self.edit_said(who, said, &text),
+            ClientMessage::Mail { act, folder, id, to, subject, body, read } => {
+                let folder = crate::mail::Folder::parse(&folder).unwrap_or(crate::mail::Folder::Inbox);
+                let ask = match act.as_str() {
+                    "list" => Some(mailroom::Ask::List { folder }),
+                    "read" => Some(mailroom::Ask::Read { id }),
+                    "delete" => Some(mailroom::Ask::Delete { id }),
+                    "mark" => Some(mailroom::Ask::Mark { id, read }),
+                    "send" => Some(mailroom::Ask::Send { to, subject, body }),
+                    _ => None,
+                };
+                ask.and_then(|ask| self.mail_asked(who, ask))
+            }
             ClientMessage::Doom { dbref, act, deathmatch, seat } => {
                 match doom_table::Act::parse(&act, deathmatch, seat) {
                     Some(act) => self.doom_act(who, Dbref::new(dbref), act),
@@ -874,6 +896,7 @@ impl Hub {
                         // Offers waiting, told again: a link sent as text went
                         // with the connection it was written to.
                         self.remind_of_transfers(who);
+                        self.remind_of_mail(who);
                         tracing::info!(%host, player = %who, "connected");
                         true
                     }
@@ -2930,7 +2953,7 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, spoken, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, spoken, mail_wanted, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
@@ -2978,6 +3001,7 @@ impl Hub {
                 ctx.caption_wanted.clone(),
                 std::mem::take(&mut ctx.remembered),
                 ctx.spoken.take(),
+                ctx.mail_wanted.take(),
                 outcome,
             )
         };
@@ -3012,6 +3036,15 @@ impl Hub {
         match spoken {
             Some(spoken) => self.deliver_said(&out, who, origin, spoken),
             None => self.deliver_from(&out, who, origin),
+        }
+        // `@mail`'s answer, where it was typed.
+        if let Some(ask) = mail_wanted {
+            for line in self.mail_typed(who, ask) {
+                match origin {
+                    Some(session) => self.send_text_to_session(session, &line),
+                    None => self.send_text(who, &line),
+                }
+            }
         }
         // What the page asked for on somebody's behalf, and was refused. To
         // the connection that asked and no other: their other windows did not
@@ -3663,6 +3696,7 @@ impl Hub {
         self.take_captions();
         // And files the virus checker has finished with.
         self.take_scans();
+        self.expire_mail();
 
         // Scripts whose object has been destroyed under them.
         //
@@ -3931,6 +3965,10 @@ impl Hub {
         if doom_table::is_doom(&self.world, target) {
             return self.doom_opened(who, target);
         }
+        // So does Messages: the inbox, with the folder list beside it.
+        if mailroom::is_messages(&self.world, target) {
+            return self.mail_asked(who, mailroom::Ask::List { folder: crate::mail::Folder::Inbox });
+        }
 
         // An object told to be a folder shows a folder even if it has a
         // handler. Only one left to work itself out, or asked to be a script,
@@ -4018,7 +4056,21 @@ impl Hub {
             // The same for everyone, and it changes rarely — but it is still
             // compared per session, so a browser that has just connected gets
             // it and everyone else does not.
-            self.push_if_changed(who, "shortcuts", view::shortcuts_event(&self.world, who));
+            let mut shortcuts = view::shortcuts_event(&self.world, who);
+            // How many letters are waiting, on Messages. Compared like the rest
+            // of the bar, so it is sent when the count changes and not before.
+            let unread = self.unread_mail(who);
+            if unread > 0
+                && let Some(icons) = shortcuts["shortcuts"].as_array_mut()
+            {
+                for icon in icons {
+                    let id = Dbref::new(icon["dbref"].as_i64().unwrap_or(-1));
+                    if mailroom::is_messages(&self.world, id) {
+                        icon["badge"] = serde_json::json!(unread);
+                    }
+                }
+            }
+            self.push_if_changed(who, "shortcuts", shortcuts);
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
         }
         // Whoever has walked out of a game of Doom, or into the room of one.
@@ -10463,6 +10515,170 @@ mod tests {
             && e["text"].as_str().unwrap().contains("fetch-art --doom")));
     }
 
+    /// The three-in-a-room scene, with a mailbox kept in a scratch directory.
+    fn with_mail(label: &str) -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, std::path::PathBuf) {
+        let (mut h, rx, ada, bob) = three_in_a_room();
+        let dir = std::env::temp_dir().join(format!("gom-hub-mail-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mail = crate::mail::Mail::open(&dir, crate::mail::Limits::default()).unwrap();
+        h.attach_mail(mail, crate::config::Mail::default());
+        (h, rx, ada, bob, dir)
+    }
+
+    fn mail(h: &mut Hub, session: u64, act: &str, to: &str, subject: &str, body: &str) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Mail {
+                act: act.into(),
+                folder: String::new(),
+                id: String::new(),
+                to: to.into(),
+                subject: subject.into(),
+                body: body.into(),
+                read: false,
+            },
+        );
+    }
+
+    #[test]
+    fn a_letter_waits_for_somebody_who_is_not_here_and_they_are_told_on_arrival() {
+        let (mut h, mut rx, _ada, _bob, dir) = with_mail("waits");
+        let cyd = a_player(&mut h, "Cyd");
+        mail(&mut h, 10, "send", "Cyd", "Tea", "Four o'clock?");
+        let sent = frames(&mut rx);
+        let answer = said_to(&sent, 10);
+        assert_eq!(answer[0]["type"], "mail", "{answer:?}");
+        assert!(answer[0]["sent"].as_str().unwrap().contains("sent to Cyd"));
+        assert_eq!(h.unread_mail(cyd), 1);
+
+        // Cyd arrives, and is told.
+        h.browser_opened(15, cyd, "10.0.0.5", &Config::default());
+        let heard = text_to(&frames(&mut rx), 15);
+        assert!(heard.iter().any(|l| l.starts_with("You have 1 unread message.")), "{heard:?}");
+
+        // Reading it clears the count.
+        let id = h.mail.as_ref().unwrap().folder(cyd, crate::mail::Folder::Inbox)[0].id.clone();
+        h.act(15, crate::net::ws::ClientMessage::Mail {
+            act: "read".into(), folder: String::new(), id, to: String::new(),
+            subject: String::new(), body: String::new(), read: false,
+        });
+        let opened = said_to(&frames(&mut rx), 15);
+        let opened = opened.iter().find(|e| e["type"] == "mail").unwrap();
+        assert_eq!(opened["open"]["body"], "Four o'clock?");
+        assert_eq!(h.unread_mail(cyd), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn somebody_here_is_told_the_moment_a_letter_arrives() {
+        let (mut h, mut rx, _ada, _bob, dir) = with_mail("now");
+        mail(&mut h, 10, "send", "Bob", "Now", "hello");
+        let sent = frames(&mut rx);
+        let bob_saw = said_to(&sent, 11);
+        assert!(bob_saw.iter().any(|e| e["type"] == "dialog"
+            && e["text"].as_str().unwrap().contains("New message from Ada: Now")), "{bob_saw:?}");
+        assert!(text_to(&sent, 11).iter().any(|l| l.contains("Type @mail to read it")));
+
+        // The count is on Messages, on Bob's bar.
+        let badge = |events: &[serde_json::Value]| -> Option<serde_json::Value> {
+            events.iter().rev().find(|e| e["type"] == "shortcuts").map(|bar| {
+                bar["shortcuts"].as_array().unwrap().iter()
+                    .find(|i| i["name"] == "Messages").expect("no Messages on the bar")["badge"].clone()
+            })
+        };
+        assert_eq!(badge(&bob_saw), Some(serde_json::json!(1)));
+
+        // Read, and it goes.
+        let id = h.mail.as_ref().unwrap().folder(_bob, crate::mail::Folder::Inbox)[0].id.clone();
+        h.act(11, crate::net::ws::ClientMessage::Mail {
+            act: "read".into(), folder: String::new(), id, to: String::new(),
+            subject: String::new(), body: String::new(), read: false,
+        });
+        let after = said_to(&frames(&mut rx), 11);
+        assert_eq!(badge(&after), Some(serde_json::Value::Null));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_group_is_for_those_who_may_speak_to_everyone() {
+        let (mut h, mut rx, ada, bob, dir) = with_mail("group");
+        crate::perm::profile::grant(&mut h.world, bob, &["builder".to_string()]).unwrap();
+        let _ = frames(&mut rx);
+
+        // Ada may not.
+        mail(&mut h, 10, "send", "@builder", "All", "builders");
+        let refused = said_to(&frames(&mut rx), 10);
+        assert!(refused.iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("everybody holding a profile")), "{refused:?}");
+        assert_eq!(h.unread_mail(bob), 0);
+
+        // God, at a terminal, may.
+        h.input(12, "@mail @builder=Meeting/Tonight at eight");
+        let _ = frames(&mut rx);
+        assert_eq!(h.unread_mail(bob), 1);
+        assert_eq!(h.unread_mail(ada), 0, "Ada holds no such profile");
+        let letter = h.mail.as_ref().unwrap().folder(bob, crate::mail::Folder::Inbox)[0].clone();
+        assert_eq!(letter.to, vec!["@builder".to_string()]);
+        assert_eq!(letter.subject, "Meeting");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn guests_have_no_mailbox_and_unknown_names_are_named() {
+        let (mut h, mut rx, _ada, _bob, dir) = with_mail("guests");
+        let guest = h.guest_login("10.0.0.9").unwrap();
+        let guest_name = h.world.get(guest).unwrap().name.clone();
+        let _ = frames(&mut rx);
+        mail(&mut h, 10, "send", &format!("{guest_name}, Nobody, Zed"), "Hi", "hi");
+        let refused = said_to(&frames(&mut rx), 10);
+        let text = refused.iter().find(|e| e["type"] == "error").unwrap()["text"].as_str().unwrap().to_string();
+        assert!(text.contains("is a guest"), "{text}");
+        assert!(text.contains("\"Nobody\"") && text.contains("\"Zed\""), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn too_many_letters_in_ten_minutes_are_refused() {
+        let (mut h, mut rx, _ada, bob, dir) = with_mail("rate");
+        h.mail_settings.per_ten_minutes = 2;
+        for n in 0..3 {
+            mail(&mut h, 10, "send", "Bob", &format!("{n}"), "x");
+        }
+        let answers = said_to(&frames(&mut rx), 10);
+        assert!(answers.iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("in ten minutes")), "{answers:?}");
+        assert_eq!(h.unread_mail(bob), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_terminal_lists_reads_answers_and_deletes() {
+        let (mut h, mut rx, _ada, _bob, dir) = with_mail("terminal");
+        mail(&mut h, 10, "send", "God", "Question", "Is the lamp lit?");
+        let _ = frames(&mut rx);
+
+        h.input(12, "@mail");
+        let listed = text_to(&frames(&mut rx), 12).join("\n");
+        assert!(listed.contains("Inbox — 1 unread:"), "{listed}");
+        assert!(listed.contains("1* Ada"), "{listed}");
+
+        h.input(12, "@mail 1");
+        let read = text_to(&frames(&mut rx), 12).join("\n");
+        assert!(read.contains("Subject: Question") && read.contains("Is the lamp lit?"), "{read}");
+        assert_eq!(h.unread_mail(Dbref::GOD), 0);
+
+        h.input(12, "@mail/reply 1=It is.");
+        let replied = text_to(&frames(&mut rx), 12).join("\n");
+        assert!(replied.contains("\"Re: Question\" was sent to Ada"), "{replied}");
+
+        h.input(12, "@mail/delete 1");
+        let _ = frames(&mut rx);
+        assert!(h.mail.as_ref().unwrap().folder(Dbref::GOD, crate::mail::Folder::Inbox).is_empty());
+        h.input(12, "@mail 1");
+        assert!(text_to(&frames(&mut rx), 12).iter().any(|l| l == "There is no message 1."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_browser_frame_reaches_the_same_dispatcher_a_terminal_does() {
         let (mut h, mut rx) = wired();
@@ -12121,7 +12337,7 @@ mod tests {
             [
                 "Admin",
                 "Logout",
-                "Object Explorer",
+                "Messages", "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
                 "WHO"
@@ -12144,7 +12360,7 @@ mod tests {
                 "Admin",
                 "Help",
                 "Logout",
-                "Object Explorer",
+                "Messages", "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
                 "WHO"

@@ -18,6 +18,7 @@
 pub mod admin;
 pub mod build;
 pub mod comm;
+pub mod mail;
 pub mod help;
 pub mod look;
 pub mod movement;
@@ -302,6 +303,11 @@ pub struct Ctx<'a> {
     /// only known once the session layer has delivered it, and that list is
     /// what an edit is sent to.
     pub spoken: Option<Spoken>,
+    /// Something asked of the actor's mailbox by `@mail`.
+    ///
+    /// Recorded rather than done: the letters are the hub's, kept beside the
+    /// world rather than in it.
+    pub mail_wanted: Option<MailAsk>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -348,6 +354,7 @@ impl<'a> Ctx<'a> {
             caption_wanted: None,
             remembered: Vec::new(),
             spoken: None,
+            mail_wanted: None,
         }
     }
 
@@ -403,6 +410,17 @@ impl<'a> Ctx<'a> {
             text: text.into(),
         });
     }
+}
+
+/// What `@mail` asked for. Numbers count from the newest letter, as the
+/// list shows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailAsk {
+    List(crate::mail::Folder),
+    Read(crate::mail::Folder, usize),
+    Send { to: String, subject: String, body: String },
+    Reply { n: usize, body: String },
+    Delete(crate::mail::Folder, usize),
 }
 
 /// What was said, and how, by a command whose words may be changed later.
@@ -523,6 +541,7 @@ pub fn commands() -> &'static [Command] {
         table.extend_from_slice(admin::COMMANDS);
         table.extend_from_slice(build::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
+        table.extend_from_slice(mail::COMMANDS);
         table.extend_from_slice(help::COMMANDS);
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);

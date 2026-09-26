@@ -60,6 +60,23 @@ pub enum ClientMessage {
     Open { dbref: i64 },
     /// New words for something the person said, by the id its line carries.
     EditSaid { said: u64, text: String },
+    /// Something asked of the mailbox: `list` a folder, `read`, `mark`,
+    /// `delete` or `send`. Only what the act needs is sent.
+    Mail {
+        act: String,
+        #[serde(default)]
+        folder: String,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        read: bool,
+    },
     /// Something pressed in a Doom window: `start`, `join`, `leave`, `watch`
     /// a seat, or `close` the window.
     Doom {
@@ -501,6 +518,14 @@ mod tests {
     fn a_command_frame_is_understood() {
         let m = parse(r#"{"type":"cmd","line":"say hello"}"#).unwrap();
         assert!(matches!(m, ClientMessage::Cmd { line, quiet: false } if line == "say hello"));
+    }
+
+    #[test]
+    fn a_mail_frame_needs_only_what_its_act_uses() {
+        let m = parse(r#"{"type":"mail","act":"list","folder":"sent"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Mail { act, folder, .. } if act == "list" && folder == "sent"));
+        let m = parse(r#"{"type":"mail","act":"send","to":"Ada","subject":"Hi","body":"x"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Mail { to, .. } if to == "Ada"));
     }
 
     #[test]

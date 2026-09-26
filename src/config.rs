@@ -23,6 +23,7 @@ pub struct Config {
     pub caption: Caption,
     pub transfer: Transfer,
     pub doom: Doom,
+    pub mail: Mail,
 }
 
 /// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
@@ -254,6 +255,38 @@ impl Caption {
                 args: self.sound_args.clone(),
                 prompt: self.sound_prompt.clone(),
             },
+        }
+    }
+}
+
+/// Messages: letters kept for somebody until they come to read them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mail {
+    /// Letters one person may hold, both folders together. Past it, the
+    /// oldest ones already read go; unread ones never do.
+    pub mailbox_cap: usize,
+    /// Days an attached file is kept. The letter stays, and says so.
+    pub attachment_days: u32,
+    /// The most one attached file may weigh.
+    pub max_attachment_bytes: usize,
+    /// Files one letter may carry.
+    pub max_attachments: usize,
+    /// All of one letter's files together.
+    pub max_letter_bytes: usize,
+    /// Letters one person may send in ten minutes.
+    pub per_ten_minutes: usize,
+}
+
+impl Default for Mail {
+    fn default() -> Self {
+        Self {
+            mailbox_cap: 500,
+            attachment_days: 14,
+            max_attachment_bytes: 25 * 1024 * 1024,
+            max_attachments: 5,
+            max_letter_bytes: 50 * 1024 * 1024,
+            per_ten_minutes: 20,
         }
     }
 }
@@ -553,6 +586,11 @@ impl Config {
     /// when it does; a file nobody has checked yet should be neither.
     pub fn transfer_dir(&self) -> PathBuf {
         self.db.dir.join("transfers")
+    }
+
+    /// Where letters and the files sent with them are kept.
+    pub fn mail_dir(&self) -> PathBuf {
+        self.db.dir.join("mail")
     }
 
     /// Directory holding the audit log, one file per day.
