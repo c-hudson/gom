@@ -1718,6 +1718,15 @@ function makeApp(ctx, saved) {
       case "doom_sound":
         hearDoom(message);
         break;
+      case "mail":
+        showMail(message);
+        break;
+      case "mail_arrived":
+        // Kept up to date while it is open; the badge takes care of itself.
+        if (windows.has(MAIL)) {
+          mailAsk("list", { folder: (mailState && mailState.folder) || "inbox" });
+        }
+        break;
       case "profiles":
         showProfiles(message);
         break;
@@ -2780,11 +2789,18 @@ function makeApp(ctx, saved) {
     );
     if (thing) {
       event.preventDefault();
-      showMenu(
-        event.clientX,
-        event.clientY,
-        objectMenu(Number(thing.dataset.dbref), thing.dataset.name || "it")
-      );
+      const items = objectMenu(Number(thing.dataset.dbref), thing.dataset.name || "it");
+      // A person can be written to, here or not.
+      if (thing.classList.contains("icon-player") && me && Number(thing.dataset.dbref) !== me.dbref) {
+        const name = thing.dataset.name;
+        items.push({
+          label: "Send a message",
+          run: function () {
+            composeMail({ to: name });
+          },
+        });
+      }
+      showMenu(event.clientX, event.clientY, items);
       return;
     }
 
@@ -4730,6 +4746,15 @@ function makeApp(ctx, saved) {
       } else {
         art.textContent = initial(entry.name);
       }
+      // How many are waiting, on Messages. Read aloud with the name.
+      if (entry.badge) {
+        const badge = document.createElement("span");
+        badge.className = "shortcut-badge";
+        badge.textContent = entry.badge > 99 ? "99+" : String(entry.badge);
+        art.appendChild(badge);
+        button.title = entry.name + " — " + entry.badge + " unread";
+        button.setAttribute("aria-label", button.title);
+      }
       button.appendChild(art);
 
       const label = document.createElement("span");
@@ -4904,7 +4929,10 @@ function makeApp(ctx, saved) {
     } else {
       const offset = (windows.size % 6) * 18;
       panel.style.top = 60 + offset + "px";
-      panel.style.left = 120 + offset + "px";
+      // On a narrow screen, against the edge. 120 in is room for the icon
+      // column on a desktop; on a phone it pushed the right half of a window
+      // off the screen before anybody had touched it.
+      panel.style.left = (window.innerWidth < 720 ? 8 : 120 + offset) + "px";
     }
 
     // Resizable from any corner. A window that could only be taken hold of at
@@ -5693,6 +5721,260 @@ have a description written";
     const title = windows.get(DOOM).querySelector(".detail-title");
     if (title) title.textContent = doomTitle();
   });
+
+  // ---- Messages ----
+  //
+  // Letters for people who are not here. The server keeps them; this is a
+  // window onto one person's two folders, and a second window for writing.
+  // Everything shown comes from the last `mail` message, and everything done
+  // is a `mail` message back.
+
+  const MAIL = "mail";
+  const MAIL_COMPOSE = "mail-compose";
+  /** The last word from the server about this person's mail. */
+  let mailState = null;
+
+  function mailWhen(secs) {
+    const at = new Date(secs * 1000);
+    const today = new Date();
+    return at.toDateString() === today.toDateString()
+      ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : at.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  function mailAsk(act, extra) {
+    send(Object.assign({ type: "mail", act: act }, extra || {}));
+  }
+
+  /** A mail message from the server: the window, drawn again. */
+  function showMail(message) {
+    mailState = message;
+    if (message.sent) {
+      write(message.sent);
+      closeWindow(MAIL_COMPOSE);
+    }
+    drawMail();
+  }
+
+  function drawMail() {
+    const state = mailState || { letters: [] };
+    const folder = state.folder || "inbox";
+    const made = makeWindow({
+      key: MAIL,
+      title: state.unread ? "Messages (" + state.unread + " unread)" : "Messages",
+      className: "detail-mail",
+      redraw: true,
+    });
+    const body = made.body;
+
+    const bar = document.createElement("div");
+    bar.className = "mail-bar";
+    const fresh = document.createElement("button");
+    fresh.type = "button";
+    fresh.className = "value-key value-go";
+    fresh.textContent = "New message";
+    fresh.addEventListener("click", function () {
+      composeMail({});
+    });
+    bar.appendChild(fresh);
+    for (const [name, label] of [["inbox", "Inbox"], ["sent", "Sent"]]) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "mail-folder" + (folder === name ? " mail-here" : "");
+      tab.textContent = label + (name === "inbox" && state.unread ? " (" + state.unread + ")" : "");
+      tab.setAttribute("aria-pressed", folder === name ? "true" : "false");
+      tab.addEventListener("click", function () {
+        mailAsk("list", { folder: name });
+      });
+      bar.appendChild(tab);
+    }
+    body.appendChild(bar);
+
+    const split = document.createElement("div");
+    split.className = "mail-split";
+
+    const list = document.createElement("div");
+    list.className = "mail-list";
+    list.setAttribute("role", "list");
+    if (!state.letters.length) {
+      const empty = document.createElement("p");
+      empty.className = "mail-empty";
+      empty.textContent = folder === "sent" ? "You have not sent anything." : "Nothing here yet.";
+      list.appendChild(empty);
+    }
+    const openId = state.open && state.open.id;
+    for (const letter of state.letters) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "mail-row" + (letter.read ? "" : " mail-unread") + (letter.id === openId ? " mail-open" : "");
+      row.setAttribute("role", "listitem");
+      const who = document.createElement("span");
+      who.className = "mail-who";
+      who.textContent = folder === "sent" ? "To " + letter.to.join(", ") : letter.from;
+      const when = document.createElement("span");
+      when.className = "mail-when";
+      when.textContent = mailWhen(letter.sent_at);
+      const subject = document.createElement("span");
+      subject.className = "mail-subject";
+      subject.textContent = (letter.attachments ? "📎 " : "") + letter.subject;
+      row.append(who, when, subject);
+      row.addEventListener("click", function () {
+        mailAsk("read", { id: letter.id });
+      });
+      list.appendChild(row);
+    }
+    split.appendChild(list);
+
+    const pane = document.createElement("div");
+    pane.className = "mail-pane";
+    const open = state.open;
+    if (!open) {
+      const hint = document.createElement("p");
+      hint.className = "mail-empty";
+      hint.textContent = state.letters.length ? "Choose a message to read it." : "";
+      pane.appendChild(hint);
+    } else {
+      const head = document.createElement("dl");
+      head.className = "mail-head";
+      for (const [label, value] of [
+        ["From", open.from],
+        ["To", open.to.join(", ")],
+        ["Date", new Date(open.sent_at * 1000).toLocaleString()],
+        ["Subject", open.subject],
+      ]) {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.textContent = value;
+        head.append(dt, dd);
+      }
+      pane.appendChild(head);
+
+      const text = document.createElement("div");
+      text.className = "mail-body";
+      withLinks(text, open.body);
+      pane.appendChild(text);
+
+      if (open.attachments && open.attachments.length) {
+        const files = document.createElement("div");
+        files.className = "mail-files";
+        for (const file of open.attachments) {
+          const chip = document.createElement(file.gone ? "span" : "a");
+          chip.className = "mail-file" + (file.gone ? " mail-file-gone" : "");
+          chip.textContent = file.name + (file.gone ? " — removed" : " (" + inWords(file.size) + ")");
+          if (!file.gone) {
+            chip.href = "/mail/" + open.id + "/file/" + file.n;
+            chip.download = file.name;
+          }
+          files.appendChild(chip);
+        }
+        pane.appendChild(files);
+      }
+
+      const keys = document.createElement("div");
+      keys.className = "mail-keys";
+      const quoted =
+        "\n\nOn " + new Date(open.sent_at * 1000).toLocaleString() + ", " + open.from + " wrote:\n" +
+        open.body.split("\n").map(function (line) { return "> " + line; }).join("\n");
+      const again = open.subject.startsWith("Re: ") ? open.subject : "Re: " + open.subject;
+      const actions = [
+        ["Reply", function () { composeMail({ to: open.from, subject: again, body: quoted }); }],
+        ["Reply all", function () {
+          const everyone = [open.from].concat(open.to).filter(function (name) {
+            return !me || name !== me.name;
+          });
+          composeMail({ to: Array.from(new Set(everyone)).join(", "), subject: again, body: quoted });
+        }],
+        ["Forward", function () {
+          composeMail({
+            subject: "Fwd: " + open.subject,
+            body: "\n\n---- Forwarded message from " + open.from + " ----\n" + open.body,
+          });
+        }],
+        ["Mark unread", function () { mailAsk("mark", { id: open.id, read: false }); }],
+        ["Delete", function () { mailAsk("delete", { id: open.id }); }],
+      ];
+      for (const [label, run] of actions) {
+        if (folder === "sent" && (label === "Reply" || label === "Mark unread")) continue;
+        const key = document.createElement("button");
+        key.type = "button";
+        key.className = "value-key";
+        key.textContent = label;
+        key.addEventListener("click", run);
+        keys.appendChild(key);
+      }
+      pane.appendChild(keys);
+    }
+    split.appendChild(pane);
+    body.appendChild(split);
+    raise(made.panel);
+  }
+
+  /** The window for writing one. `start` fills it in: to, subject, body. */
+  function composeMail(start) {
+    const made = makeWindow({ key: MAIL_COMPOSE, title: "New message", className: "detail-mail-compose" });
+    const sheet = document.createElement("form");
+    sheet.className = "mail-compose";
+
+    function field(label, element) {
+      const row = document.createElement("label");
+      row.className = "mail-field";
+      const name = document.createElement("span");
+      name.textContent = label;
+      row.append(name, element);
+      sheet.appendChild(row);
+      return element;
+    }
+    const to = field("To", document.createElement("input"));
+    to.value = start.to || "";
+    to.placeholder = "Names, separated by commas";
+    to.autocomplete = "off";
+    const hint = document.createElement("p");
+    hint.className = "mail-hint";
+    hint.textContent =
+      "A character's whole name. " +
+      (mailState && mailState.groups ? "@builder writes to everybody holding that profile." : "");
+    sheet.appendChild(hint);
+    const subject = field("Subject", document.createElement("input"));
+    subject.value = start.subject || "";
+    subject.maxLength = 200;
+    const text = document.createElement("textarea");
+    text.className = "mail-text";
+    text.rows = 10;
+    text.value = start.body || "";
+    sheet.appendChild(text);
+
+    const keys = document.createElement("div");
+    keys.className = "value-keys";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "value-key";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", made.close);
+    const go = document.createElement("button");
+    go.type = "submit";
+    go.className = "value-key value-go";
+    go.textContent = "Send";
+    keys.append(cancel, go);
+    sheet.appendChild(keys);
+
+    sheet.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!to.value.trim()) {
+        to.focus();
+        return;
+      }
+      // Stays open until the server says it went, so a refusal — a name it
+      // does not know — leaves what was written where it can be fixed.
+      mailAsk("send", { to: to.value, subject: subject.value, body: text.value });
+    });
+    made.body.appendChild(sheet);
+    raise(made.panel);
+    after(0, function () {
+      (to.value ? text : to).focus();
+      if (to.value) text.setSelectionRange(0, 0);
+    });
+  }
 
   // ---- A person's window ----
   //

@@ -325,7 +325,7 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 45 — Messages
 - [x] 45.1 Letters that wait: the store, groups, @mail, and being told
-- [ ] 45.2 The Messages window
+- [x] 45.2 The Messages window
 - [ ] 45.3 Attachments, checked, and taken away after two weeks
 
 ## Phase 39 — A calculator, written the way anybody could have written one
@@ -5232,3 +5232,24 @@ the chore may outlive the reload that rebuilds it.
 - 45.1: Messages is seeded into the master room, on everybody's bar, with
   `VIEW messages`. Its window comes in 45.2; a double-click already answers
   with the inbox as a `mail` event.
+- 45.2: The Messages window: New message, Inbox and Sent, the list (unread in
+  bold, a paperclip for attachments) beside the letter being read. Links in a
+  letter are clickable, drawn by the text window's own `withLinks`. Reply and
+  Reply all quote the letter, and Reply all leaves the reader out. Forward,
+  Mark unread and Delete work too. Writing is a window of its own, which stays
+  open until the server says the letter went, so a name it does not know is
+  refused with what was written still there to fix. A letter arriving
+  refreshes the window if it is open; the badge on the shortcut takes care of
+  itself.
+- 45.2: Right-clicking somebody's icon offers "Send a message".
+- 45.2: Found at phone width: every window a page opens for the first time was
+  put 120 pixels in, which is room for the icon column on a desktop and pushed
+  the right half of the window off a phone. Now against the edge below 720
+  pixels. Also seen there and not fixed: at 390 pixels the icon column covers
+  most of the shortcut bar, so Messages cannot be double-clicked by hand. That
+  is older than this and wants a layout change of its own.
+- 45.2: Checked in two browsers. Ada wrote to God. God got the notice and the
+  badge, read the letter with its link live, and the badge went. The reply
+  came pre-filled and quoted, and Ada got her badge. "Nobody" was refused by
+  name with the draft kept. On a phone the window opens from 8 to 367 pixels
+  of 390.
