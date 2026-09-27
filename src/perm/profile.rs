@@ -212,6 +212,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@password", "@newpassword", "@find", "@chown",
                 "@global", "@unglobal", "@teleport", "@tel",
                 "@upload", "@theme", "@caption",
+                "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -594,6 +595,24 @@ mod tests {
         assert_eq!(after.priority, 2, "priority was reset");
         assert_eq!(after.description, "Ours, not yours.", "description was reset");
         assert_eq!(after.read, Scope::Own, "a scope was reset");
+    }
+
+    #[test]
+    fn everybody_but_a_guest_has_a_mailbox() {
+        // Found on the first real server: Messages is shown to whoever may
+        // run @mail, and the wizard profile had been left off the list, so a
+        // wizard's bar had no Messages on it at all. Every built-in profile is
+        // asked, so the next one added cannot be missed the same way.
+        for profile in builtin() {
+            for command in ["@mail", "@mail/sent", "@mail/reply", "@mail/delete"] {
+                assert_eq!(
+                    profile.commands.allows(command),
+                    profile.name != "guest",
+                    "{} and {command}",
+                    profile.name
+                );
+            }
+        }
     }
 
     #[test]

@@ -5286,3 +5286,9 @@ the chore may outlive the reload that rebuilds it.
   as `report.txt`. Separately, a letter sent while its file was still being
   checked arrived once the file passed, and one whose second file failed did
   not arrive at all.
+- 45.3: Reported on the first real server: Messages was in #0 but not on the
+  bar. The owner plays a wizard, and the bar shows Messages to whoever may run
+  `@mail`; the builder and player profiles had been given it and the wizard
+  profile had not. Given now, and `upgrade_builtin` adds it to a world's stored
+  wizard profile on the next start. A test asks every built-in profile, so the
+  next one added cannot be left off the same way.
