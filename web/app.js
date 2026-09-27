@@ -1193,6 +1193,16 @@ function makeApp(ctx, saved) {
    * move to where it already is.
    */
   function folderUnder(x, y, dragging) {
+    // A folder's icon first — in the room, on the shortcut bar, or inside an
+    // open window, where it means that folder and not the window around it.
+    // Found by what is under the pointer, skipping the thing being dragged,
+    // which is under the pointer too.
+    for (const element of document.elementsFromPoint(x, y)) {
+      const icon = element.closest && element.closest(".icon[data-folder], .shortcut[data-folder]");
+      if (!icon || icon.classList.contains("dragging")) continue;
+      if (String(icon.dataset.dbref) === String(dragging)) continue;
+      return icon;
+    }
     for (const panel of document.querySelectorAll(".detail.detail-folder")) {
       if (panel.dataset.mine !== "1") continue;
       if (String(panel.dataset.dbref) === String(dragging)) continue;
@@ -1205,7 +1215,7 @@ function makeApp(ctx, saved) {
   }
 
   function clearFolderTargets() {
-    for (const panel of document.querySelectorAll(".detail.drop-into")) {
+    for (const panel of document.querySelectorAll(".drop-into")) {
       panel.classList.remove("drop-into");
     }
   }
@@ -2406,6 +2416,8 @@ function makeApp(ctx, saved) {
     if (!entry.connected) cell.classList.add("icon-asleep");
     cell.dataset.dbref = entry.dbref;
     cell.dataset.name = entry.name;
+    // Something can be dropped on it and go inside, as on its open window.
+    if (entry.folder) cell.dataset.folder = "1";
     cell.tabIndex = 0;
     cell.title = entry.connected ? entry.name : entry.name + " (asleep)";
 
@@ -4736,6 +4748,7 @@ function makeApp(ctx, saved) {
       button.className = "shortcut";
       button.dataset.dbref = entry.dbref;
       button.dataset.name = entry.name;
+      if (entry.folder) button.dataset.folder = "1";
       button.title = entry.name;
 
       // The same fallback the icon column uses. A shortcut with no picture

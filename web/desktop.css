@@ -4946,3 +4946,10 @@ html, body {
 }
 .mail-sending, .mail-checking { opacity: 0.75; }
 .mail-refused { border-color: var(--danger); color: var(--danger); }
+
+/* A folder's icon, about to take what is being dragged over it. */
+.icon.drop-into .icon-art,
+.shortcut.drop-into .shortcut-art {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}

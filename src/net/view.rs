@@ -48,6 +48,9 @@ pub struct IconView {
     pub is_self: bool,
     /// A picture object shows its picture rather than stats when opened.
     pub is_picture: bool,
+    /// Opening it shows what is inside — a folder or a gallery — so something
+    /// dropped on the icon goes in, as it would dropped on the open window.
+    pub folder: bool,
     /// Whether anyone is at the keyboard.
     ///
     /// A disconnected character does not leave the room — their body stays
@@ -608,6 +611,7 @@ pub fn room_view_with(
             at: Spot::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
+            folder: holds_things(world, o.id),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
             arrived: arrived_at(world, o.id),
         })
@@ -839,6 +843,7 @@ pub fn object_view(
             at: Spot::of(o),
             is_self: o.id == viewer,
             is_picture: is_picture(o),
+            folder: holds_things(world, o.id),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
             arrived: arrived_at(world, o.id),
         })
@@ -953,6 +958,7 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             at: None,
             is_self: false,
             is_picture: is_picture(o),
+            folder: holds_things(world, o.id),
             connected: true,
             arrived: arrived_at(world, o.id),
         })
@@ -1349,6 +1355,12 @@ pub fn history_reach(world: &World, viewer: Dbref, target: Dbref) -> Reach {
 /// behaving exactly as it did. It never resolves to `script`: whether a script
 /// answers a double-click is decided before a window is built at all, by
 /// [`wants_script`].
+/// Whether an object's window shows what it holds, which is what makes it
+/// somewhere things can be dropped.
+fn holds_things(world: &World, id: Dbref) -> bool {
+    matches!(view_of(world, id), "folder" | "gallery")
+}
+
 pub fn view_of(world: &World, id: Dbref) -> &'static str {
     let Some(object) = world.get(id) else {
         return "properties";
@@ -2571,6 +2583,25 @@ mod tests {
             })
             .map(|s| s.name)
             .collect()
+    }
+
+    #[test]
+    fn an_icon_says_whether_things_can_be_dropped_into_it() {
+        let (mut w, _, _) = scene();
+        let apps = w.create(ObjType::Thing, "Apps", Dbref::GOD).unwrap();
+        w.move_to(apps, Dbref::MASTER).unwrap();
+        let empty = w.create(ObjType::Thing, "Empty", Dbref::GOD).unwrap();
+        w.move_to(empty, Dbref::MASTER).unwrap();
+        // Holding something makes it a folder; so does saying it is one.
+        let note = w.create(ObjType::Thing, "Note", Dbref::GOD).unwrap();
+        w.move_to(note, apps).unwrap();
+        w.set_attr(empty, "VIEW", "folder", Dbref::GOD).unwrap();
+        let bar = shortcuts_view(&w, Dbref::GOD);
+        let folder = |name: &str| bar.iter().find(|i| i.name == name).unwrap().folder;
+        assert!(folder("Apps"));
+        assert!(folder("Empty"));
+        assert!(!folder("Logout"), "a script is not somewhere to put things");
+        assert!(!folder("Messages"));
     }
 
     #[test]

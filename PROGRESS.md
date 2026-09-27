@@ -328,6 +328,9 @@ the chore may outlive the reload that rebuilds it.
 - [x] 45.2 The Messages window
 - [x] 45.3 Attachments, checked, and taken away after two weeks
 
+## Phase 46 — Small things found in use
+- [x] 46.1 Something dropped on a folder's icon goes into the folder
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -5301,3 +5304,18 @@ the chore may outlive the reload that rebuilds it.
   since that route did ask). The window now asks the same question first, and
   a test tries the object, sending, a folder and the command for somebody
   whose profile can look at anything but has no `@mail`.
+- 46.1: Reported: Messages could be dragged into the open Apps window, but
+  not onto the Apps icon. Only open windows were ever drop targets
+  (`folderUnder`); an icon never was, so dropping on one only moved the dragged
+  icon to that spot. An icon now says whether its object holds things
+  (`IconView.folder`: its window would be a folder or a gallery, the same test
+  `view_of` makes). A folder's icon under the pointer is a drop target, in the
+  room, on the shortcut bar or inside an open window, and wins over the window
+  around it. It is outlined while something is over it. Only folders: dropping
+  a thing on the Calculator should not put it inside the Calculator. Whether
+  the move is allowed is still `put_in`'s to say.
+- 46.1: In a browser, as God in #0: Messages dragged onto an Apps icon lit it
+  up, and afterwards `@find` said "Messages(#12T) in Apps". The first attempt
+  missed, and the reason is worth knowing: lifting an icon out of the column
+  closes the gap it leaves, so the icon below moves up. The script let go where
+  Apps had been, not where it was.
