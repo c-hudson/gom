@@ -414,6 +414,13 @@ impl Hub {
         if self.mail.is_none() {
             return error("Messages are not kept on this server.");
         }
+        // The same question `@mail` is asked at a terminal and the shortcut
+        // bar asks before showing Messages. It was not asked here, so somebody
+        // without it could still open the window from the object itself —
+        // and send from it.
+        if !crate::perm::may_run(&self.world, who, "@mail") {
+            return error("You are not allowed to use Messages.");
+        }
         match ask {
             Ask::List { folder } => Some(self.mail_event(who, folder, None)),
             Ask::Read { id } => {

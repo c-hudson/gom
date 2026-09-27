@@ -10725,6 +10725,42 @@ mod tests {
     }
 
     #[test]
+    fn without_mail_in_your_profile_the_window_refuses_as_the_command_does() {
+        let (mut h, mut rx, ada, bob, dir) = with_mail("no-permission");
+        let reader = crate::perm::profile::Profile {
+            name: "reader".into(),
+            commands: crate::perm::profile::Commands::only(["look", "say"]),
+            // Allowed to look at anything, as a wizard is: what is missing is
+            // the command, and nothing else.
+            read: crate::perm::profile::Scope::Everything,
+            ..crate::perm::profile::Profile::empty("reader")
+        };
+        crate::perm::profile::put(&mut h.world, &reader).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["reader".to_string()]).unwrap();
+        let _ = frames(&mut rx);
+
+        // Opening the object itself, which is how this was found.
+        let messages = h.world.iter().find(|o| mailroom::is_messages(&h.world, o.id)).unwrap().id;
+        let opened = h.double_clicked(ada, messages).unwrap();
+        assert_eq!(opened["type"], "error");
+        assert_eq!(opened["text"], "You are not allowed to use Messages.");
+
+        // Every button, sending above all.
+        mail(&mut h, 10, "send", "Bob", "Hi", "hi");
+        mail(&mut h, 10, "list", "", "", "");
+        let answers = said_to(&frames(&mut rx), 10);
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        assert!(answers.iter().all(|e| e["type"] == "error"), "{answers:?}");
+        assert_eq!(h.unread_mail(bob), 0, "a letter went anyway");
+
+        // And the command, which already refused.
+        h.act(10, crate::net::ws::ClientMessage::Cmd { line: "@mail".into(), quiet: false });
+        let typed = text_to(&frames(&mut rx), 10).join(" ");
+        assert!(!typed.contains("Inbox"), "{typed}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn too_many_letters_in_ten_minutes_are_refused() {
         let (mut h, mut rx, _ada, bob, dir) = with_mail("rate");
         h.mail_settings.per_ten_minutes = 2;

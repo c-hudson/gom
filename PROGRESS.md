@@ -5292,3 +5292,12 @@ the chore may outlive the reload that rebuilds it.
   profile had not. Given now, and `upgrade_builtin` adds it to a world's stored
   wizard profile on the next start. A test asks every built-in profile, so the
   next one added cannot be left off the same way.
+- 45.3: Asked by the owner: if a wizard could not use mail, why did
+  double-clicking Messages in #0 work? Because only two of the three doors
+  asked. `@mail` at a terminal goes through the dispatcher's profile check, and
+  the shortcut bar hides Messages without it, but the window's own requests
+  went straight to the mailbox. Anybody whose profile lacked `@mail` could
+  open it from the object and send from it (attachments alone were refused,
+  since that route did ask). The window now asks the same question first, and
+  a test tries the object, sending, a folder and the command for somebody
+  whose profile can look at anything but has no `@mail`.
