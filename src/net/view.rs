@@ -1472,7 +1472,7 @@ fn picture_attr(object: &crate::db::object::Object) -> &'static str {
     }
 }
 
-fn icon_for(world: &World, object: &crate::db::object::Object) -> String {
+pub(crate) fn icon_for(world: &World, object: &crate::db::object::Object) -> String {
     let icon = object.attr_value("ICON").unwrap_or_default();
     if !icon.trim().is_empty() {
         return versioned(object, &small_enough(object, icon));
@@ -2623,6 +2623,7 @@ mod tests {
                 "Logout",
                 "Messages",
                 "News",
+                "Notifications",
                 "Object Explorer",
                 "Picture Editor",
                 "Script Editor",

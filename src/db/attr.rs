@@ -106,6 +106,8 @@ pub const VIEWS: &[&str] = &[
     "doom",
     // A mailbox; see `net::mailroom`.
     "messages",
+    // The bell: letters and news waiting; see `net::newsroom`.
+    "notifications",
 ];
 
 #[derive(Debug, Clone, Copy)]

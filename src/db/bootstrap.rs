@@ -464,6 +464,24 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // The bell, on everybody's bar: what is waiting for each person — letters
+    // and news — counted on its icon and listed when it is clicked.
+    match existing(world, NOTIFICATIONS) {
+        Some(id) => {
+            if refresh(world, id, write_notifications) {
+                tracing::info!("Notifications has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Notifications", god) {
+                added += 1;
+                world.move_to(id, master).expect("the master room exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, NOTIFICATIONS);
+                write_notifications(world, id);
+            }
+        }
+    }
+
     // Beside the Media Player: another thing you go and stand beside with
     // other people, rather than carry about.
     match existing(world, "doom") {
@@ -880,6 +898,24 @@ fn write_messages(world: &mut World, id: Dbref) {
     );
     let _ = world.set_attr_internal(id, "VIEW", crate::net::mailroom::VIEW);
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@mail");
+    stamp_script(world, id, "");
+}
+
+/// What the bell is marked with, among the seeded tools.
+pub const NOTIFICATIONS: &str = "notifications";
+
+/// Notifications: the bell. A view and nothing else — what it shows is each
+/// person's own, worked out by the server when they look.
+fn write_notifications(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "What is waiting for you: letters you have not read, and news you have \
+         not seen. The number on it is how many. Click it to see them.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "notifications");
+    let _ = world.set_attr_internal(id, "ICON", "/assets/icons/bell.svg");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "");
     stamp_script(world, id, "");
 }
 
@@ -2093,10 +2129,11 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 17,
+            seeded, 18,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player, Doom, Messages, News, the Calculator and Trash"
+             Four, the Media Player, Doom, Messages, News, Notifications, the \
+             Calculator and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2687,17 +2724,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            16,
+            17,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
              Media Approval, Profiles, All Profiles, Connect Four, the \
-             Sound Player, Doom, Messages, News and the Calculator"
+             Sound Player, Doom, Messages, News, Notifications and the Calculator"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 16, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 17, "all of them should come back");
         for name in [
             "Admin",
             "Logout",

@@ -4009,6 +4009,10 @@ impl Hub {
         if doom_table::is_doom(&self.world, target) {
             return self.doom_opened(who, target);
         }
+        // The bell opens its list, wherever it was double-clicked from.
+        if newsroom::is_notifications(&self.world, target) {
+            return Some(self.notifications_event(who, true));
+        }
         // So does Messages: the inbox, with the folder list beside it.
         if mailroom::is_messages(&self.world, target) {
             return self.mail_asked(who, mailroom::Ask::List { folder: crate::mail::Folder::Inbox });
@@ -4116,17 +4120,26 @@ impl Hub {
             // How many letters are waiting, on Messages. Compared like the rest
             // of the bar, so it is sent when the count changes and not before.
             let unread = self.unread_mail(who);
-            if unread > 0
-                && let Some(icons) = shortcuts["shortcuts"].as_array_mut()
-            {
+            // And everything waiting, on the bell, which also says a click on
+            // it opens its list rather than a window.
+            let notifications = self.notifications_event(who, false);
+            let waiting = notifications["count"].as_u64().unwrap_or(0);
+            if let Some(icons) = shortcuts["shortcuts"].as_array_mut() {
                 for icon in icons {
                     let id = Dbref::new(icon["dbref"].as_i64().unwrap_or(-1));
-                    if mailroom::is_messages(&self.world, id) {
+                    if unread > 0 && mailroom::is_messages(&self.world, id) {
                         icon["badge"] = serde_json::json!(unread);
+                    }
+                    if newsroom::is_notifications(&self.world, id) {
+                        icon["opens"] = serde_json::json!("notifications");
+                        if waiting > 0 {
+                            icon["badge"] = serde_json::json!(waiting);
+                        }
                     }
                 }
             }
             self.push_if_changed(who, "shortcuts", shortcuts);
+            self.push_if_changed(who, "notifications", notifications);
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
         }
         // Whoever has walked out of a game of Doom, or into the room of one.
@@ -10833,6 +10846,74 @@ mod tests {
     }
 
     #[test]
+    fn the_bell_counts_letters_and_news_and_each_goes_when_it_is_opened() {
+        let (mut h, mut rx, ada, bob, dir) = with_mail("bell");
+        for who in [ada, bob] {
+            crate::perm::profile::assign(&mut h.world, who, &["player".to_string()]).unwrap();
+        }
+        mail(&mut h, 10, "send", "Bob", "Tea", "Four?");
+        assert!(h.input(12, "@news/post Hours=Open from nine."));
+        let sent = said_to(&frames(&mut rx), 11);
+
+        let last = |events: &[serde_json::Value], kind: &str| -> serde_json::Value {
+            events.iter().rev().find(|e| e["type"] == kind).cloned().unwrap_or_default()
+        };
+        let bell = |events: &[serde_json::Value]| -> serde_json::Value {
+            let bar = last(events, "shortcuts");
+            bar["shortcuts"].as_array().map_or(serde_json::Value::Null, |icons| {
+                icons.iter().find(|i| i["name"] == "Notifications").expect("no bell on the bar").clone()
+            })
+        };
+        let told = last(&sent, "notifications");
+        assert_eq!(told["count"], 2, "{told}");
+        assert_eq!(told["show"], false);
+        let kinds: Vec<&str> = told["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert!(kinds.contains(&"mail") && kinds.contains(&"news"), "{kinds:?}");
+        assert_eq!(bell(&sent)["badge"], 2);
+        assert_eq!(bell(&sent)["opens"], "notifications");
+
+        // The letter, read from the bubble the way the page asks for it.
+        let letter = told["items"].as_array().unwrap().iter().find(|i| i["kind"] == "mail").unwrap()["id"]
+            .as_str().unwrap().to_string();
+        h.act(11, crate::net::ws::ClientMessage::Mail {
+            act: "read".into(), folder: String::new(), id: letter, to: String::new(),
+            subject: String::new(), body: String::new(), read: false, attachments: Vec::new(),
+        });
+        let after = said_to(&frames(&mut rx), 11);
+        assert_eq!(last(&after, "notifications")["count"], 1);
+        assert_eq!(bell(&after)["badge"], 1);
+
+        // The news, opened.
+        let item = Dbref::new(told["items"].as_array().unwrap().iter().find(|i| i["kind"] == "news").unwrap()["dbref"].as_i64().unwrap());
+        h.act(11, crate::net::ws::ClientMessage::Open { dbref: item.as_i64() });
+        let after = said_to(&frames(&mut rx), 11);
+        assert_eq!(last(&after, "notifications")["count"], 0);
+        assert!(bell(&after)["badge"].is_null());
+
+        // Nothing changed, nothing sent.
+        h.push_views();
+        assert!(said_to(&frames(&mut rx), 11).iter().all(|e| e["type"] != "notifications"));
+
+        // A double-click on the bell, from anywhere, opens its list.
+        let bell_id = h.world.iter().find(|o| o.name == "Notifications").unwrap().id;
+        let opened = h.double_clicked(bob, bell_id).unwrap();
+        assert_eq!((opened["type"].as_str(), opened["show"].as_bool()), (Some("notifications"), Some(true)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn somebody_without_a_mailbox_has_only_news_on_the_bell() {
+        let (mut h, mut rx, _ada, bob, dir) = with_mail("bell-guest");
+        crate::perm::profile::assign(&mut h.world, bob, &["guest".to_string()]).unwrap();
+        assert!(h.input(12, "@news/post Hours=Open from nine."));
+        let _ = frames(&mut rx);
+        let (count, items) = h.notifications(bob);
+        assert_eq!(count, 1);
+        assert_eq!(items[0]["kind"], "news");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_group_is_for_those_who_may_speak_to_everyone() {
         let (mut h, mut rx, ada, bob, dir) = with_mail("group");
         crate::perm::profile::grant(&mut h.world, bob, &["builder".to_string()]).unwrap();
@@ -12683,6 +12764,7 @@ mod tests {
                 "Logout",
                 "Messages",
                 "News",
+                "Notifications",
                 "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
@@ -12708,6 +12790,7 @@ mod tests {
                 "Logout",
                 "Messages",
                 "News",
+                "Notifications",
                 "Object Explorer",
                 "Picture Editor",
                 "Script Editor",

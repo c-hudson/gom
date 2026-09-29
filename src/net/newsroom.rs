@@ -8,6 +8,17 @@ use crate::db::news;
 use crate::db::object::Dbref;
 use crate::perm;
 
+/// The most the bell lists at once.
+const SHOWN: usize = 50;
+
+/// Whether an object is the bell. Its `VIEW`, like Messages.
+pub fn is_notifications(world: &crate::db::world::World, id: Dbref) -> bool {
+    world.get(id).is_some_and(|o| o.otype == crate::db::object::ObjType::Thing)
+        && world
+            .attr_value(id, "VIEW")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("notifications"))
+}
+
 impl Hub {
     /// Stamp and announce whatever has arrived in News.
     ///
@@ -74,6 +85,72 @@ impl Hub {
             n => format!("There are {n} items of news you have not read."),
         };
         self.send_text(who, &format!("{said} Type @news to read, or open News."));
+    }
+
+    /// Everything waiting for somebody, newest first: their unread letters and
+    /// the news they have not opened. The whole count, and at most
+    /// [`SHOWN`] of the items — a bubble of a thousand rows helps nobody.
+    pub(super) fn notifications(&self, who: Dbref) -> (usize, Vec<serde_json::Value>) {
+        let mut items: Vec<(i64, serde_json::Value)> = Vec::new();
+        if let Some(mail) = self.mail.as_ref()
+            && perm::may_run(&self.world, who, "@mail")
+        {
+            for letter in mail
+                .folder(who, crate::mail::Folder::Inbox)
+                .into_iter()
+                .filter(|l| !l.read)
+            {
+                items.push((
+                    letter.sent_at,
+                    serde_json::json!({
+                        "kind": "mail",
+                        "id": letter.id,
+                        "from": letter.from_name,
+                        "subject": letter.subject,
+                        "at": letter.sent_at,
+                    }),
+                ));
+            }
+        }
+        if perm::may_run(&self.world, who, "@news") {
+            for item in news::unseen(&self.world, who) {
+                let from = self
+                    .world
+                    .get(item.author)
+                    .map_or_else(String::new, |o| o.name.clone());
+                let icon = self
+                    .world
+                    .get(item.id)
+                    .map(|o| super::view::icon_for(&self.world, o))
+                    .unwrap_or_default();
+                items.push((
+                    item.posted,
+                    serde_json::json!({
+                        "kind": "news",
+                        "dbref": item.id.as_i64(),
+                        "title": item.title,
+                        "from": from,
+                        "at": item.posted,
+                        "icon": icon,
+                    }),
+                ));
+            }
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        let count = items.len();
+        (count, items.into_iter().take(SHOWN).map(|(_, v)| v).collect())
+    }
+
+    /// What the bell shows somebody. `show` asks the page to open it — a
+    /// double-click from anywhere but the bar, where a click does that itself.
+    pub(super) fn notifications_event(&self, who: Dbref, show: bool) -> serde_json::Value {
+        let (count, items) = self.notifications(who);
+        serde_json::json!({
+            "type": "notifications",
+            "count": count,
+            "show": show,
+            "items": items,
+        })
     }
 
     /// Somebody opened something. If it was news, it is no longer news to them.

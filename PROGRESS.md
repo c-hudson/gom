@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 47.3 — the Notifications bell. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
+**NEXT:** 47.4 — the bubble. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -334,7 +334,7 @@ the chore may outlive the reload that rebuilds it.
 ## Phase 47 — Locks, News and the Notifications bell
 - [x] 47.1 TinyMUSH's locks, on everything, and obeyed where they apply
 - [x] 47.2 News in the master room, announced once and remembered per person, and @news
-- [ ] 47.3 The Notifications bell counts letters and news for each person
+- [x] 47.3 The Notifications bell counts letters and news for each person
 - [ ] 47.4 A click on the bell opens a bubble of what is new
 
 ## Phase 39 — A calculator, written the way anybody could have written one
@@ -5385,3 +5385,14 @@ the chore may outlive the reload that rebuilds it.
 - 47.2: `@news` lists newest first with `*` on unread, `@news <n>` shows Title,
   From, Date and TEXT (else DESC) and marks it read, `@news/post <title>=<text>`
   makes a `VIEW note` thing owned by the poster, homed in News.
+- 47.3: Notifications is seeded in #0 for everybody (`VIEW notifications`, a
+  bell at `/assets/icons/bell.svg`, no `VISIBLE_TO`). `push_views` works out
+  each person's list — unread Inbox letters if they may `@mail`, unseen news
+  if they may `@news`, newest first, the whole count and at most 50 rows —
+  puts the count on the bell as `badge` and `opens: "notifications"` on it, and
+  sends `{type: "notifications", count, show, items}` when it has changed.
+  Messages keeps its own badge. A letter row is `{kind: "mail", id, from,
+  subject, at}` and is read with the `mail read` the window already sends; a
+  news row is `{kind: "news", dbref, title, from, at, icon}` and is read by
+  opening it. A double-click on the bell from anywhere answers with the list
+  and `show: true`. No new client message and no protocol change.
