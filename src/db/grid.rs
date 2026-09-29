@@ -300,8 +300,17 @@ pub fn neighbours(world: &World, room: Dbref) -> Vec<(Direction, Dbref)> {
 /// (see `net::map`) and it gets no route through it either. A door somebody
 /// has not found is not a door they can be walked through.
 ///
+/// `passable` says which doors the walker may go through — a locked one is
+/// no way through for them, and a walk planned through it would stop there.
+///
 /// `None` means there is no way. An empty `Vec` means they are already there.
-pub fn route(world: &World, from: Dbref, to: Dbref, known: &[Dbref]) -> Option<Vec<Dbref>> {
+pub fn route(
+    world: &World,
+    from: Dbref,
+    to: Dbref,
+    known: &[Dbref],
+    passable: &dyn Fn(Dbref) -> bool,
+) -> Option<Vec<Dbref>> {
     if from == to {
         return Some(Vec::new());
     }
@@ -321,7 +330,7 @@ pub fn route(world: &World, from: Dbref, to: Dbref, known: &[Dbref]) -> Option<V
                 continue;
             };
             let Some(door) = world.get(exit) else { continue };
-            if door.has_flag("DARK") {
+            if door.has_flag("DARK") || !passable(exit) {
                 continue;
             }
             let next = door.destination;
@@ -594,7 +603,7 @@ mod tests {
     fn a_way_across_two_rooms_is_two_doors() {
         let (w, hall, gallery) = corridor();
         let known = vec![Dbref::LIMBO, hall, gallery];
-        let way = route(&w, Dbref::LIMBO, gallery, &known).expect("no way to the gallery");
+        let way = route(&w, Dbref::LIMBO, gallery, &known, &|_| true).expect("no way to the gallery");
         assert_eq!(way.len(), 2, "the way is not two doors: {way:?}");
         // And each one is a door out of the room before it.
         assert_eq!(w.get(way[0]).unwrap().destination, hall);
@@ -604,7 +613,7 @@ mod tests {
     #[test]
     fn being_there_already_is_no_distance_at_all() {
         let (w, hall, _) = corridor();
-        assert_eq!(route(&w, hall, hall, &[hall]), Some(Vec::new()));
+        assert_eq!(route(&w, hall, hall, &[hall], &|_| true), Some(Vec::new()));
     }
 
     #[test]
@@ -615,7 +624,7 @@ mod tests {
         let (w, _hall, gallery) = corridor();
         let known = vec![Dbref::LIMBO, gallery];
         assert_eq!(
-            route(&w, Dbref::LIMBO, gallery, &known),
+            route(&w, Dbref::LIMBO, gallery, &known, &|_| true),
             None,
             "it routed through the hall, which has never been visited"
         );
@@ -624,7 +633,7 @@ mod tests {
     #[test]
     fn there_is_no_way_to_a_room_nobody_has_been_to() {
         let (w, hall, gallery) = corridor();
-        assert_eq!(route(&w, Dbref::LIMBO, gallery, &[Dbref::LIMBO, hall]), None);
+        assert_eq!(route(&w, Dbref::LIMBO, gallery, &[Dbref::LIMBO, hall], &|_| true), None);
     }
 
     #[test]
@@ -633,14 +642,14 @@ mod tests {
         // is not a door they can be walked through.
         let (mut w, hall, gallery) = corridor();
         let known = vec![Dbref::LIMBO, hall, gallery];
-        assert!(route(&w, Dbref::LIMBO, gallery, &known).is_some());
+        assert!(route(&w, Dbref::LIMBO, gallery, &known, &|_| true).is_some());
 
         let door = exit_in_direction(&w, Dbref::LIMBO, Direction::North).unwrap();
         let mut flags = w.get(door).unwrap().flags;
         flags.set("DARK").unwrap();
         w.set_flags(door, flags).unwrap();
         assert_eq!(
-            route(&w, Dbref::LIMBO, gallery, &known),
+            route(&w, Dbref::LIMBO, gallery, &known, &|_| true),
             None,
             "it walked through a door nobody can see"
         );
@@ -658,7 +667,7 @@ mod tests {
         link(&mut w, east, far, Direction::North, Dbref::GOD).unwrap();
         let known = vec![Dbref::LIMBO, north, east, far];
 
-        let way = route(&w, Dbref::LIMBO, far, &known).expect("no way round");
+        let way = route(&w, Dbref::LIMBO, far, &known, &|_| true).expect("no way round");
         assert_eq!(way.len(), 2, "it went the long way: {way:?}");
     }
 
@@ -671,7 +680,7 @@ mod tests {
         crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
         let lonely = w.create(ObjType::Room, "Lonely", Dbref::GOD).unwrap();
         set_coords(&mut w, lonely, Coords { x: 1, y: 0, plane: 0 }).unwrap();
-        assert_eq!(route(&w, Dbref::LIMBO, lonely, &[Dbref::LIMBO, lonely]), None);
+        assert_eq!(route(&w, Dbref::LIMBO, lonely, &[Dbref::LIMBO, lonely], &|_| true), None);
     }
 
     use crate::db::bootstrap::bootstrap;

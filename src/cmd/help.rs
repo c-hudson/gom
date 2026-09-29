@@ -31,6 +31,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("verbs", "what a script can do"),
     ("functions", "what a script can work out"),
     ("profiles", "who is allowed what"),
+    ("locks", "who may do what with a thing"),
 ];
 
 fn cmd_help(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
@@ -44,6 +45,7 @@ fn cmd_help(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         "verbs" => list(ctx, "A script can do:", host::VERBS),
         "functions" => list(ctx, "A script can work out:", host::FUNCTIONS),
         "profiles" => profiles(ctx),
+        "locks" | "lock" => locks(ctx),
         _ => specific(ctx, args.trim()),
     }
 }
@@ -90,6 +92,50 @@ fn commands(ctx: &mut Ctx<'_>) -> CmdResult {
     }
     ctx.reply("");
     ctx.reply("help <command> for what one of them does.");
+    Ok(())
+}
+
+fn locks(ctx: &mut Ctx<'_>) -> CmdResult {
+    for line in [
+        "Locks say who may do what with a thing, as TinyMUSH's do.",
+        "",
+        "  @lock[/type] <object>=<key>    set one",
+        "  @lock[/type] <object>          see it",
+        "  @unlock[/type] <object>        take it off",
+        "",
+        "Types, and what each guards:",
+        "  default   picking it up; going through it, for an exit",
+        "  enter     getting into it",
+        "  leave     getting out of it",
+        "  page      paging you, when set on yourself",
+        "  use       double-clicking it, and words typed to it",
+        "  give      giving it away, or putting it somewhere",
+        "  receive   giving things to it, or putting things in it",
+        "  drop      dropping it",
+        "  tport     teleporting to it",
+        "",
+        "Keys:",
+        "  Ada          is Ada, or carries Ada",
+        "  =Ada         is Ada",
+        "  +Brass Key   carries the Brass Key",
+        "  $Box         has the same owner as the Box",
+        "  @Box         passes the Box's own lock",
+        "  SEX:m*       has SEX matching m* (* and ? are wildcards)",
+        "  profile^admin  holds the admin profile",
+        "  a & b, a | b, !a, (a)   and, or, not, grouping",
+        "",
+        "Names are turned into numbers when the lock is set. God passes every",
+        "lock; a thing with no lock stops nobody. Whoever may change a container",
+        "may always put things in it; a receive lock lets others in as well, and",
+        "is asked of the one putting, not the thing put.",
+        "FAIL and OFAIL say what happens on failing a default lock, EFAIL and",
+        "OEFAIL an enter lock, LFAIL and OLFAIL a leave lock.",
+        "",
+        "TinyMUSH's evaluation locks (ATTR/value) are not here: they run MUSHcode,",
+        "and GOM objects are written in GOMTalk, so there is no softcode to run.",
+    ] {
+        ctx.reply(line);
+    }
     Ok(())
 }
 

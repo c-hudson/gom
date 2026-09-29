@@ -7,7 +7,8 @@
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::{Command, Ctx, CmdError, CmdResult, fail, look};
+use super::{Command, Ctx, CmdError, CmdResult, check_lock, fail, look};
+use crate::perm::lock::LockType;
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType};
 use crate::db::visits;
@@ -169,7 +170,9 @@ fn cmd_goto(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
         return Err(fail("You do not know the way there."));
     }
 
-    let Some(way) = grid::route(ctx.world, here, target, &known) else {
+    let (world, actor) = (&*ctx.world, ctx.actor);
+    let open = |exit: Dbref| crate::perm::lock::passes(world, actor, exit, LockType::Default);
+    let Some(way) = grid::route(ctx.world, here, target, &known, &open) else {
         // A notice rather than a refusal, because it is the map's double-click
         // this answers and the answer is already obvious: they did not move.
         // A window that had to be dismissed would be asking them to confirm
@@ -234,6 +237,7 @@ fn cmd_enter(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     if !object.has_flag("ENTER_OK") && !crate::cmd::controls(ctx.world, ctx.actor, id) {
         return Err(fail(format!("{name} is not yours to climb into.")));
     }
+    check_lock(ctx, id, LockType::Enter, "You can't enter that.")?;
 
     let actor_name = ctx.actor_name();
     ctx.announce(format!("{actor_name} climbs into {name}."));
@@ -265,6 +269,7 @@ fn cmd_leave(ctx: &mut Ctx<'_>, _args: &str) -> CmdResult {
     if !ctx.world.exists(out) {
         return Err(fail(format!("{name} is nowhere, so there is nowhere to step out to.")));
     }
+    check_lock(ctx, inside, LockType::Leave, "You can't leave.")?;
 
     let actor_name = ctx.actor_name();
     ctx.announce(format!("{actor_name} climbs out."));
@@ -316,6 +321,7 @@ pub fn step(ctx: &mut Ctx<'_>, exit: Dbref) -> Result<Dbref, CmdError> {
     if destination == origin {
         return Err(fail("You are already there."));
     }
+    check_lock(ctx, exit, LockType::Default, "You can't go that way.")?;
 
     let actor_name = ctx.actor_name();
     ctx.announce(format!("{actor_name} leaves."));

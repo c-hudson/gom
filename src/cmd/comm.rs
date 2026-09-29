@@ -197,6 +197,10 @@ fn cmd_page(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     if target_obj.has_flag("HAVEN") {
         return Err(fail(format!("{target_name} is not accepting pages.")));
     }
+    // And someone may be taking pages from some people and not others.
+    if !crate::perm::lock::passes(ctx.world, ctx.actor, target, crate::perm::lock::LockType::Page) {
+        return Err(fail(format!("{target_name} is not accepting pages.")));
+    }
     if !ctx.presence.is_connected(target) {
         return Err(fail(format!("{target_name} is not connected.")));
     }

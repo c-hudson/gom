@@ -56,7 +56,9 @@ pub fn describe(hub: &Hub, viewer: Dbref, target: Dbref) -> Reply {
         .attrs
         .iter()
         .filter(|(name, attr)| {
-            !attr.flags.is_internal() && !crate::db::object::is_reserved_attr_name(name)
+            !attr.flags.is_internal()
+                && !crate::db::object::is_reserved_attr_name(name)
+                && !crate::db::attr::is_lock_attr(name)
         })
         .map(|(name, attr)| {
             serde_json::json!({

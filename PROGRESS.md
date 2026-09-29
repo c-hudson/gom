@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 41.4 — whatever is asked for next. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
+**NEXT:** 47.2 — News. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -330,6 +330,13 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 46 — Small things found in use
 - [x] 46.1 Something dropped on a folder's icon goes into the folder
+
+## Phase 47 — Locks, News and the Notifications bell
+- [x] 47.1 TinyMUSH's locks, on everything, and obeyed where they apply
+- [ ] 47.2 News in the master room, announced once and remembered per person
+- [ ] 47.3 @news at a terminal
+- [ ] 47.4 The Notifications bell counts letters and news for each person
+- [ ] 47.5 A click on the bell opens a bubble of what is new
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5319,3 +5326,40 @@ the chore may outlive the reload that rebuilds it.
   missed, and the reason is worth knowing: lifting an icon out of the column
   closes the gap it leaves, so the icon below moves up. The script let go where
   Apps had been, not where it was.
+- 47.1: Asked for: a notifications bell, and News that "anyone who passes the
+  lock on the news object" may post to — "if a lock system hasn't been added
+  for all objects, see how they work for tinymush systems and implement them
+  that way". There was none. Plan: `~/.claude/plans/add-a-notification-icon-rustling-lemon.md`.
+- 47.1: `perm::lock`: TinyMUSH's key language (`obj`, `=obj`, `+obj`, `$obj`,
+  `@obj`, `ATTR:pattern`, `& | ! ()`), stored in TinyMUSH's attributes (`LOCK`,
+  `ENTERLOCK`, `LEAVELOCK`, `PAGELOCK`, `USELOCK`, `GIVELOCK`, `RECEIVELOCK`,
+  `DROPLOCK`, `TPORTLOCK`). Names become dbrefs when the lock is set. God passes
+  everything; unset passes everyone; a stored key that will not read fails
+  closed. `@obj` asks obj's *default* lock, as TinyMUSH's BOOLEXP_INDIR does.
+- 47.1: One addition, `profile^name`, like PennMUSH's `flag^`/`power^`: GOM's
+  authority is profiles, not a WIZARD flag. One omission: evaluation locks
+  (`ATTR/value`) are refused with the reason — they run MUSHcode and GOM has
+  GOMTalk.
+- 47.1: The lock attributes are not in ATTR_SPECS, which would have given nine
+  empty rows to every object in every world. They are `LOCK_ATTRS`; `@set`,
+  `&attr`, the settings window and scripts are all refused them (`validate`
+  and `clear_attr`), so the only way in is `@lock`, which knows where the
+  person is standing to turn names into numbers. Hidden from the settings
+  window and the maintenance summary; `examine` shows them by label.
+- 47.1: `@lock/<type>` needed switches. The dispatcher now splits `verb/switch`
+  for the commands in `TAKES_SWITCHES` only, after exact names are tried, so
+  `@mail/sent` is untouched. `@lock` finds things in the room, then on the
+  shortcut bar (nobody stands in #0), then players by name.
+- 47.1: Guarded: take (and dragging onto yourself), exits (and `goto` plans
+  round a locked door rather than stopping at it), enter, leave (`home` still
+  works, as in TinyMUSH), give (GiveLock then the recipient's ReceiveLock),
+  drop (and dropping by dragging), page, `@teleport` (asked of the thing sent,
+  skipped by whoever controls the place), and use (a scripted double-click,
+  and a script's typed words, which just don't match). FAIL/OFAIL, EFAIL/OEFAIL
+  and LFAIL/OLFAIL say the thing's own words; the latter four are unregistered
+  attributes, for the same reason as the locks.
+- 47.1: Two differences from TinyMUSH, both on purpose. A ReceiveLock is asked
+  of whoever is putting something in, not the thing — "anyone who passes the
+  lock" is about people. And `put_in` lets whoever controls a container use it
+  as before; the receive lock lets *others* in, rather than the owner needing
+  to pass their own lock.

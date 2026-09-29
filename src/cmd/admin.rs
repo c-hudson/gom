@@ -529,6 +529,13 @@ fn cmd_teleport(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     if from == destination {
         return Err(fail(format!("{name} is already there.")));
     }
+    // A place may say who may arrive in it this way; whoever controls it is
+    // not asked. As TinyMUSH has it, the lock is asked of what is being sent.
+    if !crate::cmd::controls(ctx.world, ctx.actor, destination)
+        && !crate::perm::lock::passes(ctx.world, id, destination, crate::perm::lock::LockType::Teleport)
+    {
+        return Err(fail("You can't teleport there."));
+    }
 
     // Both rooms are told, as they are for walking: something appearing out of
     // nowhere is more startling than someone arriving through a door.

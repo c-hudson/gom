@@ -964,6 +964,9 @@ impl World {
         if attr::is_internal(&canon) {
             return Err(AttrError::Internal(canon).into());
         }
+        if attr::is_lock_attr(&canon) {
+            return Err(AttrError::Lock(canon).into());
+        }
 
         match attr::spec(&canon).filter(|s| s.applies(otype)) {
             // A registered attribute goes back to its default rather than
@@ -980,6 +983,45 @@ impl World {
                     before,
                     after: None,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Set or clear a lock.
+    ///
+    /// The one way to write the lock attributes, which `set_attr` and
+    /// `clear_attr` refuse: the key has already been read and its names turned
+    /// into dbrefs by whoever calls this (`@lock`, or seeding), so what arrives
+    /// here is the stored form. Not reachable from scripts.
+    pub fn set_lock(
+        &mut self,
+        id: Dbref,
+        name: &str,
+        value: Option<String>,
+        setter: Dbref,
+    ) -> Result<()> {
+        self.expect(id)?;
+        let canon = canon_attr_name(name);
+        if !attr::is_lock_attr(&canon) {
+            return Err(AttrError::BadValue {
+                name: canon,
+                reason: "is not a lock".into(),
+            }
+            .into());
+        }
+        match value {
+            Some(value) => self.write_attr(id, &canon, value, setter, AttrFlags::EMPTY),
+            None => {
+                let before = self.object_mut(id).attrs.remove(&canon);
+                if before.is_some() {
+                    self.record(Op::SetAttr {
+                        id,
+                        name: canon,
+                        before,
+                        after: None,
+                    });
+                }
             }
         }
         Ok(())

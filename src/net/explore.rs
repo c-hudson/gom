@@ -171,46 +171,9 @@ impl Pattern {
         match self {
             Pattern::Anything => true,
             Pattern::Containing(needle) => name.to_lowercase().contains(needle.as_str()),
-            Pattern::Glob(glob) => glob_matches(glob, &name.to_lowercase()),
+            Pattern::Glob(glob) => crate::perm::lock::wild_match(glob, name),
         }
     }
-}
-
-/// `*` for any run of characters, `?` for exactly one, over the whole name.
-///
-/// Iterative with one backtracking point rather than recursive: `****a` on a
-/// long name is a pattern somebody will eventually type, and the recursive
-/// version of this is where those turn into minutes.
-fn glob_matches(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let n: Vec<char> = name.chars().collect();
-    let (mut pi, mut ni) = (0usize, 0usize);
-    // Where to come back to if this run of the pattern turns out not to fit:
-    // the last `*` seen, and how much of the name it had swallowed by then.
-    let (mut star, mut after_star) = (None, 0usize);
-
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            after_star = ni;
-            pi += 1;
-        } else if let Some(at) = star {
-            // Give the star one more character and try again from there.
-            pi = at + 1;
-            after_star += 1;
-            ni = after_star;
-        } else {
-            return false;
-        }
-    }
-    // Trailing stars match nothing, which is still a match.
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 // ---- Asking ----

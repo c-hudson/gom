@@ -642,6 +642,8 @@ pub enum AttrError {
     WrongType { name: String, otype: ObjType },
     /// Failed its kind's validation.
     BadValue { name: String, reason: String },
+    /// A lock, which is set with `@lock` and read as a key, never by hand.
+    Lock(String),
 }
 
 impl fmt::Display for AttrError {
@@ -655,6 +657,9 @@ impl fmt::Display for AttrError {
                 write!(f, "{name} does not apply to a {otype}.")
             }
             AttrError::BadValue { name, reason } => write!(f, "{name}: {reason}"),
+            AttrError::Lock(name) => {
+                write!(f, "{name} is a lock: it is set with @lock and cleared with @unlock.")
+            }
         }
     }
 }
@@ -727,6 +732,34 @@ pub fn defaults_for(otype: ObjType, owner: Dbref) -> BTreeMap<String, Attr> {
 /// A list beside the specs rather than a field on each of the forty-one, which
 /// would have been forty-one edits to say one thing about three of them.
 pub const SET_BY_TOOL: &[&str] = &["ICON", "PICTURE", "ZOOM", "FOCUS_X", "FOCUS_Y"];
+
+/// The attributes locks are kept in, by TinyMUSH's names; see `perm::lock`.
+///
+/// Registered in the sense that the server knows them, and deliberately not in
+/// [`ATTR_SPECS`]: every spec there is given to every object, and nine empty
+/// lock rows on everything in every world would be a settings window of
+/// nothing. A lock exists on the things somebody has locked, and nowhere else.
+///
+/// Not writable through `@set`, `&attr`, the settings window or a script.
+/// A key names things, and the names are turned into dbrefs from where the
+/// person locking is standing — which only `@lock` knows. One way in also
+/// means one set of messages about getting it wrong.
+pub const LOCK_ATTRS: &[&str] = &[
+    "LOCK",
+    "ENTERLOCK",
+    "LEAVELOCK",
+    "PAGELOCK",
+    "USELOCK",
+    "GIVELOCK",
+    "RECEIVELOCK",
+    "DROPLOCK",
+    "TPORTLOCK",
+];
+
+pub fn is_lock_attr(name: &str) -> bool {
+    let canon = canon_attr_name(name);
+    LOCK_ATTRS.contains(&canon.as_str())
+}
 
 /// Every attribute whose value is the name of a blob.
 ///
@@ -834,6 +867,9 @@ pub fn validate(name: &str, otype: ObjType, value: &str) -> Result<(), AttrError
 
     if is_internal(&canon) {
         return Err(AttrError::Internal(canon));
+    }
+    if is_lock_attr(&canon) {
+        return Err(AttrError::Lock(canon));
     }
 
     // An unregistered name is a user-defined attribute: free-form text, no

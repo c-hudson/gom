@@ -3281,7 +3281,11 @@ impl Hub {
     /// not do this — which is the whole of what makes a folder somebody's own
     /// rather than a hole anybody can post things into.
     fn put_in(&mut self, who: Dbref, what: Dbref, into: Dbref) -> Option<serde_json::Value> {
+        use crate::perm::lock::{self, LockType};
         let complain = |text: String| Some(serde_json::json!({"type": "error", "text": text}));
+        // Whoever dragged it is who did it, for the journal and for anything
+        // that asks afterwards who put a thing where it is.
+        self.world.set_actor(who);
 
         let (Some(moving), Some(place)) = (self.world.get(what), self.world.get(into)) else {
             return complain("That is no longer there.".to_string());
@@ -3310,6 +3314,9 @@ impl Hub {
         // what "out" means for a thing somebody is holding.
         let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
         if into == here && moving.location == who {
+            if !lock::passes(&self.world, who, what, LockType::Drop) {
+                return complain("You can't drop that.".to_string());
+            }
             // STICKY furniture goes home rather than staying where it was let
             // go of, exactly as the command does it.
             let destination = if moving.has_flag("STICKY") {
@@ -3340,13 +3347,26 @@ impl Hub {
             return None;
         }
 
-        if !perm::can(&self.world, who, into, perm::Access::Write) {
+        // Somebody else's container takes things from whoever passes its
+        // receive lock — News is one, and that is how it is posted to.
+        if !lock::may_put_into(&self.world, who, into) {
             return complain(format!("You do not control {place_name}."));
         }
         if self.world.get(what).map(|o| o.location) == Some(into) {
             // Already there. Not an error — a drag that landed where it began
             // is a drag somebody thought better of.
             return None;
+        }
+
+        // Picking it up, by dragging it onto yourself, is what its lock guards;
+        // putting it anywhere else is giving it.
+        if into == who {
+            if !lock::passes(&self.world, who, what, LockType::Default) {
+                let (mine, _) = lock::fail_lines(&self.world, who, what, LockType::Default, "You can't pick that up.");
+                return complain(mine);
+            }
+        } else if !lock::passes(&self.world, who, what, LockType::Give) {
+            return complain("You can't give that away.".to_string());
         }
 
         if let Err(e) = self.world.move_to(what, into) {
@@ -3450,7 +3470,11 @@ impl Hub {
 
         let mut taken = false;
         for object in self.within_earshot(who) {
-            if object == who {
+            // A use lock stops its words being heard, silently — as TinyMUSH's
+            // $-commands simply do not match for somebody who fails it.
+            if object == who
+                || !crate::perm::lock::passes(&self.world, who, object, crate::perm::lock::LockType::Use)
+            {
                 continue;
             }
             let fired = crate::lang::script::fire(
@@ -3991,6 +4015,15 @@ impl Hub {
                     "text": format!("You cannot look at {target}."),
                 }))
             });
+        }
+
+        // Using a thing is what a use lock guards.
+        if !crate::perm::lock::passes(&self.world, who, target, crate::perm::lock::LockType::Use) {
+            let name = self.world.get(target).map_or_else(|| target.to_string(), |o| o.name.clone());
+            return Some(serde_json::json!({
+                "type": "error",
+                "text": format!("You can't use {name}."),
+            }));
         }
 
         self.world.set_actor(who);
@@ -5363,6 +5396,61 @@ mod tests {
             events.iter().any(|e| e["type"] == "error"),
             "a refused drag said nothing at all: {events:?}"
         );
+    }
+
+    #[test]
+    fn a_receive_lock_lets_others_put_things_in_what_is_not_theirs() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let bob = a_player(&mut h, "Bob");
+        crate::perm::profile::assign(&mut h.world, ada, &["builder".to_string()]).unwrap();
+        crate::perm::profile::assign(&mut h.world, bob, &["player".to_string()]).unwrap();
+        let board = h.world.create(ObjType::Thing, "Noticeboard", Dbref::GOD).unwrap();
+        h.world.move_to(board, Dbref::LIMBO).unwrap();
+        h.world
+            .set_lock(board, "RECEIVELOCK", Some("profile^builder".into()), Dbref::GOD)
+            .unwrap();
+        let notes: Vec<Dbref> = [ada, bob]
+            .iter()
+            .map(|who| {
+                let note = h.world.create(ObjType::Thing, "Note", *who).unwrap();
+                h.world.move_to(note, *who).unwrap();
+                note
+            })
+            .collect();
+
+        assert_eq!(h.put_in(ada, notes[0], board), None);
+        assert_eq!(h.world.get(notes[0]).unwrap().location, board);
+        assert_eq!(h.world.actor(), ada, "the journal has it as Ada's doing");
+        let refused = h.put_in(bob, notes[1], board).unwrap();
+        assert_eq!(refused["text"], "You do not control Noticeboard.");
+        assert_eq!(h.world.get(notes[1]).unwrap().location, bob);
+
+        // Unlocked, it is God's again and nobody else's.
+        h.world.set_lock(board, "RECEIVELOCK", None, Dbref::GOD).unwrap();
+        let mine = h.world.create(ObjType::Thing, "Another", ada).unwrap();
+        assert!(h.put_in(ada, mine, board).is_some());
+
+        // And a thing may refuse to be given away at all.
+        let bag = h.world.create(ObjType::Thing, "Bag", ada).unwrap();
+        h.world.set_lock(mine, "GIVELOCK", Some(format!("!={ada}")), ada).unwrap();
+        let refused = h.put_in(ada, mine, bag).unwrap();
+        assert_eq!(refused["text"], "You can't give that away.");
+    }
+
+    #[test]
+    fn a_use_lock_keeps_a_script_to_whom_it_names() {
+        let mut h = hub();
+        let ada = a_player(&mut h, "Ada");
+        let bell = h.world.create(ObjType::Thing, "Bell", Dbref::GOD).unwrap();
+        h.world.move_to(bell, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr_internal(bell, "SCRIPT", "on double_click\n  emit \"ding\"\nend double_click\n")
+            .unwrap();
+        h.world.set_lock(bell, "USELOCK", Some(format!("!={ada}")), Dbref::GOD).unwrap();
+        let refused = h.double_clicked(ada, bell).unwrap();
+        assert_eq!(refused["text"], "You can't use Bell.");
+        assert!(h.double_clicked(Dbref::GOD, bell).is_none(), "God rang it");
     }
 
     #[test]

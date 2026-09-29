@@ -795,6 +795,8 @@ pub fn object_view(
         .attrs
         .iter()
         .filter(|(name, attr)| !attr.flags.is_internal() && !attr::is_internal(name))
+        // Set with @lock, which reads the key; a box here could only be refused.
+        .filter(|(name, _)| !attr::is_lock_attr(name))
         // Set by dragging rather than typing, so the window offers the tool
         // instead of a box holding an address the server chose.
         .filter(|(name, _)| !attr::set_by_tool(name))

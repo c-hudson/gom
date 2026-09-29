@@ -4,7 +4,8 @@
 //! through the same permission question as anything else, and through the
 //! world's own `move_to`, so containment stays sound however a thing travels.
 
-use super::{Command, Ctx, CmdError, CmdResult, controls, fail, look};
+use super::{Command, Ctx, CmdError, CmdResult, check_lock, controls, fail, look};
+use crate::perm::lock::LockType;
 use crate::db::object::{Dbref, ObjType};
 
 pub static COMMANDS: &[Command] = &[
@@ -75,7 +76,9 @@ fn cmd_take(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
     // Anything lying in a room may be picked up, whoever owns it — a world
     // where you could not pick up a stranger's dropped lamp would be a strange
-    // one. Keeping it is a different question, which STICKY answers.
+    // one — unless it is locked. Keeping it is a different question, which
+    // STICKY answers.
+    check_lock(ctx, id, LockType::Default, "You can't pick that up.")?;
     let actor = ctx.actor;
     ctx.world.move_to(id, actor)?;
 
@@ -96,6 +99,7 @@ fn cmd_drop(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let name = ctx.world.expect(holding)?.name.clone();
     let here = ctx.location();
     let who = ctx.actor_name();
+    check_lock(ctx, holding, LockType::Drop, "You can't drop that.")?;
 
     // Something STICKY goes home rather than staying where it was dropped,
     // which is how a world keeps its furniture where it belongs.
@@ -139,6 +143,8 @@ fn cmd_give(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let name = ctx.world.expect(holding)?.name.clone();
     let their_name = ctx.world.expect(recipient)?.name.clone();
     let who = ctx.actor_name();
+    check_lock(ctx, holding, LockType::Give, "You can't give that away.")?;
+    check_lock(ctx, recipient, LockType::Receive, &format!("{their_name} does not want {name}."))?;
 
     ctx.world.move_to(holding, recipient)?;
     ctx.reply(format!("You give {name} to {their_name}."));
@@ -206,7 +212,9 @@ fn cmd_examine(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
             .attrs
             .iter()
             .filter(|(name, attr)| {
-                !attr.flags.is_internal() && !crate::db::attr::is_internal(name)
+                !attr.flags.is_internal()
+                    && !crate::db::attr::is_internal(name)
+                    && !crate::db::attr::is_lock_attr(name)
             })
             .filter(|(_, attr)| !attr.value.is_empty())
             .map(|(name, attr)| (name.clone(), attr.value.clone()))
@@ -219,6 +227,25 @@ fn cmd_examine(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
             } else {
                 ctx.reply(format!("{name}: {value}"));
             }
+        }
+        // Locks after, each by its TinyMUSH name and with the things it names
+        // named, since the stored form is only numbers.
+        use crate::perm::lock::{self, LockType};
+        let locks: Vec<String> = LockType::ALL
+            .iter()
+            .filter_map(|kind| {
+                let text = ctx.world.attr_value(id, kind.attr())?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(match lock::parse_stored(text) {
+                    Ok(key) => format!("{}: {}", kind.label(), lock::describe(ctx.world, &key)),
+                    Err(_) => format!("{}: {text} (does not read; nobody passes it)", kind.label()),
+                })
+            })
+            .collect();
+        for line in locks {
+            ctx.reply(line);
         }
     }
 

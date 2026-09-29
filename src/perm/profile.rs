@@ -213,6 +213,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@global", "@unglobal", "@teleport", "@tel",
                 "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
+                "@lock", "@unlock",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -232,6 +233,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
+                "@lock", "@unlock",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -252,6 +254,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
+                "@lock", "@unlock",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -605,6 +608,20 @@ mod tests {
         // asked, so the next one added cannot be missed the same way.
         for profile in builtin() {
             for command in ["@mail", "@mail/sent", "@mail/reply", "@mail/delete"] {
+                assert_eq!(
+                    profile.commands.allows(command),
+                    profile.name != "guest",
+                    "{} and {command}",
+                    profile.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn everybody_but_a_guest_may_lock_what_they_own() {
+        for profile in builtin() {
+            for command in ["@lock", "@unlock"] {
                 assert_eq!(
                     profile.commands.allows(command),
                     profile.name != "guest",

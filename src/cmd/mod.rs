@@ -20,6 +20,7 @@ pub mod build;
 pub mod comm;
 pub mod mail;
 pub mod help;
+pub mod lock;
 pub mod look;
 pub mod movement;
 pub mod program;
@@ -308,6 +309,9 @@ pub struct Ctx<'a> {
     /// Recorded rather than done: the letters are the hub's, kept beside the
     /// world rather than in it.
     pub mail_wanted: Option<MailAsk>,
+    /// What came after the `/` in `@lock/enter`, for the commands that take
+    /// one ([`TAKES_SWITCHES`]). `None` when nothing did.
+    pub switch: Option<String>,
     /// Set by movement when the actor actually went somewhere.
     ///
     /// Recorded here rather than inferred from which branch of the dispatcher
@@ -355,6 +359,7 @@ impl<'a> Ctx<'a> {
             remembered: Vec::new(),
             spoken: None,
             mail_wanted: None,
+            switch: None,
         }
     }
 
@@ -485,6 +490,27 @@ pub fn controls(world: &World, actor: Dbref, target: Dbref) -> bool {
     perm::can(world, actor, target, perm::Access::Write)
 }
 
+/// Refuse unless the actor passes the object's lock of this kind.
+///
+/// Failing says what the object says about it — its FAIL, or the like — and,
+/// if it has anything to tell the room, tells the room.
+pub fn check_lock(
+    ctx: &mut Ctx<'_>,
+    object: Dbref,
+    kind: crate::perm::lock::LockType,
+    default: &str,
+) -> CmdResult {
+    use crate::perm::lock;
+    if lock::passes(ctx.world, ctx.actor, object, kind) {
+        return Ok(());
+    }
+    let (mine, room) = lock::fail_lines(ctx.world, ctx.actor, object, kind, default);
+    if let Some(room) = room {
+        ctx.announce(room);
+    }
+    Err(fail(mine))
+}
+
 /// May the actor destroy this object?
 pub fn may_destroy(world: &World, actor: Dbref, target: Dbref) -> bool {
     perm::can(world, actor, target, perm::Access::Delete)
@@ -529,6 +555,12 @@ pub enum Outcome {
     NotFound,
 }
 
+/// Commands that take a `/switch` after their name, as TinyMUSH's do.
+///
+/// Only these: everything else that has a slash in it is a command of its own,
+/// like `@mail/sent`, and is found by its whole name.
+pub const TAKES_SWITCHES: &[&str] = &["@lock", "@unlock"];
+
 /// The builtin command table, assembled from the modules that own each verb.
 ///
 /// A function rather than a `const` so the dispatcher can be handed a different
@@ -543,6 +575,7 @@ pub fn commands() -> &'static [Command] {
         table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(mail::COMMANDS);
         table.extend_from_slice(help::COMMANDS);
+        table.extend_from_slice(lock::COMMANDS);
         table.extend_from_slice(look::COMMANDS);
         table.extend_from_slice(movement::COMMANDS);
         table.extend_from_slice(program::COMMANDS);
@@ -626,7 +659,20 @@ pub fn dispatch(ctx: &mut Ctx<'_>, table: &'static [Command], line: &str) -> Out
         return Outcome::Empty;
     }
 
-    if let Some(cmd) = table.iter().find(|c| c.answers_to(verb)) {
+    // `@lock/enter`: a command that takes a switch is found by the word before
+    // the slash, and is told the rest. Exact names are asked first, so
+    // `@mail/sent`, which is a command of its own, is not disturbed.
+    let mut switched = None;
+    let found = table.iter().find(|c| c.answers_to(verb)).or_else(|| {
+        let (base, switch) = verb.split_once('/')?;
+        let cmd = table
+            .iter()
+            .find(|c| c.answers_to(base) && TAKES_SWITCHES.contains(&c.name))?;
+        switched = Some(switch.to_string());
+        Some(cmd)
+    });
+    if let Some(cmd) = found {
+        ctx.switch = switched;
         // Whether a command exists *for you* is asked before it runs, so a
         // refusal never half-happens. Matched on the canonical name, not the
         // alias typed, or a profile would have to list every spelling.

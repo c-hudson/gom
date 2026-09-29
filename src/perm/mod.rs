@@ -11,6 +11,7 @@
 //! - **Rights are the union across a character's profiles.** Adding a profile
 //!   only ever grants.
 
+pub mod lock;
 pub mod profile;
 
 use crate::db::object::{Dbref, ObjType};
