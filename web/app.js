@@ -1623,7 +1623,7 @@ function makeApp(ctx, saved) {
   // and draw it without asking the world for any of it again. The order is the
   // order they are replayed in: who you are, then how you like it, then where
   // you are.
-  const CARRIED = ["hello", "prefs", "room", "map", "shortcuts"];
+  const CARRIED = ["hello", "prefs", "room", "map", "shortcuts", "notifications"];
   const last = {};
 
   function receive(message) {
@@ -1756,6 +1756,9 @@ function makeApp(ctx, saved) {
         break;
       case "shortcuts":
         drawShortcuts(message.shortcuts);
+        break;
+      case "notifications":
+        showNotifications(message);
         break;
       case "prefs":
         applySavedPrefs(message.ui);
@@ -2865,8 +2868,12 @@ function makeApp(ctx, saved) {
   bind(window, "pointerdown", function (event) {
     // `#emoji` as well, because the button that opens the picker is outside
     // the picker. Without it named here the press that opens it is the same
-    // press that shuts it again, and the panel never appears at all.
-    if (openMenu && !event.target.closest(".menu, #emoji")) closeMenu();
+    // press that shuts it again, and the panel never appears at all. The
+    // bell for the same reason: its click toggles, and a press that had
+    // already shut the list would have the click open it again.
+    if (openMenu && !event.target.closest('.menu, #emoji, .shortcut[data-opens="notifications"]')) {
+      closeMenu();
+    }
   });
   bind(window, "keydown", function (event) {
     if (event.key === "Escape") closeMenu();
@@ -4749,6 +4756,8 @@ function makeApp(ctx, saved) {
       button.dataset.dbref = entry.dbref;
       button.dataset.name = entry.name;
       if (entry.folder) button.dataset.folder = "1";
+      // The bell: one click opens its list, rather than two opening a window.
+      if (entry.opens) button.dataset.opens = entry.opens;
       button.title = entry.name;
 
       // The same fallback the icon column uses. A shortcut with no picture
@@ -4776,8 +4785,13 @@ function makeApp(ctx, saved) {
         badge.className = "shortcut-badge";
         badge.textContent = entry.badge > 99 ? "99+" : String(entry.badge);
         art.appendChild(badge);
-        button.title = entry.name + " — " + entry.badge + " unread";
+        button.title =
+          entry.name + " — " + entry.badge + (entry.opens ? " new" : " unread");
         button.setAttribute("aria-label", button.title);
+      }
+      if (entry.opens === "notifications") {
+        button.setAttribute("aria-haspopup", "dialog");
+        button.setAttribute("aria-expanded", bellOpen() ? "true" : "false");
       }
       button.appendChild(art);
 
@@ -4803,7 +4817,7 @@ function makeApp(ctx, saved) {
   // click that half-worked is worse than a click that did not.
   bind(shortcutBar, "dblclick", function (event) {
     const button = event.target.closest(".shortcut");
-    if (!button) return;
+    if (!button || button.dataset.opens) return;
     openOrClose(Number(button.dataset.dbref));
   });
 
@@ -4815,16 +4829,220 @@ function makeApp(ctx, saved) {
     const button = event.target.closest(".shortcut");
     if (!button) return;
     event.preventDefault();
-    openOrClose(Number(button.dataset.dbref));
+    if (button.dataset.opens === "notifications") toggleNotifications();
+    else openOrClose(Number(button.dataset.dbref));
   });
 
   // And a single click does nothing, said out loud rather than by omission:
   // a `<button>` fires on click by default and on Enter *and Space*, so both
   // have to be stopped or the bar keeps its old behaviour underneath the new
   // one.
+  //
+  // Except the bell, which is not a window but a list, and opens the way every
+  // notification list does: on one click. `detail` is how many clicks this is
+  // in a row, so the second half of a double-click does not shut what the
+  // first half opened. Space arrives here too, with a `detail` of 0.
   bind(shortcutBar, "click", function (event) {
-    if (event.target.closest(".shortcut")) event.preventDefault();
+    const button = event.target.closest(".shortcut");
+    if (!button) return;
+    event.preventDefault();
+    if (button.dataset.opens === "notifications" && event.detail < 2) {
+      toggleNotifications();
+    }
   });
+
+  // ---- The bell ----
+  //
+  // What is waiting: unread letters and news not yet opened, worked out by the
+  // server for each person and sent whenever it changes. The count is on the
+  // bell; a click on it opens this list under it, and a click on a row opens
+  // that thing and takes the row away. The server's next list is the truth —
+  // the row goes at once only so that nobody waits to see their click work.
+
+  let notices = { count: 0, items: [] };
+
+  function bellOpen() {
+    return !!openMenu && openMenu.classList.contains("notify-bubble");
+  }
+
+  function bellButton() {
+    return shortcutBar.querySelector('.shortcut[data-opens="notifications"]');
+  }
+
+  function showNotifications(message) {
+    notices = { count: message.count || 0, items: message.items || [] };
+    if (bellOpen()) {
+      openMenu.draw();
+      placeBubble(openMenu);
+    } else if (message.show) {
+      toggleNotifications();
+    }
+  }
+
+  /** Open the list, or shut it if it is open. */
+  function toggleNotifications() {
+    if (bellOpen()) {
+      closeMenu();
+      return;
+    }
+    closeMenu();
+    const panel = buildNotifications();
+    const bell = bellButton();
+    if (bell) bell.setAttribute("aria-expanded", "true");
+    menuClosed = function (gone) {
+      const now = bellButton();
+      if (now) now.setAttribute("aria-expanded", "false");
+      // Back to the bell, if the list had the cursor — somebody who opened it
+      // from the keyboard should not be left nowhere.
+      if (now && gone.contains(document.activeElement)) now.focus();
+    };
+    // Filled before it is placed, since placing it measures it.
+    panel.draw();
+    placeBubble(panel);
+  }
+
+  function buildNotifications() {
+    const panel = document.createElement("div");
+    panel.className = "menu notify-bubble";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Notifications");
+    const head = document.createElement("div");
+    head.className = "notify-head";
+    head.textContent = "Notifications";
+    const list = document.createElement("div");
+    list.className = "notify-list";
+    const nub = document.createElement("span");
+    nub.className = "notify-nub";
+    panel.append(nub, head, list);
+    panel.nub = nub;
+
+    panel.draw = function () {
+      list.replaceChildren();
+      if (!notices.items.length) {
+        const empty = document.createElement("p");
+        empty.className = "notify-empty";
+        empty.textContent = "Nothing new";
+        list.appendChild(empty);
+        return;
+      }
+      for (const item of notices.items) list.appendChild(noticeRow(item, panel));
+      const more = notices.count - notices.items.length;
+      if (more > 0) {
+        const rest = document.createElement("p");
+        rest.className = "notify-empty";
+        rest.textContent = "and " + more + " more";
+        list.appendChild(rest);
+      }
+    };
+    return panel;
+  }
+
+  function noticeRow(item, panel) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "notify-item notify-" + item.kind;
+
+    const art = document.createElement("span");
+    art.className = "notify-art";
+    art.setAttribute("aria-hidden", "true");
+    if (item.kind === "news" && item.icon) {
+      paint(art, item.icon);
+      art.classList.add("has-image");
+    } else {
+      art.textContent = item.kind === "mail" ? "✉" : initial(item.title || "?");
+    }
+
+    const words = document.createElement("span");
+    words.className = "notify-words";
+    const what = document.createElement("strong");
+    what.className = "notify-title";
+    what.textContent =
+      item.kind === "mail" ? item.subject || "(no subject)" : item.title;
+    const meta = document.createElement("span");
+    meta.className = "notify-meta";
+    meta.textContent =
+      (item.kind === "mail" ? "Message from " : "News from ") +
+      (item.from || "somebody") +
+      (item.at ? " · " + mailWhen(item.at) : "");
+    words.append(what, meta);
+    row.append(art, words);
+
+    row.addEventListener("click", function () {
+      notices = {
+        count: Math.max(0, notices.count - 1),
+        items: notices.items.filter(function (other) {
+          return other !== item;
+        }),
+      };
+      bellBadge(notices.count);
+      panel.draw();
+      placeBubble(panel);
+      if (item.kind === "mail") {
+        mailAsk("read", { folder: "inbox", id: item.id });
+      } else {
+        watchFor = item.dbref;
+        send({ type: "open", dbref: item.dbref });
+      }
+    });
+    return row;
+  }
+
+  /** The count on the bell, changed here before the server says so. */
+  function bellBadge(count) {
+    const bell = bellButton();
+    if (!bell) return;
+    const art = bell.querySelector(".shortcut-art");
+    let badge = bell.querySelector(".shortcut-badge");
+    const name = bell.dataset.name;
+    if (!count) {
+      if (badge) badge.remove();
+      bell.title = name;
+      bell.removeAttribute("aria-label");
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "shortcut-badge";
+      art.appendChild(badge);
+    }
+    badge.textContent = count > 99 ? "99+" : String(count);
+    bell.title = name + " — " + count + " new";
+    bell.setAttribute("aria-label", bell.title);
+  }
+
+  /**
+   * Under the bell, its right edge with the bell's, and a nub pointing up at
+   * it — or above it, pointing down, if the bar has been put where there is
+   * no room below. Anywhere on the screen, always: at phone width the bar and
+   * the icon column share the top.
+   */
+  function placeBubble(panel) {
+    const bell = bellButton();
+    // Measured where it will be shown, since that is what decides its size.
+    floatAt(panel, 0, 0);
+    const size = panel.getBoundingClientRect();
+    if (!bell || !bell.getClientRects().length) {
+      // Double-clicked from somewhere without a bell on the bar.
+      panel.classList.remove("notify-above", "notify-below");
+      floatAt(panel, (window.innerWidth - size.width) / 2, 60);
+      panel.nub.hidden = true;
+      return;
+    }
+    const box = bell.getBoundingClientRect();
+    const room = window.innerHeight - box.bottom;
+    const above = room < size.height + 14 && box.top > room;
+    panel.classList.toggle("notify-above", above);
+    panel.classList.toggle("notify-below", !above);
+    floatAt(
+      panel,
+      box.right - size.width,
+      above ? box.top - size.height - 10 : box.bottom + 10
+    );
+    const left = parseFloat(panel.style.left) || 0;
+    const nub = Math.max(14, Math.min(size.width - 14, box.left + box.width / 2 - left));
+    panel.nub.hidden = false;
+    panel.nub.style.left = nub + "px";
+  }
 
   // ---- Detail windows ----
   //

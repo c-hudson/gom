@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 47.4 — the bubble. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
+**NEXT:** 47.5 — whatever is asked for next. A restart or `@reload` brings in News and the bell; no protocol change. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -335,7 +335,7 @@ the chore may outlive the reload that rebuilds it.
 - [x] 47.1 TinyMUSH's locks, on everything, and obeyed where they apply
 - [x] 47.2 News in the master room, announced once and remembered per person, and @news
 - [x] 47.3 The Notifications bell counts letters and news for each person
-- [ ] 47.4 A click on the bell opens a bubble of what is new
+- [x] 47.4 A click on the bell opens a bubble of what is new
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5396,3 +5396,25 @@ the chore may outlive the reload that rebuilds it.
   news row is `{kind: "news", dbref, title, from, at, icon}` and is read by
   opening it. A double-click on the bell from anywhere answers with the list
   and `show: true`. No new client message and no protocol change.
+- 47.4: One click on the bell opens its list under it — the one thing on the
+  bar that opens on a single click, because that is what a notifications list
+  does everywhere else; `event.detail < 2` keeps a double-click from opening
+  and shutting it. Enter and Space too; Escape, a press outside, or the bell
+  again shut it. It is a `.menu`, so it closes the way menus do, placed with
+  `floatAt` under the bell, right edges together, above it if there is no room
+  below, with a nub on the bell. A row is the item's icon (✉ for a letter),
+  subject or title, and who and when. Clicking one takes the row and a count
+  away at once and opens it — a letter in Messages, news in its window — and
+  the server's next list confirms it. "Nothing new" when empty. No "mark all
+  read": it would mark letters read that nobody had read.
+- 47.4: Checked in two headless Chromes, God and Ada. God posted by telnet;
+  Ada got the notice and a 1 on the bell, God none. The bubble sat under the
+  bell; the item opened "Opening hours" and the bubble said Nothing new. A
+  letter from God opened Messages and cleared both badges.
+- 47.4: Found at 390 px: the bell could not be reached at all, and nor could
+  Messages — the 45.2 note blamed the icon column, but the cause was the bar's
+  `justify-content: flex-end`, which pushes a row too wide for its box off the
+  *left* edge, where scrolling cannot go. The bar is now start-justified with
+  `margin-left: auto` on its first icon: the same look at full width, and a
+  bar that scrolls when it overflows. The bubble also blurs what is behind it,
+  as glass windows do; over the icon column it was unreadable.

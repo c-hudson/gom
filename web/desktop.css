@@ -472,8 +472,12 @@ html, body {
   display: flex;
   align-items: flex-start;
   /* Right justified, so the icons gather by the map and leave the room's own
-   * picture uninterrupted across the rest of the top. */
-  justify-content: flex-end;
+   * picture uninterrupted across the rest of the top. By an auto margin on the
+   * first icon rather than by justifying the row to its end, which pushes a bar
+   * too long for the screen off its *left* edge, where no scrolling reaches —
+   * which is why Messages could not be reached at phone width (45.2). A margin
+   * of auto is nothing once there is no room to spare. */
+  justify-content: flex-start;
   gap: 0.35rem;
   padding: 0.25rem 0.4rem;
   /* Room for the map is made below, and only while it is pinned over this
@@ -483,6 +487,8 @@ html, body {
   background: none;
   border: none;
 }
+
+#shortcuts > .shortcut:first-child { margin-left: auto; }
 
 /* A shortcut is an icon, drawn the way an icon in the room is drawn: the
    picture above, the name beneath. It used to be a little chip with a favicon
@@ -4952,4 +4958,98 @@ html, body {
 .shortcut.drop-into .shortcut-art {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* ---- The bell's list ----
+ *
+ * A `.menu`, so it shuts the way menus do — a press outside, Escape, a desktop
+ * being replaced — and wears the window chrome. What is its own: a width that
+ * fits a sentence, a list that scrolls rather than running off the screen, and
+ * a nub pointing at the bell it came from, moved along when it is placed. */
+.notify-bubble {
+  width: min(360px, calc(100vw - 12px));
+  max-height: min(60vh, 520px);
+  padding: 0;
+  overflow: visible;
+  /* Glass, as the windows are in the themes that are glass: a list of words
+     over whatever icons happen to be under it has to be readable first. */
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+}
+.notify-nub {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin-left: -7px;
+  background: var(--window-bg);
+  border: 1px solid var(--window-border);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.notify-below .notify-nub { top: -7px; border-right: 0; border-bottom: 0; }
+.notify-above .notify-nub { bottom: -7px; border-left: 0; border-top: 0; }
+.notify-head {
+  padding: 0.55rem 0.8rem 0.45rem;
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--ink);
+  border-bottom: 1px solid var(--window-border);
+}
+.notify-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.notify-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.45rem 0.55rem;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--window-radius) - 3px);
+  cursor: pointer;
+}
+.notify-item:hover,
+.notify-item:focus-visible { background: var(--surface-hover); }
+.notify-art {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background-color: var(--surface-hover);
+  background-size: cover;
+  background-position: center;
+  font-size: 1.15rem;
+  color: var(--ink-dim);
+}
+.notify-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.1rem;
+}
+.notify-title,
+.notify-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notify-title { font-size: 0.86rem; }
+.notify-meta { font-size: 0.75rem; color: var(--ink-dim); }
+.notify-empty {
+  margin: 0;
+  padding: 0.9rem 0.8rem;
+  font-size: 0.82rem;
+  color: var(--ink-dim);
+  text-align: center;
 }

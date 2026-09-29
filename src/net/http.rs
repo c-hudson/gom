@@ -3548,7 +3548,7 @@ mod tests {
         // changed. So the messages that shape the screen are kept and replayed.
         let js = asset("app.js");
         assert!(
-            js.contains(r#"const CARRIED = ["hello", "prefs", "room", "map", "shortcuts"]"#),
+            js.contains(r#"const CARRIED = ["hello", "prefs", "room", "map", "shortcuts", "notifications"]"#),
             "nothing is carried across a swap"
         );
         let restore = body_of(&js, "function restore(state)");
@@ -8089,10 +8089,40 @@ mod tests {
             !panels.contains("#shortcuts"),
             "the shortcut bar is still drawn as a panel: {panels}"
         );
+        // Right justified by a margin, not by `flex-end`, which pushes a bar
+        // too long for a phone off its left edge where nothing scrolls to.
         assert!(
-            css.contains("justify-content: flex-end"),
+            css.contains("#shortcuts > .shortcut:first-child { margin-left: auto; }"),
             "the shortcuts are not right justified"
         );
+        let bar = css.split("\n#shortcuts {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(
+            !bar.contains("justify-content: flex-end"),
+            "the bar pushes what overflows out of reach: {bar}"
+        );
+    }
+
+    #[test]
+    fn the_bell_opens_its_list_on_one_click() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("case \"notifications\":"), "the page ignores the bell's list");
+        assert!(js.contains("\"shortcuts\", \"notifications\"]"), "a new desktop forgets the list");
+        assert!(
+            js.contains("button.dataset.opens === \"notifications\" && event.detail < 2"),
+            "one click does not open it, or a double-click opens and shuts it"
+        );
+        assert!(
+            js.contains(".menu, #emoji, .shortcut[data-opens=\"notifications\"]"),
+            "pressing the bell shuts the list before its click can"
+        );
+        assert!(js.contains("mailAsk(\"read\", { folder: \"inbox\", id: item.id })"));
+        for rule in [".notify-bubble {", ".notify-item {", ".notify-empty {", ".notify-below .notify-nub"] {
+            assert!(css.contains(rule), "no {rule}");
+        }
+        for icon in ["bell.svg", "news.svg"] {
+            assert!(asset(&format!("assets/icons/{icon}")).starts_with("<svg"), "{icon}");
+        }
     }
 
     #[test]
