@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 47.2 — News. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
+**NEXT:** 47.3 — the Notifications bell. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -333,10 +333,9 @@ the chore may outlive the reload that rebuilds it.
 
 ## Phase 47 — Locks, News and the Notifications bell
 - [x] 47.1 TinyMUSH's locks, on everything, and obeyed where they apply
-- [ ] 47.2 News in the master room, announced once and remembered per person
-- [ ] 47.3 @news at a terminal
-- [ ] 47.4 The Notifications bell counts letters and news for each person
-- [ ] 47.5 A click on the bell opens a bubble of what is new
+- [x] 47.2 News in the master room, announced once and remembered per person, and @news
+- [ ] 47.3 The Notifications bell counts letters and news for each person
+- [ ] 47.4 A click on the bell opens a bubble of what is new
 
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
@@ -5363,3 +5362,26 @@ the chore may outlive the reload that rebuilds it.
   lock" is about people. And `put_in` lets whoever controls a container use it
   as before; the receive lock lets *others* in, rather than the owner needing
   to pass their own lock.
+- 47.2: News is seeded in #0 beside Messages: `VIEW folder` (so it opens as a
+  folder while empty, and its icon takes drops, from 46.1), `VISIBLE_TO @news`,
+  an icon of its own at `/assets/icons/news.svg`, and `RECEIVELOCK
+  profile^admin` — set only when News is made, so an owner's `@unlock` or
+  different lock survives restarts. `@news` is in every built-in profile,
+  guests included; `@news/post` in all but guest's, and the lock decides.
+- 47.2: What makes something news is `_POSTED`, stamped the first time it is
+  seen in the folder by `sweep_news`, which runs at the top of `push_views`.
+  So anything that moves a thing there — a drag, `@news/post`, `@teleport`, a
+  script — is announced without knowing News exists. Announced once: a 5 s
+  notice to pages and a line to everyone, nothing to HAVEN, nothing to the
+  poster (the actor if a person, else the item's owner), who has it marked
+  read. On arrival: "There are N items of news you have not read."
+- 47.2: Read is kept on the person, `_NEWS_SEEN`, as `#dbref:posted` pairs,
+  pruned to what is still in News. The stamp in the pair means a reused dbref
+  is news again. Taking an item out and putting it back keeps its stamp, so it
+  is not announced twice; that is on purpose. Opening an item, however it is
+  opened (`double_clicked`), reads it. A guest's list is emptied with the rest
+  of the character when it is handed on, so a new character — guest or not —
+  has all current news unread, as asked.
+- 47.2: `@news` lists newest first with `*` on unread, `@news <n>` shows Title,
+  From, Date and TEXT (else DESC) and marks it read, `@news/post <title>=<text>`
+  makes a `VIEW note` thing owned by the poster, homed in News.

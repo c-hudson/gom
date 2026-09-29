@@ -6,6 +6,7 @@ pub mod blob;
 pub mod bootstrap;
 pub mod change;
 pub mod grid;
+pub mod news;
 pub mod journal;
 pub mod object;
 pub mod password;

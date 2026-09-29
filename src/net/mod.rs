@@ -22,6 +22,7 @@ pub mod transfer;
 pub mod doom;
 pub mod doom_table;
 pub mod mailroom;
+pub mod newsroom;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -549,6 +550,7 @@ impl Hub {
         // Files waiting for them, or on their way from them.
         self.resend_transfers(who);
         self.remind_of_mail(who);
+        self.remind_of_news(who);
     }
 
     /// Tell a browser who it is, and what this build will accept.
@@ -908,6 +910,7 @@ impl Hub {
                         // with the connection it was written to.
                         self.remind_of_transfers(who);
                         self.remind_of_mail(who);
+                        self.remind_of_news(who);
                         tracing::info!(%host, player = %who, "connected");
                         true
                     }
@@ -2221,6 +2224,8 @@ impl Hub {
         }
         let home = self.world.home_or_limbo(who);
         let _ = self.world.move_to(who, home);
+        // The next visitor has read nothing.
+        crate::db::news::forget(&mut self.world, who);
     }
 
     /// Make a new character.
@@ -3996,6 +4001,10 @@ impl Hub {
             }));
         }
 
+        // Opening an item of news is reading it, however it was opened: from
+        // the News folder, from the bell, or from anywhere else.
+        self.opened_news(who, target);
+
         // A Doom opens its own window, whatever else it has.
         if doom_table::is_doom(&self.world, target) {
             return self.doom_opened(who, target);
@@ -4085,6 +4094,9 @@ impl Hub {
     /// comparison is what makes this cheap enough to run unconditionally:
     /// a room full of people talking produces no view traffic at all.
     pub fn push_views(&mut self) {
+        // Anything newly in News is stamped and told first, so the views that
+        // follow count it.
+        self.sweep_news();
         self.place_newcomers();
         let configured = self.map_radius;
         for who in self.presence.connected() {
@@ -10346,6 +10358,127 @@ mod tests {
             .collect()
     }
 
+    /// Three in a room as `three_in_a_room`, but Ada and Bob hold the player
+    /// profile, as every character made by logging in does.
+    fn three_with_profiles() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref) {
+        let (mut h, rx, ada, bob) = three_in_a_room();
+        for who in [ada, bob] {
+            crate::perm::profile::assign(&mut h.world, who, &["player".to_string()]).unwrap();
+        }
+        (h, rx, ada, bob)
+    }
+
+    fn dialogs(frames: &[(u64, Wire)], session: u64) -> Vec<String> {
+        said_to(frames, session)
+            .into_iter()
+            .filter(|e| e["type"] == "dialog")
+            .map(|e| e["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn news_is_told_once_to_everybody_but_whoever_posted_it() {
+        let (mut h, mut rx, ada, _bob) = three_with_profiles();
+        assert!(h.input(12, "@news/post Hours=Open from nine."));
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 10), ["News from God: Hours"]);
+        assert_eq!(dialogs(&sent, 11), ["News from God: Hours"]);
+        assert!(text_to(&sent, 10).iter().any(|l| l.contains("Type @news to read it")));
+        let god = text_to(&sent, 12);
+        assert!(god.iter().any(|l| l.contains("You post \"Hours\" in News.")), "{god:?}");
+        assert!(!god.iter().any(|l| l.contains("News from")), "{god:?}");
+        assert!(crate::db::news::unseen(&h.world, Dbref::GOD).is_empty(), "the poster has read it");
+        assert_eq!(crate::db::news::unseen(&h.world, ada).len(), 1);
+
+        // Once: nothing is told twice however often the views are pushed.
+        h.push_views();
+        let again = frames(&mut rx);
+        assert!(dialogs(&again, 10).is_empty());
+    }
+
+    #[test]
+    fn somebody_not_to_be_disturbed_is_not_told_of_news() {
+        let (mut h, mut rx, _ada, bob) = three_with_profiles();
+        let mut flags = h.world.get(bob).unwrap().flags;
+        flags.set("HAVEN").unwrap();
+        h.world.set_flags(bob, flags).unwrap();
+        assert!(h.input(12, "@news/post Hours=Open from nine."));
+        let sent = frames(&mut rx);
+        assert!(dialogs(&sent, 11).is_empty());
+        assert!(!text_to(&sent, 11).iter().any(|l| l.contains("News from")));
+        assert_eq!(crate::db::news::unseen(&h.world, bob).len(), 1, "it still waits for them");
+    }
+
+    #[test]
+    fn news_dragged_in_is_news_and_opening_it_reads_it() {
+        let (mut h, mut rx, ada, bob) = three_with_profiles();
+        let news = crate::db::news::find(&h.world).unwrap();
+        let note = h.world.create(ObjType::Thing, "Picnic", Dbref::GOD).unwrap();
+        h.world.move_to(note, Dbref::GOD).unwrap();
+        assert_eq!(h.put_in(Dbref::GOD, note, news), None);
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 10), ["News from God: Picnic"]);
+
+        h.double_clicked(ada, note);
+        assert!(crate::db::news::unseen(&h.world, ada).is_empty());
+        assert_eq!(crate::db::news::unseen(&h.world, bob).len(), 1);
+    }
+
+    #[test]
+    fn who_may_post_is_the_lock_on_news() {
+        let (mut h, mut rx, ada, _bob) = three_with_profiles();
+        let news = crate::db::news::find(&h.world).unwrap();
+        assert_eq!(h.world.attr_value(news, "RECEIVELOCK"), Some("profile^admin"));
+
+        say(&mut h, 10, "@news/post Hours=Open from nine.");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l == "You may not post in News."));
+        let mine = h.world.create(ObjType::Thing, "Mine", ada).unwrap();
+        h.world.move_to(mine, ada).unwrap();
+        assert!(h.put_in(ada, mine, news).is_some(), "dragging is asked the same");
+
+        assert!(h.input(12, "@lock/receive News=profile^player"));
+        say(&mut h, 10, "@news/post Hours=Open from nine.");
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 11), ["News from Ada: Hours"]);
+        assert!(h.put_in(ada, mine, news).is_none());
+
+        // A second start leaves the lock as it was changed to.
+        crate::db::bootstrap::seed_admin_tools(&mut h.world);
+        assert_eq!(h.world.attr_value(news, "RECEIVELOCK"), Some("profile^player"));
+        assert_eq!(h.world.iter().filter(|o| o.attr_value("_TOOL") == Some("news")).count(), 1);
+    }
+
+    #[test]
+    fn arriving_says_how_much_news_is_waiting() {
+        let (mut h, mut rx, ada, _bob) = three_with_profiles();
+        assert!(h.input(12, "@news/post One=1"));
+        assert!(h.input(12, "@news/post Two=2"));
+        let _ = frames(&mut rx);
+        h.remind_of_news(ada);
+        let sent = frames(&mut rx);
+        assert!(
+            text_to(&sent, 10).iter().any(|l| l.starts_with("There are 2 items of news")),
+            "{:?}",
+            text_to(&sent, 10)
+        );
+    }
+
+    #[test]
+    fn at_a_terminal_news_is_listed_and_read() {
+        let (mut h, mut rx, _ada, _bob) = three_with_profiles();
+        assert!(h.input(12, "@news/post Hours=Open from nine."));
+        say(&mut h, 10, "@news");
+        let listed = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(listed.contains("News — 1 unread:"), "{listed}");
+        assert!(listed.contains("  1* Hours"), "{listed}");
+        say(&mut h, 10, "@news 1");
+        let read = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(read.contains("Title: Hours") && read.contains("Open from nine."), "{read}");
+        say(&mut h, 10, "@news");
+        let listed = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(listed.contains("News — 0 unread:") && listed.contains("  1  Hours"), "{listed}");
+    }
+
     fn say(h: &mut Hub, session: u64, line: &str) {
         h.act(
             session,
@@ -12548,7 +12681,9 @@ mod tests {
             [
                 "Admin",
                 "Logout",
-                "Messages", "Object Explorer",
+                "Messages",
+                "News",
+                "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
                 "WHO"
@@ -12571,7 +12706,9 @@ mod tests {
                 "Admin",
                 "Help",
                 "Logout",
-                "Messages", "Object Explorer",
+                "Messages",
+                "News",
+                "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
                 "WHO"

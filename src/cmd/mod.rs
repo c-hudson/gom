@@ -19,6 +19,7 @@ pub mod admin;
 pub mod build;
 pub mod comm;
 pub mod mail;
+pub mod news;
 pub mod help;
 pub mod lock;
 pub mod look;
@@ -574,6 +575,7 @@ pub fn commands() -> &'static [Command] {
         table.extend_from_slice(build::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(mail::COMMANDS);
+        table.extend_from_slice(news::COMMANDS);
         table.extend_from_slice(help::COMMANDS);
         table.extend_from_slice(lock::COMMANDS);
         table.extend_from_slice(look::COMMANDS);

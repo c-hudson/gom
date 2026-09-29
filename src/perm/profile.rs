@@ -214,6 +214,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
+                "@news", "@news/post",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -234,6 +235,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
+                "@news", "@news/post",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -255,6 +257,7 @@ pub fn builtin() -> Vec<Profile> {
                 "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
+                "@news", "@news/post",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -272,6 +275,9 @@ pub fn builtin() -> Vec<Profile> {
                 "inventory", "i", "inv",
                 // How your own desktop looks is nobody else's business.
                 "@theme",
+                // Everybody may read the news, a guest included; posting is
+                // for those with characters of their own.
+                "@news",
             ]),
             read: Scope::Everything,
             // Own, like everyone: the rule that a person may change what they
@@ -615,6 +621,14 @@ mod tests {
                     profile.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn everybody_reads_the_news_and_all_but_guests_may_ask_to_post() {
+        for profile in builtin() {
+            assert!(profile.commands.allows("@news"), "{}", profile.name);
+            assert_eq!(profile.commands.allows("@news/post"), profile.name != "guest", "{}", profile.name);
         }
     }
 

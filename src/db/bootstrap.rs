@@ -443,6 +443,27 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // News, beside Messages on everybody's bar: a folder whose contents are
+    // news for everyone. Locked when it is made so that admins may post to it,
+    // and never locked again — an owner who has since unlocked it, or locked
+    // it differently, meant to.
+    match existing(world, crate::db::news::TOOL) {
+        Some(id) => {
+            if refresh(world, id, write_news) {
+                tracing::info!("News has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "News", god) {
+                added += 1;
+                world.move_to(id, master).expect("the master room exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, crate::db::news::TOOL);
+                let _ = world.set_lock(id, "RECEIVELOCK", Some("profile^admin".into()), god);
+                write_news(world, id);
+            }
+        }
+    }
+
     // Beside the Media Player: another thing you go and stand beside with
     // other people, rather than carry about.
     match existing(world, "doom") {
@@ -859,6 +880,24 @@ fn write_messages(world: &mut World, id: Dbref) {
     );
     let _ = world.set_attr_internal(id, "VIEW", crate::net::mailroom::VIEW);
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@mail");
+    stamp_script(world, id, "");
+}
+
+/// News: whatever is put in it is news for everybody.
+///
+/// A folder, so it opens as one even while empty, and so its icon takes
+/// things dropped on it. Who may is its receive lock — `@lock/receive News=…`.
+fn write_news(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "News for everybody. Anything put in here is announced, and waits on \
+         everyone's bell until they have opened it. Double-click to read. From a \
+         terminal, @news does the same. Who may post is its receive lock.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "folder");
+    let _ = world.set_attr_internal(id, "ICON", "/assets/icons/news.svg");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@news");
     stamp_script(world, id, "");
 }
 
@@ -2054,10 +2093,10 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 16,
+            seeded, 17,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
              Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player, Doom, Messages, the Calculator and Trash"
+             Four, the Media Player, Doom, Messages, News, the Calculator and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2648,17 +2687,17 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            15,
+            16,
             "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
              Media Approval, Profiles, All Profiles, Connect Four, the \
-             Sound Player, Doom, Messages and the Calculator"
+             Sound Player, Doom, Messages, News and the Calculator"
         );
         for id in tools {
             w.destroy(id).unwrap();
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 15, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 16, "all of them should come back");
         for name in [
             "Admin",
             "Logout",

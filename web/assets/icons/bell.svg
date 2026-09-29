@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Notifications">
+  <path d="M32 8a4 4 0 0 1 4 4v1.6c8 1.9 13 8.8 13 17.4v9l5 7v3H10v-3l5-7v-9c0-8.6 5-15.5 13-17.4V12a4 4 0 0 1 4-4z"
+        fill="#f2c14e" stroke="#3b4252" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M25 53a7 7 0 0 0 14 0" fill="#f2c14e" stroke="#3b4252" stroke-width="3" stroke-linecap="round"/>
+  <path d="M22 30c0-5 3-9 7-10.5" fill="none" stroke="#fff6d8" stroke-width="3" stroke-linecap="round"/>
+</svg>

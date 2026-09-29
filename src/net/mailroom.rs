@@ -78,7 +78,7 @@ fn whole(letter: &Letter) -> serde_json::Value {
 }
 
 /// A date and time as a terminal line shows one.
-fn when(secs: i64) -> String {
+pub(crate) fn when(secs: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp(secs)
         .map(|t| format!("{} {:02}:{:02}", t.date(), t.hour(), t.minute()))
         .unwrap_or_default()

@@ -2621,7 +2621,9 @@ mod tests {
             [
                 "Admin",
                 "Logout",
-                "Messages", "Object Explorer",
+                "Messages",
+                "News",
+                "Object Explorer",
                 "Picture Editor",
                 "Script Editor",
                 "WHO"
