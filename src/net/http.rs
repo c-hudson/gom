@@ -6,7 +6,7 @@
 //! given a cookie.
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -66,24 +66,33 @@ fn name_cookie_name(secure: bool) -> &'static str {
     if secure { NAME_COOKIE } else { NAME_COOKIE_PLAIN }
 }
 
-/// How long a remembered name lasts: a year.
+/// How long a remembered name lasts by default: a year. The server's
+/// `login.remember_name_days` setting changes it.
 ///
 /// Deliberately far longer than a session. A session is who you are right now
 /// and expires because it is a key; this is which machine is yours, and
 /// forgetting it every week would mean the box was empty most of the times
 /// somebody looked at it.
-const REMEMBER_SECS: i64 = 365 * 24 * 60 * 60;
+pub const REMEMBER_SECS: i64 = 365 * 24 * 60 * 60;
 
-/// The longest name that can be remembered, which is the longest a character
-/// can have. A cookie is text from outside, and this is the size of the thing
-/// it is allowed to be.
-const MAX_REMEMBERED: usize = 32;
+/// The longest name that can be remembered, which is the longest the server's
+/// `login.max_name` may ever be set to. A cookie is text from outside, and this
+/// is the size of the thing it is allowed to be.
+const MAX_REMEMBERED: usize = 64;
 
 /// One logged-in browser.
 #[derive(Debug, Clone)]
 pub struct WebSession {
     pub who: Dbref,
+    /// When it began, for the record; read by `@sessions` in step 8.2.
+    #[allow(dead_code)]
     pub created: OffsetDateTime,
+    /// When it was last used: a page opened with it, or a page still open
+    /// asking whether it is good. A login lasts as long as it goes on being
+    /// used. It used to last a fixed day from when it began, so the first time
+    /// a page that had been open all day lost its socket, its owner was sent
+    /// to log in again in the middle of whatever they were doing.
+    pub used: OffsetDateTime,
     /// Recorded for the audit trail; read by `@sessions` in step 8.2.
     #[allow(dead_code)]
     pub host: String,
@@ -103,15 +112,24 @@ impl WebSessions {
     /// Start a session and return its token.
     pub fn create(&mut self, who: Dbref, host: &str) -> String {
         let token = new_token();
+        let now = OffsetDateTime::now_utc();
         self.by_token.insert(
             token.clone(),
             WebSession {
                 who,
-                created: OffsetDateTime::now_utc(),
+                created: now,
+                used: now,
                 host: host.to_string(),
             },
         );
         token
+    }
+
+    /// Note that a login is being used, which keeps it from expiring.
+    pub fn touch(&mut self, token: &str) {
+        if let Some(session) = self.by_token.get_mut(token) {
+            session.used = OffsetDateTime::now_utc();
+        }
     }
 
     /// Who a token belongs to, if it has not expired.
@@ -121,7 +139,7 @@ impl WebSessions {
 
     pub fn lookup_at(&self, token: &str, ttl: Duration, now: OffsetDateTime) -> Option<Dbref> {
         let session = self.by_token.get(token)?;
-        (now - session.created < ttl).then_some(session.who)
+        (now - session.used < ttl).then_some(session.who)
     }
 
     pub fn remove(&mut self, token: &str) {
@@ -140,11 +158,10 @@ impl WebSessions {
         before - self.by_token.len()
     }
 
-    /// Forget expired sessions. Called on the snapshot timer from step 4.3.
-    #[allow(dead_code)]
+    /// Forget logins that have not been used for longer than they last.
     pub fn sweep(&mut self, ttl: Duration) {
         let now = OffsetDateTime::now_utc();
-        self.by_token.retain(|_, s| now - s.created < ttl);
+        self.by_token.retain(|_, s| now - s.used < ttl);
     }
 
     #[allow(dead_code)]
@@ -159,7 +176,7 @@ impl WebSessions {
 }
 
 /// A fresh, unguessable session token.
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     // 256 bits from the system's secure generator; a guessable token would be
     // as good as a password.
     let mut bytes = [0u8; 32];
@@ -209,10 +226,19 @@ pub fn router(state: AppState) -> Router {
         // routes because they are two acts: a dbref is four characters, and
         // the way to be sure of one is to look before writing.
         .route("/api/object/{dbref}", get(describe_object))
-        .route("/api/script/{dbref}", post(set_script))
+        // Bodies as large as the server's `script.max_size` allows, which may
+        // be more than axum's own default of two megabytes.
+        .route(
+            "/api/script/{dbref}",
+            post(set_script).layer(axum::extract::DefaultBodyLimit::max(
+                state.config.script.max_size + 1024,
+            )),
+        )
         .route(
             "/api/attr/{dbref}/{name}",
-            get(read_attribute).post(write_attribute),
+            get(read_attribute).post(write_attribute).layer(
+                axum::extract::DefaultBodyLimit::max(state.config.script.max_size + 1024),
+            ),
         )
         .route("/picture/{dbref}", get(picture))
         .route("/picture/{dbref}/thumb", get(thumbnail))
@@ -246,8 +272,170 @@ pub fn router(state: AppState) -> Router {
         // Doom's sound effects, out of the game data. The gate's alone: the
         // game runs there, and the world has never heard of a WAD.
         .route("/doom/sfx/{name}", get(doom_sample))
+        // A room's radio, relayed. The gate's alone: the stream lives here,
+        // and the world only ever says which rooms are on the air.
+        .route("/radio/{room}", get(radio_stream))
         .fallback(unmatched)
+        // Every page sealed against framing, whatever route answered it.
+        .layer(axum::middleware::map_response(sealed))
+        // Over everything — routes, wrong-method rejections and the fallback
+        // alike — so no request from a banned address is answered, and a
+        // probe is caught whatever it was aimed at.
+        .layer(axum::middleware::from_fn_with_state(state.clone(), checked))
         .with_state(state)
+}
+
+/// What a page may frame, and who may frame it.
+///
+/// Nobody may frame a page of ours: another site that did could lay the
+/// desktop under something of its own and have people click on it without
+/// knowing. And a page frames nothing but https, so no `data:`, `blob:`,
+/// `javascript:` or plain-http frame can exist on the desktop at all — the
+/// films are YouTube's and Vimeo's players, both https, and nothing else
+/// frames anything.
+pub const PAGE_POLICY: &str = "frame-ancestors 'none'; frame-src https:; object-src 'none'";
+
+/// Seal every page: [`PAGE_POLICY`], and the older header that says the same
+/// first part to browsers that predate it. Pages only — a picture, a song or
+/// a file is not framed by being looked at.
+async fn sealed(mut response: Response) -> Response {
+    let page = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/html"));
+    if page {
+        let headers = response.headers_mut();
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PAGE_POLICY));
+    }
+    response
+}
+
+/// Turn probes away, and the already-banned with them.
+///
+/// Every request passes through here first. The address is the socket's own
+/// (`AppState.peer`), never a header's: `X-Forwarded-For` is whatever the
+/// client chose to write, and believing it would let a caller borrow the
+/// whitelist's address or spend somebody else's.
+async fn checked(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let config = state.gate.config();
+    let security = &config.security;
+    let peer = crate::net::guard::canonical_host(&state.peer);
+    if !security.bans || crate::net::guard::whitelisted(&peer, &security.never_ban) {
+        return next.run(request).await;
+    }
+    if state.gate.refuses(&peer) {
+        // Banned mid-connection: keep-alive would otherwise keep answering.
+        return turned_away();
+    }
+    let uri = request.uri();
+    let absolute = uri.scheme().is_some() || uri.authority().is_some();
+    if let Some(matched) = crate::net::guard::strike_of(
+        request.method().as_str(),
+        uri.path(),
+        absolute,
+        &security.ban_patterns,
+    ) {
+        state.gate.strike(&peer);
+        state.link.struck(peer, uri.to_string(), Some(matched));
+        return turned_away();
+    }
+    next.run(request).await
+}
+
+/// What a banned or banning request is told: a plain 404 with the connection
+/// closed behind it. Indistinguishable from a page that simply is not there.
+fn turned_away() -> Response {
+    let mut response = StatusCode::NOT_FOUND.into_response();
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+/// A room's radio station, for somebody standing in it.
+///
+/// The body is the live stream, fanned out from the one upstream connection
+/// the gate holds. It opens with the last few seconds the station played, all
+/// at once, so the browser starts with a cushion against jitter rather than an
+/// empty buffer; then chunks arrive as the station sends them, a listener who
+/// falls far behind skips ahead, and the body ends when the room goes off the
+/// air. Between chunks the door is checked again, so walking out of the room
+/// ends the music even on a connection already open.
+async fn radio_stream(
+    State(state): State<AppState>,
+    UrlPath(room): UrlPath<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(who) = requester(&state, &headers) else {
+        return (StatusCode::UNAUTHORIZED, "You are not connected.").into_response();
+    };
+    let room = Dbref::new(room);
+    // The table and the event that said "fetch this" ride one queue, so the
+    // table is normally here first. A short grace covers the paths that
+    // never send events at all, such as a script moving somebody.
+    for waited in 0..3 {
+        if state.gate.radio().may_listen(room, who) {
+            break;
+        }
+        if waited == 2 {
+            return (StatusCode::NOT_FOUND, "Nothing is on the air here.").into_response();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let Some(tuned) = state.gate.radio().listen(room) else {
+        return (StatusCode::NOT_FOUND, "Nothing is on the air here.").into_response();
+    };
+    if tuned.down {
+        return (StatusCode::SERVICE_UNAVAILABLE, "The station is not answering.").into_response();
+    }
+    let crate::net::radio::Tuned {
+        burst,
+        feed,
+        content_type,
+        ..
+    } = tuned;
+
+    let gate = Arc::clone(&state.gate);
+    // The door was checked a moment ago, so the burst goes straight out.
+    let burst = futures_util::stream::iter(
+        burst.into_iter().map(Ok::<_, std::convert::Infallible>),
+    );
+    let live = futures_util::stream::unfold(
+        (feed, gate, room, who),
+        |(mut feed, gate, room, who)| async move {
+            loop {
+                match feed.recv().await {
+                    Ok(chunk) => {
+                        if !gate.radio().may_listen(room, who) {
+                            // They walked out; the music does not follow.
+                            return None;
+                        }
+                        return Some((
+                            Ok::<_, std::convert::Infallible>(chunk),
+                            (feed, gate, room, who),
+                        ));
+                    }
+                    // Behind is behind: skip to the live edge.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Off the air: the body ends cleanly.
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+    let stream = futures_util::StreamExt::chain(burst, live);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// One of Doom's sound effects, for somebody logged in.
@@ -470,7 +658,7 @@ fn remembered_name(headers: &HeaderMap, secure: bool) -> Option<String> {
 /// asks for anything.
 async fn index(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     if requester(&state, &headers).is_some() {
-        return serve_from_root(&state.config, "index.html", &headers).await;
+        return serve_from_root(&state, "index.html", &headers).await;
     }
 
     // Sent here by a desktop whose socket closed against a server that would
@@ -538,7 +726,8 @@ async fn login(
     let ticked = form.remember.is_some();
     let cookie = match &reply {
         Reply::LoggedIn { name, .. } if ticked => {
-            Some(name_cookie(name, state.secure, REMEMBER_SECS))
+            let days = i64::from(state.config.login.remember_name_days.max(1));
+            Some(name_cookie(name, state.secure, days * 24 * 60 * 60))
         }
         // Unticking the box is how a name is forgotten, so a login that
         // succeeds without it clears what was there. Only then: a refused
@@ -745,11 +934,45 @@ async fn unmatched(
         let remembered = remembered_name(&headers, state.secure);
         return login_response(login_page(&state.config, remembered.as_deref()));
     }
-    let served = serve_from_root(&state.config, &relative, &headers).await;
+    let served = serve_from_root(&state, &relative, &headers).await;
     if served.status() != StatusCode::NOT_FOUND {
         return served;
     }
-    ask_the_world_for(&state, method, &headers, &uri, body, served).await
+    let answer = ask_the_world_for(&state, method, &headers, &uri, body, served).await;
+    if answer.status() == StatusCode::NOT_FOUND
+        && let Some(turned_away) = probe_of_404(&state, &uri)
+    {
+        return turned_away;
+    }
+    answer
+}
+
+/// A URL nobody answered, looked at again as a possible probe.
+///
+/// Two readings, both only here — on a request the whole server has already
+/// said no to, where no honest text flows. A configured pattern in the
+/// *query* bans like one in the path (`/shell?cd+/tmp;wget+...` keeps its
+/// payload there). A merely suspect shape — an extension or dotfile GOM has
+/// no use for — is reported to the world, which counts the addresses asking
+/// and stores the shape as a pattern once enough different ones have.
+fn probe_of_404(state: &AppState, uri: &Uri) -> Option<Response> {
+    let config = state.gate.config();
+    let security = &config.security;
+    let peer = crate::net::guard::canonical_host(&state.peer);
+    if !security.bans || crate::net::guard::whitelisted(&peer, &security.never_ban) {
+        return None;
+    }
+    if let Some(matched) =
+        crate::net::guard::strike_of_unmatched(uri.query().unwrap_or_default(), &security.ban_patterns)
+    {
+        state.gate.strike(&peer);
+        state.link.struck(peer, uri.to_string(), Some(matched));
+        return Some(turned_away());
+    }
+    if crate::net::guard::candidate_of(uri.path()).is_some() {
+        state.link.struck(peer, uri.to_string(), None);
+    }
+    None
 }
 
 /// Offer one unmatched path to the world, and turn what comes back into HTTP.
@@ -837,30 +1060,33 @@ pub fn safe_path(path: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Serve a file from the web root, as cheaply as the request allows.
+/// Serve a file of the page, as cheaply as the request allows.
 ///
-/// Three things, and the middle one matters most.
+/// **Where from.** The page is built into the program (`web_assets`), and the
+/// copy asked for is the *world's*: `@reload` replaces the world and never
+/// the gate, so a page served from the gate's own copy would stay whatever it
+/// was when the server was started. The gate's copy answers only while the
+/// world is away, so a page still loads during a restart. A `dev_root`, when
+/// one is configured and has the file, wins over both — for working on the
+/// page without rebuilding.
 ///
-/// **A tag, and a 304.** The page and its stylesheet are read from disk on
-/// every request — which is what lets a new `app.js` reach an open browser
-/// without restarting anything — and were therefore *sent* on every request
-/// too: a hundred and forty kilobytes of text on every reload of a page whose
-/// files had not changed. They now carry an `ETag`, and a browser that already
-/// has that version gets an empty answer saying so. `no-cache` rather than a
-/// lifetime, because "ask me every time, but I will usually say you already
-/// have it" is exactly the arrangement wanted here: correct the instant a file
-/// changes, and almost free when it has not.
+/// **A tag, and a 304.** A browser that already has this version of a file
+/// gets an empty answer saying so. `no-cache` rather than a lifetime, because
+/// "ask me every time, but I will usually say you already have it" is exactly
+/// the arrangement wanted here: correct the instant a file changes, and almost
+/// free when it has not.
 ///
 /// **Compression**, for the text. Ninety kilobytes of JavaScript is nine over
 /// the wire, and the work is a few milliseconds on a file this size.
 ///
-/// The tag is the file's length and modification time rather than a digest of
-/// its contents: it has to be computed on every request, and hashing a
-/// megabyte to answer "has this changed?" would cost more than the answer
-/// saves.
-async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -> Response {
-    let path: PathBuf = config.web.root.join(relative);
-    let Ok(bytes) = tokio::fs::read(&path).await else {
+/// **The page's own files say which version they are** (`stamped`), and the
+/// page itself — which names the version of each of the others — is never
+/// kept at all. A browser going back through its history, or putting back a
+/// tab, may use what it has without asking, whatever `no-cache` says; it did,
+/// in a headless Chrome, and ran last week's desktop against today's server
+/// with nothing to tell it so.
+async fn serve_from_root(state: &AppState, relative: &str, headers: &HeaderMap) -> Response {
+    let Some((bytes, tag)) = find_asset(state, relative, false).await else {
         return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -869,9 +1095,11 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
             .into_response();
     };
 
-    let tag = asset_tag(config, relative).await;
-
-    if !tag.is_empty()
+    // The page names the versions of the other three, so its own tag does not
+    // say whether it has changed: it is sent whole every time, and not kept.
+    let page = relative == PAGE;
+    if !page
+        && !tag.is_empty()
         && headers
             .get(header::IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok())
@@ -884,6 +1112,7 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
         )
             .into_response();
     }
+    let bytes = stamped(state, relative, bytes, &tag).await;
 
     let kind = content_type(relative);
     let mut response = if compressible(kind) && accepts_gzip(headers) {
@@ -906,6 +1135,12 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
         plain(kind, bytes)
     };
 
+    if page {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+        return response;
+    }
     if !tag.is_empty()
         && let Ok(value) = HeaderValue::from_str(&tag)
     {
@@ -917,36 +1152,97 @@ async fn serve_from_root(config: &Config, relative: &str, headers: &HeaderMap) -
     response
 }
 
-/// "Ask me every time, and I will usually say you already have it."
-const NO_CACHE: &str = "no-cache";
+/// The page, which names the versions of everything else.
+const PAGE: &str = "index.html";
 
-/// Nothing is worth keeping for even a moment: the answer is what has changed.
-const NO_STORE: &str = "no-store";
+/// Where a page file's own version goes.
+const OWN_TAG: &str = "__GOM_TAG__";
 
-/// The files a page is made of, in the order a page would notice them.
-///
-/// Named rather than discovered. A directory listing would report every
-/// picture in the web root, and what a page wants to know is whether the code
-/// it is running is the code on disk — which is these four and nothing else.
-const PAGE_FILES: [(&str, &str); 4] = [
-    ("page", "index.html"),
-    ("shell", "shell.js"),
-    ("app", "app.js"),
-    ("css", "desktop.css"),
+/// Where the page names the versions of the other three.
+const NAMED_TAGS: [(&str, &str); 3] = [
+    ("__GOM_TAG_SHELL__", "shell.js"),
+    ("__GOM_TAG_APP__", "app.js"),
+    ("__GOM_TAG_CSS__", "desktop.css"),
 ];
 
-/// How a file identifies its version, to a browser or to `/version`.
+/// Fill in what one of the page's files says about its version, as it is sent.
 ///
-/// Length and modification time, not a digest of the contents: it is computed
-/// on every request for every file served, and hashing ninety kilobytes to
-/// answer "has this changed?" would cost more than the answer saves. Empty
-/// when the file is not there, which is how a page learns that an asset a
-/// newer build expects does not exist in this one.
-async fn asset_tag(config: &Config, relative: &str) -> String {
-    let path: PathBuf = config.web.root.join(relative);
-    let Ok(meta) = tokio::fs::metadata(&path).await else {
-        return String::new();
+/// Each says its own, so the shell knows what it is *running* — which is not
+/// always what the server last said it has: a file a browser kept and used
+/// without asking is last week's whatever `/version` says now. The page also
+/// names the version of the shell, the desktop and the stylesheet, and asks
+/// for them by it, so a new server is a new address for each and nothing kept
+/// from before can stand in for it.
+///
+/// A file's own version is a function of its tag alone, so a 304 for that
+/// tag still means the browser has exactly these bytes.
+async fn stamped(state: &AppState, relative: &str, bytes: Vec<u8>, tag: &str) -> Vec<u8> {
+    if !PAGE_FILES.iter().any(|(_, file)| *file == relative) {
+        return bytes;
+    }
+    let mut text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(not_text) => return not_text.into_bytes(),
     };
+    if relative == PAGE {
+        for (marker, file) in NAMED_TAGS {
+            let theirs = find_asset(state, file, true)
+                .await
+                .map(|(_, tag)| tag)
+                .unwrap_or_default();
+            text = text.replace(marker, bare_tag(&theirs));
+        }
+    }
+    text.replace(OWN_TAG, bare_tag(tag)).into_bytes()
+}
+
+/// A tag without the quotes an ETag wears, for a page to carry in an address
+/// or a string.
+fn bare_tag(tag: &str) -> &str {
+    tag.trim_start_matches("W/").trim_matches('"')
+}
+
+/// One file of the page and its tag, from wherever it is to be had: a
+/// `dev_root`, then the world's built-in copy, then the gate's own.
+///
+/// `tag_only` leaves the bytes empty, for `/version`, which asks after four
+/// files every time a page wonders whether it is out of date.
+async fn find_asset(state: &AppState, relative: &str, tag_only: bool) -> Option<(Vec<u8>, String)> {
+    if let Some(dev) = &state.config.web.dev_root {
+        let path = dev.join(relative);
+        if let Ok(meta) = tokio::fs::metadata(&path).await
+            && meta.is_file()
+        {
+            let tag = modified_tag(&meta);
+            let bytes = if tag_only {
+                Vec::new()
+            } else {
+                tokio::fs::read(&path).await.ok()?
+            };
+            return Some((bytes, tag));
+        }
+    }
+    match state
+        .link
+        .ask(Call::Asset {
+            path: relative.to_string(),
+            tag_only,
+        })
+        .await
+    {
+        Reply::Bytes { etag, bytes, .. } => Some((bytes, etag)),
+        Reply::NotFound => None,
+        // Away, or anything else: the copy the gate was built with.
+        _ => crate::web_assets::get(relative).map(|asset| {
+            let bytes = if tag_only { Vec::new() } else { asset.bytes.to_vec() };
+            (bytes, format!("\"{}\"", asset.tag))
+        }),
+    }
+}
+
+/// A folder's file's tag: its length and when it last changed. Only for a
+/// `dev_root`, where files change under the server without a rebuild.
+fn modified_tag(meta: &std::fs::Metadata) -> String {
     let Some(since) = meta
         .modified()
         .ok()
@@ -956,6 +1252,24 @@ async fn asset_tag(config: &Config, relative: &str) -> String {
     };
     format!("\"{}-{:x}\"", meta.len(), since.as_millis())
 }
+
+/// "Ask me every time, and I will usually say you already have it."
+const NO_CACHE: &str = "no-cache";
+
+/// Nothing is worth keeping for even a moment: the answer is what has changed.
+const NO_STORE: &str = "no-store";
+
+/// The files a page is made of, in the order a page would notice them.
+///
+/// Named rather than discovered. A listing would report every picture, and
+/// what a page wants to know is whether the code it is running is the code the
+/// world now has — which is these four and nothing else.
+const PAGE_FILES: [(&str, &str); 4] = [
+    ("page", "index.html"),
+    ("shell", "shell.js"),
+    ("app", "app.js"),
+    ("css", "desktop.css"),
+];
 
 /// What this server is made of, right now.
 ///
@@ -968,6 +1282,23 @@ async fn asset_tag(config: &Config, relative: &str) -> String {
 /// `no-store`, because a cached answer to "what is running now" is a wrong
 /// answer.
 async fn version(State(state): State<AppState>) -> Response {
+    // Not while the world is being replaced. The page's files would come from
+    // the gate's own copy, which is whatever was built when the *gate* last
+    // started — an older page, as often as not — and a page told that would
+    // swap itself to it, and back again a moment later. It asks again on the
+    // hello the next world sends.
+    if !state.link.present() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (header::CACHE_CONTROL, NO_STORE),
+                (header::RETRY_AFTER, "2"),
+            ],
+            "{\"restarting\":true}",
+        )
+            .into_response();
+    }
     let mut parts: Vec<String> = Vec::with_capacity(PAGE_FILES.len() + 3);
     parts.push(format!("\"world\":{}", quoted(&state.gate.world_build())));
     // And the gate's own, which nothing has ever reported.
@@ -982,7 +1313,10 @@ async fn version(State(state): State<AppState>) -> Response {
     parts.push(format!("\"gate\":{}", quoted(&crate::exe::running_build())));
     parts.push(format!("\"stale\":{}", crate::exe::running_is_stale()));
     for (key, file) in PAGE_FILES {
-        let tag = asset_tag(&state.config, file).await;
+        let tag = find_asset(&state, file, true)
+            .await
+            .map(|(_, tag)| tag)
+            .unwrap_or_default();
         parts.push(format!("\"{key}\":{}", quoted(&tag)));
     }
     (
@@ -1031,22 +1365,32 @@ fn lost_the_connection(uri: &Uri) -> bool {
 ///
 /// `no-store`: a cached answer to "am I still logged in" is a wrong answer.
 async fn whoami(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let (status, body) = match requester(&state, &headers) {
-        Some(who) => (StatusCode::OK, format!("{{\"who\":{}}}", who.as_i64())),
+    let Some((who, token)) = requester_token(&state, &headers) else {
         // The status is what the page reads. The body is for whoever is
         // looking at this with a terminal open.
-        None => (
+        return (
             StatusCode::UNAUTHORIZED,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (header::CACHE_CONTROL, NO_STORE),
+            ],
             "{\"who\":null}".to_string(),
-        ),
+        )
+            .into_response();
     };
+    // Asked by a page that is open, so the login is in use: kept going here,
+    // and the cookie given a fresh lifetime, so that a browser left open does
+    // not throw it away a day after it was first set.
+    state.gate.logins().touch(&token);
+    let ttl = state.config.web.session_ttl_secs as i64;
     (
-        status,
+        StatusCode::OK,
         [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, NO_STORE),
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (header::CACHE_CONTROL, NO_STORE.to_string()),
+            (header::SET_COOKIE, session_cookie(&token, state.secure, ttl)),
         ],
-        body,
+        format!("{{\"who\":{}}}", who.as_i64()),
     )
         .into_response()
 }
@@ -1184,12 +1528,34 @@ fn render_login_page(config: &Config, notice: &str, remembered: Option<&str>) ->
     // copy of the form written out in Rust. There used to be one, and every
     // control added to the login page had to be added to it twice or the two
     // quietly drifted apart.
-    match std::fs::read_to_string(config.web.root.join("login.html")) {
+    //
+    // The gate's own copy, not the world's: this is what somebody is shown
+    // while the world is being replaced, which is exactly when the world
+    // cannot be asked. So a change to the login page takes a restart of the
+    // server rather than `@reload`.
+    let template = config
+        .web
+        .dev_root
+        .as_ref()
+        .and_then(|dev| std::fs::read_to_string(dev.join("login.html")).ok())
+        .or_else(|| {
+            crate::web_assets::get("login.html")
+                .and_then(|asset| String::from_utf8(asset.bytes.to_vec()).ok())
+        })
+        .ok_or(());
+    match template {
         Ok(page) => page
             .replace("<!-- ERROR -->", notice)
             .replace("<!-- NAME -->", &name)
             .replace("<!-- FOCUS -->", &focus)
-            .replace("<!-- REMEMBER -->", &remember),
+            .replace("<!-- REMEMBER -->", &remember)
+            // The stylesheet by its version, as the desktop asks for it.
+            .replace(
+                "<!-- CSS -->",
+                &crate::web_assets::get("desktop.css")
+                    .map(|css| format!("?v={}", css.tag))
+                    .unwrap_or_default(),
+            ),
         // Whatever has happened to the page on disk, somebody still has to be
         // told why they could not get in.
         Err(_) => format!(
@@ -1281,11 +1647,12 @@ async fn tokenise(body: String) -> Response {
         .into_response()
 }
 
-/// The most source this will colour.
+/// The most source this will colour: the largest the server's
+/// `script.max_size` may ever be set to.
 ///
 /// A script is a thing a person typed; anything beyond this is not one, and
 /// colouring it would be work done on somebody else's behalf for no reason.
-const MAX_SCRIPT: usize = 256 * 1024;
+const MAX_SCRIPT: usize = 8 * 1024 * 1024;
 
 fn token_kind(kind: &crate::lang::lexer::TokenKind) -> &'static str {
     use crate::lang::lexer::TokenKind;
@@ -1673,10 +2040,11 @@ async fn set_script(
     let Some(who) = requester(&state, &headers) else {
         return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
     };
-    if body.len() > MAX_SCRIPT {
+    let most = state.config.script.max_size;
+    if body.len() > most {
         return picture_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            &format!("A script may be {MAX_SCRIPT} bytes at most."),
+            &format!("A script may be {most} bytes at most."),
         );
     }
     answer_json(
@@ -1722,10 +2090,11 @@ async fn write_attribute(
     let Some(who) = requester(&state, &headers) else {
         return picture_error(StatusCode::UNAUTHORIZED, "You are not connected.");
     };
-    if body.len() > MAX_SCRIPT {
+    let most = state.config.script.max_size;
+    if body.len() > most {
         return picture_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            &format!("An attribute may be {MAX_SCRIPT} bytes at most."),
+            &format!("An attribute may be {most} bytes at most."),
         );
     }
     answer_json(
@@ -2379,15 +2748,15 @@ mod tests {
         // The close handler used to schedule a retry outright, which is a
         // promise the page cannot keep after a restart: the sessions live in
         // the gate's memory and the gate has died. It asks first now.
+        // A socket that was open is tried again at once: most losses are a
+        // blip, and the gate is keeping the connection for it. One that would
+        // not even open is the case worth asking about.
         let shell = asset("shell.js");
-        let connect = top_body_of(&shell, "function connect()");
+        let lost = top_body_of(&shell, "function lost(opened)");
+        assert!(lost.contains("connectIn(0)"), "a lost socket is not tried again at once:\n{lost}");
         assert!(
-            connect.contains("askWhetherToBother()"),
-            "the close handler decides for itself whether reconnecting is possible"
-        );
-        assert!(
-            !connect.contains("setTimeout(connect"),
-            "it still schedules a retry without asking"
+            lost.contains("askWhetherToBother()"),
+            "a socket that will not open is retried without asking why:\n{lost}"
         );
 
         let asking = top_body_of(&shell, "function askWhetherToBother()");
@@ -2400,9 +2769,12 @@ mod tests {
         // answer at all is a server that is down, and a 200 is something
         // transient. Reconnecting is the right answer to both.
         assert!(
-            asking.contains(".catch(soon)") && asking.contains("soon();"),
-            "a server that is merely down is given up on"
+            asking.matches("connectIn(later)").count() == 2,
+            "a server that is merely down is given up on:\n{asking}"
         );
+        // And the asking cannot hang for ever, which used to mean never trying
+        // again at all.
+        assert!(asking.contains("asking.abort()"), "no time limit on asking:\n{asking}");
     }
 
     #[test]
@@ -2423,9 +2795,12 @@ mod tests {
             "whoami asks the world, which is away at the moment it is asked"
         );
         assert!(
-            handler.contains("requester("),
+            handler.contains("requester_token("),
             "whoami does not read the session table"
         );
+        // And keeps the login going, since a page asking is a page in use.
+        assert!(handler.contains(".touch(&token)"), "whoami does not keep the login going");
+        assert!(handler.contains("SET_COOKIE"), "whoami does not give the cookie a fresh lifetime");
     }
 
     #[test]
@@ -2480,11 +2855,299 @@ mod tests {
         let js = asset("app.js");
         let at = js.find("bind(document, \"contextmenu\"").expect("no context menu");
         let menu = &js[at..];
-        let edit = menu.find("#output > [data-raw]").expect("no Edit on a line");
+        let edit = menu.find("#output > [data-said]").expect("no menu on a line");
         let bail = menu.find("#textwindow").expect("the log no longer keeps its menu");
         assert!(edit < bail, "the log's own menu is chosen before a line is looked at");
         let receiving = body_of(&js, "function receive(message) {");
         assert!(receiving.contains("case \"said_edited\""), "an edit is never drawn");
+    }
+
+    #[test]
+    fn an_entry_is_deleted_by_its_own_box_after_asking() {
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawTracks(list, view) {");
+        // No ticks and no Delete key any more: a box with an X on the row.
+        assert!(!js.contains("sound-tick"), "the tick boxes are still drawn");
+        assert!(drawing.contains("drop.className = \"sound-remove\";"), "{drawing}");
+        assert!(drawing.contains("drop.textContent = \"×\";"), "{drawing}");
+        // For somebody who may change the player, where there is a choice,
+        // and only on what is written in its text.
+        assert!(
+            drawing.contains("!review && !!(rights && rights.change) && tracks.length > 1;"),
+            "{drawing}"
+        );
+        assert!(drawing.contains("if (may && lined) {"), "{drawing}");
+        // Asked first, by name; and a press on the box is not a pick of the row.
+        assert!(
+            drawing.contains("confirm('Are you sure you want to delete \"' + label + '\"?')"),
+            "{drawing}"
+        );
+        let box_click = drawing
+            .split("drop.addEventListener(\"click\", function (event) {")
+            .nth(1)
+            .expect("the box does nothing");
+        assert!(box_click.trim_start().starts_with("event.stopPropagation();"), "{box_click}");
+        let removing = body_of(&js, "function removeEntry(dbref, index) {");
+        assert!(
+            removing.contains("send({ type: \"radio\", action: \"remove\", dbref: Number(dbref), tracks: [index] });"),
+            "{removing}"
+        );
+        // The properties, if open, show the text without it.
+        assert!(removing.contains("refreshProperties(dbref);"), "{removing}");
+    }
+
+    #[test]
+    fn the_playlist_is_a_box_that_scrolls_and_is_only_there_for_more_than_one() {
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawTracks(list, view) {");
+        assert!(drawing.contains("list.hidden = !review && tracks.length === 1;"), "{drawing}");
+        // Not rebuilt under a click: it is asked four times a second.
+        assert!(drawing.contains("if (list.dataset.drawn === drawn) return;"), "{drawing}");
+        let css = asset("desktop.css");
+        let list = css.split("\n.sound-list {").nth(1).expect("no .sound-list").split('}').next().unwrap_or_default();
+        assert!(list.contains("overflow: auto;") && list.contains("max-height:"), "{list}");
+        assert!(list.contains("border: 1px solid"), "{list}");
+        assert!(css.contains(".sound-list[hidden] { display: none; }"), "a hidden list still shows");
+    }
+
+    #[test]
+    fn the_highlighted_entry_is_what_the_buttons_work_and_is_remembered() {
+        let js = asset("app.js");
+        let drawing = body_of(&js, "function drawTracks(list, view) {");
+        assert!(drawing.contains("row.classList.add(\"sound-picked\");"), "{drawing}");
+        assert!(drawing.contains("if (!track.waiting) choose(dbref, index);"), "a click picks nothing");
+        // Picking on a player the room is on is playing it, or cueing it.
+        let choosing = body_of(&js, "function choose(dbref, index) {");
+        assert!(
+            choosing.contains("tellJukebox(heard.playing ? \"play\" : \"pick\", { track: index });"),
+            "{choosing}"
+        );
+        // Play plays the highlighted entry; stopped, the arrows walk it.
+        let panel = body_of(&js, "function soundPanel(dbref) {");
+        assert!(
+            panel.contains("tellJukebox(action, action === \"play\" && picked !== null ? { track: picked } : null);"),
+            "{panel}"
+        );
+        assert!(panel.contains("if ((action === \"prev\" || action === \"next\") && !onDeck(dbref)) {"), "{panel}");
+        // The room's track is the highlight, and the highlight is kept.
+        let hearing = body_of(&js, "function hearSound(view) {");
+        assert!(hearing.contains("pick(view.dbref, view.track);"), "{hearing}");
+        let picking = body_of(&js, "function pick(dbref, index) {");
+        assert!(picking.contains("localStorage.setItem(PICKED_STORE"), "{picking}");
+        assert!(js.contains("loadPicked();"), "nothing is remembered on a reload");
+        // And the still before anything plays is of the highlighted entry.
+        let deck = body_of(&js, "function trackOnDeck() {");
+        assert!(deck.contains("pickedIn(heard.dbref, heard.tracks || [])"), "{deck}");
+    }
+
+    #[test]
+    fn a_panels_status_lines_go_under_its_items_and_never_widen_it() {
+        let js = asset("app.js");
+        let panel = body_of(&js, "function openPanel(view) {");
+        let items = panel.find("made.body.appendChild(items);").expect("no items");
+        let status = panel.find("status.className = \"panel-status\";").expect("no status lines");
+        let buttons = panel.find("buttons.className = \"panel-buttons\";").expect("no buttons");
+        assert!(items < status && status < buttons, "the lines are not between the board and the buttons");
+        let css = asset("desktop.css");
+        let rule = css.split("\n.panel-status {").nth(1).expect("no .panel-status").split('}').next().unwrap_or_default();
+        // Asks for no width of its own, so it wraps inside the board's.
+        assert!(rule.contains("contain: inline-size;"), "{rule}");
+        assert!(css.contains(".panel-status p {\n  margin: 0;\n  overflow-wrap: anywhere;"), "a long word runs off");
+    }
+
+    #[test]
+    fn a_boards_coordinates_take_narrow_tracks_and_its_tally_is_drawn_in_pieces() {
+        let js = asset("app.js");
+        let panel = body_of(&js, "function openPanel(view) {");
+        // The labels take a fixed, narrow track rather than a cell: a letter in
+        // a cell-sized track would be enormous or lost in its own ground.
+        assert!(panel.contains("lead + \"repeat(\" + view.columns + \", minmax(0, 1fr))\""), "{panel}");
+        assert!(panel.contains("(edges.across.length ? \" var(--panel-edge)\" : \"\")"), "{panel}");
+        // Placed by hand after the squares, so the squares stay the first
+        // children; the tally sits between the board and the status lines.
+        let cells = panel.find("items.appendChild(cell);").expect("no cells");
+        let labels = panel.find("label.style.gridRow = String(edges.rows + 1);").expect("no labels");
+        let board = panel.find("made.body.appendChild(items);").expect("no board");
+        let tally = panel.find("tally.className = \"panel-tally\";").expect("no tally");
+        let status = panel.find("status.className = \"panel-status\";").expect("no status lines");
+        assert!(cells < labels && labels < board && board < tally && tally < status, "out of order");
+        // A piece in the tally is a piece: it wears the board's colours.
+        assert!(panel.contains("piece.classList.add(\"panel-coloured\", colour);"), "{panel}");
+
+        let css = asset("desktop.css");
+        let edge = css.split("\n.panel-edge {").nth(1).expect("no .panel-edge").split('}').next().unwrap_or_default();
+        // Readable, and never large: capped below the body size.
+        assert!(edge.contains("font-size: clamp(0.62rem, 1.55vh, 0.8rem);"), "{edge}");
+        assert!(edge.contains("pointer-events: none;"), "a label could take a click meant for a square");
+        // The colours belong to anything that is a piece, not only a square.
+        assert!(css.contains(".panel-coloured.panel-colour-black { background: #1c1c1c; }"), "no colour for a piece");
+        assert!(!css.contains(".panel-item.panel-colour-"), "a colour only a square can wear");
+        let row = css.split("\n.panel-tally {").nth(1).expect("no .panel-tally").split('}').next().unwrap_or_default();
+        assert!(row.contains("contain: inline-size;"), "{row}");
+        assert!(row.contains("gap: 0.4rem 2.5rem;"), "the players sit on top of each other: {row}");
+    }
+
+    #[test]
+    fn finding_a_station_is_in_a_players_properties_not_its_window() {
+        let js = asset("app.js");
+        let panel = body_of(&js, "function soundPanel(dbref) {");
+        assert!(!panel.contains("sound-tune-ask"), "the search is still in the player");
+        let described = body_of(&js, "function describe(view) {");
+        assert!(described.contains("if (view.may_tune) {"), "{described}");
+        assert!(described.contains("stationTuner(view.dbref)"), "{described}");
+        // Add writes into the text, so the properties are drawn again to show
+        // it — in place, scrolled where they were.
+        let found = body_of(&js, "function drawStations(list, message) {");
+        assert!(found.contains("refreshProperties(dbref);"), "{found}");
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(opening.contains("redraw: redrawn,"), "{opening}");
+        assert!(opening.contains("if (keptBody) made.body.scrollTop = scrolled;"), "{opening}");
+    }
+
+    #[test]
+    fn a_browser_that_refuses_to_start_sound_is_told_so_and_takes_the_next_touch() {
+        // Reported: a second machine logging into a room with the radio on
+        // heard nothing and saw nothing. The browser had refused to start
+        // sound at a page nobody had touched, and the page kept that to
+        // itself — the media window is only raised when something *begins*.
+        let js = asset("app.js");
+        let following = body_of(&js, "function followSound() {");
+        assert!(following.contains("offerTheControls(heard, null)"), "a refusal shows nothing");
+        assert!(
+            js.contains("bind(document, \"pointerdown\", hearOnTheNextTouch, true)")
+                && js.contains("bind(document, \"keydown\", hearOnTheNextTouch, true)"),
+            "the next press is not taken as the gesture"
+        );
+        let touch = body_of(&js, "function hearOnTheNextTouch() {");
+        assert!(touch.contains("if (!needsAClick || !heard || !heard.playing) return;"), "{touch}");
+        assert!(touch.contains("followSound();"), "{touch}");
+        assert!(js.contains("or click anywhere, to listen"), "the prompt does not say what to do");
+    }
+
+    #[test]
+    fn a_board_put_up_for_everybody_opens_and_closes_here_and_putting_one_back_only_asks() {
+        // Opening a board puts it up for everybody: the page is told, and
+        // opens it the way a double-click would. Closing it is told the same
+        // way, when whoever put it up closes theirs.
+        let js = asset("app.js");
+        let hearing = body_of(&js, "function hearBoard(message) {");
+        assert!(hearing.contains("followBoard(message.dbref)") && hearing.contains("dropBoard(message.dbref)"), "{hearing}");
+        let follow = body_of(&js, "function followBoard(dbref) {");
+        assert!(follow.contains("send({ type: \"open\", dbref: dbref })"), "{follow}");
+        assert!(follow.contains("windows.has(\"object:board:\" + dbref)"), "an open board is opened again: {follow}");
+        let drop = body_of(&js, "function dropBoard(dbref) {");
+        assert!(drop.contains("closeWindow(key)"), "{drop}");
+        // A window opened because somebody else put it up, or put back by a
+        // swapped-in desktop, says `ask`: saying `open` would put it up again
+        // for everybody, from everybody it was put up for.
+        let opening = body_of(&js, "function openWindow(view) {");
+        assert!(opening.contains("boardsFollowed.delete(view.dbref) || restoring"), "{opening}");
+        assert!(opening.contains("action: following ? \"ask\" : \"open\""), "{opening}");
+        // And so does every other way a page asks for a drawing it already had.
+        for asking in ["function boardsRoomIs(roomDbref) {", "function reaskBoards() {"] {
+            let body = body_of(&js, asking);
+            assert!(body.contains("action: \"ask\"") && !body.contains("action: \"open\""), "{asking}:\n{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_is_sealed_against_framing_and_nothing_else_is_touched() {
+        let page = sealed(
+            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], "<!doctype html>").into_response(),
+        )
+        .await;
+        let got = |name| page.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert_eq!(got(header::X_FRAME_OPTIONS), "DENY");
+        assert_eq!(got(header::CONTENT_SECURITY_POLICY), PAGE_POLICY);
+        assert!(PAGE_POLICY.contains("frame-ancestors 'none'"));
+        assert!(PAGE_POLICY.contains("frame-src https:;"));
+        assert!(PAGE_POLICY.contains("object-src 'none'"));
+        for kind in ["image/svg+xml", "application/javascript", "audio/mpeg", "application/pdf", "text/plain"] {
+            let other = sealed(([(header::CONTENT_TYPE, kind)], "x").into_response()).await;
+            assert!(other.headers().get(header::X_FRAME_OPTIONS).is_none(), "{kind}");
+            assert!(other.headers().get(header::CONTENT_SECURITY_POLICY).is_none(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_board_is_drawn_with_the_pointer_held_and_the_hand_sent_live() {
+        let js = asset("app.js");
+        let receiving = body_of(&js, "function receive(message) {");
+        assert!(receiving.contains("case \"board\""), "a board is never heard");
+        assert!(js.contains("made.body.appendChild(boardPanel(view));"), "a board opens as a description");
+        let pointer = body_of(&js, "function bindBoardPointer(state) {");
+        assert!(pointer.contains("setPointerCapture(event.pointerId)"), "a stroke stops at the canvas edge");
+        assert!(pointer.contains("action: \"partial\"") && pointer.contains("BOARD_LIVE_MS"), "the hand is not sent, or not held back");
+        // A line is its two ends, moved as the hand moves, with what was under
+        // it drawn again — once a frame, however fast the pointer reports.
+        assert!(pointer.contains("stroke.p[2] = at[0]") && pointer.contains("redrawBoardSoon(state)"), "{pointer}");
+        assert!(body_of(&js, "function redrawBoardSoon(state) {").contains("requestAnimationFrame"));
+        let tools = body_of(&js, "function drawBoardTools(state) {");
+        assert!(tools.contains("BOARD_TOOLS.forEach"), "there is no choosing a line over the pen");
+        // Erasing the whole board is offered to whoever the server says may.
+        assert!(tools.contains("if (state.mayClear) {") && tools.contains("boardKey(\"Erase\""), "{tools}");
+        assert!(tools.contains("if (state.maySave) {"), "saving is offered to whoever may erase");
+        // Nothing is added to the drawing until the server sends it back, so
+        // every window numbers the strokes alike.
+        let finish = body_of(&js, "function finishStroke(state) {");
+        assert!(finish.contains("action: \"stroke\"") && !finish.contains("strokes.push"), "{finish}");
+        let hearing = body_of(&js, "function hearBoard(message) {");
+        assert!(hearing.contains("message.live") && hearing.contains("state.strokes.splice(message.remove, 1)"), "{hearing}");
+        let saving = body_of(&js, "function saveBoard(state) {");
+        assert!(saving.contains("sendPicture(file, state.dbref"), "saving does not go the way a dropped picture does");
+        let css = asset("desktop.css");
+        assert!(css.contains("touch-action: none"), "a finger would scroll instead of drawing");
+    }
+
+    #[test]
+    fn the_calendar_is_a_window_of_its_own_and_its_events_reach_the_bell() {
+        let js = asset("app.js");
+        let receiving = body_of(&js, "function receive(message) {");
+        assert!(receiving.contains("case \"calendar\""), "the calendar is never drawn");
+        assert!(js.contains("if (kind === \"calendar\") {"), "opening the Calendar draws an object window");
+        let built = body_of(&js, "function buildCalendar() {");
+        assert!(
+            built.contains("opening.set(made.key, { type: \"calendar\", action: \"open\" })"),
+            "a swapped desktop would lose the window"
+        );
+        assert!(built.contains("every(60000"), "what is due never ages while the window is open");
+        let row = body_of(&js, "function noticeRow(item, panel) {");
+        assert!(row.contains("item.kind === \"event\""), "an event on the bell is drawn as news");
+        // Every time sent is seconds since the epoch, made from a local date
+        // and time; nothing is formatted by hand.
+        let adding = body_of(&js, "function calAddForm() {");
+        assert!(adding.contains("at: Math.floor(when.getTime() / 1000)"), "{adding}");
+        let css = asset("desktop.css");
+        assert!(css.contains(".detail-calendar {"), "the window has no size of its own");
+    }
+
+    #[test]
+    fn a_line_can_be_answered_and_reacted_to_from_the_page() {
+        let js = asset("app.js");
+        let receiving = body_of(&js, "function receive(message) {");
+        assert!(receiving.contains("case \"reacted\""), "a reaction is never drawn");
+        let at = js.find("bind(document, \"contextmenu\"").expect("no context menu");
+        let menu = &js[at..];
+        assert!(
+            menu.contains("label: \"Reply\"") && menu.contains("label: \"React…\""),
+            "a line offers neither a reply nor a reaction"
+        );
+        // Editing is still only for the viewer's own line, while it may be.
+        assert!(menu.contains("if (editable(spoken))"), "anybody is offered Edit");
+        // The reply goes with the first line sent, and only that one.
+        assert!(js.contains("message.reply_to = answering"), "a reply is never sent");
+        assert!(js.contains("answering = null;"), "every line of a paste would be a reply");
+        // A correction repaints the words and leaves the marks around them.
+        let edited = body_of(&js, "function saidEdited(message) {");
+        assert!(edited.contains("line.querySelector(\".line-text\")"), "an edit wipes the reactions");
+        // The chips sit on the line after the words, not under it.
+        let css = asset("desktop.css");
+        let chips = css.split(".line-reactions {").nth(1).expect("no chips").split('}').next().unwrap_or_default();
+        assert!(chips.contains("display: inline-flex;"), "{chips}");
+        let reacting = body_of(&js, "function reacted(message) {");
+        assert!(reacting.contains("line.insertBefore(row, line.querySelector(\".line-tools\"))"), "{reacting}");
+        let html = asset("index.html");
+        assert!(html.contains("id=\"replying\""), "nowhere to show what is being answered");
     }
 
     #[test]
@@ -2874,8 +3537,8 @@ mod tests {
         // The names came from the last part of the path, and for a YouTube
         // link that part is the word "watch" — so a playlist read "watch" and
         // the line above it read "Playing watch". Taken out at the owner's
-        // asking, knowing the cost: one row now looks much like another until
-        // it is playing, and the one playing is the one that is marked.
+        // asking. A link's row shows its address instead (see trackLabel),
+        // since rows are now picked from and deleted by name.
         let js = asset("app.js");
         let rows = body_of(&js, "function drawTracks(list, view) {");
         assert!(
@@ -2948,6 +3611,233 @@ mod tests {
         // Said again after every load, because a new video brings its own.
         let follow = body_of(&js, "function followTube(id, should) {");
         assert!(follow.contains("hushCaptions()"), "a new video brings them back");
+    }
+
+    #[test]
+    fn a_copy_is_offered_only_where_one_would_help() {
+        let js = asset("app.js");
+        let offer = body_of(&js, "function copyOffer(dbref, id) {");
+        // Only when the server has something to fetch with, and only to
+        // somebody who may add tracks to this player.
+        assert!(offer.contains("downloads.enabled"), "{offer}");
+        assert!(offer.contains("soundRights.get(String(dbref))"), "{offer}");
+        // Not for a video that is private or gone: there is no copy of that
+        // either.
+        assert!(offer.contains("copyWouldHelp(tubeRefusedCode)"), "{offer}");
+        let would = body_of(&js, "function copyWouldHelp(code) {");
+        assert!(would.contains("code !== 100") && would.contains("code !== 2"), "{would}");
+        // Not when there is a copy in the list already: that one is offered to
+        // play instead, or said to be waiting.
+        assert!(offer.contains("track.from === id"), "{offer}");
+        assert!(offer.contains("return { text: \"\", video: \"\", track: at };"), "{offer}");
+        assert!(offer.contains("The copy is waiting for approval."), "{offer}");
+        // And not twice while one is on its way.
+        assert!(offer.contains("note.state === \"going\""), "{offer}");
+
+        // Beside YouTube's refusal, and nowhere else.
+        let drawing = body_of(&js, "function drawSound() {");
+        assert!(drawing.contains("mine && tubeRefused ? copyOffer("), "{drawing}");
+        // Shown and hidden rather than rebuilt: the window is redrawn four
+        // times a second while something plays.
+        let shown = body_of(&js, "function drawCopy(copy, offer) {");
+        assert!(!shown.contains("createElement"), "{shown}");
+
+        // Whether to offer at all comes in the hello, and who may add to which
+        // player comes to each person on their own.
+        assert!(js.contains("downloads.enabled = !!(message.download && message.download.enabled);"));
+        assert!(js.contains("case \"sound_rights\":"), "the rights are never listened for");
+        assert!(js.contains("case \"download\":"), "how a copy is going is never listened for");
+        // YouTube's number is kept, or there is nothing to decide by.
+        assert!(js.contains("tubeRefusedCode = (event && event.data) || 0;"));
+    }
+
+    #[test]
+    fn a_copy_is_asked_for_by_number_with_the_address_rebuilt() {
+        // The way a person would ask, so every rule is the command's. By
+        // number, because two things in a room may share a name, and with
+        // the address rebuilt from the id rather than whatever was written in
+        // the playlist.
+        let js = asset("app.js");
+        let panel = body_of(&js, "function soundPanel(dbref) {");
+        let asking = panel
+            .split("ask.addEventListener(\"click\"")
+            .nth(1)
+            .expect("the button does nothing");
+        // Up to the handler's own closing, four spaces in.
+        let asking = asking.split("\n    });").next().unwrap_or_default();
+        assert!(
+            asking.contains("\"@download #\" + dbref + \"=https://www.youtube.com/watch?v=\" + id"),
+            "{asking}"
+        );
+        // Quietly, as everything sent for a click is: a refusal comes back as
+        // a window rather than a line somebody was not looking at.
+        assert!(asking.contains("quiet: true"), "{asking}");
+    }
+
+    #[test]
+    fn a_copy_is_what_plays_for_the_link_it_is_a_copy_of() {
+        // The world plays a link's copy when the link is asked for. The page
+        // has to agree, or a click would be spent starting YouTube — which
+        // refuses — while the world starts the copy after the click is over,
+        // and a phone will not start sound then.
+        let js = asset("app.js");
+        let stand_in = body_of(&js, "function standIn(track) {");
+        assert!(stand_in.contains("track.copy"), "{stand_in}");
+        let starting = body_of(&js, "function startWhereWeStand() {");
+        assert!(starting.contains("standIn(playing)"), "{starting}");
+        assert!(starting.contains("startOurs(track)"), "{starting}");
+        // The still shown before anything plays is of what would play.
+        let deck = body_of(&js, "function trackOnDeck() {");
+        assert!(deck.contains("standIn(one)"), "{deck}");
+
+        // The button plays the copy, started inside the click.
+        let panel = body_of(&js, "function soundPanel(dbref) {");
+        let pressing = panel
+            .split("ask.addEventListener(\"click\"")
+            .nth(1)
+            .expect("the button does nothing");
+        assert!(pressing.contains("startOurs(copy)"), "{pressing}");
+        assert!(pressing.contains("tellJukebox(\"play\", { track: at })"), "{pressing}");
+        let shown = body_of(&js, "function drawCopy(copy, offer) {");
+        assert!(shown.contains("\"Play the copy\""), "{shown}");
+    }
+
+    #[test]
+    fn only_the_player_carrying_the_track_is_in_the_screen() {
+        // The three players are each as tall as the screen. Nothing took the
+        // other two out of the way, so the screen showed the top one —
+        // YouTube's — and a video this server serves played out of sight two
+        // screens below, which is a black rectangle with sound.
+        let js = asset("app.js");
+        let placing = body_of(&js, "function placeScreen() {");
+        assert!(placing.contains("showOnly(engineFor(track))"), "{placing}");
+        let only = body_of(&js, "function showOnly(engine) {");
+        assert!(only.contains("[tube, vimeoBox, videoBox]"), "{only}");
+        assert!(only.contains("classList.toggle(\"idle\""), "{only}");
+        let css = asset("desktop.css");
+        assert!(css.contains("#jukebox-screen > .idle {"), "the class does nothing");
+    }
+
+    #[test]
+    fn a_note_is_edited_where_it_is_shown_by_whoever_may() {
+        let js = asset("app.js");
+        let line = body_of(&js, "function noteLine(wrap, note, line, at) {");
+        // Only somebody who may edit gets lines they can type into.
+        assert!(line.contains("if (!note.may_edit) return row;"), "{line}");
+        assert!(line.contains("typeable(words,"), "{line}");
+        // Enter splits the line where the caret is.
+        assert!(
+            line.contains("text: text.slice(0, caret) + \"\\n\" + text.slice(caret)"),
+            "{line}"
+        );
+        // Backspace takes an empty line away and joins a line to the one
+        // above; Delete brings the next one up.
+        assert!(line.contains("event.key === \"Backspace\" && collapsed && caret === 0"), "{line}");
+        assert!(line.contains("action: \"delete\", line: at, was: line.raw"), "{line}");
+        assert!(line.contains("action: \"join\", line: at - 1, was: above.raw, next: line.raw"), "{line}");
+        assert!(line.contains("action: \"join\", line: at, was: line.raw, next: below.raw"), "{line}");
+        // A right-click deletes one.
+        assert!(line.contains("label: \"Delete line\""), "{line}");
+        // The box is ticked by them and nobody else.
+        assert!(line.contains("tick.disabled = !note.may_edit;"), "{line}");
+
+        // No field and no button for adding: a blank line at the foot, on a
+        // note anybody may add to, and on an empty one for whoever controls it.
+        assert!(!js.contains("note-new-words"), "the Add a line field is back");
+        assert!(!js.contains("\"Add a line\""), "the Add a line field is back");
+        let drawing = body_of(&js, "function drawNote(wrap, note) {");
+        assert!(
+            drawing.contains("(note.may_add && note.guest_add) || (note.may_edit && !note.lines.length)"),
+            "{drawing}"
+        );
+        let blank = body_of(&js, "function blankNoteLine(wrap, note) {");
+        assert!(blank.contains("action: \"add\""), "{blank}");
+        // A click under the writing goes to the end of it.
+        let made = body_of(&js, "function page(view) {");
+        assert!(made.contains("\"mousedown\""), "{made}");
+
+        // The boxes are turned on and off from the title bar, by whoever may.
+        let toggle = body_of(&js, "function drawTicksToggle(wrap, note) {");
+        assert!(toggle.contains("if (!note.may_edit) {"), "{toggle}");
+        assert!(toggle.contains("action: \"checkmarks\""), "{toggle}");
+
+        // What is being typed survives somebody else's change arriving.
+        assert!(drawing.contains("typingIn(wrap)"), "{drawing}");
+        assert!(drawing.contains("putBackTyping(wrap, typing)"), "{drawing}");
+        assert!(js.contains("case \"note\":"), "the world's answer is never listened for");
+
+        // And the window is the size of the note, up to three quarters of the
+        // screen.
+        assert!(js.contains("fitsContent: kind === \"sound\" || kind === \"note\","));
+        let css = asset("desktop.css");
+        assert!(css.contains(".detail-note { max-width: 75vw; max-height: 75vh; }"));
+    }
+
+    #[test]
+    fn the_page_draws_the_grid_where_the_world_does() {
+        // The world's numbers arrive in the hello; these are what the page
+        // uses until then, and the first row being somewhere else in the
+        // meantime is how nothing could be put at the top.
+        let js = asset("app.js");
+        assert!(
+            js.contains(&format!(
+                "let GRID = {{ step: {}, top: {}, left: {}, bottom: {} }};",
+                crate::net::view::GRID_STEP,
+                crate::net::view::GRID_TOP,
+                crate::net::view::GRID_LEFT,
+                crate::net::view::GRID_BOTTOM
+            )),
+            "the page's grid is not the world's"
+        );
+        // The top row runs under the shortcuts and the map, which an icon
+        // must not be put down on.
+        let taken = body_of(&js, "function spaceTaken(except) {");
+        assert!(taken.contains("#shortcuts .shortcut, #map"), "{taken}");
+    }
+
+    #[test]
+    fn a_name_is_not_part_of_the_space_an_icon_takes() {
+        // Reported: an icon could be dropped beside one with a short name and
+        // not beside one with a long name. The space taken was each icon as
+        // drawn, name and all, and a placed icon was as wide as its name.
+        let js = asset("app.js");
+        let taken = body_of(&js, "function spaceTaken(except) {");
+        assert!(
+            taken.contains("taken.push(iconBox({ x: box.left, y: box.top }, other.dataset.size));"),
+            "{taken}"
+        );
+        // The icons, that is. The shortcuts and the map are in the way as
+        // they are drawn, and are measured so.
+        let icons_part = taken.split("#shortcuts").next().unwrap_or_default();
+        assert!(!icons_part.contains("w: box.width"), "an icon is measured as drawn again: {taken}");
+        // A placed icon is one square wide, so its picture stays in its slot.
+        let made = body_of(&js, "function makeIcon(entry, options) {");
+        assert!(made.contains("setProperty(\"--slot\""), "{made}");
+        let css = asset("desktop.css");
+        let placed = css.split(".icon.placed {").nth(1).expect("no .icon.placed");
+        let placed = placed.split('}').next().unwrap_or_default();
+        assert!(placed.contains("width: var(--slot, 96px);"), "{placed}");
+        assert!(css.contains("-webkit-line-clamp: 2;"), "a long name is not kept to two lines");
+    }
+
+    #[test]
+    fn tracks_somebody_dropped_in_or_fetched_are_named() {
+        // A copy fetched from YouTube with no name would be a row nobody could
+        // tell from the link it is a copy of. Links are not named by the end
+        // of their address — "watch" for every YouTube one — but shown as the
+        // address, which is what was written and tells two apart.
+        let js = asset("app.js");
+        let label = body_of(&js, "function trackLabel(track) {");
+        // A station is chosen too, though it has no copy of its own.
+        assert!(
+            label.contains("(track.dbref !== null && track.dbref !== undefined) || isRadio(track);"),
+            "{label}"
+        );
+        assert!(label.contains("if (chosen && track.name) return track.name;"), "{label}");
+        assert!(label.contains("String(track.src || \"\")"), "{label}");
+        let drawing = body_of(&js, "function drawTracks(list, view) {");
+        assert!(drawing.contains("const label = review ? track.name : trackLabel(track);"), "{drawing}");
+        assert!(drawing.contains("named.textContent = track.name;"), "{drawing}");
     }
 
     #[test]
@@ -3051,7 +3941,7 @@ mod tests {
         }
         // And the room is still told, or one listener would run ahead of
         // everybody else.
-        assert!(panel.contains("tellJukebox(action)"), "{panel}");
+        assert!(panel.contains("tellJukebox(action, "), "{panel}");
     }
 
     #[test]
@@ -3102,18 +3992,29 @@ mod tests {
             !closed.contains("write("),
             "a lost socket still writes into the text window"
         );
+        // Nor is the box turned off: what is typed meanwhile is kept and sent
+        // once the connection is back, and a phone's keyboard stays up.
         assert!(
-            closed.contains("input.disabled = true"),
-            "the input box goes on taking what nobody can deliver"
+            !closed.contains("input.disabled = true"),
+            "the input box is shut while the connection is got back"
         );
 
         // Put up and taken down by the shell, not the desktop: a desktop can
         // be replaced while this is on screen, and what is telling somebody
-        // the server is gone must not go with it.
+        // the server is gone must not go with it. And not at once — most
+        // losses are over before anybody could read about them.
         let shell = asset("shell.js");
-        let connect = top_body_of(&shell, "function connect()");
-        assert!(connect.contains("away(true)"), "nothing says the socket has gone");
-        assert!(connect.contains("away(false)"), "nothing takes it away again");
+        let lost = top_body_of(&shell, "function lost(opened)");
+        assert!(lost.contains("goneQuiet()"), "nothing says the socket has gone");
+        let back = top_body_of(&shell, "function back(message)");
+        assert!(back.contains("stillHere()"), "nothing takes it away again");
+        let quiet = top_body_of(&shell, "function goneQuiet()");
+        assert!(quiet.contains("}, 3000);"), "it is said the moment a socket blinks:\n{quiet}");
+
+        // And what is said while away is kept, in order, for when it is back.
+        let send = top_body_of(&shell, "function send(message)");
+        assert!(send.contains("outbox.push(text)"), "what is typed while away is lost:\n{send}");
+        assert!(back.contains("flush()"), "what was kept is never sent");
     }
 
     #[test]
@@ -3132,21 +4033,19 @@ mod tests {
             "the reconnect screen is nested inside #desktop"
         );
 
+        // A strip that blocks nothing: the page goes on working while the
+        // connection is got back, and what is typed is kept for it. It used
+        // to be a blurred screen over everything, put up at every blink.
         let css = asset("desktop.css");
-        assert!(
-            css.contains("backdrop-filter: blur("),
-            "nothing is blurred, so the desktop looks live behind the message"
-        );
-        // A tint as well, so that where a backdrop filter is not honoured this
-        // is still a dimmed screen rather than a card floating over a desktop
-        // that looks usable.
         let block = css
             .split("#reconnecting {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
             .expect("no #reconnecting rule");
-        assert!(block.contains("background:"), "no fallback tint: {block}");
-        assert!(block.contains("position: fixed"), "it does not cover the page");
+        assert!(block.contains("position: fixed"), "it is not kept in view: {block}");
+        assert!(block.contains("pointer-events: none"), "it is in the way: {block}");
+        assert!(!block.contains("inset: 0"), "it covers the page again: {block}");
+        assert!(!block.contains("backdrop-filter"), "it blurs the page again: {block}");
     }
 
     #[test]
@@ -3557,7 +4456,11 @@ mod tests {
             "what was carried is never drawn:\n{restore}"
         );
         assert!(
-            body_of(&js, "function detach() {").contains("last: last"),
+            body_of(&js, "function snapshot() {").contains("last: last"),
+            "nothing is gathered to hand back"
+        );
+        assert!(
+            body_of(&js, "function detach() {").contains("const saved = snapshot();"),
             "detach hands back nothing"
         );
     }
@@ -3618,9 +4521,9 @@ mod tests {
         // has no reason to, nothing about the connection changed — so the
         // messages that opened them are kept and put back through `receive`.
         let js = asset("app.js");
-        let detach = body_of(&js, "function detach() {");
-        assert!(detach.contains("opening.get(key)"), "nothing remembers what opened a window");
-        assert!(detach.contains("open: open"), "detach hands back no windows:\n{detach}");
+        let gathered = body_of(&js, "function snapshot() {");
+        assert!(gathered.contains("opening.get(key)"), "nothing remembers what opened a window");
+        assert!(gathered.contains("open: open"), "no windows are handed back:\n{gathered}");
         let restore = body_of(&js, "function restore(state)");
         assert!(
             restore.contains("receive(one.message)"),
@@ -3691,6 +4594,54 @@ mod tests {
     }
 
     #[test]
+    fn a_page_comes_back_for_its_own_connection() {
+        let shell = asset("shell.js");
+        let connect = top_body_of(&shell, "function connect()");
+        // It asks for its connection back, saying how much it has had — and a
+        // reloaded page, which has had nothing, says so.
+        assert!(
+            connect.contains("\"?resume=\" + encodeURIComponent(resumeToken) + \"&seen=\" + seen"),
+            "{connect}"
+        );
+        assert!(connect.contains("\"&fresh=1\""), "{connect}");
+        // Counted as the gate counts: what the gate says about the socket
+        // itself is not numbered there, so is not counted here.
+        assert!(
+            shell.contains("const OF_THE_SOCKET = { session: true, resumed: true, pong: true, doom_sound: true };"),
+            "the page counts what the gate does not number"
+        );
+        // Kept per tab, so that a reload of this tab comes back for it.
+        assert!(shell.contains("sessionStorage.setItem(RESUME_KEY"), "the token is not kept");
+        let back = top_body_of(&shell, "function back(message)");
+        assert!(back.contains("seen = message.seen"), "the count is not taken from the gate:\n{back}");
+    }
+
+    #[test]
+    fn a_socket_nobody_answers_is_replaced_rather_than_trusted() {
+        let shell = asset("shell.js");
+        let ping = top_body_of(&shell, "function ping()");
+        assert!(ping.contains("lost(true)"), "an unanswered socket is kept:\n{ping}");
+        // The very words the gate answers by itself.
+        let ws = std::fs::read_to_string("src/net/ws.rs").expect("ws.rs");
+        let asked = ws
+            .split("const PING_FROM_PAGE: &str = r#\"")
+            .nth(1)
+            .and_then(|rest| rest.split("\"#;").next())
+            .expect("no PING_FROM_PAGE");
+        assert!(
+            ping.contains(&format!("socket.send('{asked}')")),
+            "the page pings with words the gate does not answer: {asked}\n{ping}"
+        );
+        // Asked whenever somebody comes back to the page, or the network does,
+        // and a closed socket is tried again then and there.
+        let attention = top_body_of(&shell, "function attention()");
+        assert!(attention.contains("connectIn(0)") && attention.contains("ping()"), "{attention}");
+        for event in ["\"visibilitychange\"", "\"online\"", "\"pageshow\""] {
+            assert!(shell.contains(event), "nothing listens for {event}");
+        }
+    }
+
+    #[test]
     fn a_failed_fetch_does_not_cost_a_working_desktop() {
         // The ordering that matters most in the shell. Importing first means a
         // bad deploy leaves the desktop that is running still running and
@@ -3699,10 +4650,16 @@ mod tests {
         let shell = asset("shell.js");
         let bring = top_body_of(&shell, "function bring(url, saved)");
         let imports = bring.find("import(url)").expect("nothing imports the desktop");
-        let lets_go = bring.find("app.detach()").expect("the old desktop is never let go");
+        let lets_go = bring.find("before.detach()").expect("the old desktop is never let go");
         assert!(
             imports < lets_go,
             "the running desktop is given up before its replacement is in hand:\n{bring}"
+        );
+        // And one that is in hand but will not start does not leave a page
+        // that is connected and answers nothing: the old one is put back.
+        assert!(
+            bring.contains("before.attach(ctx, carried)"),
+            "a desktop that fails to start leaves nothing running:\n{bring}"
         );
         let swap = top_body_of(&shell, "function swap(tag)");
         assert!(
@@ -3717,8 +4674,10 @@ mod tests {
         // and a plain script tag would make app.js a second entry point that
         // could be loaded twice.
         let html = asset("index.html");
+        // By the version the server fills in, so a shell kept from before
+        // cannot stand in for this one.
         assert!(
-            html.contains(r#"<script type="module" src="/shell.js">"#),
+            html.contains(r#"<script type="module" src="/shell.js?v=__GOM_TAG_SHELL__">"#),
             "the page does not load the shell as a module"
         );
         assert!(
@@ -3936,25 +4895,83 @@ mod tests {
     }
 
     #[test]
-    fn a_new_stylesheet_is_taken_and_new_code_is_only_offered() {
-        // The difference is what it costs the person. Swapping a stylesheet
-        // keeps every window where it is; reloading throws away open windows
-        // and anything half typed into an editor, so it is offered.
+    fn a_new_stylesheet_and_desktop_are_taken_and_a_new_shell_is_reloaded_for() {
+        // A stylesheet and a desktop are swapped where they stand. A new
+        // shell or page can only be had by reloading — and the page does that
+        // itself now, once nobody is using it, carrying the open windows
+        // across, rather than leaving a line in the log that a phone never
+        // shows (see `the_page_reloads_itself_for_a_new_shell_and_keeps_what_was_open`).
         let shell = asset("shell.js");
         let check = top_body_of(&shell, "function checkVersion(");
-        assert!(check.contains("restyle(now.css)"), "the stylesheet is not swapped");
+        assert!(check.contains("restyle(current.css)"), "the stylesheet is not swapped");
+        assert!(check.contains("swap(current.app)"), "a new desktop is never taken");
+        assert!(check.contains("reloadFor(current)"), "a new shell is never reloaded for");
+        // Never on the spot: only through the reload that waits and carries.
         assert!(
             !check.contains("location.reload"),
-            "the check reloads the page by itself:\n{check}"
+            "the check reloads the page under somebody:\n{check}"
         );
-        // A new desktop is taken as well — it can be brought in without
-        // dropping the socket, which is the whole reason for the split. What
-        // is only ever offered is what cannot: the shell and the page.
-        assert!(check.contains("swap(now.app)"), "a new desktop is never taken");
         let js = asset("app.js");
         let offer = body_of(&js, "function offerReload(");
-        assert!(offer.contains("location.reload()"), "nothing offers a reload");
+        assert!(offer.contains("ctx.reloadNow()"), "the offer does not carry the windows");
         assert!(offer.contains("button"), "the offer is not something to click");
+        assert!(offer.contains("document.body.appendChild(bar)"), "the offer is not a bar");
+    }
+
+    #[test]
+    fn the_page_knows_what_it_is_running_from_its_own_files() {
+        // Not from the server's first answer. Chrome, going back through its
+        // history, used the page, the shell and the desktop it had kept
+        // without asking — `no-cache` on every one — and the page took the
+        // server's word that it was current, and ran the old desktop against
+        // the new world for as long as it was left open.
+        let shell = asset("shell.js");
+        assert!(shell.contains(r#"const SHELL_TAG = "__GOM_TAG__";"#));
+        assert!(asset("app.js").contains(r#"export const TAG = "__GOM_TAG__";"#));
+        assert!(asset("desktop.css").contains(r#":root { --gom-tag: "__GOM_TAG__"; }"#));
+        let html = asset("index.html");
+        for marker in [
+            r#"<meta name="gom-page" content="__GOM_TAG__">"#,
+            r#"<meta name="gom-app" content="__GOM_TAG_APP__">"#,
+            r#"href="/desktop.css?v=__GOM_TAG_CSS__""#,
+        ] {
+            assert!(html.contains(marker), "the page does not carry {marker}");
+        }
+        let check = top_body_of(&shell, "function checkVersion(");
+        assert!(check.contains("page: running.page || current.page,"), "{check}");
+        assert!(check.contains("css: cssTag() || current.css,"), "{check}");
+        // And the first answer is acted on, not only remembered.
+        assert!(!check.contains("booted = now;"), "{check}");
+        let bring = top_body_of(&shell, "function bring(");
+        assert!(bring.contains("running.app = bareTag(module.TAG);"), "{bring}");
+        assert!(shell.contains(r#"bring(appTag ? APP + "?v=" + encodeURIComponent(appTag) : APP"#));
+    }
+
+    #[test]
+    fn the_page_reloads_itself_for_a_new_shell_and_keeps_what_was_open() {
+        let shell = asset("shell.js");
+        let wanting = top_body_of(&shell, "function reloadFor(");
+        // Straight away when nobody is looking, otherwise once they stop.
+        assert!(wanting.contains("if (document.hidden) {"), "{wanting}");
+        assert!(wanting.contains("Date.now() - lastTouched >= QUIET_FOR"), "{wanting}");
+        assert!(shell.contains("const QUIET_FOR = 3000;"));
+        // Once per version: the second time it is put to the person.
+        assert!(wanting.contains("if (tried() === target) {"), "{wanting}");
+        assert!(wanting.contains("app.offerReload(true)"), "{wanting}");
+        // What was on screen goes with it, or it does not go.
+        let going = top_body_of(&shell, "function reloadCarrying(");
+        assert!(going.contains("app.snapshot()"), "{going}");
+        assert!(going.contains("input.value"), "{going}");
+        let stored = going.find("sessionStorage.setItem(").expect("nothing is kept");
+        let reloads = going.find("location.reload()").expect("it never reloads");
+        assert!(stored < reloads, "it reloads before keeping anything:\n{going}");
+        assert!(going.contains("app.offerReload();"), "a failure to keep throws windows away");
+        // And the next page picks it up, once.
+        let taking = top_body_of(&shell, "function takeCarried(");
+        assert!(taking.contains("sessionStorage.removeItem(CARRY)"), "{taking}");
+        assert!(taking.contains("carried.made < CARRY_KEPT"), "{taking}");
+        assert!(shell.contains("carried ? carried.state : null"), "the windows are not handed over");
+        assert!(asset("app.js").contains("export function snapshot()"));
     }
 
     #[test]
@@ -4015,6 +5032,238 @@ mod tests {
             !plain.contains("border-top:"),
             "every window draws its corners again:\n{plain}"
         );
+    }
+
+    #[test]
+    fn something_you_may_destroy_can_be_deleted_from_its_icon() {
+        let js = asset("app.js");
+        // Marked from what the world said, on the room's icons and the bar's.
+        assert!(body_of(&js, "function makeIcon(entry, options)").contains("if (entry.deletable) cell.dataset.deletable = \"1\";"));
+        assert!(js.contains("if (entry.deletable) button.dataset.deletable = \"1\";"));
+        // Offered only for something marked so.
+        let menu = js.split("bind(document, \"contextmenu\"").nth(1).expect("no context menu");
+        let menu = menu.split("showMenu(event.clientX, event.clientY, items);").next().unwrap();
+        assert!(menu.contains("thing.dataset.deletable === \"1\""), "{menu}");
+        // Asked about first, and done by number with the command, so every
+        // rule `@destroy` keeps is kept and the world answers in the log.
+        let delete = body_of(&js, "function deleteThing(dbref, name, holds)");
+        assert!(delete.contains("if (!confirm("), "{delete}");
+        assert!(delete.contains("send({ type: \"cmd\", line: \"@destroy #\" + dbref })"), "{delete}");
+    }
+
+    // ---- On a phone ----
+
+    #[test]
+    fn a_phone_gets_four_sections_in_order_built_by_the_desktop() {
+        let js = asset("app.js");
+        // Built by the desktop rather than written into index.html, so a swap
+        // brings the tabs with it and a changed tab row needs no reload.
+        assert!(!asset("index.html").contains("phone-tabs"));
+        let tabs = js.split("const TABS = [").nth(1).expect("no TABS").split("];").next().unwrap();
+        let order: Vec<usize> = ["\"text\"", "\"desktop\"", "\"applications\"", "\"modules\""]
+            .iter()
+            .map(|name| tabs.find(name).unwrap_or_else(|| panic!("no {name} tab")))
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "the tabs are out of order: {tabs}");
+        assert!(body_of(&js, "function buildTabs()").contains("nav.id = \"phone-tabs\""));
+        // And given back: whatever comes next decides for itself.
+        assert!(body_of(&js, "function detach()").contains("phoneLeave()"));
+        let leave = body_of(&js, "function phoneLeave()");
+        for gone in ["tabRow.nav.remove()", "tabRow.menu.remove()", "tabRow.pill.remove()", "tabRow.look.remove()", "classList.remove(\"phone\")"] {
+            assert!(leave.contains(gone), "phoneLeave leaves {gone} behind");
+        }
+    }
+
+    #[test]
+    fn every_phone_rule_is_under_the_phone_class() {
+        // One query, in app.js, decides; the sheet only ever asks the class.
+        // A rule that slipped out from under it would change the desktop.
+        let css = asset("desktop.css");
+        let section = css.split("/* ---- On a phone ----").nth(1).expect("no phone section");
+        // The heading's own comment is still open; everything from its end on.
+        let section = section.split_once("*/").map_or(section, |(_, rest)| rest);
+        let mut bare = String::new();
+        let mut rest = section;
+        while let Some(start) = rest.find("/*") {
+            bare.push_str(&rest[..start]);
+            rest = rest[start..].split_once("*/").map_or("", |(_, after)| after);
+        }
+        bare.push_str(rest);
+        let section = bare.as_str();
+        let mut depth = 0usize;
+        let mut selector = String::new();
+        for c in section.chars() {
+            match c {
+                '{' => {
+                    let chosen = selector.trim().to_string();
+                    let at_top = depth == 0;
+                    depth += 1;
+                    selector.clear();
+                    if !at_top || chosen.starts_with('@') {
+                        // Inside an @media or @keyframes: checked below, or frames.
+                        if chosen.starts_with("from") || chosen.starts_with("to") || chosen.starts_with('@') {
+                            continue;
+                        }
+                    }
+                    for one in chosen.split(',') {
+                        let one = one.trim();
+                        if one.is_empty() {
+                            continue;
+                        }
+                        // The three things built for a phone are hidden by
+                        // default, so they are named on their own.
+                        let own = ["#phone-tabs", "#phone-menu", "#phone-news", "#phone-look", ".phone-"];
+                        assert!(
+                            one.starts_with("html.phone")
+                                || one.starts_with(":where(html.phone")
+                                || own.iter().any(|name| one.starts_with(name)),
+                            "a phone rule that reaches the desktop: {one:?}"
+                        );
+                    }
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    selector.clear();
+                }
+                ';' if depth > 0 => selector.clear(),
+                _ => selector.push(c),
+            }
+        }
+        // The map is the size it is on a computer: a phone does not resize it.
+        assert!(!section.contains("--map-width:"), "a phone changes the map's size");
+        // The breakpoint is the page's to decide, and the sheet does not repeat it.
+        assert!(!section.contains("@media (max-width"), "the phone query is written twice");
+    }
+
+    #[test]
+    fn two_taps_are_the_double_click_every_handler_already_answers() {
+        let js = asset("app.js");
+        let tapped = body_of(&js, "function tapped(event, target)");
+        assert!(tapped.contains("new MouseEvent(\"dblclick\""), "{tapped}");
+        // And the browser's own, if it sends one as well, is not a second.
+        assert!(js.contains("event.isTrusted && Date.now() - tappedTwiceAt"));
+        // A phone does not lay the room out for everybody else.
+        assert!(body_of(&js, "function tellScreen()").contains("if (phone) return;"));
+        // Nothing is dragged about on a phone.
+        for dragger in ["function dragIcon(cell, dbref)", "function dragBy(handle"] {
+            assert!(body_of(&js, dragger).contains("phone"), "{dragger} still drags on a phone");
+        }
+    }
+
+    #[test]
+    fn a_phone_remembers_its_section_and_look_in_the_browser_alone() {
+        // The desktop's layout goes to the character; a phone's choices would
+        // then be waiting at a computer, so they are kept apart.
+        let js = asset("app.js");
+        let save = body_of(&js, "function savePhone()");
+        assert!(save.contains("localStorage.setItem(") && save.contains("PHONE_STORE"));
+        // The text size a pinch chose is kept with them.
+        assert!(save.contains("text: phoneTextSize"), "{save}");
+        assert!(!save.contains("send("), "a phone's choices went to the character");
+        let layout = body_of(&js, "function phoneLayout()");
+        assert!(layout.contains("\"paper\" : \"aqua\""), "the looks are not the desktop's own two themes");
+    }
+
+    #[test]
+    fn a_phone_types_on_one_line_with_nothing_round_it() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        // One row, however much is typed, and sideways rather than wrapping.
+        let grow = body_of(&js, "function growInput()");
+        assert!(grow.contains("if (phone)") && grow.contains("input.rows = 1"), "{grow}");
+        let check = body_of(&js, "function phoneCheck()");
+        assert!(check.contains("input.setAttribute(\"wrap\", \"off\")"));
+        assert!(check.contains("input.removeAttribute(\"wrap\")"), "a computer is left with one line");
+        assert!(css.contains("html.phone #input {") && css.contains("white-space: pre;"));
+        // Enter sends, however the keyboard spells it.
+        let guard = js.split("bind(input, \"beforeinput\"").nth(1).expect("no beforeinput guard");
+        let guard = guard.split("});").next().unwrap();
+        assert!(guard.contains("insertLineBreak") && guard.contains("requestSubmit"), "{guard}");
+        // No emoji button, and for now no bar with the room and its faces.
+        assert!(css.contains("html.phone #emoji { display: none; }"));
+        assert!(css.contains("html.phone #textwindow-bar { display: none; }"));
+        // But the line between the log and the box stays.
+        let bar = css.split("html.phone[data-tab=\"text\"] #inputbar {").nth(1).unwrap();
+        assert!(bar.split('}').next().unwrap().contains("border-top: 1px solid"));
+    }
+
+    #[test]
+    fn two_fingers_size_the_log_and_not_the_page() {
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        assert!(js.contains("const PHONE_TEXT_DEFAULT = 10;"));
+        assert!(css.contains("font-size: var(--phone-text, 10px);"));
+        // Through `bind`, since the log outlives a desktop swap, and able to
+        // cancel the move, or the browser would zoom and scroll as well.
+        assert!(js.contains("bind(output, \"touchstart\""));
+        let moving = js.split("bind(output, \"touchmove\"").nth(1).expect("no touchmove");
+        let moving = moving.split("}, {").nth(1).unwrap();
+        assert!(moving.starts_with(" passive: false }"), "{moving}");
+        assert!(js.contains("bind(output, \"touchend\", pinchEnded)"));
+        assert!(css.contains("html.phone #output * { touch-action: pan-y; }"));
+        // And the tabs step aside while the keyboard is up.
+        assert!(body_of(&js, "function fitKeyboard()").contains("drawFold()"));
+        assert!(css.contains("html.phone.phone-folded { --tabs-height: 0px; }"));
+        assert!(body_of(&js, "function phoneLeave()").contains("classList.remove(\"phone-folded\")"));
+    }
+
+    #[test]
+    fn the_line_you_type_into_stays_on_top_of_a_phone_keyboard() {
+        // Hung from the visual viewport and nothing else. It was worked out
+        // from `window.innerHeight`, which a phone browser changes whenever a
+        // toolbar slides in or out — and swiping up above the keyboard left
+        // the line floating a toolbar's height above it.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let fit = body_of(&js, "function fitKeyboard()");
+        assert!(!fit.contains("innerHeight"), "the window's height is back in the sum: {fit}");
+        assert!(fit.contains("\"--vv-top\"") && fit.contains("\"--vv-height\""));
+        // Its bottom edge is the bottom of what can be seen, however tall the
+        // line turns out to be.
+        let bar = css.split("html.phone[data-tab=\"text\"] #inputbar {").nth(1).unwrap();
+        let bar = bar.split('}').next().unwrap();
+        assert!(bar.contains("top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh));"), "{bar}");
+        assert!(bar.contains("transform: translateY(-100%);"), "{bar}");
+        assert!(!css.contains("var(--kb"), "something still hangs from the old sum");
+        // Looked at again when the browser has moved things without saying,
+        // and while the line has the cursor.
+        assert!(js.contains("bind(window, \"resize\", fitSoon);"));
+        assert!(js.contains("keyboardWatch = every(250, fitKeyboard)"));
+        // And nothing drags the page about under the keyboard to begin with.
+        assert!(css.contains("html.phone #inputbar * { touch-action: pan-x; }"));
+        assert!(css.contains("html.phone #output { overscroll-behavior: contain; }"));
+        // The empty line says nothing: the rule above it is enough.
+        assert!(!body_of(&js, "function phoneCheck()").contains("placeholder"));
+    }
+
+    #[test]
+    fn a_phone_always_has_the_button_that_folds_the_tabs_away() {
+        // On a phone all the time, not only when the keyboard has been noticed:
+        // a phone whose keyboard went unnoticed still has a way to fold them.
+        let js = asset("app.js");
+        let css = asset("desktop.css");
+        let built = body_of(&js, "function buildTabs()");
+        assert!(built.contains("menu.id = \"phone-menu\""));
+        let shown = css.split("html.phone #phone-menu {").nth(1).expect("the ☰ is not always shown");
+        assert!(shown.split('}').next().unwrap().contains("display: flex;"));
+        // Pressing it must not take the cursor out of the line, or the
+        // keyboard goes, and the tabs come back by themselves anyway.
+        let pressed = built.split("menu.addEventListener(\"mousedown\"").nth(1).expect("no mousedown");
+        assert!(pressed.split("});").next().unwrap().contains("event.preventDefault()"));
+        let tapped = built.split("menu.addEventListener(\"touchend\"").nth(1).expect("no touchend");
+        assert!(tapped.split("});").next().unwrap().contains("event.preventDefault()"));
+        // Folded by the button, which is remembered, or by the keyboard, which
+        // is not; opened for the moment over the keyboard until a section is
+        // chosen or it goes.
+        let fold = body_of(&js, "function drawFold()");
+        assert!(fold.contains("(phoneFolded || keyboardUp) && !tabsOpen"), "{fold}");
+        let pressed = body_of(&js, "function foldTabs()");
+        assert!(pressed.contains("savePhone()") && pressed.contains("tabsOpen = folded"), "{pressed}");
+        assert!(body_of(&js, "function savePhone()").contains("folded: phoneFolded"));
+        assert!(body_of(&js, "function showTab(tab)").contains("tabsOpen = false;"));
+        assert!(css.contains("html.phone.phone-folded #phone-tabs { display: none; }"));
+        // Nothing it covers in the corner is left underneath it.
+        assert!(css.contains("html.phone.phone-folded .detail-bar,"));
     }
 
     #[test]
@@ -4682,6 +5931,39 @@ mod tests {
         let nudge = step.find("playbackRate").expect("no nudge");
         let yank = step.find("seekTo").expect("no seek");
         assert!(yank < nudge, "it seeks before it considers nudging:\n{step}");
+    }
+
+    #[test]
+    fn a_player_that_is_buffering_is_left_to_buffer() {
+        // Reported: skipping. The room's clock runs on while a player waits
+        // for data, so a stall read as drift, the half-second seek that closed
+        // it asked for more data and stalled again, and a slow connection
+        // heard the track skip over and over. Every correction asks first.
+        let js = asset("app.js");
+        let settled = body_of(&js, "function settled(player)");
+        assert!(settled.contains("player.seeking"), "{settled}");
+        assert!(settled.contains("readyState < 3"), "a starved player is corrected: {settled}");
+        assert!(settled.contains("SEEK_SETTLE_MS"), "seeks follow seeks: {settled}");
+        let tube = body_of(&js, "function tubeSettled()");
+        assert!(tube.contains("getPlayerState() === 3"), "{tube}");
+        for (path, guard) in [
+            ("function keepInStep()", "settled(playing)"),
+            ("function followSound()", "settled(jukebox)"),
+            ("function followVideo(track, should)", "settled(videoBox)"),
+            ("function followTube(id, should)", "tubeSettled()"),
+        ] {
+            let body = body_of(&js, path);
+            assert!(body.contains(guard), "{path} corrects without asking:\n{body}");
+            assert!(body.contains("HARD_SEEK_AT"), "{path} has its own threshold:\n{body}");
+        }
+        // Every seek goes through something that remembers it was made.
+        for helper in ["function seekPlayer(", "function seekTube(", "function seekVimeo("] {
+            assert!(body_of(&js, helper).contains("lastSeekAt = performance.now()"), "{helper}");
+        }
+        // And a room whose own clock moved — somebody dragged the handle — is
+        // followed at once, however recently the last seek was.
+        let heard = body_of(&js, "function hearSound(view)");
+        assert!(heard.contains("lastSeekAt = -Infinity"), "{heard}");
     }
 
     #[test]
@@ -5625,20 +6907,15 @@ mod tests {
         assert!(js.contains("function boxesOverlap"), "nothing tests for overlap");
         let spread = body_of(&js, "function spreadOut(entries) {");
         assert!(
-            spread.contains("boxesOverlap"),
+            spread.contains("freeSpotNear("),
             "a slot is chosen without checking what is in it:\n{spread}"
         );
+        let search = body_of(&js, "function freeSpotNear(at, size, taken) {");
+        assert!(search.contains("boxesOverlap"), "{search}");
         // Bounded, because a covered desktop must not be searched for ever.
         assert!(
-            spread.contains("slot < most"),
-            "the search for a free space cannot fail:\n{spread}"
-        );
-        // And the bound leaves room past the last slot. Stopping at the slot
-        // count handed every icon beyond it the same position, which is
-        // stacking — the one thing this whole search exists to avoid.
-        assert!(
-            spread.contains("slotCount() + entries.length"),
-            "a full desktop would stack every icon past the last slot:\n{spread}"
+            search.contains("ring <= reach"),
+            "the search for a free space cannot fail:\n{search}"
         );
     }
     #[test]
@@ -5654,8 +6931,12 @@ mod tests {
             "nothing checks that what is drawn does not overlap"
         );
         let spread = body_of(&js, "function spreadOut(entries) {");
-        assert!(spread.contains("onScreen("), "it deconflicts the wrong positions");
-        assert!(spread.contains("boxesOverlap"), "nothing tests for overlap");
+        // The positions as this screen draws them: on its lattice, on it.
+        assert!(spread.contains("freeSpotNear(entry.at"), "it deconflicts the wrong positions");
+        assert!(
+            body_of(&js, "function freeSpotNear(at, size, taken) {").contains("onGrid("),
+            "the free space is looked for off the grid or off the screen"
+        );
         // For this screen only. Letting whoever has the narrowest window
         // rewrite the room's arrangement for everybody would be a worse bug
         // than the one being fixed.
@@ -5932,13 +7213,15 @@ mod tests {
         // a page that cannot connect, hiding the message explaining why.
         let js = asset("shell.js");
         let close = js
-            .split("socket.addEventListener(\"close\"")
+            .split("mine.addEventListener(\"close\"")
             .nth(1)
             .and_then(|rest| rest.split("});").next())
-            .expect("app.js has no close handler");
+            .expect("shell.js has no close handler");
+        assert!(close.contains("lost(opened)"), "a close is not handled:\n{close}");
+        let lost = top_body_of(&js, "function lost(opened)");
         assert!(
-            close.contains("ready();"),
-            "a lost connection leaves the loading box up:\n{close}"
+            lost.contains("ready();"),
+            "a lost connection leaves the loading box up:\n{lost}"
         );
     }
 
@@ -6326,7 +7609,7 @@ mod tests {
         assert!(js.contains("GRID = message.grid"), "the page is not told the grid");
         for user in [
             "function slotAt(",
-            "function slotCount(",
+            "function freeSpotNear(",
             "function iconBox(",
             "function snapToGrid(",
         ] {
@@ -6729,7 +8012,7 @@ mod tests {
         // edge of a wide window is off the side of a narrow one, and an icon
         // nobody can see is an icon nobody can drag back.
         let js = asset("app.js");
-        let pull = body_of(&js, "function onScreen(at, size)");
+        let pull = body_of(&js, "function lastSlot(size)");
         assert!(pull.contains("window.innerWidth"), "{pull}");
         assert!(pull.contains("Math.max(0,"), "a thing could sit off the top or left");
         // The size has to be a number: a size read off an element is a string,
@@ -7182,7 +8465,7 @@ mod tests {
             "Date", "RegExp", "Map", "Set", "Promise", "Error", "localStorage",
             "sessionStorage", "location", "navigator", "fetch", "WebSocket", "Image", "CSS",
             "Element", "requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver",
-            "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "URL",
+            "Notification", "Audio", "createImageBitmap", "FormData", "Blob", "File", "MouseEvent", "WeakMap", "URL",
             "AbortController", "isNaN", "parseInt", "parseFloat", "performance", "history",
             "getComputedStyle",
             "alert", "confirm", "prompt", "addEventListener", "removeEventListener",
@@ -7374,7 +8657,7 @@ mod tests {
         // Every colour the server will send has somewhere to land.
         for name in crate::net::panel::COLOURS {
             assert!(
-                css.contains(&format!(".panel-item.panel-colour-{name} {{")),
+                css.contains(&format!(".panel-coloured.panel-colour-{name} {{")),
                 "desktop.css cannot draw a {name} piece"
             );
             assert!(
@@ -7413,8 +8696,8 @@ mod tests {
         let css = asset("desktop.css");
         for name in crate::net::panel::COLOURS {
             assert!(
-                css.contains(&format!(".panel-item.panel-colour-{name},"))
-                    || css.contains(&format!(".panel-item.panel-colour-{name} {{")),
+                css.contains(&format!(".panel-coloured.panel-colour-{name},"))
+                    || css.contains(&format!(".panel-coloured.panel-colour-{name} {{")),
                 "nothing says what colour the writing on a {name} key is"
             );
         }
@@ -7690,12 +8973,28 @@ mod tests {
                     | "--face-big"
                     | "--face-small"
                     | "--input-height"
+                    // A phone's: how tall its row of tabs is, and where the
+                    // part of the page you can see begins and how tall it is.
+                    | "--tabs-height"
+                    | "--tabs-row"
+                    | "--vv-top"
+                    | "--vv-height"
+                    | "--phone-text"
                     // Which fonts hold emoji is not a thing a theme has an
                     // opinion about. It is said once because three places ask
                     // for it — the log, the box you type into, and the picker
                     // — and three copies of one list is three chances for the
                     // next place to get two of the three.
                     | "--emoji-fonts"
+                    // How wide a placed icon is: the square it takes on the
+                    // grid, which the page sets on each icon from its size.
+                    | "--slot"
+                    // A board's measurements: the gap between its squares,
+                    // the strip its coordinates sit in, and the padding of
+                    // its ground. Sizes, which no theme has a view on.
+                    | "--panel-gap"
+                    | "--panel-edge"
+                    | "--panel-pad"
             ) {
                 continue;
             }
@@ -8622,6 +9921,25 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_is_carried_from_slot_to_slot_and_stays_where_it_is_put() {
+        // Snapped all the time, not only when it is let go: what is seen
+        // while it is carried is where it lands. And kept there on the spot.
+        // It used to wait for the room to come back, which it does not when a
+        // nudge puts a thing back in the slot it came from — so a small drag
+        // left it a few pixels out of line on the screen of whoever made it.
+        let js = asset("app.js");
+        let drag = body_of(&js, "function dragIcon(cell, dbref) {");
+        let moving = drag.split("addEventListener(\"pointermove\"").nth(1).expect("no pointermove");
+        let moving = moving.split("const drop =").next().unwrap();
+        assert!(moving.contains("freeSpotNear("), "it moves freely while carried:\n{moving}");
+        assert!(moving.contains("cell.style.left = spot.x"), "{moving}");
+        let drop = drag.split("const drop =").nth(1).unwrap();
+        assert!(drop.contains("entry.at = { x: slot.x, y: slot.y }"), "{drop}");
+        // Never onto another icon, a long name and all.
+        assert!(body_of(&js, "function spaceTaken(except)").contains("getBoundingClientRect"));
+    }
+
+    #[test]
     fn an_icon_dropped_by_hand_lands_on_the_lattice() {
         // Dropped where the pointer stopped, two icons side by side sat a few
         // pixels out from one another — and the nudge needed to straighten one
@@ -8630,7 +9948,7 @@ mod tests {
         let js = asset("app.js");
         let dropping = body_of(&js, "function dragIcon(cell, dbref) {");
         assert!(
-            dropping.contains("nearestSlot(at.x, at.y)"),
+            dropping.contains("freeSpotNear(") && dropping.contains("spaceTaken(cell)"),
             "an icon still lands wherever the hand stopped: {dropping:.600}"
         );
         let nearest = body_of(&js, "function nearestSlot(x, y) {");
@@ -8836,6 +10154,54 @@ mod tests {
             !rust.contains("name: \"send\""),
             "sending a line became rebindable, which is a door that locks \
              from the inside"
+        );
+    }
+
+    #[test]
+    fn the_typing_box_answers_to_a_shells_control_keys() {
+        // Ctrl+P and Ctrl+N walk the history and Ctrl+U takes away what is
+        // before the cursor, from anywhere in the box. Checked for real in
+        // headless Chrome (November 2026): Ctrl+P and Ctrl+U reach the page and
+        // preventDefault keeps the browser's own action off them; Ctrl+N
+        // reaches it only in an app window, because a tab's Ctrl+N is Chrome's.
+        let js = asset("app.js");
+        let keys = body_of(&js, "bind(input, \"keydown\", function (event) {");
+        assert!(
+            keys.contains("controlLetter(event)")
+                && keys.contains("letter === \"p\"")
+                && keys.contains("letter === \"n\"")
+                && keys.contains("letter === \"u\""),
+            "the box no longer answers to Ctrl+P, Ctrl+N and Ctrl+U: {keys}"
+        );
+        assert!(
+            keys.contains("recall(-1)") && keys.contains("recall(1)"),
+            "the arrows and the control keys walk the history two different ways: {keys}"
+        );
+
+        let letter = body_of(&js, "function controlLetter(event) {");
+        for other in ["event.shiftKey", "event.altKey", "event.metaKey"] {
+            assert!(
+                letter.contains(other),
+                "a keystroke with {other} counts as the bare Ctrl one, so Ctrl+Shift+P \
+                 (a private window) or Cmd+P (printing, on a Mac) would walk the history: \
+                 {letter}"
+            );
+        }
+
+        // Walking back keeps what was being typed, and walking forward off the
+        // newest command hands it back rather than an empty box.
+        let walk = body_of(&js, "function recall(step) {");
+        assert!(
+            walk.contains("draft = input.value") && walk.contains("? draft :"),
+            "walking through the history loses the line being written: {walk}"
+        );
+
+        // Through the browser's editing, so Ctrl+Z can undo it.
+        let erase = body_of(&js, "function eraseBeforeCursor() {");
+        assert!(
+            erase.contains("execCommand(\"delete\")"),
+            "Ctrl+U no longer goes through the browser's editing, so Ctrl+Z cannot \
+             bring a line back: {erase}"
         );
     }
 
@@ -9339,10 +10705,10 @@ mod tests {
         // the very first opening went to the end of the line rather than to
         // the cursor, and the button stayed lit after the panel had gone.
         let js = asset("app.js");
-        let open = body_of(&js, "function toggleEmoji() {");
+        let open = body_of(&js, "function openPicker(onPick, at) {");
         // Drawn, then placed — in that order, both times.
         let drawn = open.find("panel.draw();").expect("it is never filled");
-        let placed = open.find("placePicker(panel);").expect("it is never placed");
+        let placed = open.find("placePicker(panel, at);").expect("it is never placed");
         assert!(drawn < placed, "the panel is placed before it is filled: {open:.600}");
         // And the same panel is redrawn rather than replaced.
         assert!(

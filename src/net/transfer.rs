@@ -552,7 +552,14 @@ pub fn answer_get(
             record.name.clone(),
         )
     };
-    match crate::net::pictures::run_errand(Some(errand), span) {
+    // Looking at a film plays it in a media element, which asks for the next
+    // piece as it goes; taking the file is a download, and gets what it asked.
+    let reply = if view {
+        crate::net::pictures::run_media_errand(Some(errand), span)
+    } else {
+        crate::net::pictures::run_errand(Some(errand), span)
+    };
+    match reply {
         Reply::Bytes {
             content_type,
             from,

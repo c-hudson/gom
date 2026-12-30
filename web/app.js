@@ -106,9 +106,50 @@ function makeApp(ctx, saved) {
     if (at !== -1) timers.splice(at, 1);
   }
 
+  // ---- On a phone: the state ----
+  //
+  // Up here rather than with the rest of the phone's code at the end, because
+  // `write` and `applyGeometry` ask about it during start-up, long before the
+  // end of this function is reached — and a `let` further down is a `let`
+  // that does not exist yet. See "On a phone" near the end for the rest.
+
+  /** Whether the page is laid out for a phone: tabs, one section at a time. */
+  let phone = false;
+  /** Which of the four sections is showing. */
+  let phoneTab = "text";
+  /** "dark" or "light", once somebody has chosen; null follows the phone. */
+  let phoneLook = null;
+  /** The tab row and what hangs off it, once built. */
+  let tabRow = null;
+  /** Where the last thing somebody asked to open was asked from, and when. */
+  let askedFrom = null;
+  let askedAt = 0;
+  /** While a swapped-in desktop reopens its windows, nobody asked for them. */
+  let restoring = false;
+  /**
+   * How big the log's text is on a phone, in pixels. Smaller than a
+   * computer's, because a phone's problem is how little of the log it can
+   * show; a pinch makes it bigger for anybody who wants it bigger.
+   */
+  const PHONE_TEXT_DEFAULT = 10;
+  let phoneTextSize = PHONE_TEXT_DEFAULT;
+  /** Whether the tabs have been folded away with the ☰. Remembered. */
+  let phoneFolded = false;
+  /** Whether the keyboard is up, which folds them too, for as long as it is. */
+  let keyboardUp = false;
+  /** Opened out with the ☰ while the keyboard has them folded, until it goes. */
+  let tabsOpen = false;
+
   /** Commands already typed, newest last, walked with the arrow keys. */
   const history = [];
   let historyAt = 0;
+  /**
+   * What was in the box when somebody started walking back through the
+   * history, handed back when they walk forward off the newest command. A
+   * shell keeps the line being written the same way, and Ctrl+P is pressed in
+   * the middle of a sentence as often as at the start of an empty box.
+   */
+  let draft = "";
 
   // ---- The text window ----
   //
@@ -170,9 +211,14 @@ function makeApp(ctx, saved) {
 
     const line = document.createElement("div");
     if (kind) line.className = "line-" + kind;
-    paintAnsi(line, text);
-    if (said && said.said != null) markSaid(line, said);
+    if (said && said.said != null) {
+      dressSaid(line, text, said);
+    } else {
+      paintAnsi(line, text);
+    }
     output.appendChild(line);
+    // Somebody looking at another section of a phone would not see it arrive.
+    if (phone && phoneTab !== "text") phoneNewText(line.textContent);
 
     // Scrolled away by hand: that is a decision, and it is the same one the
     // bar is for, so it counts the same way.
@@ -203,6 +249,206 @@ function makeApp(ctx, saved) {
   }
 
   /**
+   * A line somebody said.
+   *
+   * The words go in a span of their own, so that a correction, the tally of
+   * reactions under them, and the controls a hover shows can each be put
+   * beside them without repainting the rest. Above the words, what they
+   * answered, if they answered anything.
+   */
+  function dressSaid(line, text, said) {
+    markSaid(line, said);
+    if (said.reply && said.reply.said != null) line.appendChild(replyMark(said.reply));
+    const words = document.createElement("span");
+    words.className = "line-text";
+    paintAnsi(words, text);
+    line.appendChild(words);
+    line.appendChild(lineTools(line));
+  }
+
+  /** The thread marker: who is being answered, and the start of what they said. */
+  function replyMark(reply) {
+    const mark = document.createElement("button");
+    mark.type = "button";
+    mark.className = "line-reply";
+    mark.title = "Show the line this answers";
+    const who = document.createElement("span");
+    who.className = "line-reply-who";
+    who.textContent = String(reply.name || "") + ": ";
+    mark.appendChild(who);
+    mark.appendChild(document.createTextNode(String(reply.excerpt || "")));
+    mark.addEventListener("click", function () {
+      showOriginal(String(Number(reply.said)));
+    });
+    return mark;
+  }
+
+  /** Scroll to a line still on the screen, and light it for a moment. */
+  function showOriginal(id) {
+    const line = output.querySelector('[data-said="' + id + '"]');
+    if (!line) return;
+    line.scrollIntoView({ block: "center" });
+    line.classList.remove("line-flash");
+    void line.offsetWidth;
+    line.classList.add("line-flash");
+    // Taken off by the clock rather than by `animationend`: somebody who has
+    // asked for less motion gets no animation, and so no event.
+    after(1500, function () {
+      line.classList.remove("line-flash");
+    });
+  }
+
+  /**
+   * The two things a hover offers on a line: a reaction and a reply. Out of
+   * the tab order, because the log would otherwise be two stops per line;
+   * the context menu offers the same.
+   */
+  function lineTools(line) {
+    const tools = document.createElement("span");
+    tools.className = "line-tools";
+    const reactTool = document.createElement("button");
+    reactTool.type = "button";
+    reactTool.className = "line-tool line-tool-react";
+    reactTool.title = "React";
+    reactTool.setAttribute("aria-label", "React to this");
+    reactTool.tabIndex = -1;
+    reactTool.addEventListener("click", function (event) {
+      event.stopPropagation();
+      offerReactions(line, reactTool, event.clientX, event.clientY);
+    });
+    const replyTool = document.createElement("button");
+    replyTool.type = "button";
+    replyTool.className = "line-tool line-tool-reply";
+    replyTool.title = "Reply";
+    replyTool.setAttribute("aria-label", "Reply to this");
+    replyTool.tabIndex = -1;
+    replyTool.addEventListener("click", function (event) {
+      event.stopPropagation();
+      armReply(line);
+    });
+    tools.appendChild(reactTool);
+    tools.appendChild(replyTool);
+    return tools;
+  }
+
+  /** The tally of reactions on a line, drawn again under every copy of it. */
+  function reacted(message) {
+    const id = String(Number(message.said));
+    const lines = output.querySelectorAll('[data-said="' + id + '"]');
+    const tally = Array.isArray(message.reactions) ? message.reactions : [];
+    for (const line of lines) {
+      let row = line.querySelector(".line-reactions");
+      if (!tally.length) {
+        if (row) row.remove();
+        continue;
+      }
+      if (!row) {
+        row = document.createElement("span");
+        row.className = "line-reactions";
+        // Right after the words, before the hover controls, so the chips sit
+        // on the line and the controls appearing do not shove them about.
+        line.insertBefore(row, line.querySelector(".line-tools"));
+      }
+      row.textContent = "";
+      for (const one of tally) row.appendChild(reactionChip(id, one));
+    }
+  }
+
+  /** One emoji and its count; pressing it gives or takes back your own. */
+  function reactionChip(id, one) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "line-chip" + (one.mine ? " line-chip-mine" : "");
+    const glyph = String(one.emoji || "");
+    chip.textContent = glyph + " " + String(one.count || 0);
+    const names = Array.isArray(one.names) ? one.names.join(", ") : "";
+    chip.title = names;
+    chip.setAttribute("aria-label", names + " reacted " + glyph);
+    chip.addEventListener("click", function () {
+      send({ type: "react", said: Number(id), emoji: glyph });
+    });
+    return chip;
+  }
+
+  const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
+
+  /**
+   * The quick row of reactions for a line, with a way into the full picker.
+   * It wears `.menu`, so the page already knows how to shut it.
+   */
+  function offerReactions(line, anchor, x, y) {
+    closeMenu();
+    const id = Number(line.dataset.said);
+    const panel = document.createElement("div");
+    panel.className = "menu quick-react";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "React");
+    function give(glyph) {
+      send({ type: "react", said: id, emoji: glyph });
+    }
+    for (const glyph of QUICK_REACTIONS) {
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = "quick-cell";
+      cell.textContent = glyph;
+      cell.title = glyph;
+      cell.addEventListener("click", function () {
+        give(glyph);
+        closeMenu();
+      });
+      panel.appendChild(cell);
+    }
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "quick-more";
+    more.textContent = "…";
+    more.title = "More";
+    more.setAttribute("aria-label", "More emoji");
+    more.addEventListener("click", function () {
+      openPicker(function (glyph) {
+        give(glyph);
+        closeMenu();
+      }, { x: x, y: y });
+    });
+    panel.appendChild(more);
+    if (anchor) {
+      const box = anchor.getBoundingClientRect();
+      x = box.left;
+      y = box.bottom + 4;
+    }
+    floatAt(panel, x, y, false);
+  }
+
+  // ---- Replying ----
+
+  /** The id of the line the next thing said will answer, while one is chosen. */
+  let replyTo = null;
+  const replying = document.getElementById("replying");
+  const replyingTo = document.getElementById("replying-to");
+
+  /** Choose a line to answer: shown above the box until the answer is sent. */
+  function armReply(line) {
+    const words = line.querySelector(".line-text") || line;
+    replyTo = Number(line.dataset.said);
+    replyingTo.textContent = words.textContent.replace(/\s*\(edited\)$/, "").slice(0, 80);
+    replying.hidden = false;
+    measureInput();
+    input.focus();
+  }
+
+  function disarmReply() {
+    if (replyTo === null && replying.hidden) return;
+    replyTo = null;
+    replying.hidden = true;
+    measureInput();
+  }
+
+  bind(document.getElementById("replying-drop"), "click", function () {
+    disarmReply();
+    input.focus();
+  });
+
+  /**
    * New words for something already on the screen.
    *
    * Rewritten where it is, not moved to the bottom: it is a correction to a
@@ -213,12 +459,14 @@ function makeApp(ctx, saved) {
   function saidEdited(message) {
     const lines = output.querySelectorAll('[data-said="' + String(Number(message.said)) + '"]');
     for (const line of lines) {
-      line.textContent = "";
-      paintAnsi(line, message.text || "");
+      // Only the words: the marks around them are still right.
+      const words = line.querySelector(".line-text") || line;
+      words.textContent = "";
+      paintAnsi(words, message.text || "");
       const mark = document.createElement("span");
       mark.className = "line-edited";
       mark.textContent = " (edited)";
-      line.appendChild(mark);
+      words.appendChild(mark);
       if (typeof message.raw === "string") markSaid(line, message);
     }
   }
@@ -1027,6 +1275,11 @@ function makeApp(ctx, saved) {
   }
 
   function applyGeometry() {
+    // A phone has one arrangement, and none of the three below is it.
+    if (phone) {
+      phoneLayout();
+      return;
+    }
     const style = desktop.style;
     // On the root rather than the desktop, so the splash screen and anything
     // else outside the grid is wearing it too.
@@ -1337,7 +1590,7 @@ function makeApp(ctx, saved) {
 
       let from = null;
       hold.addEventListener("pointerdown", function (event) {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || phone) return;
         event.preventDefault();
         event.stopPropagation();
         const box = element.getBoundingClientRect();
@@ -1504,6 +1757,11 @@ function makeApp(ctx, saved) {
   let screenSoon = null;
   let screenSaid = "";
   function tellScreen() {
+    // Not from a phone. The room's icons are laid out on the biggest screen
+    // in it, and a phone saying it was the only one would lay them out for
+    // a phone — crammed into a corner for everybody at a computer. A phone
+    // does not use the positions anyway: it shows the room as a grid.
+    if (phone) return;
     if (screenSoon) stop(screenSoon);
     screenSoon = after(400, function () {
       screenSoon = null;
@@ -1559,22 +1817,32 @@ function makeApp(ctx, saved) {
     ctx.ready();
   }
 
-  /** The socket is open: the world is reachable and typing is worth doing. */
-  function opened() {
+  /** Whether this desktop has been connected before, so that coming back is
+      not treated as arriving. */
+  let everOpened = false;
+
+  /** The socket is on a connection: the world is reachable.
+
+      The input is given the focus the first time only. Coming back from a
+      lost socket used to take the focus from wherever somebody was typing —
+      a note, a letter — and put it in the box at the bottom. And a connection
+      that is a new one rather than this page's own, given back, has been told
+      nothing about this screen yet, so its size is said again. */
+  function opened(how) {
     input.disabled = false;
-    input.focus();
+    if (!everOpened && !(how && how.swapped)) input.focus();
+    everOpened = true;
+    if (!how || !how.resumed) screenSaid = "";
     progress("Entering the world…", 0.5);
   }
 
-  /** The socket has gone.
-
-      Only the input box, which stops taking what nobody could deliver. What
-      has happened is said by the shell, which dims the page — a line here
-      would be a line in the window the *world* speaks through, and the next
-      thing anybody said would push it out of sight and leave a desktop that
-      looked live and answered nothing. */
+  /** The socket has gone. */
   function closed() {
-    input.disabled = true;
+    // Nothing to do here, on purpose. The shell gets the socket back, and keeps
+    // what is typed meanwhile to send once it has; the box stays usable, and a
+    // phone's keyboard stays up. What has happened is said by the shell, in a
+    // strip of its own, if it goes on long enough to be worth saying — a line
+    // here would be a line in the window the *world* speaks through.
   }
 
   /** Something worth one line and no interruption — a desktop swapped out
@@ -1588,34 +1856,53 @@ function makeApp(ctx, saved) {
 
   // ---- Falling behind ----
   //
-  // The shell asks `/version` and decides what to do with the answer; a
-  // stylesheet it swaps by itself, and a new desktop it imports and hands the
-  // connection to. Only one case has to be put to the person: a change to the
-  // shell or the page around it can only be had by reloading, and a reload
-  // throws away every open window and anything half typed into an editor. That
-  // is theirs to spend, not the server's, so it is offered rather than taken.
+  // The shell asks `/version` and decides what to do with the answer: a
+  // stylesheet it swaps by itself, a new desktop it imports and hands the
+  // connection to, and a new shell or page it reloads for by itself, carrying
+  // the open windows across (see `snapshot`). This is what is left: the
+  // reload could not be done that way, or was done and the browser handed
+  // back the old page anyway. So it is put to the person — across the top of
+  // the screen, where it is seen on a phone as well, and not as a line in a
+  // log that scrolls away.
 
-  /** Set once a reload has been offered, so it is not offered twice. */
-  let offered = false;
+  /** The bar, once it is up, so it is not put up twice. */
+  let offered = null;
 
-  /** Say the desktop has moved on, and give a way to catch up with it. */
-  function offerReload() {
-    if (offered) return;
-    offered = true;
-    const line = document.createElement("div");
-    line.className = "line-system";
-    line.textContent = "The desktop has been updated. ";
+  /**
+   * Say the page has moved on, and give a way to catch up with it.
+   *
+   * `stubborn` when a reload has already been tried and the browser kept the
+   * old page: the plain reload is still offered, and the forceful one named.
+   */
+  function offerReload(stubborn) {
+    if (offered) {
+      if (stubborn) offered.classList.add("stubborn");
+      return;
+    }
+    const bar = document.createElement("div");
+    bar.id = "updated";
+    bar.setAttribute("role", "status");
+    if (stubborn) bar.classList.add("stubborn");
+    const said = document.createElement("span");
+    said.className = "updated-text";
+    said.textContent = "GOM has been updated.";
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "inline-action";
+    button.className = "updated-reload";
     button.textContent = "Reload";
-    button.title = "Fetch the new desktop. Open windows will be lost.";
+    button.title = "Fetch the new version. Open windows come back as they were.";
     button.addEventListener("click", function () {
-      location.reload();
+      // Through the shell, which carries the windows across; a shell from
+      // before it could do that reloads plainly.
+      if (ctx.reloadNow) ctx.reloadNow();
+      else location.reload();
     });
-    line.appendChild(button);
-    output.appendChild(line);
-    output.scrollTop = output.scrollHeight;
+    const hint = document.createElement("span");
+    hint.className = "updated-hint";
+    hint.textContent = "If this comes back, reload with Ctrl+Shift+R (⌘⇧R on a Mac).";
+    bar.append(said, button, hint);
+    document.body.appendChild(bar);
+    offered = bar;
   }
 
   // The last message of each kind that shapes what is on screen, kept so that
@@ -1634,6 +1921,9 @@ function makeApp(ctx, saved) {
         break;
       case "said_edited":
         saidEdited(message);
+        break;
+      case "reacted":
+        reacted(message);
         break;
       case "error":
         // Every one of these came from the desktop rather than from the input
@@ -1696,12 +1986,20 @@ function makeApp(ctx, saved) {
         // server is there to check one for viruses.
         transferLimits.enabled = !!(message.transfer && message.transfer.enabled);
         transferLimits.maxBytes = (message.transfer && message.transfer.max_bytes) || 0;
+        // Whether a media player can be asked for a copy of what YouTube
+        // refuses to play here.
+        downloads.enabled = !!(message.download && message.download.enabled);
+        // A world that has taken this connection over knows nothing of what
+        // it has open, and a board on every bar is drawn only to windows that
+        // asked for it — so each open board asks again, and is redrawn whole.
+        reaskBoards();
         break;
       case "transfer":
         transferEvent(message);
         break;
       case "room":
         drawRoom(message);
+        boardsRoomIs(message.dbref);
         // There is a room to stand in, so there is something worth showing.
         // Not waited on any longer than this: the backdrop is still arriving,
         // and waiting for it is what made the page slow in the first place.
@@ -1728,6 +2026,22 @@ function makeApp(ctx, saved) {
       case "sound":
         hearSound(message);
         break;
+      case "note":
+        hearNote(message);
+        break;
+      case "sound_rights":
+        soundRights.set(String(message.dbref), {
+          add: !!message.may_add,
+          change: !!message.may_change,
+        });
+        drawSound();
+        break;
+      case "radio":
+        showStations(message);
+        break;
+      case "download":
+        hearOfCopy(message);
+        break;
       case "doom":
         showDoom(message);
         break;
@@ -1750,6 +2064,18 @@ function makeApp(ctx, saved) {
         break;
       case "profiles":
         showProfiles(message);
+        break;
+      case "settings":
+        showSettings(message);
+        break;
+      case "bans":
+        showBans(message);
+        break;
+      case "calendar":
+        showCalendar(message);
+        break;
+      case "board":
+        hearBoard(message);
         break;
       case "history":
         drawPersonHistory(message);
@@ -1787,6 +2113,9 @@ function makeApp(ctx, saved) {
   function drawRoom(view) {
     room = view;
     title.textContent = view.name;
+    // What a phone's Desktop section says above the grid.
+    const many = (view.things || []).length;
+    icons.dataset.where = view.name + " · " + many + (many === 1 ? " thing" : " things");
     drawFaces(view);
 
     // The background is cropped from the centre: the text window covers the
@@ -2003,24 +2332,6 @@ function makeApp(ctx, saved) {
   // the thing to remember.
 
   /**
-   * Bring a position onto the screen it is about to be drawn on.
-   *
-   * Shared positions and different screens do not agree by themselves: a thing
-   * put down at the right-hand edge of a wide window is off the side of a
-   * narrow one, and an icon nobody can see is an icon nobody can move back.
-   * So it is pulled in until it touches the edge and stops there.
-   */
-  function onScreen(at, size) {
-    // Coerced, because a size read back off an element is a string and
-    // "64" + 28 is "6428" — a number that would push every icon to the corner.
-    const edge = (Number(size) || 64) + 28;
-    return {
-      x: Math.max(0, Math.min(at.x, window.innerWidth - edge)),
-      y: Math.max(0, Math.min(at.y, window.innerHeight - edge)),
-    };
-  }
-
-  /**
    * Tell the world where things were put, in one message.
    *
    * Rounded here, at the edge, because here is where it stops being the
@@ -2087,7 +2398,7 @@ function makeApp(ctx, saved) {
     const corrected = [];
     for (const entry of lastContents || []) {
       if (!entry.at) continue;
-      const pulled = onScreen(entry.at, entry.size);
+      const pulled = onGrid(entry.at, entry.size);
       if (pulled.x !== entry.at.x || pulled.y !== entry.at.y) {
         corrected.push({ dbref: entry.dbref, x: pulled.x, y: pulled.y });
       }
@@ -2110,7 +2421,7 @@ function makeApp(ctx, saved) {
   // goes is decided there now, and two halves working from two copies of these
   // numbers would put things in two different places. These are what the
   // spacing is before the world has said, and nothing else.
-  let GRID = { step: 96, top: 90, left: 20, bottom: 140 };
+  let GRID = { step: 96, top: 15, left: 20, bottom: 140 };
 
   function perColumn() {
     return Math.max(
@@ -2149,15 +2460,6 @@ function makeApp(ctx, saved) {
     };
   }
 
-  /** How many slots there are before the desktop has simply run out. */
-  function slotCount() {
-    const across = Math.max(
-      1,
-      Math.floor((window.innerWidth - GRID.left) / GRID.step)
-    );
-    return perColumn() * across;
-  }
-
   /**
    * The space an icon takes up, as a box at a position.
    *
@@ -2166,17 +2468,103 @@ function makeApp(ctx, saved) {
    * rather than merely non-overlapping.
    */
   function iconBox(at, size) {
-    const edge = Math.max(GRID.step, (size || 64) + 12);
-    return { x: at.x, y: at.y, edge: edge };
+    // Coerced, because a size read back off an element is a string and
+    // "64" + 12 is "6412" — a box that would cover the whole desktop.
+    const edge = Math.max(GRID.step, (Number(size) || 64) + 12);
+    return { x: at.x, y: at.y, w: edge, h: edge };
   }
 
   function boxesOverlap(a, b) {
-    return (
-      a.x < b.x + b.edge &&
-      b.x < a.x + a.edge &&
-      a.y < b.y + b.edge &&
-      b.y < a.y + a.edge
-    );
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  }
+
+  /**
+   * The last slot an icon of this size fits in on this screen.
+   *
+   * Positions are shared and screens are not: a thing put down at the edge of
+   * a wide window is off the side of a narrow one, and an icon nobody can see
+   * is an icon nobody can drag back. So the lattice stops a whole step short
+   * of the edge rather than an icon being pulled in to sit off it.
+   */
+  function lastSlot(size) {
+    // Coerced, for the same reason as `iconBox`.
+    const edge = (Number(size) || 64) + 28;
+    return {
+      x: GRID.left + Math.max(0, Math.floor((window.innerWidth - edge - GRID.left) / GRID.step)) * GRID.step,
+      y: GRID.top + Math.max(0, Math.floor((window.innerHeight - edge - GRID.top) / GRID.step)) * GRID.step,
+    };
+  }
+
+  /** A position on the lattice, and on this screen. */
+  function onGrid(at, size) {
+    const slot = nearestSlot(at.x, at.y);
+    const last = lastSlot(size);
+    return { x: Math.min(slot.x, last.x), y: Math.min(slot.y, last.y) };
+  }
+
+  /**
+   * The nearest slot to a position that nothing in `taken` covers.
+   *
+   * Looked for in rings around the slot asked for, so something put down on
+   * another icon lands beside it rather than back in the first column.
+   * Bounded by the screen: on a desktop with no room left anywhere, it goes
+   * where it was asked for, which is the one thing left to do.
+   */
+  function freeSpotNear(at, size, taken) {
+    const want = onGrid(at, size);
+    const last = lastSlot(size);
+    const free = function (spot) {
+      const box = iconBox(spot, size);
+      return !taken.some(function (other) {
+        return boxesOverlap(box, other);
+      });
+    };
+    if (free(want)) return want;
+    const reach = Math.max(last.x - GRID.left, last.y - GRID.top) / GRID.step + 1;
+    for (let ring = 1; ring <= reach; ring++) {
+      let best = null;
+      let nearest = Infinity;
+      for (let across = -ring; across <= ring; across++) {
+        for (let down = -ring; down <= ring; down++) {
+          if (Math.max(Math.abs(across), Math.abs(down)) !== ring) continue;
+          const spot = { x: want.x + across * GRID.step, y: want.y + down * GRID.step };
+          if (spot.x < GRID.left || spot.y < GRID.top || spot.x > last.x || spot.y > last.y) continue;
+          const distance = across * across + down * down;
+          if (distance < nearest && free(spot)) {
+            best = spot;
+            nearest = distance;
+          }
+        }
+      }
+      if (best) return best;
+    }
+    return want;
+  }
+
+  /**
+   * The space every other icon on the desktop takes up: its own square, where
+   * it sits and as big as its picture — the same square the world measures
+   * by. Not its name. A long name counted as part of an icon kept the slot
+   * beside it empty, and a placed icon is one slot wide whatever it is
+   * called, its name wrapping inside it (see `.icon.placed`).
+   */
+  function spaceTaken(except) {
+    const taken = [];
+    for (const other of icons.querySelectorAll(".icon")) {
+      if (other === except) continue;
+      const box = other.getBoundingClientRect();
+      if (!box.width && !box.height) continue;
+      taken.push(iconBox({ x: box.left, y: box.top }, other.dataset.size));
+    }
+    // And what is fixed across the top of the screen: the shortcuts and the
+    // map. The top row is a row like any other now, and an icon put down on
+    // the shortcut bar would be drawn on top of somebody's Messages.
+    for (const fixed of document.querySelectorAll("#shortcuts .shortcut, #map")) {
+      const box = fixed.getBoundingClientRect();
+      if (!box.width && !box.height) continue;
+      taken.push({ x: box.left, y: box.top, w: box.width, h: box.height });
+    }
+    return taken;
   }
 
 
@@ -2384,21 +2772,11 @@ function makeApp(ctx, saved) {
    */
   function spreadOut(entries) {
     const boxes = [];
-    const most = slotCount() + entries.length;
     for (const entry of entries) {
       if (!entry.at) continue;
       const size = entry.size || 64;
-      let at = onScreen(entry.at, size);
-      if (boxes.some((box) => boxesOverlap(iconBox(at, size), box))) {
-        let slot = 0;
-        let free = slotAt(slot);
-        while (slot < most && boxes.some((box) => boxesOverlap(iconBox(free, size), box))) {
-          slot++;
-          free = slotAt(slot);
-        }
-        at = free;
-        entry.at = { x: at.x, y: at.y };
-      }
+      const at = freeSpotNear(entry.at, size, boxes);
+      if (at.x !== entry.at.x || at.y !== entry.at.y) entry.at = { x: at.x, y: at.y };
       boxes.push(iconBox(at, size));
     }
   }
@@ -2421,6 +2799,8 @@ function makeApp(ctx, saved) {
     cell.dataset.name = entry.name;
     // Something can be dropped on it and go inside, as on its open window.
     if (entry.folder) cell.dataset.folder = "1";
+    // This person may destroy it, as the world worked out.
+    if (entry.deletable) cell.dataset.deletable = "1";
     cell.tabIndex = 0;
     cell.title = entry.connected ? entry.name : entry.name + " (asleep)";
 
@@ -2445,6 +2825,9 @@ function makeApp(ctx, saved) {
     label.textContent = entry.name;
 
     cell.append(art, label);
+    // The width of the square it takes on the grid, for when it is placed:
+    // its picture is then centred in its own slot, however long its name.
+    cell.style.setProperty("--slot", iconBox({ x: 0, y: 0 }, entry.size).w + "px");
 
     if (!placeable) {
       // Inside a window. It opens where it sits, and — since a person's window
@@ -2461,7 +2844,7 @@ function makeApp(ctx, saved) {
     // Where the room says it is, not where this browser last saw it. Pulled
     // onto the screen first: the position is shared and screens are not.
     if (entry.at) {
-      const at = onScreen(entry.at, entry.size);
+      const at = onGrid(entry.at, entry.size);
       // Fixed rather than absolute, so an icon can be put anywhere on the
       // desktop instead of only inside the column it started in.
       cell.classList.add("placed");
@@ -2484,7 +2867,9 @@ function makeApp(ctx, saved) {
   function dragIcon(cell, dbref) {
     let from = null;
     cell.addEventListener("pointerdown", function (event) {
-      if (event.button !== 0) return;
+      // A finger moving over the grid on a phone is scrolling it, or swiping
+      // to the next section, never carrying an icon.
+      if (event.button !== 0 || phone) return;
       const box = cell.getBoundingClientRect();
       from = {
         x: event.clientX,
@@ -2503,10 +2888,20 @@ function makeApp(ctx, saved) {
         if (travelled < DRAG_THRESHOLD) return;
         from.moving = true;
         cell.classList.add("placed", "dragging");
+        // Measured once it has left the column, which closes up behind it;
+        // nothing else moves while it is carried.
+        from.taken = spaceTaken(cell);
       }
       event.preventDefault();
-      cell.style.left = Math.max(0, event.clientX - from.dx) + "px";
-      cell.style.top = Math.max(0, event.clientY - from.dy) + "px";
+      // From slot to slot, never between them, and never onto another icon:
+      // what is seen while carrying it is where it will be put down.
+      const spot = freeSpotNear(
+        { x: event.clientX - from.dx, y: event.clientY - from.dy },
+        cell.dataset.size,
+        from.taken
+      );
+      cell.style.left = spot.x + "px";
+      cell.style.top = spot.y + "px";
       // Say where it would land before it lands there.
       const folder = folderUnder(event.clientX, event.clientY, dbref);
       clearFolderTargets();
@@ -2532,13 +2927,19 @@ function makeApp(ctx, saved) {
         send({ type: "put_in", dbref: dbref, into: Number(folder.dataset.dbref) });
         return;
       }
-      // Told to the room, so it lands in the same place on every screen in it.
-      // Pulled onto this screen first, so a thing cannot be pushed somewhere
-      // it can be seen from here and nowhere else — and onto the lattice, so
-      // that where it lands is a slot rather than wherever a hand stopped.
-      const box = cell.getBoundingClientRect();
-      const at = onScreen({ x: box.left, y: box.top }, cell.dataset.size);
-      const slot = onScreen(nearestSlot(at.x, at.y), cell.dataset.size);
+      // Told to the room, so it lands in the same place on every screen in it:
+      // the slot it is already sitting in, which is on the lattice, on this
+      // screen and clear of every other icon. And kept there now, rather than
+      // left where it is until the room comes back — which it does not, when
+      // a small nudge put it back in the slot it came from.
+      const slot = {
+        x: parseFloat(cell.style.left) || GRID.left,
+        y: parseFloat(cell.style.top) || GRID.top,
+      };
+      const entry = (lastContents || []).find(function (one) {
+        return Number(one.dbref) === Number(dbref);
+      });
+      if (entry) entry.at = { x: slot.x, y: slot.y };
       reportPlaces([{ dbref: Number(dbref), x: slot.x, y: slot.y }]);
     };
     cell.addEventListener("pointerup", drop);
@@ -2560,7 +2961,7 @@ function makeApp(ctx, saved) {
     let start = null;
     let ghost = null;
     cell.addEventListener("pointerdown", function (event) {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || phone) return;
       start = { x: event.clientX, y: event.clientY, moving: false };
       cell.setPointerCapture(event.pointerId);
     });
@@ -2803,6 +3204,22 @@ function makeApp(ctx, saved) {
     ];
   }
 
+  /**
+   * Destroy something from its icon, once its owner has said yes.
+   *
+   * What somebody would type, by number, so there is no doubt which thing it
+   * is and every rule `@destroy` keeps is kept: the world asks again whether
+   * this person may, does it, and says so in the log. Asked about first,
+   * because it cannot be undone.
+   */
+  function deleteThing(dbref, name, holds) {
+    const asked =
+      'Delete "' + name + '"? It cannot be brought back.' +
+      (holds ? " Whatever is in it is put down where it was." : "");
+    if (!confirm(asked)) return;
+    send({ type: "cmd", line: "@destroy #" + dbref });
+  }
+
   // On the document rather than the desktop: a window is appended to the body,
   // so an icon inside a folder would never reach a listener on the desktop.
   bind(document, "contextmenu", function (event) {
@@ -2826,6 +3243,19 @@ function makeApp(ctx, saved) {
           },
         });
       }
+      // Only for something this person may destroy, which the world has
+      // already said; the world asks again when it is done, all the same.
+      if (thing.dataset.deletable === "1") {
+        const dbref = Number(thing.dataset.dbref);
+        const name = thing.dataset.name || "it";
+        const holds = thing.dataset.folder === "1";
+        items.push({
+          label: "Delete " + name,
+          run: function () {
+            deleteThing(dbref, name, holds);
+          },
+        });
+      }
       showMenu(event.clientX, event.clientY, items);
       return;
     }
@@ -2844,15 +3274,22 @@ function makeApp(ctx, saved) {
       }
     }
 
-    // Something the viewer said, while it can still be changed. Anything
-    // else in the log keeps the browser's menu, and so does this once the
-    // ten minutes are up.
-    const spoken = event.target.closest("#output > [data-raw]");
-    if (editable(spoken)) {
+    // Something somebody said: it can be answered or reacted to, and — the
+    // viewer's own, while it can still be changed — edited. Anything else in
+    // the log keeps the browser's menu.
+    const spoken = event.target.closest("#output > [data-said]");
+    if (spoken) {
       event.preventDefault();
-      showMenu(event.clientX, event.clientY, [
-        { label: "Edit", run: function () { editSaid(spoken); } },
-      ]);
+      const x = event.clientX;
+      const y = event.clientY;
+      const items = [
+        { label: "Reply", run: function () { armReply(spoken); } },
+        { label: "React…", run: function () { offerReactions(spoken, null, x, y); } },
+      ];
+      if (editable(spoken)) {
+        items.push({ label: "Edit", run: function () { editSaid(spoken); } });
+      }
+      showMenu(x, y, items);
       return;
     }
 
@@ -3018,6 +3455,7 @@ function makeApp(ctx, saved) {
     // Stale: closed by its own cross, or never opened. Ask again.
     openedByClick.delete(dbref);
     watchFor = dbref;
+    phoneAsked();
     send({ type: "open", dbref: dbref });
   }
 
@@ -3077,6 +3515,57 @@ function makeApp(ctx, saved) {
   function draggingFiles(event) {
     const types = event.dataTransfer && event.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, "Files") !== -1;
+  }
+
+  /**
+   * Is it a link — which is what a picture dragged out of another web page
+   * usually is? Firefox never offers such a picture as a file, and Chrome
+   * does not always; unhandled, the browser opens it in a tab of its own.
+   */
+  function draggingLink(event) {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    return !!types && Array.prototype.indexOf.call(types, "text/uri-list") !== -1;
+  }
+
+  /**
+   * The picture a dragged link points at, as a file — or null, with the
+   * reason already written, when it cannot be had.
+   *
+   * Read out of the drop straight away, since a drop's data is gone once the
+   * event is over. The `<img>` in the dragged HTML is preferred to the link,
+   * because a picture that is itself a link drags the page it leads to as its
+   * address. Fetched by the page, so a site that does not share its pictures
+   * with other sites cannot be read, and the only honest answer is to say so.
+   */
+  function pictureFromLink(dataTransfer) {
+    const html = dataTransfer.getData("text/html") || "";
+    const img = /<img[^>]+src\s*=\s*["']([^"']+)["']/i.exec(html);
+    const listed = (dataTransfer.getData("text/uri-list") || "")
+      .split(/\r?\n/)
+      .filter(function (line) {
+        return line && line.charAt(0) !== "#";
+      })[0];
+    const url = img ? img[1].replace(/&amp;/g, "&") : listed;
+    const cannot = function () {
+      write(
+        "That picture belongs to another website, which will not hand it " +
+          "over. Save it to your computer first, then drag the saved file here.",
+        "error"
+      );
+      return null;
+    };
+    if (!url) return Promise.resolve(cannot());
+    return fetch(url, { mode: "cors", credentials: "omit" })
+      .then(function (response) {
+        if (!response.ok) return null;
+        return response.blob();
+      })
+      .then(function (blob) {
+        if (!blob || !blob.type.startsWith("image/")) return cannot();
+        const name = decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() || "") || "picture";
+        return new File([blob], name, { type: blob.type });
+      })
+      .catch(cannot);
   }
 
   /**
@@ -3294,6 +3783,9 @@ function makeApp(ctx, saved) {
     // you are already looking at rather than hunted for in the column again.
     const panel = target.closest(".detail");
     if (panel && panel.dataset.dbref) return panel;
+    // The text window: a picture for everybody in the room, on their bells.
+    const text = target.closest("#textwindow");
+    if (text && room && room.dbref !== undefined) return text;
     return null;
   }
 
@@ -3307,10 +3799,17 @@ function makeApp(ctx, saved) {
   }
 
   bind(document, "dragover", function (event) {
-    if (!draggingFiles(event)) return;
+    const files = draggingFiles(event);
+    if (!files && !draggingLink(event)) return;
+    // A link dropped where you type is a link typed; that is the browser's.
+    if (!files && event.target.closest("#inputbar")) return;
     const target = dropTargetAt(event.target);
     if (!target) {
       highlight(null);
+      // Not somewhere that takes it — but not a reason for the browser to
+      // leave the desktop and open the picture instead.
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
       return;
     }
     // Without this the browser navigates away to the dropped file.
@@ -3326,23 +3825,43 @@ function makeApp(ctx, saved) {
   });
 
   bind(document, "drop", function (event) {
-    if (!draggingFiles(event)) return;
+    const files = draggingFiles(event);
+    if (!files && !draggingLink(event)) return;
+    if (!files && event.target.closest("#inputbar")) return;
+    event.preventDefault();
     const target = dropTargetAt(event.target);
     highlight(null);
     if (!target) return;
-    event.preventDefault();
 
-    const file = event.dataTransfer.files && event.dataTransfer.files[0];
-    if (!file) return;
+    const file = files && event.dataTransfer.files[0];
+    if (!file) {
+      // A picture dragged out of another page: fetched, then sent as if it
+      // had been a file all along. Never offered to a person's face — that
+      // is for files from your own computer.
+      if (target.classList.contains("bar-face")) return;
+      pictureFromLink(event.dataTransfer).then(function (made) {
+        if (made) delivered(made, target);
+      });
+      return;
+    }
     if (event.dataTransfer.files.length > 1) {
       write("One file at a time. Sending the first.", "error");
     }
+    delivered(file, target);
+  });
+
+  /** A file dropped on something that takes it, sent where it belongs. */
+  function delivered(file, target) {
     if (target.classList.contains("bar-face")) {
       sendTransfer(file, Number(target.dataset.dbref), target);
       return;
     }
+    if (target.id === "textwindow") {
+      sharePicture(file, target);
+      return;
+    }
     sendFile(file, Number(target.dataset.dbref), target);
-  });
+  }
 
   /**
    * Does this picture use its alpha channel, or merely have one?
@@ -3506,7 +4025,7 @@ function makeApp(ctx, saved) {
   }
 
   /** The endings this server takes as a sound, matching what it sniffs for. */
-  const SOUND_ENDINGS = ["mp3", "ogg", "oga", "flac", "wav"];
+  const SOUND_ENDINGS = ["mp3", "ogg", "oga", "flac", "wav", "m4a"];
 
   /**
    * Whether a name ends in one of them.
@@ -3800,14 +4319,28 @@ function makeApp(ctx, saved) {
     link.remove();
   }
 
-  function sendPicture(file, dbref, target) {
+  /**
+   * A picture dropped on the text window, shown to everybody in the room.
+   *
+   * The same upload as a picture dropped on a thing, asked to be shared
+   * instead. The server says so to the room, and puts it on their bells.
+   */
+  function sharePicture(file, target) {
+    if (!file.type.startsWith("image/")) {
+      write("Only pictures can be shared with the room.", "error");
+      return;
+    }
+    sendPicture(file, room.dbref, target, true);
+  }
+
+  function sendPicture(file, dbref, target, share) {
     if (!file.type.startsWith("image/")) {
       write('"' + file.name + '" is not a picture.', "error");
       return;
     }
 
     const name = target.dataset.name || "it";
-    write("Sending " + file.name + "…");
+    if (!share) write("Sending " + file.name + "…");
     if (target.classList) target.classList.add("uploading");
 
     shrinkToFit(file)
@@ -3828,7 +4361,7 @@ function makeApp(ctx, saved) {
               "before sending."
           );
         }
-        return fetch("/upload/" + dbref, {
+        return fetch("/upload/" + dbref + (share ? "?as=share" : ""), {
           method: "POST",
           body: made.blob,
           credentials: "same-origin",
@@ -3850,6 +4383,13 @@ function makeApp(ctx, saved) {
         if (!result) return;
         if (!result.ok) {
           write(result.body.error || "That picture was refused.", "error");
+          return;
+        }
+        // Shared: the server has already said so, in the room's own words.
+        if (result.body.shared) {
+          if (result.body.state === "pending") {
+            write("It is blurred for everyone until an administrator approves it.");
+          }
           return;
         }
         if (result.body.state === "pending") {
@@ -4756,6 +5296,7 @@ function makeApp(ctx, saved) {
       button.dataset.dbref = entry.dbref;
       button.dataset.name = entry.name;
       if (entry.folder) button.dataset.folder = "1";
+      if (entry.deletable) button.dataset.deletable = "1";
       // The bell: one click opens its list, rather than two opening a window.
       if (entry.opens) button.dataset.opens = entry.opens;
       button.title = entry.name;
@@ -4871,6 +5412,7 @@ function makeApp(ctx, saved) {
 
   function showNotifications(message) {
     notices = { count: message.count || 0, items: message.items || [] };
+    phoneCount(notices.count);
     if (bellOpen()) {
       openMenu.draw();
       placeBubble(openMenu);
@@ -4908,7 +5450,22 @@ function makeApp(ctx, saved) {
     panel.setAttribute("aria-label", "Notifications");
     const head = document.createElement("div");
     head.className = "notify-head";
-    head.textContent = "Notifications";
+    const heading = document.createElement("span");
+    heading.textContent = "Notifications";
+    // An ×, like every window has. A press outside or Escape also shuts it,
+    // but a list that looks like a window is expected to close like one.
+    const shut = document.createElement("button");
+    shut.type = "button";
+    // Its own class rather than a window's close button: some themes draw
+    // that as a coloured dot, and this is meant to read as an ×.
+    shut.className = "notify-close";
+    shut.title = "Close";
+    shut.setAttribute("aria-label", "Close notifications");
+    shut.textContent = "×";
+    shut.addEventListener("click", function () {
+      closeMenu();
+    });
+    head.append(heading, shut);
     const list = document.createElement("div");
     list.className = "notify-list";
     const nub = document.createElement("span");
@@ -4945,11 +5502,12 @@ function makeApp(ctx, saved) {
     const art = document.createElement("span");
     art.className = "notify-art";
     art.setAttribute("aria-hidden", "true");
-    if (item.kind === "news" && item.icon) {
+    if ((item.kind === "news" || item.kind === "picture") && item.icon) {
       paint(art, item.icon);
       art.classList.add("has-image");
     } else {
-      art.textContent = item.kind === "mail" ? "✉" : initial(item.title || "?");
+      art.textContent =
+        item.kind === "mail" ? "✉" : item.kind === "event" ? "📅" : initial(item.title || "?");
     }
 
     const words = document.createElement("span");
@@ -4957,15 +5515,67 @@ function makeApp(ctx, saved) {
     const what = document.createElement("strong");
     what.className = "notify-title";
     what.textContent =
-      item.kind === "mail" ? item.subject || "(no subject)" : item.title;
+      item.kind === "mail"
+        ? item.subject || "(no subject)"
+        : item.kind === "picture"
+          ? "Picture from " + (item.from || "somebody")
+          : item.title;
     const meta = document.createElement("span");
     meta.className = "notify-meta";
     meta.textContent =
-      (item.kind === "mail" ? "Message from " : "News from ") +
-      (item.from || "somebody") +
-      (item.at ? " · " + mailWhen(item.at) : "");
+      item.kind === "picture"
+        ? (item.where ? "In " + item.where : "Shared") +
+          (item.at ? " · " + mailWhen(item.at) : "")
+        : item.kind === "event"
+          ? (item.calendar === "global" ? "Everybody's" : "Yours") +
+            (item.where ? ", " + item.where : "") +
+            (item.at ? " · " + eventWhen(item.at) : "")
+          : (item.kind === "mail" ? "Message from " : "News from ") +
+            (item.from || "somebody") +
+            (item.at ? " · " + mailWhen(item.at) : "");
     words.append(what, meta);
     row.append(art, words);
+
+    // An event stays on the bell while it is due, so it can be looked at
+    // again; opening the Calendar is what stops it counting.
+    if (item.kind === "event") {
+      if (!item.seen) row.classList.add("unseen");
+      row.addEventListener("click", function () {
+        if (!item.seen) {
+          item.seen = true;
+          row.classList.remove("unseen");
+          notices = { count: Math.max(0, notices.count - 1), items: notices.items };
+          bellBadge(notices.count);
+        }
+        phoneAsked();
+        send({ type: "open", dbref: item.dbref });
+      });
+      return row;
+    }
+
+    // A shared picture stays on the bell until the people it was shown to
+    // have all gone, so opening it does not take it away. A double-click
+    // opens it, like a picture anywhere else; Enter does too.
+    if (item.kind === "picture") {
+      if (!item.seen) row.classList.add("unseen");
+      row.title = "Double-click to see it larger";
+      const open = function () {
+        if (!item.seen) {
+          item.seen = true;
+          row.classList.remove("unseen");
+          notices = { count: Math.max(0, notices.count - 1), items: notices.items };
+          bellBadge(notices.count);
+        }
+        watchFor = item.dbref;
+        phoneAsked();
+        send({ type: "open", dbref: item.dbref });
+      };
+      row.addEventListener("dblclick", open);
+      row.addEventListener("click", function (event) {
+        if (event.detail === 0) open();
+      });
+      return row;
+    }
 
     row.addEventListener("click", function () {
       notices = {
@@ -4981,6 +5591,7 @@ function makeApp(ctx, saved) {
         mailAsk("read", { folder: "inbox", id: item.id });
       } else {
         watchFor = item.dbref;
+        phoneAsked();
         send({ type: "open", dbref: item.dbref });
       }
     });
@@ -4989,6 +5600,7 @@ function makeApp(ctx, saved) {
 
   /** The count on the bell, changed here before the server says so. */
   function bellBadge(count) {
+    phoneCount(count);
     const bell = bellButton();
     if (!bell) return;
     const art = bell.querySelector(".shortcut-art");
@@ -5017,6 +5629,11 @@ function makeApp(ctx, saved) {
    * the icon column share the top.
    */
   function placeBubble(panel) {
+    // On a phone the list is a sheet over the Applications section.
+    if (phone) {
+      phoneSheet(panel);
+      return;
+    }
     const bell = bellButton();
     // Measured where it will be shown, since that is what decides its size.
     floatAt(panel, 0, 0);
@@ -5261,6 +5878,7 @@ function makeApp(ctx, saved) {
     document.body.appendChild(panel);
     windows.set(key, panel);
     lastOpened = key;
+    phoneTagWindow(panel);
     raise(panel);
 
     // The last argument makes `dragBy` save once when the pointer is let go.
@@ -5349,6 +5967,13 @@ function makeApp(ctx, saved) {
     if (key === DOOM) {
       for (const number of Array.from(doomChannels.keys())) doomSilence(number);
     }
+    // A board on every bar is drawn to whoever has it open, so a window put
+    // away says so rather than going on being sent every stroke.
+    if (key.startsWith("object:board:")) {
+      const dbref = Number(key.slice("object:board:".length));
+      boards.delete(dbref);
+      send({ type: "board", dbref: dbref, action: "close" });
+    }
     const panel = windows.get(key);
     if (panel) {
       // Taken out of the record at once and off the screen a moment later, so
@@ -5426,7 +6051,29 @@ function makeApp(ctx, saved) {
       send({ type: "profiles", action: "folder", name: "" });
       return;
     }
+    // And Server Settings, which belongs to no object: it is the server's.
+    if (kind === "settings") {
+      askSettings();
+      return;
+    }
+    // Likewise the banned-addresses table.
+    if (kind === "bans") {
+      askBans();
+      return;
+    }
+    // And the Calendar, which is drawn from what the viewer may see.
+    if (kind === "calendar") {
+      askCalendar();
+      return;
+    }
+    // Properties asked for again because the page changed what is in them
+    // are drawn again inside the same frame, scrolled where they were.
+    const redrawn = kind === "properties" && propertiesRedrawn.delete(String(view.dbref));
+    const kept = windows.get("object:" + kind + ":" + view.dbref);
+    const keptBody = redrawn && kept ? kept.querySelector(".detail-body") : null;
+    const scrolled = keptBody ? keptBody.scrollTop : 0;
     const made = makeWindow({
+      redraw: redrawn,
       // The kind is part of the name, and it has to be. A window remembers how
       // big it was made under its key, and a jukebox and a settings table are
       // not the same shape — so keyed on the object alone, resizing one sized
@@ -5439,9 +6086,11 @@ function makeApp(ctx, saved) {
       key: "object:" + kind + ":" + view.dbref,
       title: view.name,
       className: kind === "picture" ? "detail-picture" : "detail-" + kind,
-      // A media window takes its size from whatever is playing in it, so a
-      // size remembered from the last thing is not worth bringing back.
-      fitsContent: kind === "sound",
+      // A media window takes its size from whatever is playing in it, and a
+      // note from what is written on it, so a size remembered from last time
+      // is not worth bringing back — a list that has grown since would open
+      // too small to show it.
+      fitsContent: kind === "sound" || kind === "note",
       // Only for something you control. On anything else the window is a
       // read-only Details table, and a control that opened it would promise an
       // edit the server would then refuse — worse than not offering it.
@@ -5537,13 +6186,470 @@ have a description written";
         made.body.appendChild(nameList(view.contents || []));
         break;
 
-      case "note":
-        made.body.appendChild(page(view));
+      case "note": {
+        const wrap = page(view);
+        made.body.appendChild(wrap);
+        // Now it has a title bar to put the checkmark toggle on.
+        const state = noteState.get(wrap);
+        if (state && state.note) drawTicksToggle(wrap, state.note);
         break;
+      }
+
+      case "board": {
+        // Put away for everybody while this page was still asking to open
+        // it: it does not open after all.
+        if (boardsDropped.delete(view.dbref)) {
+          boardsFollowed.delete(view.dbref);
+          made.close();
+          break;
+        }
+        made.body.appendChild(boardPanel(view));
+        // The drawing is the server's; the window asks for it whole and
+        // draws whatever comes back, as the jukebox does. Opening it puts it
+        // up for everybody here; a window opened because somebody else put it
+        // up, or put back by a desktop being swapped in, only asks.
+        const following = boardsFollowed.delete(view.dbref) || restoring;
+        send({ type: "board", dbref: view.dbref, action: following ? "ask" : "open" });
+        break;
+      }
 
       default:
         made.body.appendChild(describe(view));
     }
+    if (keptBody) made.body.scrollTop = scrolled;
+  }
+
+  // ---- The live board ----
+  //
+  // A canvas everybody in the room draws on — or everybody anywhere, for one
+  // in the master room, on every bar. The drawing is the server's — a list
+  // of strokes — and this window is a view of it that also sends what
+  // the hand is doing: the finished stroke, to be kept, and now and then the
+  // stroke so far, marked live, so the others see it move. Nothing drawn here
+  // is added to the drawing until the server sends it back, so every window
+  // holds the strokes in the same order and an undo by number means the same
+  // stroke everywhere.
+
+  const BOARD_COLOURS = ["#1b1b1b", "#d1352b", "#e8912d", "#e9c82a", "#3f9d4a", "#2f76d2", "#7b4fc4", "#8a8a8a"];
+  const BOARD_ERASER = 8;
+  const BOARD_PAPER = "#ffffff";
+  const BOARD_WIDTHS = [2, 5, 12];
+  /** What the hand does: draw freely, or draw a straight line. */
+  const BOARD_TOOLS = [
+    { name: "pen", title: "Pen: draw freely", path: "M2 12c2-5 4-7 5.5-5s1 5 3 4 2-5 3.5-7" },
+    { name: "line", title: "Line: drag from one end to the other", path: "M2.5 13.5 13.5 2.5" },
+  ];
+  /** How often, at most, a stroke still being drawn is sent on. */
+  const BOARD_LIVE_MS = 125;
+  /** The most points one stroke carries; past it, another begins. */
+  const BOARD_MOST_POINTS = 500;
+  /** How long somebody else's hand in motion is shown without news of it. */
+  const BOARD_LIVE_FOR = 3000;
+  /** Open boards by dbref. */
+  const boards = new Map();
+  /**
+   * Boards somebody else put up for everybody, which this page has asked to
+   * open and not yet been given. Opened that way, a board asks for its
+   * drawing without putting it up for anybody in turn.
+   */
+  const boardsFollowed = new Set();
+  /** Of those, the ones put away again before they arrived. */
+  const boardsDropped = new Set();
+
+  function boardPanel(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "board";
+    wrap.dataset.name = view.name || "the board";
+    const tools = document.createElement("div");
+    tools.className = "board-tools";
+    const canvas = document.createElement("canvas");
+    canvas.className = "board-canvas";
+    canvas.width = 1000;
+    canvas.height = 700;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", "A drawing everybody here can add to");
+    const gone = document.createElement("div");
+    gone.className = "board-gone";
+    gone.textContent = "You have left the room.";
+    wrap.append(tools, canvas, gone);
+    const state = {
+      dbref: view.dbref,
+      room: null,
+      /** In the master room: on every bar, and drawn on from anywhere. */
+      everywhere: false,
+      wrap: wrap,
+      canvas: canvas,
+      ctx: canvas.getContext("2d"),
+      tools: tools,
+      strokes: [],
+      /** Hands in motion, by who, each with when it was last heard of. */
+      live: new Map(),
+      colour: 0,
+      width: 1,
+      /** "pen", which follows the hand, or "line", from where it went down to where it is. */
+      tool: "pen",
+      mayDraw: false,
+      mayClear: false,
+      maySave: false,
+      drawing: null,
+      /** The stroke being drawn is a line. */
+      lining: false,
+      sentAt: 0,
+      /** A redraw is asked for and not yet done. */
+      redrawing: false,
+    };
+    boards.set(view.dbref, state);
+    drawBoardTools(state);
+    bindBoardPointer(state);
+    redrawBoard(state);
+    return wrap;
+  }
+
+  function boardKey(label, title, run) {
+    const key = document.createElement("button");
+    key.type = "button";
+    key.className = "board-key";
+    key.textContent = label;
+    key.title = title;
+    key.addEventListener("click", run);
+    return key;
+  }
+
+  function drawBoardTools(state) {
+    const tools = state.tools;
+    tools.textContent = "";
+    if (!state.mayDraw) {
+      const note = document.createElement("span");
+      note.className = "board-note";
+      note.textContent = state.room === null ? "" : "You can look, not draw.";
+      tools.appendChild(note);
+    } else {
+      for (let i = 0; i < BOARD_COLOURS.length; i++) {
+        const swatch = document.createElement("button");
+        swatch.type = "button";
+        swatch.className = "board-swatch" + (state.colour === i ? " on" : "");
+        swatch.style.background = BOARD_COLOURS[i];
+        swatch.title = "Colour " + (i + 1);
+        swatch.setAttribute("aria-label", swatch.title);
+        swatch.addEventListener("click", function () {
+          state.colour = i;
+          drawBoardTools(state);
+        });
+        tools.appendChild(swatch);
+      }
+      const eraser = document.createElement("button");
+      eraser.type = "button";
+      eraser.className = "board-swatch board-eraser" + (state.colour === BOARD_ERASER ? " on" : "");
+      eraser.title = "Eraser";
+      eraser.setAttribute("aria-label", "Eraser");
+      eraser.addEventListener("click", function () {
+        state.colour = BOARD_ERASER;
+        drawBoardTools(state);
+      });
+      tools.appendChild(eraser);
+      BOARD_TOOLS.forEach(function (tool) {
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "board-tool" + (state.tool === tool.name ? " on" : "");
+        pick.title = tool.title;
+        pick.setAttribute("aria-label", tool.title);
+        pick.setAttribute("aria-pressed", state.tool === tool.name ? "true" : "false");
+        pick.appendChild(boardToolGlyph(tool.path));
+        pick.addEventListener("click", function () {
+          state.tool = tool.name;
+          drawBoardTools(state);
+        });
+        tools.appendChild(pick);
+      });
+      BOARD_WIDTHS.forEach(function (width, i) {
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "board-width board-width-" + i + (state.width === i ? " on" : "");
+        pick.title = ["Thin", "Medium", "Thick"][i];
+        pick.setAttribute("aria-label", pick.title);
+        pick.addEventListener("click", function () {
+          state.width = i;
+          drawBoardTools(state);
+        });
+        tools.appendChild(pick);
+      });
+      tools.appendChild(boardKey("Undo", "Take back your last stroke", function () {
+        send({ type: "board", dbref: state.dbref, action: "undo" });
+      }));
+    }
+    if (state.mayClear) {
+      tools.appendChild(boardKey("Erase", "Erase the whole board, for everybody", function () {
+        if (!confirm("Erase the whole board? Everybody loses what is drawn.")) return;
+        send({ type: "board", dbref: state.dbref, action: "clear" });
+      }));
+    }
+    if (state.maySave) {
+      tools.appendChild(boardKey("Save as picture", "Make the drawing the board's picture", function () {
+        saveBoard(state);
+      }));
+    }
+  }
+
+  /** A tool's picture on its button, drawn as the pin is. */
+  function boardToolGlyph(d) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /** Where the pointer is, in the board's own units. */
+  function boardPoint(state, event) {
+    const box = state.canvas.getBoundingClientRect();
+    return [
+      Math.round((event.clientX - box.left) * state.canvas.width / box.width),
+      Math.round((event.clientY - box.top) * state.canvas.height / box.height),
+    ];
+  }
+
+  function bindBoardPointer(state) {
+    const canvas = state.canvas;
+    canvas.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0 || !state.mayDraw || state.wrap.classList.contains("board-away")) return;
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
+      const at = boardPoint(state, event);
+      state.drawing = { c: state.colour, w: BOARD_WIDTHS[state.width], p: [at[0], at[1]] };
+      // A line is its two ends, the far one wherever the hand is now.
+      state.lining = state.tool === "line";
+      if (state.lining) state.drawing.p.push(at[0], at[1]);
+      state.sentAt = 0;
+      // Shown at once, so a tap is a dot before the hand moves or lifts.
+      drawStroke(state, state.drawing);
+    });
+    canvas.addEventListener("pointermove", function (event) {
+      const stroke = state.drawing;
+      if (!stroke) return;
+      const at = boardPoint(state, event);
+      const n = stroke.p.length;
+      if (stroke.p[n - 2] === at[0] && stroke.p[n - 1] === at[1]) return;
+      if (state.lining) {
+        // The line moves, so what was under where it lay is drawn again.
+        stroke.p[2] = at[0];
+        stroke.p[3] = at[1];
+        redrawBoardSoon(state);
+      } else {
+        stroke.p.push(at[0], at[1]);
+        drawSegment(state, stroke, n - 2);
+        if (stroke.p.length / 2 >= BOARD_MOST_POINTS) {
+          finishStroke(state);
+          state.drawing = { c: stroke.c, w: stroke.w, p: [at[0], at[1]] };
+          return;
+        }
+      }
+      // The hand so far, for the others — held to a few times a second,
+      // because the finished stroke is what counts and this is only motion.
+      const now = Date.now();
+      if (now - state.sentAt >= BOARD_LIVE_MS) {
+        state.sentAt = now;
+        send({ type: "board", dbref: state.dbref, action: "partial", stroke: stroke });
+      }
+    });
+    const up = function (event) {
+      if (!state.drawing) return;
+      if (canvas.hasPointerCapture && canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+      finishStroke(state);
+      state.drawing = null;
+    };
+    canvas.addEventListener("pointerup", up);
+    canvas.addEventListener("pointercancel", up);
+  }
+
+  /** Send the stroke, and keep showing it until the server sends it back. */
+  function finishStroke(state) {
+    const stroke = state.drawing;
+    if (!stroke) return;
+    // A tap is a dot: the same point twice, which a round cap draws.
+    if (stroke.p.length < 4) stroke.p.push(stroke.p[0], stroke.p[1]);
+    state.live.set("me", { stroke: stroke, at: Date.now() });
+    send({ type: "board", dbref: state.dbref, action: "stroke", stroke: stroke });
+  }
+
+  function boardInk(state, stroke) {
+    const ctx = state.ctx;
+    ctx.strokeStyle = stroke.c === BOARD_ERASER ? BOARD_PAPER : BOARD_COLOURS[stroke.c] || BOARD_COLOURS[0];
+    ctx.lineWidth = stroke.w;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+  }
+
+  function drawStroke(state, stroke) {
+    const p = stroke.p;
+    if (!Array.isArray(p) || p.length < 2) return;
+    const ctx = state.ctx;
+    boardInk(state, stroke);
+    // A tap is a dot, drawn as one: a line of no length is not something
+    // every browser puts a cap on.
+    if (p.length === 2 || (p.length === 4 && p[0] === p[2] && p[1] === p[3])) {
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], stroke.w / 2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    if (p.length === 2) ctx.lineTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+    ctx.stroke();
+  }
+
+  function drawSegment(state, stroke, from) {
+    const p = stroke.p;
+    const ctx = state.ctx;
+    boardInk(state, stroke);
+    ctx.beginPath();
+    ctx.moveTo(p[from], p[from + 1]);
+    ctx.lineTo(p[from + 2], p[from + 3]);
+    ctx.stroke();
+  }
+
+  function redrawBoard(state) {
+    const ctx = state.ctx;
+    ctx.fillStyle = BOARD_PAPER;
+    ctx.fillRect(0, 0, state.canvas.width, state.canvas.height);
+    for (const stroke of state.strokes) drawStroke(state, stroke);
+    const now = Date.now();
+    for (const [who, held] of state.live) {
+      if (now - held.at > BOARD_LIVE_FOR) {
+        state.live.delete(who);
+        continue;
+      }
+      drawStroke(state, held.stroke);
+    }
+    if (state.drawing) drawStroke(state, state.drawing);
+  }
+
+  /** Redraw before the next frame is shown, however often this is asked. */
+  function redrawBoardSoon(state) {
+    if (state.redrawing) return;
+    state.redrawing = true;
+    requestAnimationFrame(function () {
+      state.redrawing = false;
+      redrawBoard(state);
+    });
+  }
+
+  function hearBoard(message) {
+    if (message.show) {
+      followBoard(message.dbref);
+      return;
+    }
+    if (message.hide) {
+      dropBoard(message.dbref);
+      return;
+    }
+    const state = boards.get(message.dbref);
+    if (!state) return;
+    if (!document.body.contains(state.canvas)) {
+      boards.delete(message.dbref);
+      return;
+    }
+    if (Array.isArray(message.strokes)) {
+      state.strokes = message.strokes;
+      state.room = message.room;
+      state.everywhere = !!message.everywhere;
+      state.mayDraw = !!message.may_draw;
+      state.mayClear = !!message.may_clear;
+      state.maySave = !!message.may_save;
+      state.live.clear();
+      drawBoardTools(state);
+      boardsRoomIs(room ? room.dbref : null);
+      redrawBoard(state);
+      return;
+    }
+    if (message.clear) {
+      state.strokes = [];
+      state.live.clear();
+      redrawBoard(state);
+      return;
+    }
+    if (typeof message.remove === "number") {
+      state.strokes.splice(message.remove, 1);
+      redrawBoard(state);
+      return;
+    }
+    if (!message.stroke) return;
+    const mine = me && message.by === me.dbref;
+    if (message.live) {
+      // Our own hand is already on the canvas.
+      if (mine) return;
+      state.live.set(String(message.by), { stroke: message.stroke, at: Date.now() });
+      redrawBoard(state);
+      return;
+    }
+    state.strokes.push(message.stroke);
+    state.live.delete(mine ? "me" : String(message.by));
+    redrawBoard(state);
+  }
+
+  /**
+   * Somebody put a board up for everybody: open it here, the way a
+   * double-click would. Closing it again is this person's own answer, and
+   * the server does not ask them twice.
+   */
+  function followBoard(dbref) {
+    if (windows.has("object:board:" + dbref) || boardsFollowed.has(dbref)) return;
+    boardsDropped.delete(dbref);
+    boardsFollowed.add(dbref);
+    send({ type: "open", dbref: dbref });
+  }
+
+  /** Whoever put it up has closed it, so it closes here too. */
+  function dropBoard(dbref) {
+    if (boardsFollowed.has(dbref)) boardsDropped.add(dbref);
+    const key = "object:board:" + dbref;
+    if (windows.has(key)) closeWindow(key);
+  }
+
+  /**
+   * The room changed: a board somewhere else is shown as out of reach, and
+   * one come back to is asked for again, since what was drawn meanwhile
+   * never arrived.
+   */
+  function boardsRoomIs(roomDbref) {
+    for (const state of boards.values()) {
+      if (!document.body.contains(state.canvas)) {
+        boards.delete(state.dbref);
+        continue;
+      }
+      const away = !state.everywhere && state.room !== null && roomDbref !== null && state.room !== roomDbref;
+      const was = state.wrap.classList.contains("board-away");
+      state.wrap.classList.toggle("board-away", away);
+      if (was && !away) send({ type: "board", dbref: state.dbref, action: "ask" });
+    }
+  }
+
+  /** Ask for every open board again, whole. */
+  function reaskBoards() {
+    for (const state of boards.values()) {
+      if (!document.body.contains(state.canvas)) {
+        boards.delete(state.dbref);
+        continue;
+      }
+      send({ type: "board", dbref: state.dbref, action: "ask" });
+    }
+  }
+
+  /** The drawing as a picture, sent the way a dropped file is. */
+  function saveBoard(state) {
+    state.canvas.toBlob(function (blob) {
+      if (!blob) return;
+      const file = new File([blob], (state.wrap.dataset.name || "board") + ".png", { type: "image/png" });
+      sendPicture(file, state.dbref, state.wrap, false);
+    }, "image/png");
   }
 
   // ---- Doom ----
@@ -6573,7 +7679,7 @@ have a description written";
     let start = null;
     let ghost = null;
     cell.addEventListener("pointerdown", function (event) {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || phone) return;
       start = { x: event.clientX, y: event.clientY, moving: false };
       cell.setPointerCapture(event.pointerId);
     });
@@ -6891,14 +7997,466 @@ have a description written";
   }
 
   /** Something written down, read rather than inspected. */
+  // ---- A note ----
+  //
+  // What is written on a thing, edited where it is shown: the window is the
+  // editor, with nothing in it but the writing. Whoever controls a note types
+  // anywhere in it. Enter starts a new line, splitting the one it is pressed
+  // in; Backspace at the start of a line joins it to the line above, and on an
+  // empty line takes the line away; Delete at the end of a line brings the next
+  // one up; the arrow keys move from line to line; Escape puts a line back as
+  // it was. A right-click on a line offers to delete it, and the boxes are
+  // turned on and off from the title bar.
+  //
+  // On a note anybody may add to, there is a blank line at the foot. Anybody
+  // clicks there, or anywhere under the writing, and types, and Enter adds
+  // what they typed as a line. Above it, nothing is theirs to change.
+  //
+  // The window changes nothing by itself. Every change goes to the world,
+  // which shows the note as it now is to every window open on it, this one
+  // included.
+
+  /** Per note window: what it is showing, and what is half done in it. */
+  const noteState = new WeakMap();
+
   function page(view) {
     const wrap = document.createElement("div");
     wrap.className = "note";
-    const body = document.createElement("p");
-    body.className = "note-text";
-    body.textContent = view.text || "Nothing is written here.";
-    wrap.appendChild(body);
+    wrap.dataset.note = String(view.dbref);
+    // Clicking under the writing is clicking at the end of it.
+    wrap.addEventListener("mousedown", function (event) {
+      if (event.target !== wrap && !event.target.classList.contains("note-lines")) return;
+      const end =
+        wrap.querySelector(".note-blank-words") ||
+        [...wrap.querySelectorAll(".note-line[data-at] .note-words")]
+          .filter(function (words) {
+            return words.isContentEditable;
+          })
+          .pop();
+      if (!end) return;
+      event.preventDefault();
+      end.focus();
+      placeCaret(end, end.textContent.length);
+    });
+    drawNote(
+      wrap,
+      view.note || {
+        source: view.text || "",
+        shown: view.text || "",
+        lines: [],
+        checkmarks: false,
+        may_edit: false,
+        may_add: false,
+        guest_add: false,
+      }
+    );
     return wrap;
+  }
+
+  function drawNote(wrap, note) {
+    const state = noteState.get(wrap) || {};
+    state.note = note;
+    noteState.set(wrap, state);
+    // Whatever is being typed survives the redraw. Somebody else adding a
+    // line must not take away the one being written here.
+    const typing = typingIn(wrap);
+    // Taking the old lines away takes the focus with them, and a line that
+    // loses the focus keeps what was typed in it. Not for this.
+    state.redrawing = true;
+    wrap.textContent = "";
+
+    if (state.told) {
+      const told = document.createElement("p");
+      told.className = "note-told";
+      told.textContent = state.told;
+      wrap.appendChild(told);
+    }
+
+    const list = document.createElement("div");
+    list.className = "note-lines";
+    note.lines.forEach(function (line, at) {
+      list.appendChild(noteLine(wrap, note, line, at));
+    });
+    // A blank line at the foot: where anybody types on a note anybody may add
+    // to, and where whoever controls an empty one begins.
+    const blank = (note.may_add && note.guest_add) || (note.may_edit && !note.lines.length);
+    if (blank) list.appendChild(blankNoteLine(wrap, note));
+    if (!note.lines.length && !blank) {
+      const nothing = document.createElement("p");
+      nothing.className = "note-text";
+      nothing.textContent = "Nothing is written here.";
+      list.appendChild(nothing);
+    }
+    wrap.appendChild(list);
+    state.redrawing = false;
+    drawTicksToggle(wrap, note);
+
+    if (typing && !typing.sent) {
+      putBackTyping(wrap, typing);
+    } else if (state.focus) {
+      // Where the last thing sent asked to carry on: the line Enter made, the
+      // join of two lines, the end of the one before a deleted line, or the
+      // blank line at the foot.
+      const focus = state.focus;
+      state.focus = null;
+      const words =
+        focus.at === "blank"
+          ? wrap.querySelector(".note-blank-words")
+          : wrap.querySelector('.note-line[data-at="' + focus.at + '"] .note-words');
+      if (words) {
+        words.focus();
+        placeCaret(words, focus.offset === "end" ? words.textContent.length : focus.offset || 0);
+      }
+    }
+  }
+
+  /** One line: its box, if it has one, and its words — editable, if theirs. */
+  function noteLine(wrap, note, line, at) {
+    const state = noteState.get(wrap);
+    const dbref = Number(wrap.dataset.note);
+    const row = document.createElement("div");
+    row.className = "note-line";
+    row.dataset.at = String(at);
+    row.dataset.raw = line.raw;
+    if (note.checkmarks && line.checked) row.classList.add("note-done");
+
+    if (note.checkmarks) {
+      if (line.text.trim()) {
+        const tick = document.createElement("input");
+        tick.type = "checkbox";
+        tick.checked = line.checked;
+        tick.disabled = !note.may_edit;
+        tick.setAttribute("aria-label", line.text);
+        tick.addEventListener("change", function () {
+          send({ type: "note", dbref: dbref, action: "tick", line: at, was: line.raw });
+        });
+        row.appendChild(tick);
+      } else {
+        // Spacing between groups, and nothing to tick — but the words of the
+        // lines around it still start in the same place.
+        const room = document.createElement("span");
+        room.className = "note-tick-room";
+        row.appendChild(room);
+      }
+    }
+
+    const words = document.createElement("span");
+    words.className = "note-words";
+    words.textContent = line.text;
+    row.appendChild(words);
+    if (!note.may_edit) return row;
+
+    typeable(words, "Line " + (at + 1));
+    const above = note.lines[at - 1];
+    const below = note.lines[at + 1];
+    const go = function (focus, message) {
+      words.dataset.sent = "1";
+      state.focus = focus;
+      send(Object.assign({ type: "note", dbref: dbref }, message));
+    };
+    words.addEventListener("keydown", function (event) {
+      if (event.isComposing) return;
+      const text = wordsOf(words);
+      const caret = caretIn(words);
+      const collapsed = selectionCollapsed();
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        // Split where the caret is: what is before it stays, what is after
+        // it starts the next line.
+        go(
+          { at: at + 1, offset: 0 },
+          { action: "set", line: at, was: line.raw, text: text.slice(0, caret) + "\n" + text.slice(caret) }
+        );
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        // Back as it was, so leaving it has nothing to keep.
+        words.textContent = line.text;
+        words.blur();
+      } else if (event.key === "Backspace" && collapsed && caret === 0) {
+        if (!text) {
+          event.preventDefault();
+          go(
+            at > 0 ? { at: at - 1, offset: "end" } : { at: 0, offset: 0 },
+            { action: "delete", line: at, was: line.raw }
+          );
+        } else if (above) {
+          event.preventDefault();
+          go(
+            { at: at - 1, offset: above.text.length },
+            { action: "join", line: at - 1, was: above.raw, next: line.raw, text: above.text + text }
+          );
+        }
+      } else if (event.key === "Delete" && collapsed && caret === text.length && below) {
+        event.preventDefault();
+        go(
+          { at: at, offset: text.length },
+          { action: "join", line: at, was: line.raw, next: below.raw, text: text + below.text }
+        );
+      } else if (
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        (event.key === "ArrowLeft" && collapsed && caret === 0) ||
+        (event.key === "ArrowRight" && collapsed && caret === text.length)
+      ) {
+        const back = event.key === "ArrowUp" || event.key === "ArrowLeft";
+        const all = [...wrap.querySelectorAll(".note-words")].filter(function (other) {
+          return other.isContentEditable;
+        });
+        const next = all[all.indexOf(words) + (back ? -1 : 1)];
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        const length = next.textContent.length;
+        placeCaret(
+          next,
+          event.key === "ArrowLeft" ? length : event.key === "ArrowRight" ? 0 : Math.min(caret, length)
+        );
+      }
+    });
+    // Each time somebody starts typing in a line is a fresh start: whatever
+    // was sent from it before has been answered, or is about to be.
+    words.addEventListener("focus", function () {
+      delete words.dataset.sent;
+    });
+    // Moving away keeps the change, as moving to another line does.
+    words.addEventListener("blur", function () {
+      if (state.redrawing || words.dataset.sent === "1") return;
+      const text = wordsOf(words);
+      if (text === line.text) return;
+      words.dataset.sent = "1";
+      send({ type: "note", dbref: dbref, action: "set", line: at, was: line.raw, text: text });
+    });
+    row.addEventListener("contextmenu", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      showMenu(event.clientX, event.clientY, [
+        {
+          label: "Delete line",
+          run: function () {
+            send({ type: "note", dbref: dbref, action: "delete", line: at, was: line.raw });
+          },
+        },
+      ]);
+    });
+    return row;
+  }
+
+  /** The blank line at the foot, where a line is added. */
+  function blankNoteLine(wrap, note) {
+    const state = noteState.get(wrap);
+    const dbref = Number(wrap.dataset.note);
+    const row = document.createElement("div");
+    row.className = "note-line note-blank";
+    const words = document.createElement("span");
+    words.className = "note-words note-blank-words";
+    words.textContent = state.adding || "";
+    typeable(words, "A new line at the end of this note");
+    const add = function () {
+      const text = wordsOf(words).trim();
+      if (!text) return false;
+      words.dataset.sent = "1";
+      state.adding = "";
+      send({ type: "note", dbref: dbref, action: "add", text: text });
+      return true;
+    };
+    words.addEventListener("input", function () {
+      state.adding = wordsOf(words);
+    });
+    words.addEventListener("focus", function () {
+      delete words.dataset.sent;
+    });
+    words.addEventListener("keydown", function (event) {
+      if (event.isComposing) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        // Straight back here once it is in, ready for the next.
+        if (add()) state.focus = { at: "blank", offset: 0 };
+      } else if (
+        note.may_edit &&
+        note.lines.length &&
+        ((event.key === "Backspace" && !wordsOf(words)) || event.key === "ArrowUp")
+      ) {
+        // Up into the writing, for somebody who may change it.
+        event.preventDefault();
+        const last = wrap.querySelector('.note-line[data-at="' + (note.lines.length - 1) + '"] .note-words');
+        if (last) {
+          last.focus();
+          placeCaret(last, last.textContent.length);
+        }
+      }
+    });
+    // Whoever controls the note keeps what they typed on moving away, as on
+    // any other line. Anybody else keeps it in the line, unsent: what they add
+    // is theirs no longer the moment it is in, and changing windows halfway
+    // through a sentence should not put half a sentence there for good.
+    words.addEventListener("blur", function () {
+      if (state.redrawing || words.dataset.sent === "1" || !note.may_edit) return;
+      add();
+    });
+    row.appendChild(words);
+    return row;
+  }
+
+  /**
+   * The checkmark toggle on a note window's title bar, for whoever controls
+   * the note. Drawn again with the note, so it says whether the boxes are on.
+   */
+  function drawTicksToggle(wrap, note) {
+    const panel = wrap.closest(".detail");
+    const controls = panel && panel.querySelector(".detail-controls");
+    if (!controls) return;
+    let toggle = controls.querySelector(".detail-ticks");
+    if (!note.may_edit) {
+      if (toggle) toggle.remove();
+      return;
+    }
+    if (!toggle) {
+      toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "detail-props detail-ticks";
+      toggle.textContent = "☑";
+      toggle.addEventListener("click", function () {
+        const state = noteState.get(wrap);
+        const on = !!(state && state.note && state.note.checkmarks);
+        send({ type: "note", dbref: Number(wrap.dataset.note), action: "checkmarks", text: on ? "no" : "yes" });
+      });
+      controls.insertBefore(toggle, controls.firstChild);
+    }
+    toggle.setAttribute("aria-pressed", note.checkmarks ? "true" : "false");
+    toggle.title = note.checkmarks ? "Hide the checkmarks" : "Show checkmarks";
+    toggle.setAttribute("aria-label", toggle.title);
+  }
+
+  /** Let somebody type into a line, as text and nothing but text. */
+  function typeable(words, label) {
+    try {
+      words.contentEditable = "plaintext-only";
+    } catch (e) {
+      // A browser that does not know it takes whatever is pasted as it came,
+      // pictures and all, unless told otherwise.
+      words.contentEditable = "true";
+      words.addEventListener("paste", function (event) {
+        event.preventDefault();
+        const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
+        document.execCommand("insertText", false, text);
+      });
+    }
+    words.setAttribute("role", "textbox");
+    words.setAttribute("aria-label", label);
+    words.spellcheck = true;
+  }
+
+  /** What a line says now, as typed. */
+  function wordsOf(words) {
+    return (words.innerText || words.textContent || "")
+      .replace(/ /g, " ")
+      .replace(/\n$/, "");
+  }
+
+  /** Whether nothing is selected, only a caret. */
+  function selectionCollapsed() {
+    const picked = window.getSelection();
+    return !picked || !picked.rangeCount || picked.getRangeAt(0).collapsed;
+  }
+
+  /** How far into a line the caret is. */
+  function caretIn(words) {
+    const picked = window.getSelection();
+    if (!picked || !picked.rangeCount) return wordsOf(words).length;
+    const range = picked.getRangeAt(0);
+    if (!words.contains(range.endContainer)) return wordsOf(words).length;
+    const before = range.cloneRange();
+    before.selectNodeContents(words);
+    before.setEnd(range.endContainer, range.endOffset);
+    return before.toString().length;
+  }
+
+  /** Put the caret this far into a line. */
+  function placeCaret(words, offset) {
+    const text = words.firstChild;
+    const range = document.createRange();
+    // 3 is a run of text, which is all a line of a note ever holds.
+    if (text && text.nodeType === 3) {
+      range.setStart(text, Math.min(offset, text.length));
+    } else {
+      range.selectNodeContents(words);
+      range.collapse(offset === 0);
+    }
+    range.collapse(true);
+    const picked = window.getSelection();
+    picked.removeAllRanges();
+    picked.addRange(range);
+  }
+
+  /** What is being typed in this window right now, if anything. */
+  function typingIn(wrap) {
+    const active = document.activeElement;
+    if (!active || !wrap.contains(active) || !active.classList.contains("note-words")) {
+      return null;
+    }
+    const row = active.closest(".note-line");
+    return {
+      blank: active.classList.contains("note-blank-words"),
+      at: Number(row.dataset.at),
+      raw: row.dataset.raw,
+      text: wordsOf(active),
+      caret: caretIn(active),
+      sent: active.dataset.sent === "1",
+    };
+  }
+
+  /**
+   * Put what was being typed back where it was being typed.
+   *
+   * The same line, found by what it said rather than where it was: a line
+   * added or taken away above it moves it. If it has gone altogether, what
+   * was typed into it goes with it.
+   */
+  function putBackTyping(wrap, typing) {
+    let words = null;
+    if (typing.blank) {
+      words = wrap.querySelector(".note-blank-words");
+    } else {
+      let nearest = Infinity;
+      for (const row of wrap.querySelectorAll(".note-line[data-at]")) {
+        if (row.dataset.raw !== typing.raw) continue;
+        const distance = Math.abs(Number(row.dataset.at) - typing.at);
+        if (distance < nearest) {
+          nearest = distance;
+          words = row.querySelector(".note-words");
+        }
+      }
+    }
+    if (!words || !words.isContentEditable) return;
+    words.textContent = typing.text;
+    words.focus();
+    placeCaret(words, typing.caret);
+  }
+
+  /**
+   * The world, saying what a note is now.
+   *
+   * To every window open on it, after anybody changes it — or to this window
+   * alone, with what it tried and why that was not done, and the note as it
+   * is so the window can catch up.
+   */
+  function hearNote(message) {
+    const note = message.note;
+    if (!note) return;
+    // A window put back after a desktop swap is put back from what opened it,
+    // which should be what it shows now rather than what it showed then.
+    const opened = opening.get("object:note:" + message.dbref);
+    if (opened) {
+      opened.note = note;
+      opened.text = note.shown;
+    }
+    for (const wrap of document.querySelectorAll('.note[data-note="' + message.dbref + '"]')) {
+      const state = noteState.get(wrap) || {};
+      noteState.set(wrap, state);
+      state.told = message.refused || "";
+      if (message.refused) state.focus = null;
+      drawNote(wrap, note);
+    }
   }
 
   // ---- Panels ----
@@ -7723,6 +9281,960 @@ have a description written";
     return said;
   }
 
+  // ---- Server Settings ----
+  //
+  // Everything that controls how the server works, kept in the database and
+  // changed here by God — nobody else is ever sent this window. Changes are
+  // held until Save, and Review shows exactly what will change before anything
+  // is sent, because some of these turn things off for everybody.
+
+  const SETTINGS = "server-settings";
+  /** The last thing the server said, and what has been changed since. */
+  let settingsView = null;
+  let settingsEdits = {};
+  let settingsTab = null;
+  /** "edit", "review" (what Save will do) or "saved" (what it did). */
+  let settingsPane = "edit";
+  let settingsSaved = null;
+  let settingsWanted = false;
+  /**
+   * Set when the window was asked for, so it comes to the front then and only
+   * then. A save is answered with a redraw too — and a refusal with a dialog
+   * just before it, which a window raised over it would hide.
+   */
+  let settingsRaise = false;
+
+  function askSettings() {
+    settingsWanted = true;
+    settingsRaise = true;
+    send({ type: "settings", action: "open" });
+  }
+
+  function showSettings(view) {
+    settingsView = view;
+    if (view.summary) {
+      // Kept: what was asked for is now what the server holds.
+      settingsEdits = {};
+      settingsSaved = view.summary;
+      settingsPane = "saved";
+    }
+    if (!settingsWanted && !windows.has(SETTINGS)) return;
+    if (!windows.has(SETTINGS)) buildSettings();
+    drawSettings();
+    if (settingsRaise) raise(windows.get(SETTINGS));
+    settingsRaise = false;
+  }
+
+  function shutSettings(close) {
+    settingsWanted = false;
+    settingsEdits = {};
+    settingsPane = "edit";
+    close();
+  }
+
+  /** A value as a person reads it; the server's own words for the same. */
+  function settingShown(value) {
+    if (value === null || value === undefined) return "(not set)";
+    if (value === true) return "on";
+    if (value === false) return "off";
+    if (Array.isArray(value)) {
+      if (!value.length) return "(none)";
+      return value.map(function (w) {
+        return w === "" || /\s/.test(w) ? JSON.stringify(w) : w;
+      }).join(" ");
+    }
+    if (value === "") return "(empty)";
+    return String(value);
+  }
+
+  /** What goes in a text box for a value, and back. */
+  function settingText(row, value) {
+    if (row.kind === "words") {
+      const words = value || [];
+      return words.some(function (w) { return w === "" || /\s/.test(w); })
+        ? JSON.stringify(words)
+        : words.join(" ");
+    }
+    return value === null || value === undefined ? "" : String(value);
+  }
+
+  function settingRows() {
+    const out = [];
+    for (const section of (settingsView && settingsView.sections) || []) {
+      for (const row of section.rows) out.push(row);
+    }
+    return out;
+  }
+
+  /** Note one control's value, or forget it when it is back where it was. */
+  function touchSetting(row, raw) {
+    let same;
+    if (row.kind === "bool") same = raw === !!row.value;
+    else if (row.kind === "int") same = Number(raw) === row.value;
+    else same = String(raw) === settingText(row, row.value);
+    if (same) delete settingsEdits[row.key];
+    else settingsEdits[row.key] = raw;
+    drawSettingsFoot();
+  }
+
+  function buildSettings() {
+    const made = makeWindow({
+      key: SETTINGS,
+      title: "Server Settings",
+      className: "detail-profiles detail-settings",
+      // The cross means what Cancel means.
+      onClose: function () {
+        settingsWanted = false;
+        settingsEdits = {};
+        settingsPane = "edit";
+      },
+    });
+    opening.set(made.key, { type: "settings", action: "open" });
+
+    const body = document.createElement("div");
+    body.className = "profiles";
+    const list = document.createElement("div");
+    list.className = "profiles-list";
+    list.setAttribute("role", "tablist");
+    body.appendChild(list);
+    const right = document.createElement("div");
+    right.className = "profiles-detail";
+    const rows = document.createElement("div");
+    rows.className = "profiles-rows settings-rows";
+    right.appendChild(rows);
+    body.appendChild(right);
+    made.body.appendChild(body);
+
+    const foot = document.createElement("div");
+    foot.className = "profiles-foot";
+    const pending = document.createElement("span");
+    pending.className = "profiles-pending";
+    const keys = document.createElement("span");
+    keys.className = "profiles-keys";
+    const key = function (label, go, act) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = go ? "profiles-key profiles-go" : "profiles-key";
+      button.textContent = label;
+      button.addEventListener("click", act);
+      keys.appendChild(button);
+      return button;
+    };
+    const cancel = key("Cancel", false, function () {
+      if (settingsPane === "review") {
+        settingsPane = "edit";
+        drawSettings();
+        return;
+      }
+      shutSettings(made.close);
+    });
+    const review = key("Review", false, function () {
+      settingsPane = "review";
+      drawSettings();
+    });
+    const save = key("Save", true, function () {
+      applySettings("apply");
+    });
+    const reload = key("Save and @reload", true, function () {
+      applySettings("apply_reload");
+    });
+    reload.title =
+      "Save, then replace the world so settings read at startup apply too. Nobody is disconnected.";
+    foot.append(pending, keys);
+    made.body.appendChild(foot);
+
+    made.panel.settings = {
+      list: list,
+      rows: rows,
+      pending: pending,
+      cancel: cancel,
+      review: review,
+      save: save,
+      reload: reload,
+    };
+    return made;
+  }
+
+  function applySettings(action) {
+    if (!Object.keys(settingsEdits).length) return;
+    send({ type: "settings", action: action, changes: settingsEdits });
+  }
+
+  function drawSettingsFoot() {
+    const panel = windows.get(SETTINGS);
+    if (!panel || !panel.settings) return;
+    const parts = panel.settings;
+    const count = Object.keys(settingsEdits).length;
+    parts.pending.textContent =
+      count === 0 ? "Nothing changed" : count === 1 ? "1 change not saved" : count + " changes not saved";
+    parts.review.disabled = count === 0 || settingsPane === "review";
+    parts.save.disabled = count === 0;
+    parts.reload.disabled = count === 0;
+    parts.cancel.textContent = settingsPane === "review" ? "Back" : "Cancel";
+  }
+
+  function drawSettings() {
+    const panel = windows.get(SETTINGS);
+    const view = settingsView;
+    if (!panel || !panel.settings || !view) return;
+    const parts = panel.settings;
+    const sections = view.sections || [];
+    if (!settingsTab || !sections.some(function (s) { return s.id === settingsTab; })) {
+      settingsTab = sections.length ? sections[0].id : null;
+    }
+
+    parts.list.textContent = "";
+    for (const section of sections) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "profiles-name";
+      button.setAttribute("role", "tab");
+      button.setAttribute(
+        "aria-selected",
+        String(settingsPane === "edit" && section.id === settingsTab)
+      );
+      const name = document.createElement("span");
+      name.textContent = section.name;
+      const changed = section.rows.filter(function (r) { return r.key in settingsEdits; }).length;
+      const mark = document.createElement("span");
+      mark.className = "profiles-held";
+      mark.textContent = changed ? String(changed) : "";
+      button.append(name, mark);
+      button.addEventListener("click", function () {
+        settingsTab = section.id;
+        settingsPane = "edit";
+        drawSettings();
+      });
+      parts.list.appendChild(button);
+    }
+
+    parts.rows.textContent = "";
+    if (settingsPane === "review") drawSettingsReview(parts);
+    else if (settingsPane === "saved") drawSettingsSaved(parts);
+    else {
+      const section = sections.find(function (s) { return s.id === settingsTab; });
+      if (section) drawSettingsSection(parts, section);
+    }
+    drawSettingsFoot();
+  }
+
+  /** What Save will do, before it does it. */
+  function drawSettingsReview(parts) {
+    const wrap = document.createElement("div");
+    wrap.className = "settings-summary";
+    const head = document.createElement("p");
+    head.className = "settings-lead";
+    head.textContent = "Save will change these:";
+    wrap.appendChild(head);
+    for (const row of settingRows()) {
+      if (!(row.key in settingsEdits)) continue;
+      wrap.appendChild(settingChange(row.label, row.key, settingShown(row.value),
+        heldShown(row, settingsEdits[row.key]), row.when));
+    }
+    parts.rows.appendChild(wrap);
+  }
+
+  /** A held change as a person reads it: typed text as typed. */
+  function heldShown(row, raw) {
+    if (typeof raw !== "string") return settingShown(raw);
+    if (raw.trim() === "") return row.optional ? "(not set)" : "(empty)";
+    return raw;
+  }
+
+  /** What the server says Save did. */
+  function drawSettingsSaved(parts) {
+    const wrap = document.createElement("div");
+    wrap.className = "settings-summary";
+    const head = document.createElement("p");
+    head.className = "settings-lead";
+    const saved = settingsSaved || [];
+    head.textContent = saved.length
+      ? "Saved. What changed:"
+      : "Saved. Nothing was different from what the server already had.";
+    wrap.appendChild(head);
+    for (const change of saved) {
+      wrap.appendChild(settingChange(change.label, change.key, change.old, change["new"], change.when));
+    }
+    parts.rows.appendChild(wrap);
+  }
+
+  function settingChange(label, key, before, after, when) {
+    const line = document.createElement("div");
+    line.className = "settings-change";
+    const name = document.createElement("span");
+    name.className = "settings-name";
+    name.textContent = label;
+    const code = document.createElement("code");
+    code.textContent = key;
+    const values = document.createElement("span");
+    values.className = "settings-values";
+    values.textContent = before + " \u2192 " + after;
+    const applies = document.createElement("span");
+    applies.className = "settings-when";
+    applies.textContent = "applies " + when;
+    line.append(name, code, values, applies);
+    return line;
+  }
+
+  function drawSettingsSection(parts, section) {
+    const wrap = document.createElement("div");
+    wrap.className = "profiles-settings";
+    for (const row of section.rows) {
+      const line = document.createElement("div");
+      line.className = row.key in settingsEdits ? "profiles-set profiles-touched" : "profiles-set";
+      const words = document.createElement("label");
+      words.textContent = row.label;
+      words.title = row.key;
+      const field = settingField(row);
+      line.append(words, field);
+      wrap.appendChild(line);
+      const hint = document.createElement("p");
+      hint.className = "profiles-hint";
+      const said = [];
+      if (row.doc) said.push(row.doc);
+      if (row.kind === "file") said.push("Set in gom.toml: it is needed before there is a database to read.");
+      else said.push("Applies " + row.when + ".");
+      hint.textContent = said.join(" ");
+      wrap.appendChild(hint);
+    }
+    parts.rows.appendChild(wrap);
+  }
+
+  /** The control for one setting, already showing any held change. */
+  function settingField(row) {
+    const held = row.key in settingsEdits;
+    const now = held ? settingsEdits[row.key] : null;
+    if (row.kind === "bool") {
+      const box = profileBox(held ? now : row.value, false, "setting", row.key);
+      box.querySelector("input").addEventListener("change", function (event) {
+        touchSetting(row, event.target.checked);
+      });
+      return box;
+    }
+    if (row.kind === "choice") {
+      const pick = document.createElement("select");
+      for (const choice of row.choices || []) {
+        const option = document.createElement("option");
+        option.value = choice;
+        option.textContent = choice;
+        option.selected = (held ? now : row.value) === choice;
+        pick.appendChild(option);
+      }
+      pick.addEventListener("change", function () {
+        touchSetting(row, pick.value);
+      });
+      return pick;
+    }
+    const field = document.createElement("input");
+    if (row.kind === "file") {
+      field.type = "text";
+      field.value = settingShown(row.value);
+      field.disabled = true;
+      return field;
+    }
+    if (row.kind === "int") {
+      field.type = "number";
+      field.min = String(row.min);
+      field.max = String(row.max);
+      field.step = "1";
+      field.value = held ? now : row.value;
+      field.addEventListener("input", function () {
+        if (field.value === "") return;
+        touchSetting(row, Number(field.value));
+      });
+      if (!row.unit) return field;
+      const wrap = document.createElement("span");
+      wrap.className = "settings-unit";
+      const unit = document.createElement("span");
+      unit.textContent = row.unit;
+      wrap.append(field, unit);
+      return wrap;
+    }
+    field.type = "text";
+    field.value = held ? now : settingText(row, row.value);
+    field.spellcheck = false;
+    if (row.kind === "path" && row.optional) field.placeholder = "not set";
+    if (row.kind === "words") field.placeholder = "none";
+    field.addEventListener("input", function () {
+      touchSetting(row, field.value);
+    });
+    return field;
+  }
+
+  // ---- Bans ----
+  //
+  // Who has been turned away for probing the server, and the way to let one
+  // back in: tick the rows that are wrong and press Pardon. God's alone —
+  // nobody else is ever sent this window.
+
+  const BANS = "bans";
+  let bansView = null;
+  /** The hosts ticked, kept across redraws and refreshes. */
+  let bansTicked = new Set();
+  let bansWanted = false;
+  let bansTimer = null;
+
+  // ---- The Calendar ----
+  //
+  // Everybody's events and the viewer's own, in the viewer's own time zone:
+  // the server deals only in seconds since the epoch, and every date and
+  // time here is made from, or turned back into, one of those.
+
+  const CALENDAR = "calendar";
+  let calView = null;
+  let calWanted = false;
+  /** The month on show, as a year and a zero-based month. */
+  let calMonth = null;
+  /** The day picked, as a local `YYYY-MM-DD`. */
+  let calDay = null;
+  let calTimer = null;
+
+  function askCalendar() {
+    calWanted = true;
+    send({ type: "calendar", action: "open" });
+  }
+
+  function showCalendar(view) {
+    calView = view;
+    if (!calWanted && !windows.has(CALENDAR)) return;
+    if (!windows.has(CALENDAR)) buildCalendar();
+    drawCalendar();
+    if (calWanted) raise(windows.get(CALENDAR));
+    calWanted = false;
+  }
+
+  function buildCalendar() {
+    const made = makeWindow({
+      key: CALENDAR,
+      title: "Calendar",
+      className: "detail-calendar",
+      onClose: function () {
+        if (calTimer) {
+          stop(calTimer);
+          calTimer = null;
+        }
+      },
+    });
+    opening.set(made.key, { type: "calendar", action: "open" });
+    const body = document.createElement("div");
+    body.className = "cal";
+    made.body.appendChild(body);
+    made.panel.calendar = { body: body };
+    const today = new Date();
+    if (!calMonth) calMonth = { y: today.getFullYear(), m: today.getMonth() };
+    if (!calDay) calDay = dayKey(today);
+    // What is due changes while the window is open, and so does "today" at
+    // midnight: drawn again each minute.
+    if (!calTimer) {
+      calTimer = every(60000, function () {
+        if (windows.has(CALENDAR)) drawCalendar();
+      });
+    }
+  }
+
+  function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+  }
+
+  /** A local date as `YYYY-MM-DD`, which is what a date input speaks. */
+  function dayKey(date) {
+    return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate());
+  }
+
+  /** When an event is, said briefly: the time today, the day and time otherwise. */
+  function eventWhen(secs) {
+    const at = new Date(secs * 1000);
+    const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (at.toDateString() === new Date().toDateString()) return time;
+    return at.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }) + " " + time;
+  }
+
+  /** Every event the viewer can see, soonest first, each with its local day. */
+  function calEvents() {
+    if (!calView) return [];
+    const all = [].concat(calView.global || [], calView.mine || []);
+    for (const event of all) event.day = dayKey(new Date(event.at * 1000));
+    all.sort(function (a, b) {
+      return a.at - b.at;
+    });
+    return all;
+  }
+
+  function drawCalendar() {
+    const panel = windows.get(CALENDAR);
+    if (!panel || !panel.calendar || !calView) return;
+    const body = panel.calendar.body;
+    body.textContent = "";
+    const events = calEvents();
+    body.appendChild(calHead());
+    body.appendChild(calGrid(events));
+    body.appendChild(calDayList(events));
+    if (calView.may_add) body.appendChild(calAddForm());
+    body.appendChild(calUpcoming(events));
+  }
+
+  function calButton(label, title, run) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "cal-nav";
+    button.textContent = label;
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    button.addEventListener("click", run);
+    return button;
+  }
+
+  function calHead() {
+    const head = document.createElement("div");
+    head.className = "cal-head";
+    const shown = new Date(calMonth.y, calMonth.m, 1);
+    const label = document.createElement("span");
+    label.className = "cal-month";
+    label.textContent = shown.toLocaleDateString([], { month: "long", year: "numeric" });
+    head.appendChild(calButton("◀", "The month before", function () {
+      calMonth = { y: new Date(calMonth.y, calMonth.m - 1, 1).getFullYear(), m: new Date(calMonth.y, calMonth.m - 1, 1).getMonth() };
+      drawCalendar();
+    }));
+    head.appendChild(label);
+    head.appendChild(calButton("▶", "The month after", function () {
+      calMonth = { y: new Date(calMonth.y, calMonth.m + 1, 1).getFullYear(), m: new Date(calMonth.y, calMonth.m + 1, 1).getMonth() };
+      drawCalendar();
+    }));
+    head.appendChild(calButton("Today", "Back to today", function () {
+      const today = new Date();
+      calMonth = { y: today.getFullYear(), m: today.getMonth() };
+      calDay = dayKey(today);
+      drawCalendar();
+    }));
+    return head;
+  }
+
+  /** The month as a grid of days, Monday first, with a dot per calendar that has something that day. */
+  function calGrid(events) {
+    const grid = document.createElement("div");
+    grid.className = "cal-grid";
+    grid.setAttribute("role", "grid");
+    // A known Monday, for the names of the days in the viewer's language.
+    const monday = new Date(2024, 0, 1);
+    for (let i = 0; i < 7; i++) {
+      const name = document.createElement("span");
+      name.className = "cal-weekday";
+      name.textContent = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i)
+        .toLocaleDateString([], { weekday: "short" });
+      grid.appendChild(name);
+    }
+    const first = new Date(calMonth.y, calMonth.m, 1);
+    // Back to the Monday on or before the first of the month.
+    const start = new Date(first.getFullYear(), first.getMonth(), first.getDate() - ((first.getDay() + 6) % 7));
+    const today = dayKey(new Date());
+    for (let i = 0; i < 42; i++) {
+      const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = dayKey(date);
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = "cal-day";
+      cell.setAttribute("role", "gridcell");
+      cell.dataset.day = key;
+      if (date.getMonth() !== calMonth.m) cell.classList.add("cal-other");
+      if (key === today) cell.classList.add("cal-today");
+      if (key === calDay) cell.classList.add("cal-picked");
+      cell.textContent = String(date.getDate());
+      cell.title = date.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+      const dots = document.createElement("span");
+      dots.className = "cal-dots";
+      let global = false;
+      let mine = false;
+      for (const event of events) {
+        if (event.day !== key) continue;
+        if (event.calendar === "global") global = true;
+        else mine = true;
+      }
+      if (global) dots.appendChild(calDot("global"));
+      if (mine) dots.appendChild(calDot("mine"));
+      cell.appendChild(dots);
+      cell.addEventListener("click", function () {
+        calDay = key;
+        if (date.getMonth() !== calMonth.m) calMonth = { y: date.getFullYear(), m: date.getMonth() };
+        drawCalendar();
+      });
+      grid.appendChild(cell);
+    }
+    return grid;
+  }
+
+  function calDot(which) {
+    const dot = document.createElement("span");
+    dot.className = "cal-dot cal-dot-" + which;
+    return dot;
+  }
+
+  function calSection(text) {
+    const heading = document.createElement("h3");
+    heading.className = "cal-section";
+    heading.textContent = text;
+    return heading;
+  }
+
+  /** The day picked: everything on it, with what can be done to each. */
+  function calDayList(events) {
+    const wrap = document.createElement("div");
+    wrap.className = "cal-list";
+    const picked = new Date(calDay + "T00:00");
+    wrap.appendChild(calSection(picked.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })));
+    const todays = events.filter(function (event) {
+      return event.day === calDay;
+    });
+    if (!todays.length) {
+      const empty = document.createElement("p");
+      empty.className = "cal-empty";
+      empty.textContent = "Nothing on this day.";
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    for (const event of todays) wrap.appendChild(calRow(event, false));
+    return wrap;
+  }
+
+  function calRow(event, brief) {
+    const row = document.createElement("div");
+    row.className = "cal-event cal-" + event.calendar;
+    const time = document.createElement("span");
+    time.className = "cal-time";
+    time.textContent = brief
+      ? eventWhen(event.at)
+      : new Date(event.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const title = document.createElement("span");
+    title.className = "cal-title";
+    title.textContent = event.title;
+    const meta = document.createElement("span");
+    meta.className = "cal-meta";
+    const bits = [event.minutes + " min"];
+    if (event.where) bits.push(event.where);
+    bits.push(event.calendar === "global" ? "everybody's, by " + event.by : "yours");
+    if (event.calendar === "global" && event.yes && event.yes.length) {
+      bits.push("going: " + event.yes.join(", "));
+    }
+    meta.textContent = bits.join(" · ");
+    row.append(time, title, meta);
+    if (brief) return row;
+
+    const keys = document.createElement("span");
+    keys.className = "cal-keys";
+    if (event.calendar === "global" && calView.may_rsvp) {
+      for (const answer of ["yes", "no"]) {
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "cal-go" + (event.answer === answer ? " on" : "");
+        go.textContent = answer === "yes" ? "Going" : "Not going";
+        go.addEventListener("click", function () {
+          send({ type: "calendar", action: "rsvp", calendar: "global", id: event.id, answer: answer });
+        });
+        keys.appendChild(go);
+      }
+    }
+    if (event.may_remove) {
+      const drop = document.createElement("button");
+      drop.type = "button";
+      drop.className = "cal-drop";
+      drop.textContent = "Remove";
+      drop.addEventListener("click", function () {
+        if (!confirm('Take "' + event.title + '" off the calendar?')) return;
+        send({ type: "calendar", action: "remove", calendar: event.calendar, id: event.id });
+      });
+      keys.appendChild(drop);
+    }
+    if (keys.childNodes.length) row.appendChild(keys);
+    return row;
+  }
+
+  function calField(parent, make, wide) {
+    const field = make();
+    if (wide) field.classList.add("cal-wide");
+    parent.appendChild(field);
+    return field;
+  }
+
+  function calSelect(label, choices, picked) {
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", label);
+    select.title = label;
+    for (const choice of choices) {
+      const option = document.createElement("option");
+      option.value = String(choice[0]);
+      option.textContent = choice[1];
+      if (choice[0] === picked) option.selected = true;
+      select.appendChild(option);
+    }
+    return select;
+  }
+
+  /** Putting something on: the day picked, the next whole hour, an hour long. */
+  function calAddForm() {
+    const sheet = document.createElement("form");
+    sheet.className = "cal-form";
+    sheet.appendChild(calSection("Add an event"));
+    sheet.lastChild.classList.add("cal-wide");
+    const title = calField(sheet, function () {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 120;
+      input.placeholder = "What";
+      input.setAttribute("aria-label", "What");
+      input.required = true;
+      return input;
+    }, true);
+    const date = calField(sheet, function () {
+      const input = document.createElement("input");
+      input.type = "date";
+      input.value = calDay;
+      input.setAttribute("aria-label", "Day");
+      input.required = true;
+      return input;
+    });
+    const time = calField(sheet, function () {
+      const input = document.createElement("input");
+      input.type = "time";
+      const next = new Date();
+      next.setMinutes(0, 0, 0);
+      next.setHours(next.getHours() + 1);
+      input.value = pad2(next.getHours()) + ":" + pad2(next.getMinutes());
+      input.setAttribute("aria-label", "Time");
+      input.required = true;
+      return input;
+    });
+    const minutes = calField(sheet, function () {
+      return calSelect("How long", [
+        [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [90, "1½ hours"],
+        [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [1440, "All day"],
+      ], 60);
+    });
+    const remind = calField(sheet, function () {
+      return calSelect("Remind", [
+        [0, "No reminder"], [5, "Remind 5 min before"], [15, "Remind 15 min before"],
+        [30, "Remind 30 min before"], [60, "Remind an hour before"], [1440, "Remind a day before"],
+      ], 15);
+    });
+    const where = calField(sheet, function () {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 80;
+      input.placeholder = "Where (optional)";
+      input.setAttribute("aria-label", "Where");
+      return input;
+    }, !calView.may_post);
+    let which = null;
+    if (calView.may_post) {
+      which = calField(sheet, function () {
+        return calSelect("Whose calendar", [["mine", "My calendar"], ["global", "Everybody's calendar"]], "mine");
+      });
+    }
+    const add = document.createElement("button");
+    add.type = "submit";
+    add.className = "profiles-key profiles-go cal-add";
+    add.textContent = "Add";
+    sheet.appendChild(add);
+    sheet.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const when = new Date(date.value + "T" + time.value);
+      if (!title.value.trim() || !date.value || !time.value || isNaN(when.getTime())) return;
+      send({
+        type: "calendar",
+        action: "add",
+        calendar: which ? which.value : "mine",
+        title: title.value,
+        at: Math.floor(when.getTime() / 1000),
+        minutes: Number(minutes.value),
+        remind: Number(remind.value),
+        where: where.value,
+      });
+      calDay = date.value;
+      const shown = new Date(date.value + "T00:00");
+      calMonth = { y: shown.getFullYear(), m: shown.getMonth() };
+    });
+    return sheet;
+  }
+
+  /** The week ahead, whichever month is on show. */
+  function calUpcoming(events) {
+    const wrap = document.createElement("div");
+    wrap.className = "cal-list";
+    wrap.appendChild(calSection("The week ahead"));
+    const now = Date.now() / 1000;
+    const week = events.filter(function (event) {
+      return event.at + event.minutes * 60 >= now && event.at < now + 7 * 24 * 3600;
+    });
+    if (!week.length) {
+      const empty = document.createElement("p");
+      empty.className = "cal-empty";
+      empty.textContent = "Nothing in the next seven days.";
+      wrap.appendChild(empty);
+      return wrap;
+    }
+    for (const event of week) {
+      const row = calRow(event, true);
+      row.classList.add("cal-brief");
+      row.addEventListener("click", function () {
+        calDay = event.day;
+        const shown = new Date(event.at * 1000);
+        calMonth = { y: shown.getFullYear(), m: shown.getMonth() };
+        drawCalendar();
+      });
+      wrap.appendChild(row);
+    }
+    return wrap;
+  }
+
+  function askBans() {
+    bansWanted = true;
+    send({ type: "bans", action: "open" });
+  }
+
+  function showBans(view) {
+    bansView = view;
+    if (!bansWanted && !windows.has(BANS)) return;
+    if (!windows.has(BANS)) buildBans();
+    drawBans();
+    if (bansWanted) raise(windows.get(BANS));
+    bansWanted = false;
+  }
+
+  function buildBans() {
+    const made = makeWindow({
+      key: BANS,
+      title: "Bans",
+      className: "detail-profiles detail-bans",
+      onClose: function () {
+        bansTicked = new Set();
+        if (bansTimer) {
+          stop(bansTimer);
+          bansTimer = null;
+        }
+      },
+    });
+    opening.set(made.key, { type: "bans", action: "open" });
+
+    const rows = document.createElement("div");
+    rows.className = "profiles-rows bans-rows";
+    made.body.appendChild(rows);
+
+    const foot = document.createElement("div");
+    foot.className = "profiles-foot";
+    const pending = document.createElement("span");
+    pending.className = "profiles-pending";
+    const keys = document.createElement("span");
+    keys.className = "profiles-keys";
+    const whitelist = document.createElement("button");
+    whitelist.type = "button";
+    whitelist.className = "profiles-key";
+    whitelist.textContent = "Whitelist\u2026";
+    whitelist.title = "Opens Server Settings, where the never-ban list and the ban length live.";
+    whitelist.addEventListener("click", function () {
+      askSettings();
+    });
+    const pardon = document.createElement("button");
+    pardon.type = "button";
+    pardon.className = "profiles-key profiles-go";
+    pardon.textContent = "Pardon";
+    pardon.addEventListener("click", function () {
+      if (!bansTicked.size) return;
+      send({ type: "bans", action: "pardon", hosts: Array.from(bansTicked) });
+      bansTicked = new Set();
+    });
+    keys.append(whitelist, pardon);
+    foot.append(pending, keys);
+    made.body.appendChild(foot);
+    made.panel.bans = { rows: rows, pending: pending, pardon: pardon };
+
+    // The table ages while it is open — bans run out, scanners arrive — so
+    // it asks again now and then. Ticks survive a redraw, and `every` is
+    // what lets a desktop swap stop the timer with everything else.
+    if (!bansTimer) {
+      bansTimer = every(10000, function () {
+        if (windows.has(BANS)) send({ type: "bans", action: "open" });
+      });
+    }
+  }
+
+  function drawBansFoot(parts) {
+    const n = bansTicked.size;
+    parts.pending.textContent =
+      n === 0 ? "Tick an address banned in error" : n === 1 ? "1 address ticked" : n + " addresses ticked";
+    parts.pardon.disabled = n === 0;
+  }
+
+  function drawBans() {
+    const panel = windows.get(BANS);
+    const view = bansView;
+    if (!panel || !panel.bans || !view) return;
+    const parts = panel.bans;
+    parts.rows.textContent = "";
+    const wrap = document.createElement("div");
+    wrap.className = "settings-summary";
+
+    const lead = document.createElement("p");
+    lead.className = "settings-lead";
+    const rows = view.rows || [];
+    lead.textContent = !view.enabled
+      ? "Banning is switched off in Server Settings. The table is kept, but nobody is refused."
+      : rows.length === 0
+        ? "Nobody is banned."
+        : rows.length === 1
+          ? "1 address is banned. New bans last " + view.ban_hours + "h."
+          : rows.length + " addresses are banned. New bans last " + view.ban_hours + "h.";
+    wrap.appendChild(lead);
+
+    for (const row of rows) {
+      const line = document.createElement("div");
+      line.className = "settings-change bans-row";
+      const tick = profileBox(bansTicked.has(row.host), false, "host", row.host);
+      tick.classList.add("bans-tick");
+      tick.querySelector("input").addEventListener("change", function (event) {
+        if (event.target.checked) bansTicked.add(row.host);
+        else bansTicked.delete(row.host);
+        drawBansFoot(parts);
+      });
+      const name = document.createElement("span");
+      name.className = "settings-name";
+      name.textContent = row.host;
+      const left = document.createElement("code");
+      left.textContent = row.left + " left";
+      const why = document.createElement("span");
+      why.className = "settings-values";
+      why.textContent = row.url + " matched " + row.pattern;
+      line.append(tick, name, left, why);
+      wrap.appendChild(line);
+    }
+
+    const watched = view.watched || [];
+    if (watched.length) {
+      const head = document.createElement("p");
+      head.className = "settings-lead";
+      head.textContent =
+        "Watched shapes — stored as a pattern once " + view.learn_after + " different addresses ask:";
+      wrap.appendChild(head);
+      for (const shape of watched) {
+        const line = document.createElement("div");
+        line.className = "settings-change";
+        const name = document.createElement("span");
+        name.className = "settings-name";
+        name.textContent = shape.pattern;
+        const count = document.createElement("span");
+        count.className = "settings-when";
+        count.textContent =
+          shape.count + " of " + view.learn_after + " address(es) so far";
+        line.append(name, count);
+        wrap.appendChild(line);
+      }
+    }
+    parts.rows.appendChild(wrap);
+    // A host that was pardoned or expired takes its tick with it.
+    const still = new Set(rows.map(function (r) { return r.host; }));
+    for (const host of Array.from(bansTicked)) {
+      if (!still.has(host)) bansTicked.delete(host);
+    }
+    drawBansFoot(parts);
+  }
+
   // ---- The jukebox ----
   //
   // The room plays, not the window. Everybody standing there hears whatever is
@@ -7765,6 +10277,85 @@ have a description written";
   let tubeReady = false;
   /** Set when a video refuses to be embedded, so the window can say so. */
   let tubeRefused = "";
+  /** The number YouTube gave with its refusal, which says why. */
+  let tubeRefusedCode = 0;
+  /**
+   * Whether this server will fetch a copy of what YouTube refuses. Said in the
+   * hello: off when the operator has named no program to fetch with.
+   */
+  const downloads = { enabled: false };
+  /**
+   * Per player, whether this person may add tracks to it. Said to them alone
+   * when its window opens, because the room's `sound` event is the same for
+   * everybody in the room and this is not.
+   */
+  const soundRights = new Map();
+
+  /**
+   * The entry highlighted in each player's list, by player.
+   *
+   * The highlighted entry is the one the buttons and the handle work. While
+   * the room is on a player the highlight is whatever the room is playing,
+   * and follows it; once it stops, the highlight stays where it was, so the
+   * window opens on the last one highlighted and play starts it again.
+   * Kept in this browser as well, so a reload still knows.
+   */
+  const soundPicked = new Map();
+  const PICKED_STORE = "gom.picked";
+
+  function loadPicked() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(PICKED_STORE) || "null");
+    } catch (e) {
+      // Blocked storage: the highlight is forgotten on a reload, and that is all.
+      saved = null;
+    }
+    if (!saved || typeof saved !== "object") return;
+    for (const key of Object.keys(saved)) {
+      if (Number.isInteger(saved[key]) && saved[key] >= 0) soundPicked.set(key, saved[key]);
+    }
+  }
+  loadPicked();
+
+  /** Highlight an entry, and remember it. */
+  function pick(dbref, index) {
+    const key = String(dbref);
+    if (soundPicked.get(key) === index) return;
+    soundPicked.set(key, index);
+    try {
+      localStorage.setItem(PICKED_STORE, JSON.stringify(Object.fromEntries(soundPicked)));
+    } catch (e) {
+      // Nothing to do.
+    }
+  }
+
+  /**
+   * Which entry is highlighted in this list: the one remembered, if it is
+   * still there and may be played — the last, if the list has grown shorter
+   * than it — and otherwise the first that may.
+   */
+  function pickedIn(dbref, tracks) {
+    let held = soundPicked.get(String(dbref));
+    if (typeof held === "number" && held >= tracks.length) held = tracks.length - 1;
+    if (typeof held === "number" && tracks[held] && !tracks[held].waiting) return held;
+    const first = tracks.findIndex(function (track) {
+      return !track.waiting;
+    });
+    return first >= 0 ? first : null;
+  }
+
+  /** Whether the room is on this player, playing or paused. */
+  function onDeck(dbref) {
+    return (
+      !!heard &&
+      String(heard.dbref) === String(dbref) &&
+      heard.track !== null &&
+      heard.track !== undefined
+    );
+  }
+  /** Per player and video, what the world last said about a copy of it. */
+  const copyNotes = new Map();
   /** The pending "did it actually start?" check. */
   let tubeWatch = null;
 
@@ -7834,15 +10425,37 @@ have a description written";
             });
           }
         },
-        onError: function () {
+        onError: function (event) {
           // An upload can forbid being embedded, and there is nothing to be
-          // done about it — but a player that simply sat there would look
-          // broken rather than refused.
-          tubeRefused = "YouTube will not let that one play outside its own site.";
+          // done about it here — but a player that simply sat there would
+          // look broken rather than refused.
+          tubeRefusedCode = (event && event.data) || 0;
+          tubeRefused = refusalIn(tubeRefusedCode);
           drawSound();
         },
       },
     });
+  }
+
+  /**
+   * What YouTube's refusal means, in words.
+   *
+   * Its player gives a number. 100 is a video that is private or gone, and 2
+   * an address it cannot read; everything else that reaches here — 101 and
+   * 150 above all — is the owner saying "only on YouTube".
+   */
+  function refusalIn(code) {
+    if (code === 100) return "YouTube says that video is private, or not there any more.";
+    if (code === 2) return "YouTube cannot make sense of that link.";
+    return "YouTube will not let that one play outside its own site.";
+  }
+
+  /**
+   * Whether a copy would get round the refusal: not for a video that is gone,
+   * which there is no copy of either.
+   */
+  function copyWouldHelp(code) {
+    return code !== 100 && code !== 2;
   }
 
   /**
@@ -7999,7 +10612,7 @@ have a description written";
       });
       vimeoPlayer.ready().then(function () {
         vimeoReady = true;
-        vimeoPlayer.setCurrentTime(Math.max(0, soundShouldBe())).catch(function () {});
+        seekVimeo(soundShouldBe());
         vimeoPlayer.play().catch(function () {
           needsAClick = true;
           drawSound();
@@ -8008,8 +10621,11 @@ have a description written";
       return;
     }
     if (!vimeoReady) return;
-    if (Math.abs(vimeoAt - should) > 1.5) {
-      vimeoPlayer.setCurrentTime(Math.max(0, should)).catch(function () {});
+    if (
+      Math.abs(vimeoAt - should) > HARD_SEEK_AT &&
+      performance.now() - lastSeekAt >= SEEK_SETTLE_MS
+    ) {
+      seekVimeo(should);
     }
     vimeoPlayer.play().catch(function () {
       needsAClick = true;
@@ -8061,9 +10677,14 @@ have a description written";
     return kindOf(track) === "hls";
   }
 
+  /** A live radio station: ours to play, never ours to seek. */
+  function isRadio(track) {
+    return kindOf(track) === "radio";
+  }
+
   /** Whether there is anything to look at, as opposed to only to hear. */
   function watchable(track) {
-    return !!track && kindOf(track) !== "audio";
+    return !!track && kindOf(track) !== "audio" && !isRadio(track);
   }
 
   /**
@@ -8083,6 +10704,11 @@ have a description written";
       parkScreen();
       return;
     }
+    // Only the player carrying this track is in view. The other two are each
+    // as tall as the screen, so left where they are they sit stacked above
+    // it: the screen showed YouTube's empty black box while our own video
+    // played out of sight below it, and Vimeo's was hidden the same way.
+    showOnly(engineFor(track));
     // Not a window on its way out. `closeWindow` marks one and takes it off
     // the screen a moment later, and for that moment it is still in the
     // document with its hole in it — so the picture went on being drawn over a
@@ -8274,6 +10900,26 @@ have a description written";
     placeScreen();
   }
 
+  /** Which of the three players a track plays in. */
+  function engineFor(track) {
+    if (youtubeId(track)) return tube;
+    if (vimeoId(track)) return vimeoBox;
+    return videoBox;
+  }
+
+  /**
+   * Take every player but this one out of the screen's way.
+   *
+   * With a class (see `.idle` in the stylesheet) rather than `display: none`,
+   * for the reason the screen itself is never hidden that way: a frame that is
+   * not rendered is one some browsers will not play.
+   */
+  function showOnly(engine) {
+    for (const box of [tube, vimeoBox, videoBox]) {
+      if (box) box.classList.toggle("idle", box !== engine);
+    }
+  }
+
   /** Back to the invisible corner. Still rendered — see index.html. */
   function parkScreen() {
     if (!screenBox) return;
@@ -8292,21 +10938,21 @@ have a description written";
     // A live stream is a playlist of pieces rather than a file, and how it is
     // handed to the element depends on the browser — so that path says whether
     // it is ready rather than assuming it.
+    let fresh = false;
     if (isHls(track)) {
       if (!followHls(want)) return;
     } else {
       stopHls();
       if (videoBox.src !== want) {
         videoBox.src = want;
-        videoBox.currentTime = 0;
+        fresh = true;
       }
     }
-    if (Math.abs(videoBox.currentTime - should) > 0.5) {
-      try {
-        videoBox.currentTime = Math.max(0, should);
-      } catch (e) {
-        // Not seekable yet. The next tick of `keepInStep` will try again.
-      }
+    // As the audio element: a new film starts where the room is, and one
+    // already playing is only moved for a real gap, never while it buffers.
+    if (fresh) seekPlayer(videoBox, should);
+    else if (Math.abs(videoBox.currentTime - should) > HARD_SEEK_AT && settled(videoBox)) {
+      seekPlayer(videoBox, should);
     }
     if (videoBox.paused) {
       const started = videoBox.play();
@@ -8329,8 +10975,15 @@ have a description written";
    * `followSound` is written to be run over and over.
    */
   function startWhereWeStand() {
-    const track = playingTrack();
-    if (!track) return;
+    const playing = playingTrack();
+    if (!playing) return;
+    // A link that plays as its copy: the copy is what the world is about to
+    // say, so it is the copy the click is spent on, not YouTube.
+    const track = standIn(playing);
+    if (track !== playing) {
+      startOurs(track);
+      return;
+    }
     if (youtubeId(track)) {
       if (tubePlayer && tubeReady && tubePlayer.playVideo) tubePlayer.playVideo();
       return;
@@ -8385,14 +11038,16 @@ have a description written";
     const showing = tubePlayer.getVideoData ? tubePlayer.getVideoData() : null;
     if (!showing || showing.video_id !== id) {
       tubeRefused = "";
+      tubeRefusedCode = 0;
+      lastSeekAt = performance.now();
       tubePlayer.loadVideoById({ videoId: id, startSeconds: Math.max(0, should) });
       // A new video brings its own captions with it.
       hushCaptions();
       watchTubeStart();
       return;
     }
-    if (Math.abs(tubePlayer.getCurrentTime() - should) > 0.5) {
-      tubePlayer.seekTo(Math.max(0, should), true);
+    if (Math.abs(tubePlayer.getCurrentTime() - should) > HARD_SEEK_AT && tubeSettled()) {
+      seekTube(should);
     }
     tubePlayer.playVideo();
     watchTubeStart();
@@ -8433,10 +11088,40 @@ have a description written";
   /** True while somebody is dragging the handle, so drawing leaves it alone. */
   let scrubbing = false;
 
+  /**
+   * Past this many seconds apart, a listener is put where the room is; under
+   * it, they are caught up by playing a little fast or slow.
+   *
+   * It was half a second, checked on every report from the room. The room's
+   * clock runs on while a player waits for data, so every stall became a gap,
+   * the seek that closed it asked for more data and stalled again, and
+   * somebody on a slow connection heard the track skip over and over.
+   */
+  const HARD_SEEK_AT = 3;
+  /** How long a seek of ours is given to land before another is considered. */
+  const SEEK_SETTLE_MS = 8000;
+  /** When we last moved a player ourselves, on the clock that does not step. */
+  let lastSeekAt = -Infinity;
+
   function hearSound(view) {
     const before = heard;
+    // Where the last report said this track would be by now. A report that
+    // disagrees is the room's own clock moving — somebody dragged the handle,
+    // or something else began — and that is followed at once, whenever the
+    // last seek of ours was.
+    const expected = soundShouldBe();
+    if (
+      !before ||
+      before.dbref !== view.dbref ||
+      before.track !== view.track ||
+      Math.abs((view.at || 0) - expected) > 1
+    ) {
+      lastSeekAt = -Infinity;
+    }
     heard = view;
     heardAt = performance.now();
+    // Whatever the room is on is the highlighted entry, whoever chose it.
+    if (!view.review && typeof view.track === "number") pick(view.dbref, view.track);
     // Something started in this room. Whoever is standing here did not
     // necessarily ask for it, and a noise with no visible way to stop it is
     // worse than no noise — so the controls are put in front of them.
@@ -8481,17 +11166,20 @@ have a description written";
   /**
    * The track this window is about, whether or not anything has started.
    *
-   * Whatever is playing, and failing that the first thing `play` would reach
-   * for — so a window opened on a playlist nobody has touched yet has
-   * something to show a picture of. An approval queue is left out: it is a
+   * Whatever is playing, and failing that the highlighted entry, which is
+   * what `play` would reach for — so a window opened on a playlist nobody
+   * has touched yet has something to show a picture of. An approval queue is left out: it is a
    * list of things to judge one at a time, not a playlist with a next.
    */
   function trackOnDeck() {
     const playing = playingTrack();
     if (playing) return playing;
     if (!heard || heard.review) return null;
+    // The highlighted entry, which is what play would start.
+    const picked = pickedIn(heard.dbref, heard.tracks || []);
+    if (picked !== null) return standIn(heard.tracks[picked]);
     for (const one of heard.tracks || []) {
-      if (!one.waiting) return one;
+      if (!one.waiting) return standIn(one);
     }
     return null;
   }
@@ -8525,6 +11213,12 @@ have a description written";
     const track = playingTrack();
     if (!track || !heard.playing) {
       if (!jukebox.paused) jukebox.pause();
+      // A relay connection is a seat at the station: let it go when nothing
+      // should be heard, and rejoin at the live edge on the next play.
+      if (jukebox.src.indexOf("/radio/") !== -1) {
+        jukebox.removeAttribute("src");
+        jukebox.load();
+      }
       stopVideo();
       stopVimeo();
       stopTube();
@@ -8572,54 +11266,124 @@ have a description written";
     // Compared as the browser resolves it, or a relative `/sound/5` would never
     // equal the absolute address the element reports back.
     const want = new URL(track.src, location.href).href;
-    if (jukebox.src !== want) {
-      jukebox.src = want;
-      seekTo(0);
+    const fresh = jukebox.src !== want;
+    if (fresh) jukebox.src = want;
+    // A live stream has no clock to agree about: wherever the element is IS
+    // now, and a seek would only stall it.
+    if (!isRadio(track)) {
+      const should = soundShouldBe();
+      // A new track starts where the room is. Before anything has loaded,
+      // this is where loading begins rather than a jump anybody hears.
+      if (fresh) seekTo(should);
+      else if (Math.abs(jukebox.currentTime - should) > HARD_SEEK_AT && settled(jukebox)) {
+        seekTo(should);
+      }
     }
-    const should = soundShouldBe();
-    if (Math.abs(jukebox.currentTime - should) > 0.5) seekTo(should);
     if (jukebox.paused) {
       const started = jukebox.play();
       if (started && started.catch) {
         started.catch(function () {
           // Not a failure. A browser will not play sound at somebody who has
-          // not touched the page yet, and one click is the whole cure.
+          // not touched the page yet, and one click is the whole cure — so
+          // say so where they can see it, and take the next click as it.
           needsAClick = true;
           drawSound();
+          if (heard && heard.playing) offerTheControls(heard, null);
         });
       }
     }
   }
 
+  /**
+   * The next thing they do, anywhere, starts what the room is playing.
+   *
+   * A browser that refused to start sound at somebody who had not touched the
+   * page allows it from inside the next press or key, so the press that
+   * raises a window or focuses the box is also the one that lets the room be
+   * heard. Somebody arriving in a room with music on is not asked to find the
+   * play button first.
+   */
+  function hearOnTheNextTouch() {
+    if (!needsAClick || !heard || !heard.playing) return;
+    needsAClick = false;
+    followSound();
+  }
+  bind(document, "pointerdown", hearOnTheNextTouch, true);
+  bind(document, "keydown", hearOnTheNextTouch, true);
+
   /** Seek, and survive a browser that is not ready to be seeked yet. */
   function seekTo(seconds) {
-    const playing = ourPlayer();
-    if (!playing) return;
+    seekPlayer(ourPlayer(), seconds);
+  }
+
+  /** Seek one of our elements, and remember that we did. */
+  function seekPlayer(player, seconds) {
+    if (!player) return;
+    lastSeekAt = performance.now();
     try {
-      playing.currentTime = Math.max(0, seconds);
+      player.currentTime = Math.max(0, seconds);
     } catch (e) {
       // Nothing loaded far enough to seek into. The next report will try again.
     }
   }
 
   /**
+   * Whether one of our elements may be corrected at all right now.
+   *
+   * Not while it is seeking; not while it is playing but starved for data —
+   * it is behind *because* it is waiting, and a seek would only wait again;
+   * and not until the last seek of ours has had time to land.
+   */
+  function settled(player) {
+    if (!player || player.seeking) return false;
+    if (!player.paused && player.readyState < 3) return false;
+    return performance.now() - lastSeekAt >= SEEK_SETTLE_MS;
+  }
+
+  /** The same question of YouTube's player, which says when it is buffering. */
+  function tubeSettled() {
+    if (tubePlayer.getPlayerState && tubePlayer.getPlayerState() === 3) return false;
+    return performance.now() - lastSeekAt >= SEEK_SETTLE_MS;
+  }
+
+  /** Put YouTube's player at a time, and remember that we did. */
+  function seekTube(seconds) {
+    lastSeekAt = performance.now();
+    tubePlayer.seekTo(Math.max(0, seconds), true);
+  }
+
+  /** Put Vimeo's player at a time, and remember that we did. */
+  function seekVimeo(seconds) {
+    lastSeekAt = performance.now();
+    vimeoPlayer.setCurrentTime(Math.max(0, seconds)).catch(function () {});
+  }
+
+  /**
    * Keep this listener with the rest of the room.
    *
    * A hard seek is audible, so it is kept for real divergence — a tab that was
-   * in the background with its timers throttled, or a stall while something
-   * buffered. Anything smaller is nudged by running one per cent fast or slow
-   * until it has caught up, which nobody can hear.
+   * in the background with its timers throttled, or somebody who joined late.
+   * Anything smaller is nudged by running three per cent fast or slow until
+   * it has caught up, which keeps its pitch and which nobody notices. A player
+   * that is waiting for data is left to wait: it is behind because it is
+   * buffering, and seeking would only make it buffer again.
    */
   function keepInStep() {
     if (!heard || !heard.playing) return;
+    // A station is live: everybody hearing it is in step by nature, and the
+    // constant corrections below would fight the stream.
+    if (isRadio(playingTrack())) return;
     // Their player answers in promises, so where it is has to be kept as it is
     // reported rather than asked for when it is wanted. Corrected by seeking,
     // like YouTube and for the same reason.
     const track = playingTrack();
     if (track && vimeoId(track)) {
       if (!vimeoPlayer || !vimeoReady) return;
-      if (Math.abs(vimeoAt - soundShouldBe()) > 1.5) {
-        vimeoPlayer.setCurrentTime(Math.max(0, soundShouldBe())).catch(function () {});
+      if (
+        Math.abs(vimeoAt - soundShouldBe()) > HARD_SEEK_AT &&
+        performance.now() - lastSeekAt >= SEEK_SETTLE_MS
+      ) {
+        seekVimeo(soundShouldBe());
       }
       return;
     }
@@ -8628,8 +11392,11 @@ have a description written";
       // YouTube track is only ever corrected by seeking — and only when it has
       // drifted far enough that a seek is the lesser noise.
       if (!tubePlayer || !tubeReady || !tubePlayer.getCurrentTime) return;
-      if (Math.abs(tubePlayer.getCurrentTime() - soundShouldBe()) > 1.5) {
-        tubePlayer.seekTo(Math.max(0, soundShouldBe()), true);
+      if (
+        Math.abs(tubePlayer.getCurrentTime() - soundShouldBe()) > HARD_SEEK_AT &&
+        tubeSettled()
+      ) {
+        seekTube(soundShouldBe());
       }
       return;
     }
@@ -8637,14 +11404,16 @@ have a description written";
     // it is kept in step exactly as the audio element is — the correction is
     // about the clock, not about whether there is a picture.
     const playing = ourPlayer();
-    if (!playing || playing.paused) return;
+    if (!playing || playing.paused || !settled(playing)) return;
     const drift = playing.currentTime - soundShouldBe();
-    if (Math.abs(drift) > 0.5) {
+    if (Math.abs(drift) > HARD_SEEK_AT) {
       seekTo(soundShouldBe());
       playing.playbackRate = 1;
       return;
     }
-    playing.playbackRate = Math.abs(drift) > 0.1 ? (drift > 0 ? 0.99 : 1.01) : 1;
+    // Twelve hundredths of a second closed per check, which is less than the
+    // band either side of zero: a nudge never overshoots into the opposite one.
+    playing.playbackRate = Math.abs(drift) > 0.15 ? (drift > 0 ? 0.97 : 1.03) : 1;
   }
 
   /**
@@ -8664,6 +11433,12 @@ have a description written";
 
   bind(jukebox, "ended", function () {
     if (!heard) return;
+    // A live stream ending is a hiccup, not a track finishing: try once to
+    // rejoin at the live edge, and failing that, say so and wait for a press.
+    if (isRadio(playingTrack())) {
+      retuneSoon();
+      return;
+    }
     // Said rather than decided. The server ignores a report about a track that
     // is no longer the one playing, so two people finishing together cannot
     // skip two.
@@ -8675,8 +11450,37 @@ have a description written";
     });
   });
 
+  bind(jukebox, "error", function () {
+    if (isRadio(playingTrack())) retuneSoon();
+  });
+
+  /** One quiet try to rejoin a dropped station, then an honest note. */
+  let retuning = null;
+  let stationQuiet = false;
+  function retuneSoon() {
+    if (retuning) return;
+    retuning = after(3000, function () {
+      retuning = null;
+      if (!heard || !heard.playing || !isRadio(playingTrack())) return;
+      jukebox.load();
+      const started = jukebox.play();
+      if (started && started.catch) {
+        started.catch(function () {
+          stationQuiet = true;
+          drawSound();
+        });
+      }
+    });
+  }
+
   /** Once the length is known the bar can be drawn against something. */
   bind(jukebox, "loadedmetadata", drawSound);
+  bind(jukebox, "playing", function () {
+    if (stationQuiet) {
+      stationQuiet = false;
+      drawSound();
+    }
+  });
 
   // Our own element only knows the shape of a picture once it has read enough
   // of the file, so the hole is measured again when it does.
@@ -8728,6 +11532,47 @@ have a description written";
     now.className = "sound-now";
     wrap.appendChild(now);
 
+    // A copy of what YouTube refuses to play here: the offer of one, how the
+    // asking is going, or that there is one already. Built once and only shown
+    // or hidden after, because the window is redrawn four times a second while
+    // something plays, and a button replaced between being pressed and being
+    // let go never hears the click.
+    //
+    // Finding a station is not here: it lives in the player's properties,
+    // beside the text it writes into.
+    const copy = document.createElement("div");
+    copy.className = "sound-copy";
+    copy.hidden = true;
+    const ask = document.createElement("button");
+    ask.type = "button";
+    ask.className = "sound-key sound-small sound-copy-ask";
+    ask.textContent = "Get a copy";
+    ask.title = "Have this server fetch a copy from YouTube and add it to this player";
+    ask.addEventListener("click", function () {
+      if (ask.dataset.track) {
+        const at = Number(ask.dataset.track);
+        const copy = heard && (heard.tracks || [])[at];
+        needsAClick = false;
+        if (copy) startOurs(copy);
+        tellJukebox("play", { track: at });
+        return;
+      }
+      const id = ask.dataset.video;
+      if (!id) return;
+      // Typed on their behalf, so every rule is the command's. Quiet, as
+      // everything the page sends for a click is: a refusal comes back as a
+      // window, and how it is going comes back as a `download` event.
+      send({
+        type: "cmd",
+        line: "@download #" + dbref + "=https://www.youtube.com/watch?v=" + id,
+        quiet: true,
+      });
+    });
+    const told = document.createElement("span");
+    told.className = "sound-copy-said";
+    copy.append(ask, told);
+    wrap.appendChild(copy);
+
     const slider = document.createElement("input");
     slider.type = "range";
     slider.className = "sound-bar";
@@ -8761,6 +11606,12 @@ have a description written";
         // The one gesture that also counts as being asked: a browser that
         // refused to play unprompted will play after this.
         needsAClick = false;
+        // Stopped, Previous and Next walk the highlight and start nothing:
+        // the highlighted entry is what play will play.
+        if ((action === "prev" || action === "next") && !onDeck(dbref)) {
+          stepPick(dbref, action === "next" ? 1 : -1);
+          return;
+        }
         // Started *here*, inside the click, and not only when the room reports
         // back. A browser will not start a video except while it is handling
         // something somebody did, and a round trip to the server is long past
@@ -8768,7 +11619,11 @@ have a description written";
         // the picture sat there. Telling the room is still what decides where
         // the track is; this only opens the door while it is being held.
         if (action === "play") startWhereWeStand();
-        tellJukebox(action);
+        // Play is of the highlighted entry. Everything else works whatever
+        // the room is on, which is the highlighted entry already.
+        const mine = heard && String(heard.dbref) === String(dbref);
+        const picked = mine ? pickedIn(dbref, heard.tracks || []) : null;
+        tellJukebox(action, action === "play" && picked !== null ? { track: picked } : null);
       });
       controls.appendChild(button);
     }
@@ -8776,6 +11631,7 @@ have a description written";
 
     const list = document.createElement("div");
     list.className = "sound-list";
+    list.setAttribute("aria-label", "Playlist");
     wrap.appendChild(list);
 
     // Dragged locally, sent on release. A message per pixel would be a message
@@ -8792,6 +11648,126 @@ have a description written";
     });
 
     return wrap;
+  }
+
+  // ---- Finding a station ----
+  //
+  // In a player's properties rather than in the player: what it does is write
+  // a `radio` line into the player's text, and the properties are where that
+  // text is. What was last found is kept, because adding a station redraws the
+  // properties to show the line it wrote, and a list of stations that vanished
+  // with every Add would have to be searched for again for the second.
+
+  /** The last search, and what the directory said to it. */
+  const stationSearch = { query: "", answer: null };
+
+  /** The search box and what it found, for one player. */
+  function stationTuner(dbref) {
+    const tuner = document.createElement("div");
+    tuner.className = "sound-tuner";
+    tuner.dataset.dbref = dbref;
+    const seek = document.createElement("input");
+    seek.type = "text";
+    seek.className = "sound-tune-ask";
+    seek.placeholder = "Find a station\u2026 jazz, news, 80s";
+    seek.spellcheck = false;
+    seek.value = stationSearch.query;
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "sound-key sound-small";
+    go.textContent = "Search";
+    const askStations = function () {
+      const query = seek.value.trim();
+      if (!query) return;
+      stationSearch.query = query;
+      send({ type: "radio", action: "search", query: query });
+    };
+    go.addEventListener("click", askStations);
+    seek.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") askStations();
+    });
+    const found = document.createElement("div");
+    found.className = "sound-stations";
+    tuner.append(seek, go, found);
+    if (stationSearch.answer) drawStations(found, stationSearch.answer);
+    return tuner;
+  }
+
+  /** What the directory found, into every open station search. */
+  function showStations(message) {
+    stationSearch.answer = message;
+    document.querySelectorAll(".sound-tuner .sound-stations").forEach(function (list) {
+      drawStations(list, message);
+    });
+  }
+
+  function drawStations(list, message) {
+    list.textContent = "";
+    if (message.failed) {
+      const said = document.createElement("p");
+      said.className = "sound-station-note";
+      said.textContent = message.failed;
+      list.appendChild(said);
+      return;
+    }
+    const stations = message.stations || [];
+    if (!stations.length) {
+      const said = document.createElement("p");
+      said.className = "sound-station-note";
+      said.textContent = "Nothing by that name. Try a style of music.";
+      list.appendChild(said);
+      return;
+    }
+    for (const station of stations) {
+      const row = document.createElement("div");
+      row.className = "sound-station";
+      const name = document.createElement("span");
+      name.className = "sound-station-name";
+      name.textContent = station.name;
+      const about = document.createElement("span");
+      about.className = "sound-station-about";
+      about.textContent =
+        station.codec +
+        (station.bitrate ? " " + station.bitrate + "k" : "") +
+        (station.country ? " \u00b7 " + station.country : "");
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "sound-key sound-small";
+      add.textContent = "Add";
+      add.addEventListener("click", function () {
+        const tuner = list.closest(".sound-tuner");
+        if (!tuner) return;
+        const dbref = Number(tuner.dataset.dbref);
+        send({
+          type: "radio",
+          action: "add",
+          dbref: dbref,
+          url: station.url,
+          name: station.name,
+        });
+        // The world tells the room's players itself. The properties are
+        // asked for again, so the text in them is the text with the line.
+        refreshProperties(dbref);
+      });
+      row.append(name, about, add);
+      list.appendChild(row);
+    }
+  }
+
+  /** Properties being drawn again in place rather than opened afresh. */
+  const propertiesRedrawn = new Set();
+
+  /**
+   * Draw a thing's open properties again, from what the world now says.
+   *
+   * After something on the page has changed its text behind the box that
+   * shows it: a box left showing the old text would write it back over the
+   * change the next time somebody left it.
+   */
+  function refreshProperties(dbref) {
+    if (!windows.has("object:properties:" + dbref)) return;
+    propertiesRedrawn.add(String(dbref));
+    send({ type: "properties", dbref: Number(dbref) });
   }
 
   /** Redraw whichever sound windows are open. */
@@ -8818,7 +11794,13 @@ have a description written";
           : "Nothing is waiting to be approved.";
       } else if (needsAClick && mine && heard.playing) {
         now.textContent =
-          "Press play to listen — your browser will not start sound on its own.";
+          "Press play, or click anywhere, to listen — your browser will not start sound on its own.";
+      } else if (mine && track && isRadio(track)) {
+        now.textContent = !heard.playing
+          ? "Paused."
+          : stationQuiet
+            ? "The station has gone quiet \u2014 press play to try again."
+            : "LIVE \u2014 " + (track.name || "radio");
       } else if (mine && track) {
         // The name is gone from here too. It was the same worthless word — the
         // tail of the address — and "Playing watch" said less than nothing.
@@ -8831,6 +11813,11 @@ have a description written";
         now.textContent = "Nothing playing.";
       }
 
+      drawCopy(
+        wrap.querySelector(".sound-copy"),
+        mine && tubeRefused ? copyOffer(wrap.dataset.dbref, tubeNow()) : null
+      );
+
       if (!scrubbing) {
         bar.value = mine && length ? String(Math.round((at / length) * 1000)) : "0";
       }
@@ -8841,6 +11828,100 @@ have a description written";
 
       drawTracks(list, mine ? heard : null);
     });
+  }
+
+  /**
+   * What to say about a copy of a YouTube video this player cannot play.
+   *
+   * That there is one already; or, to somebody who may add tracks here on a
+   * server that can fetch one, how asking for one is going or an offer to.
+   * Nothing at all when a copy would not help — a video that is gone has no
+   * copy either.
+   */
+  function copyOffer(dbref, id) {
+    if (!heard || !id) return null;
+    const tracks = heard.tracks || [];
+    const at = tracks.findIndex(function (track) {
+      return track.from === id;
+    });
+    if (at >= 0) {
+      // Pressing play would only get YouTube's refusal again, so the copy is
+      // offered by name — to anybody here, since anybody here may work a
+      // jukebox. One nobody has approved yet will not play for anybody.
+      if (tracks[at].waiting) return { text: "The copy is waiting for approval.", video: "" };
+      return { text: "", video: "", track: at };
+    }
+    const rights = soundRights.get(String(dbref));
+    if (!downloads.enabled || !rights || !rights.add) return null;
+    if (!copyWouldHelp(tubeRefusedCode)) return null;
+    const note = copyNotes.get(dbref + ":" + id);
+    // On its way: what the world said, and no second offer.
+    if (note && note.state === "going") return { text: note.text, video: "" };
+    // Never asked, or asked and it did not work. What went wrong may have
+    // passed, so the offer is made again beside the reason.
+    return { text: note ? note.text : "", video: id };
+  }
+
+  /** Show or hide the copy line, without rebuilding anything in it. */
+  function drawCopy(copy, offer) {
+    if (!copy) return;
+    copy.hidden = !offer;
+    if (!offer) return;
+    const ask = copy.querySelector(".sound-copy-ask");
+    const told = copy.querySelector(".sound-copy-said");
+    // One button for both: asking for a copy, and playing the one there is.
+    const playing = typeof offer.track === "number";
+    ask.hidden = !offer.video && !playing;
+    ask.dataset.video = offer.video || "";
+    ask.dataset.track = playing ? String(offer.track) : "";
+    const label = playing ? "Play the copy" : "Get a copy";
+    if (ask.textContent !== label) {
+      ask.textContent = label;
+      ask.title = playing
+        ? "Play the copy this server keeps, which plays here"
+        : "Have this server fetch a copy from YouTube and add it to this player";
+    }
+    if (told.textContent !== offer.text) told.textContent = offer.text;
+  }
+
+  /**
+   * What actually plays for a track: itself, or, for a YouTube link with a
+   * copy in the same player, the copy — which is what the world picks when
+   * it is asked to play the link.
+   */
+  function standIn(track) {
+    if (!track || !heard || typeof track.copy !== "number") return track;
+    return (heard.tracks || [])[track.copy] || track;
+  }
+
+  /**
+   * Point our own element at one of this server's files and start it.
+   *
+   * Called inside a click, for a copy the world is about to be asked for. A
+   * browser — a phone's above all — will only start sound while it is handling
+   * something somebody did, and the world's answer arrives after that is over.
+   */
+  function startOurs(track) {
+    const element = watchable(track) ? videoBox : jukebox;
+    if (!element) return;
+    const want = new URL(track.src, location.href).href;
+    if (element.src !== want) element.src = want;
+    const started = element.play();
+    if (started && started.catch) started.catch(function () {});
+  }
+
+  /**
+   * What the world says about a copy somebody asked for.
+   *
+   * Kept by player and video, so a window opened later still knows. Once the
+   * copy is in, the note goes: the track itself says so from then on, and if
+   * it is ever thrown out again the offer should be a fresh one.
+   */
+  function hearOfCopy(message) {
+    const key = message.dbref + ":" + message.video;
+    if (message.state === "kept") copyNotes.delete(key);
+    else copyNotes.set(key, { state: message.state, text: message.text || "" });
+    drawSound();
   }
 
   /**
@@ -8895,9 +11976,50 @@ have a description written";
     return minutes + ":" + (rest < 10 ? "0" : "") + rest;
   }
 
+  /**
+   * What a row in the list is called.
+   *
+   * The name somebody chose — a stored file's, or a station's — and for
+   * anything else the address itself, without its scheme. Never the tail of
+   * the address: for a YouTube link that is the word "watch", and a list of
+   * them read "watch" five times. The address is what was written, and the
+   * one thing that tells two links apart.
+   */
+  function trackLabel(track) {
+    const chosen = (track.dbref !== null && track.dbref !== undefined) || isRadio(track);
+    if (chosen && track.name) return track.name;
+    return String(track.src || "")
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+      .replace(/^www\./i, "");
+  }
+
   function drawTracks(list, view) {
-    list.textContent = "";
     const tracks = (view && view.tracks) || [];
+    const review = !!(view && view.review);
+    const wrap = list.closest(".sound");
+    const dbref = wrap ? wrap.dataset.dbref : "";
+    const rights = soundRights.get(dbref);
+    // Taking an entry out is for somebody who may change the player, and
+    // only where there is more than one to choose between.
+    const may = !review && !!(rights && rights.change) && tracks.length > 1;
+    const picked = review ? null : pickedIn(dbref, tracks);
+
+    // Drawn again only when something in it has changed. This is asked four
+    // times a second while something plays, and a row replaced between the
+    // press and the release of a click never hears the click.
+    const drawn = JSON.stringify([tracks, picked, may, review]);
+    if (list.dataset.drawn === drawn) return;
+    const moved = list.dataset.picked !== String(picked);
+    list.dataset.drawn = drawn;
+    list.dataset.picked = String(picked);
+    const focused = list.contains(document.activeElement);
+    const scrolled = list.scrollTop;
+    list.textContent = "";
+
+    // One entry is the whole list: there is nothing to choose between, and
+    // the window already shows what it is. The queue is always a list,
+    // because judging is done against its rows.
+    list.hidden = !review && tracks.length === 1;
     if (!tracks.length) {
       const empty = document.createElement("p");
       empty.className = "sound-empty";
@@ -8910,19 +12032,36 @@ have a description written";
     tracks.forEach(function (track, index) {
       const row = document.createElement("div");
       row.className = "sound-track";
-      if (index === view.track) row.classList.add("sound-playing");
+      if (index === picked) {
+        row.classList.add("sound-picked");
+        row.setAttribute("aria-current", "true");
+      }
       if (track.waiting) row.classList.add("sound-waiting");
       row.tabIndex = 0;
       row.setAttribute("role", "button");
 
-      // No name on the row. The names came from the address — the last part
-      // of the path — and for a YouTube link that part is the word "watch",
-      // which told nobody anything. Taken out rather than mended, which was
-      // asked for knowing what it costs: one row now looks much like another
-      // until it is playing, and the one playing is marked.
-      //
-      // The approval queue keeps its names below, because a moderator being
-      // asked to allow or destroy a file has to be told which file.
+      // The approval queue names the file and nothing else: deciding whether
+      // a file may stay on this server without being told which file is not
+      // a decision anybody can make.
+      const label = review ? track.name : trackLabel(track);
+      const named = document.createElement("span");
+      named.className = "sound-name";
+      if (review) {
+        named.textContent = track.name;
+      } else {
+        named.textContent = label;
+        named.title = label;
+        if (!isRadio(track) && (track.dbref === null || track.dbref === undefined)) {
+          named.classList.add("sound-address");
+        }
+        if (isRadio(track)) {
+          const live = document.createElement("span");
+          live.className = "sound-live";
+          live.textContent = "radio";
+          named.appendChild(live);
+        }
+      }
+      row.appendChild(named);
       if (track.waiting) {
         const note = document.createElement("span");
         note.className = "sound-note";
@@ -8934,28 +12073,112 @@ have a description written";
         // In the queue everything is waiting — that is what a queue is — and
         // hearing it is the entire job. Anywhere else, a track nobody has
         // approved is not music yet.
-        if (track.waiting && !view.review) return;
+        if (track.waiting && !review) return;
         needsAClick = false;
+        if (!review) pick(dbref, index);
         tellJukebox("play", { track: index });
       };
       row.addEventListener("dblclick", start);
       row.addEventListener("keydown", function (event) {
         if (event.key === "Enter") start();
+        if (review) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          stepPick(dbref, event.key === "ArrowDown" ? 1 : -1);
+        }
       });
 
-      if (view.review) {
+      if (review) {
         row.classList.remove("sound-waiting");
-        // Named here and only here: deciding whether a file may stay on this
-        // server without being told which file is not a decision anybody can
-        // make.
-        const named = document.createElement("span");
-        named.className = "sound-name";
-        named.textContent = track.name;
-        row.insertBefore(named, row.firstChild);
         row.appendChild(judgeButtons(index, track.name));
+      } else {
+        // One click picks it. What that does to the room is `choose`'s.
+        row.addEventListener("click", function () {
+          if (!track.waiting) choose(dbref, index);
+        });
+      }
+
+      // Only what is written in the player's text: a stored file is a thing
+      // of its own, and goes the way things go.
+      const lined = track.dbref === null || track.dbref === undefined;
+      if (may && lined) {
+        const drop = document.createElement("button");
+        drop.type = "button";
+        drop.className = "sound-remove";
+        drop.textContent = "×";
+        drop.title = "Delete";
+        drop.setAttribute("aria-label", "Delete " + label);
+        drop.addEventListener("click", function (event) {
+          event.stopPropagation();
+          if (!confirm('Are you sure you want to delete "' + label + '"?')) return;
+          removeEntry(dbref, index);
+        });
+        drop.addEventListener("dblclick", function (event) {
+          event.stopPropagation();
+        });
+        drop.addEventListener("keydown", function (event) {
+          event.stopPropagation();
+        });
+        row.appendChild(drop);
       }
       list.appendChild(row);
     });
+
+    // Scrolled where it was, unless the highlight has moved — then as far as
+    // it takes to show it, and no further.
+    list.scrollTop = scrolled;
+    const lit = list.querySelector(".sound-picked");
+    if (lit && moved) {
+      if (lit.offsetTop < list.scrollTop) {
+        list.scrollTop = lit.offsetTop;
+      } else if (lit.offsetTop + lit.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = lit.offsetTop + lit.offsetHeight - list.clientHeight;
+      }
+    }
+    if (focused && lit) lit.focus();
+  }
+
+  /**
+   * Highlight an entry somebody picked in the list.
+   *
+   * On a player the room is playing, picking is choosing what plays. Paused,
+   * it waits at its beginning, so the handle is about it. Stopped, it is what
+   * play will start, and nothing is said to the room.
+   */
+  function choose(dbref, index) {
+    pick(dbref, index);
+    if (onDeck(dbref) && heard.track !== index) {
+      needsAClick = false;
+      tellJukebox(heard.playing ? "play" : "pick", { track: index });
+    }
+    followSound();
+    drawSound();
+    fitScreens();
+  }
+
+  /** Move the highlight to the next entry that may be played, either way. */
+  function stepPick(dbref, step) {
+    if (!heard || String(heard.dbref) !== String(dbref)) return;
+    const tracks = heard.tracks || [];
+    const at = pickedIn(dbref, tracks);
+    if (at === null) return;
+    for (let next = at + step; next >= 0 && next < tracks.length; next += step) {
+      if (!tracks[next].waiting) {
+        choose(dbref, next);
+        return;
+      }
+    }
+  }
+
+  /** Take one entry out of a player's list, once somebody has said yes. */
+  function removeEntry(dbref, index) {
+    send({ type: "radio", action: "remove", dbref: Number(dbref), tracks: [index] });
+    // The highlight stays on the entry it was on, which moves up one when
+    // the one taken out was above it.
+    const held = soundPicked.get(String(dbref));
+    if (typeof held === "number" && held > index) pick(dbref, held - 1);
+    // The text has changed behind any properties open on it.
+    refreshProperties(dbref);
   }
 
   // The bar has to move while a track plays, and nothing else would move it:
@@ -9068,6 +12291,27 @@ have a description written";
     return view.name + ". " + said;
   }
 
+  /**
+   * The labels for one edge of a board, cut to the tracks it has.
+   *
+   * The server has already refused anything longer than a letter or two; this
+   * only keeps a script that said nine letters for eight columns from putting
+   * the ninth in the gutter.
+   */
+  function edgeLabels(given, tracks) {
+    return (Array.isArray(given) ? given : []).slice(0, tracks).map(String);
+  }
+
+  function edgeLabel(text, className) {
+    const label = document.createElement("span");
+    label.className = "panel-edge " + className;
+    label.textContent = text;
+    // For the eye. The squares say what they are to a screen reader, and a
+    // row of single letters read out between them would say nothing.
+    label.setAttribute("aria-hidden", "true");
+    return label;
+  }
+
   function openPanel(view) {
     const chosen = new Set();
 
@@ -9108,9 +12352,46 @@ have a description written";
     // A fixed number to a row, when the script asked for one. A gallery wants
     // as many as fit; a board is eight columns however wide the window is, or
     // it is not a board.
+    let edges = null;
     if (view.columns) {
       items.classList.add("panel-grid");
-      items.style.gridTemplateColumns = "repeat(" + view.columns + ", 1fr)";
+      // `minmax(0, 1fr)` rather than `1fr`: a bare `1fr` track keeps a
+      // content-sized minimum, which holds the board a few pixels wider than
+      // the height it is sized to and leaves it scrolling by that much. Let
+      // the tracks shrink and the aspect-ratio below settles the width.
+      // Its true shape, so the stylesheet can size the whole board to fit the
+      // height it is given rather than to however wide the window happens to
+      // be: an eight-by-eight board made as wide as a long read-out would be
+      // is a board taller than the screen. The cells stay square because the
+      // grid wears the columns-to-rows ratio.
+      const count = (view.items || []).length;
+      const rows = Math.max(1, Math.ceil(count / view.columns));
+      // The coordinates of a board, when the script gave them: letters along
+      // the bottom, one to a column, and numbers down the left, one to a row.
+      // They get narrow tracks of their own, fixed in size, so the cells keep
+      // their size and the labels keep theirs — a label in a cell-sized track
+      // would be either enormous or lost in a field of its own ground.
+      //
+      // On a square board the two strips are equal and the cells stay square.
+      // A strip on one axis only is balanced by the stylesheet with the same
+      // room split across the other, which is what the two classes are for.
+      edges = {
+        across: edgeLabels(view.across, view.columns),
+        down: edgeLabels(view.down, rows),
+        rows: rows,
+      };
+      const lead = edges.down.length ? "var(--panel-edge) " : "";
+      items.style.gridTemplateColumns =
+        lead + "repeat(" + view.columns + ", minmax(0, 1fr))";
+      if (edges.across.length || edges.down.length) {
+        items.classList.add("panel-edged");
+        if (!edges.down.length) items.classList.add("panel-edged-across");
+        if (!edges.across.length) items.classList.add("panel-edged-down");
+        items.style.gridTemplateRows =
+          "repeat(" + rows + ", minmax(0, 1fr))" +
+          (edges.across.length ? " var(--panel-edge)" : "");
+      }
+      items.style.aspectRatio = view.columns + " / " + rows;
     }
     // Round things are a board of counters rather than a list of boxes, and
     // the colour behind them belongs to the items alone: the buttons keep the
@@ -9204,7 +12485,77 @@ have a description written";
 
       items.appendChild(cell);
     }
+    // The edge labels, placed by hand into their own tracks: the cells flow
+    // around anything already placed, so they stay the first children and
+    // fill the board in the order the script added them. After the cells
+    // rather than before, so everything that walks the children for squares
+    // meets the squares first.
+    if (edges) {
+      edges.down.forEach(function (text, i) {
+        const label = edgeLabel(text, "panel-edge-down");
+        label.style.gridRow = String(i + 1);
+        label.style.gridColumn = "1";
+        items.appendChild(label);
+      });
+      edges.across.forEach(function (text, i) {
+        const label = edgeLabel(text, "panel-edge-across");
+        label.style.gridRow = String(edges.rows + 1);
+        label.style.gridColumn = String(i + 1 + (edges.down.length ? 1 : 0));
+        items.appendChild(label);
+      });
+    }
     made.body.appendChild(items);
+
+    // Who is playing, as the pieces they play with: a disc the colour of
+    // theirs on the board, the count written on it, the name beside it. A
+    // line of text said the same — "Black: Ada 2 · White: Bob 2" — and said
+    // it word first, which is the one order nobody reads a score in. The
+    // players sit well apart, so two of them read as two things and not as
+    // one sentence.
+    if (view.tally && view.tally.length) {
+      const tally = document.createElement("div");
+      tally.className = "panel-tally";
+      if (view.shape === "round") tally.classList.add("panel-tally-round");
+      for (const entry of view.tally) {
+        const seat = document.createElement("span");
+        seat.className = "panel-tally-seat";
+        const piece = document.createElement("span");
+        piece.className = "panel-tally-piece";
+        const colour = colourClass("panel-colour-", entry.colour);
+        if (colour) piece.classList.add("panel-coloured", colour);
+        piece.textContent = entry.count || "";
+        // Said as the colour and the count, so a screen reader hears "black
+        // 2 Ada" where a sighted player sees it.
+        piece.setAttribute("role", "img");
+        piece.setAttribute(
+          "aria-label",
+          [entry.colour, entry.count].filter(Boolean).join(" ")
+        );
+        const name = document.createElement("span");
+        name.className = "panel-tally-name";
+        name.textContent = entry.label;
+        seat.append(piece, name);
+        tally.appendChild(seat);
+      }
+      made.body.appendChild(tally);
+    }
+
+    // What is going on, under what it is going on in: whose turn, who is
+    // playing, the score. Wrapped to the width of the board above it rather
+    // than widening the window, which is what a title did with it — cut it
+    // short to fit the bar, so "Ada (black) to play" lost its end.
+    if (view.status && view.status.length) {
+      const status = document.createElement("div");
+      status.className = "panel-status";
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      for (const said of view.status) {
+        const line = document.createElement("p");
+        line.textContent = said;
+        status.appendChild(line);
+      }
+      made.body.appendChild(status);
+    }
 
     const buttons = document.createElement("div");
     buttons.className = "panel-buttons";
@@ -9375,6 +12726,13 @@ have a description written";
     if (view.may_change_password) {
       wrap.appendChild(heading2("Password"));
       wrap.appendChild(passwordForm());
+    }
+
+    // A media player's station search, for whoever may change what it plays,
+    // just above the text that Add writes into.
+    if (view.may_tune) {
+      wrap.appendChild(heading2("Music search"));
+      wrap.appendChild(stationTuner(view.dbref));
     }
 
     if (view.attributes && view.attributes.length) {
@@ -9695,6 +13053,8 @@ have a description written";
   function dragBy(handle, panel, surfaces, onMoved, onGrab, refuse) {
     let from = null;
     handle.addEventListener("pointerdown", function (event) {
+      // On a phone everything is where the section puts it, full size.
+      if (phone) return;
       if (event.target.closest("button, input, select, textarea, a, label")) return;
       if (surfaces && !event.target.matches(surfaces)) return;
       // Asked before anything is grabbed rather than after something has been
@@ -9759,18 +13119,91 @@ have a description written";
     const lines = typed.split("\n").filter(function (line) {
       return line.trim() !== "";
     });
+    // A reply is the first line sent, and only that one: the rest of a paste
+    // is not all answers to the same thing.
+    let answering = replyTo;
     for (const line of lines) {
-      if (!send({ type: "cmd", line: line })) {
-        write("Not connected.", "error");
+      const message = { type: "cmd", line: line };
+      if (answering !== null) {
+        message.reply_to = answering;
+        answering = null;
+      }
+      if (!send(message)) {
+        // Only when it cannot even be kept for later: the connection has been
+        // gone so long that a great deal is already waiting, or this one is
+        // too large to send at all.
+        write("That could not be sent. Try again in a moment.", "error");
         return;
       }
     }
+    disarmReply();
 
     history.push(typed);
     historyAt = history.length;
+    draft = "";
     input.value = "";
     growInput();
   });
+
+  /**
+   * Move through the commands already sent, `step` at a time: back is -1.
+   *
+   * Leaving the line being written keeps it in `draft`, and coming forward
+   * past the newest command puts it back, so walking back to look at
+   * something costs nothing that was typed. Past either end it stays where it
+   * is.
+   */
+  function recall(step) {
+    const to = Math.max(0, Math.min(historyAt + step, history.length));
+    if (to === historyAt) return;
+    if (historyAt === history.length) draft = input.value;
+    historyAt = to;
+    // Setting the value leaves the cursor at its end, which is where a shell
+    // leaves it too: the next key typed adds to the command.
+    input.value = to === history.length ? draft : history[to];
+    growInput();
+  }
+
+  /**
+   * The letter of a keystroke made with Ctrl and nothing else, or "".
+   *
+   * Shift, Alt and Meta rule it out: Ctrl+Shift+P is a private window in
+   * Firefox, Ctrl+Alt is AltGr on a good many keyboards, and Cmd+P is how a
+   * Mac prints. The letter is the one printed on the key where the layout has
+   * Latin letters, and otherwise the key in that place on an American
+   * keyboard, which is the key the browser's own Ctrl shortcuts use on a
+   * Russian or Greek keyboard too.
+   */
+  function controlLetter(event) {
+    if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return "";
+    if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase();
+    const key = /^Key([A-Z])$/.exec(event.code || "");
+    return key ? key[1].toLowerCase() : "";
+  }
+
+  /**
+   * Ctrl+U: take away everything before the cursor, and a selection with it.
+   *
+   * Through the browser's own editing, so Ctrl+Z puts it back. A long command
+   * lost to one stray keystroke should cost one more to get it back. The
+   * fallback is for a browser that will not edit a box that way; it fires the
+   * `input` event itself so the box still shrinks.
+   */
+  function eraseBeforeCursor() {
+    const end = input.selectionEnd;
+    if (end === 0) return;
+    input.setSelectionRange(0, end);
+    let done = false;
+    try {
+      done = document.execCommand("delete");
+    } catch (e) {
+      done = false;
+    }
+    if (!done) {
+      input.setRangeText("", 0, end, "start");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
 
   bind(input, "keydown", function (event) {
     // Enter sends and Shift+Enter makes a line, which is what every chat
@@ -9780,20 +13213,31 @@ have a description written";
       form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit"));
       return;
     }
+    // A shell's keys, which are not rebindable and not about where the cursor
+    // is. Ctrl+P and Ctrl+N walk the history from anywhere in the box, and
+    // Ctrl+U takes away what is before the cursor. Each is the browser's for
+    // something else as well (printing, a new window, the page's source). In
+    // the typing box they are these instead, and a browser that will not let
+    // go of one (Chrome keeps Ctrl+N for itself) never sends it here at all.
+    // They are taken even when there is nothing to do, so that Ctrl+P with no
+    // history yet does not print the page instead.
+    const letter = controlLetter(event);
+    if (letter === "p" || letter === "n" || letter === "u") {
+      event.preventDefault();
+      if (letter === "u") eraseBeforeCursor();
+      else recall(letter === "p" ? -1 : 1);
+      return;
+    }
     // The arrows belong to the text first and to the history second. In a box
     // that holds two lines, Up means "the line above" whenever there is one —
     // so history is only reached from the top of what has been typed, which is
     // where somebody pressing Up for an old command already is.
     if (bound(event, "history-back") && historyAt > 0 && atEdge(input, "start")) {
       event.preventDefault();
-      historyAt -= 1;
-      input.value = history[historyAt];
-      growInput();
-    } else if (bound(event, "history-forward") && atEdge(input, "end")) {
+      recall(-1);
+    } else if (bound(event, "history-forward") && historyAt < history.length && atEdge(input, "end")) {
       event.preventDefault();
-      historyAt = Math.min(historyAt + 1, history.length);
-      input.value = historyAt === history.length ? "" : history[historyAt];
-      growInput();
+      recall(1);
     } else if (bound(event, "catch-up") && !following && atEdge(input, "end")) {
       // The same bargain the arrows make: the key belongs to the text first.
       // End on its default binding means "the end of this line" to anybody
@@ -9802,6 +13246,16 @@ have a description written";
       event.preventDefault();
       catchUp();
     }
+  });
+
+  // On a phone, Enter sends — whatever the keyboard calls it. Some on-screen
+  // keyboards never send a key called Enter at all, only the line break it
+  // would have typed, and that reaches here rather than the handler above.
+  bind(input, "beforeinput", function (event) {
+    if (!phone) return;
+    if (event.inputType !== "insertLineBreak" && event.inputType !== "insertParagraph") return;
+    event.preventDefault();
+    form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit"));
   });
 
   // The two that work from anywhere, because the thing they do is not about
@@ -9842,6 +13296,15 @@ have a description written";
    */
   const MOST_INPUT_LINES = 4;
   function growInput() {
+    // On a phone it is one line that scrolls sideways, whatever is in it:
+    // every line the box takes is a line the log does not get.
+    if (phone) {
+      if (Number(input.rows) !== 1) {
+        input.rows = 1;
+        measureInput();
+      }
+      return;
+    }
     const lines = Math.min(
       MOST_INPUT_LINES,
       Math.max(2, input.value.split("\n").length)
@@ -10051,7 +13514,10 @@ have a description written";
       event.preventDefault();
     });
     cell.addEventListener("click", function () {
-      insertAtCaret(glyph);
+      // Into the command line, unless the picker was opened for something
+      // else — a reaction on a line — which said where its glyph should go.
+      if (pickWith) pickWith(glyph);
+      else insertAtCaret(glyph);
       rememberEmoji(glyph);
     });
     cell.addEventListener("focus", function () {
@@ -10341,7 +13807,11 @@ have a description written";
    * the word "Fetching" was placed as though that were all it would ever hold,
    * and then grew a couple of hundred pixels downward off the bottom edge.
    */
-  function placePicker(panel) {
+  function placePicker(panel, at) {
+    if (at) {
+      floatAt(panel, at.x, at.y, false);
+      return;
+    }
     const box = emojiButton.getBoundingClientRect();
     floatAt(panel, box.right, box.top, true);
   }
@@ -10379,15 +13849,35 @@ have a description written";
       closeMenu();
       return;
     }
+    openPicker(null, null);
+  }
+
+  /**
+   * Where a glyph picked from the panel goes, while the panel was opened for
+   * something other than the command line. Cleared when it closes.
+   */
+  let pickWith = null;
+
+  /**
+   * Open the picker.
+   *
+   * With nothing to pick for, a glyph goes into the command line at the
+   * caret, which is what the button beside the box does. Given `onPick` it
+   * goes there instead — a reaction on a line — and the panel is hung at `at`
+   * rather than over the button.
+   */
+  function openPicker(onPick, at) {
     closeMenu();
     // Where the cursor is *now*, before anything else happens: this is what an
     // insertion is measured from, and by the time the panel is up the answer
     // may be the search box.
     caretAt = { start: input.selectionStart, end: input.selectionEnd };
+    pickWith = onPick || null;
 
     const panel = buildPicker();
-    emojiButton.setAttribute("aria-expanded", "true");
+    if (!onPick) emojiButton.setAttribute("aria-expanded", "true");
     menuClosed = function (gone) {
+      pickWith = null;
       emojiButton.setAttribute("aria-expanded", "false");
       // Only if the picker had the cursor. Closing because the desktop is
       // being replaced, or because somebody clicked a window across the room,
@@ -10408,7 +13898,7 @@ have a description written";
     // this belongs to is the last thing before the bottom of the screen in the
     // arrangement it opens in — a panel hung below it would be clamped straight
     // back up over the very box it is for.
-    placePicker(panel);
+    placePicker(panel, at);
 
     if (!emojiTable) {
       panel.querySelector(".picker-empty").textContent = "Fetching…";
@@ -10432,7 +13922,7 @@ have a description written";
         // to the cursor, and the button stayed lit after the panel had gone.
         // Redrawing in place can do neither.
         panel.draw();
-        placePicker(panel);
+        placePicker(panel, at);
       });
     }
   }
@@ -10515,6 +14005,28 @@ have a description written";
    * scrollback — the same element goes on holding it, so a swap keeps every
    * line that has been said, which is more than a reload manages.
    */
+  /**
+   * What this desktop is looking at, as the plain messages that drew it: what
+   * a desktop taking over — swapped in, or after a reload — needs to draw the
+   * same. In the order the windows were opened, which is the order `windows`
+   * holds them in and the order they go back up in.
+   */
+  function snapshot() {
+    const open = [];
+    windows.forEach(function (panel, key) {
+      const message = opening.get(key);
+      if (!message) return;
+      const body = panel.querySelector(".detail-body");
+      open.push({
+        message: message,
+        typed: typedIn(panel),
+        scrolled: body ? body.scrollTop : 0,
+        front: panel.classList.contains("window-active"),
+      });
+    });
+    return { last: last, open: open };
+  }
+
   function detach() {
     // A desktop being replaced takes its sound with it; the next one makes
     // its own when somebody next presses something.
@@ -10533,20 +14045,8 @@ have a description written";
     timers.length = 0;
 
     // Gathered before anything is taken down, because taking it down is what
-    // makes it unreadable. In the order they were opened, which is the order
-    // `windows` holds them in and the order they go back up in.
-    const open = [];
-    windows.forEach(function (panel, key) {
-      const message = opening.get(key);
-      if (!message) return;
-      const body = panel.querySelector(".detail-body");
-      open.push({
-        message: message,
-        typed: typedIn(panel),
-        scrolled: body ? body.scrollTop : 0,
-        front: panel.classList.contains("window-active"),
-      });
-    });
+    // makes it unreadable.
+    const saved = snapshot();
 
     // Windows live on the body rather than inside anything this desktop owns,
     // so they have to be taken down by name. Removed rather than closed: a
@@ -10583,8 +14083,11 @@ have a description written";
     icons.textContent = "";
     mapPanel.textContent = "";
     shortcutBar.textContent = "";
+    // The tabs are this desktop's, and so is the page being in phone mode:
+    // the next one decides for itself.
+    phoneLeave();
 
-    return { last: last, open: open };
+    return saved;
   }
 
   /** Draw what a desktop before this one was looking at. */
@@ -10600,6 +14103,9 @@ have a description written";
     // the path that opened it the first time and there is no second way to
     // build one that could drift from the first.
     let front = null;
+    // Nobody asked for these just now, so none of them moves a phone to
+    // another section.
+    restoring = true;
     state.open.forEach(function (one) {
       receive(one.message);
       const panel = windows.get(lastOpened);
@@ -10609,9 +14115,719 @@ have a description written";
       if (body && one.scrolled) body.scrollTop = one.scrolled;
       if (one.front) front = panel;
     });
+    restoring = false;
     // Whatever was on top goes back on top, after everything else is up.
     if (front) raise(front);
   }
+
+  // ---- On a phone ----
+  //
+  // A phone has room for one thing at a time, so it gets four sections and a
+  // row of tabs across the top: the text and the box you type into, the
+  // room's things, the things on every desktop, and the map. Each section is
+  // the whole screen under the tabs. Tapping a tab, or swiping sideways,
+  // moves between them.
+  //
+  // Everything else is the desktop as it is. The icons, windows and menus
+  // are the same elements drawn by the same code; what changes is where the
+  // stylesheet puts them (everything under `html.phone`), that nothing can be
+  // dragged about, and that two taps count as a double-click. The state this
+  // reads during start-up is declared at the top of this function, under
+  // "On a phone: the state".
+
+  /** When the page is a phone: narrow, or a phone held on its side. */
+  const PHONE = "(max-width: 700px), (pointer: coarse) and (max-height: 500px)";
+  const TABS = [
+    ["text", "Text"],
+    ["desktop", "Desktop"],
+    ["applications", "Applications"],
+    ["modules", "Modules"],
+  ];
+  /**
+   * The section and the look, kept in this browser alone. The desktop's own
+   * layout is copied to the character, and a phone's choices are not the
+   * ones anybody wants waiting for them at a computer.
+   */
+  const PHONE_STORE = "gom-phone";
+  /** How long two taps may be apart, and how far, to be one double-tap. */
+  const TAP_GAP_MS = 350;
+  const TAP_REACH = 24;
+  /** How far and how fast a finger has to go sideways to change section. */
+  const SWIPE_DISTANCE = 60;
+  const SWIPE_MS = 600;
+  /** The smallest and largest the log's text may be pinched to. */
+  const PHONE_TEXT_LEAST = 7;
+  const PHONE_TEXT_MOST = 22;
+  /** How much of the screen has to be covered to count as the keyboard. */
+  const PHONE_KEYBOARD = 150;
+
+  const phoneQuery = window.matchMedia(PHONE);
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+  /** The "New text" pill's timer, so a burst keeps one pill up. */
+  let pillTimer = null;
+  let slideTimer = null;
+  /** A finger on the glass, from where and when. */
+  let touchFrom = null;
+  /** The last tap, for telling whether the next one makes it a double. */
+  let lastTap = null;
+  /** When a double-tap was last turned into a double-click. */
+  let tappedTwiceAt = 0;
+
+  function loadPhone() {
+    try {
+      const kept = JSON.parse(localStorage.getItem(PHONE_STORE) || "null");
+      if (!kept) return;
+      if (TABS.some(function (pair) { return pair[0] === kept.tab; })) phoneTab = kept.tab;
+      if (kept.look === "dark" || kept.look === "light") phoneLook = kept.look;
+      if (typeof kept.text === "number") phoneTextSize = textSize(kept.text);
+      if (typeof kept.folded === "boolean") phoneFolded = kept.folded;
+    } catch (e) {
+      // Storage blocked: the phone starts on Text, following its own look.
+    }
+  }
+
+  function savePhone() {
+    try {
+      localStorage.setItem(
+        PHONE_STORE,
+        JSON.stringify({ tab: phoneTab, look: phoneLook, text: phoneTextSize, folded: phoneFolded })
+      );
+    } catch (e) {
+      // Nothing to do.
+    }
+  }
+
+  /** Dark or light: what was chosen, or what the phone itself is set to. */
+  function currentLook() {
+    if (phoneLook) return phoneLook;
+    return darkQuery.matches ? "dark" : "light";
+  }
+
+  /** The tabs, the pill and the look switch. Hidden unless on a phone. */
+  function buildTabs() {
+    const nav = document.createElement("nav");
+    nav.id = "phone-tabs";
+    nav.setAttribute("role", "tablist");
+    nav.setAttribute("aria-label", "Sections");
+    const buttons = {};
+    let dot = null;
+    let count = null;
+    for (const pair of TABS) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "tab");
+      button.dataset.tab = pair[0];
+      const label = document.createElement("span");
+      label.textContent = pair[1];
+      button.appendChild(label);
+      if (pair[0] === "text") {
+        dot = document.createElement("span");
+        dot.className = "phone-dot";
+        dot.hidden = true;
+        button.appendChild(dot);
+      }
+      if (pair[0] === "applications") {
+        count = document.createElement("span");
+        count.className = "phone-count";
+        count.hidden = true;
+        button.appendChild(count);
+      }
+      button.addEventListener("click", function () {
+        showTab(pair[0]);
+      });
+      nav.appendChild(button);
+      buttons[pair[0]] = button;
+    }
+    // The arrow keys between tabs, as a tab list is expected to do.
+    nav.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      step(event.key === "ArrowRight" ? 1 : -1);
+      buttons[phoneTab].focus();
+    });
+
+    // Said once, for a few seconds, over whichever section is showing.
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.id = "phone-news";
+    pill.hidden = true;
+    const pillLabel = document.createElement("strong");
+    pillLabel.textContent = "New text";
+    const pillText = document.createElement("span");
+    pill.append(pillLabel, pillText);
+    pill.addEventListener("click", function () {
+      showTab("text");
+    });
+
+    // Dark or light, at the top of the Applications section.
+    const look = document.createElement("div");
+    look.id = "phone-look";
+    const lookLabel = document.createElement("span");
+    lookLabel.textContent = "On every desktop";
+    const group = document.createElement("div");
+    group.className = "phone-look-group";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", "Appearance");
+    const choices = {};
+    for (const pair of [["dark", "Dark"], ["light", "Light"]]) {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.setAttribute("role", "radio");
+      choice.textContent = pair[1];
+      choice.addEventListener("click", function () {
+        phoneLook = pair[0];
+        savePhone();
+        phoneLayout();
+      });
+      group.appendChild(choice);
+      choices[pair[0]] = choice;
+    }
+    look.append(lookLabel, group);
+
+    // The ☰, in the top corner all the time: a tap folds the tabs away and
+    // gives their height to the section, another opens them out again. The
+    // keyboard coming up folds them by itself.
+    const menu = document.createElement("button");
+    menu.type = "button";
+    menu.id = "phone-menu";
+    menu.setAttribute("aria-label", "Sections");
+    menu.setAttribute("aria-controls", "phone-tabs");
+    menu.setAttribute("aria-expanded", "false");
+    for (let bar = 0; bar < 3; bar++) menu.appendChild(document.createElement("span"));
+    // Pressed without taking the cursor out of the line being typed into:
+    // that would put the keyboard away, and the reason for the button with
+    // it. A finger's tap is answered here and goes no further, which also
+    // spares it the click that would answer it a second time.
+    menu.addEventListener("mousedown", function (event) {
+      event.preventDefault();
+    });
+    menu.addEventListener("touchend", function (event) {
+      event.preventDefault();
+      foldTabs();
+    });
+    menu.addEventListener("click", function () {
+      foldTabs();
+    });
+
+    desktop.prepend(nav);
+    desktop.append(menu, pill, look);
+    tabRow = { nav, buttons, dot, count, menu, pill, pillText, look, choices };
+  }
+
+  /**
+   * The ☰ pressed: fold the tabs away, or open them out again.
+   *
+   * Remembered, unless it is the keyboard that has them folded. That fold is
+   * the keyboard's and goes when it goes, so a tap in the meantime opens them
+   * only for now, and choosing a section folds them back.
+   */
+  function foldTabs() {
+    const folded = document.documentElement.classList.contains("phone-folded");
+    if (keyboardUp) {
+      tabsOpen = folded;
+    } else {
+      phoneFolded = !folded;
+      tabsOpen = false;
+      savePhone();
+    }
+    drawFold();
+  }
+
+  /** Folded or not, from the three things that decide it. */
+  function drawFold() {
+    const folded = phone && (phoneFolded || keyboardUp) && !tabsOpen;
+    document.documentElement.classList.toggle("phone-folded", folded);
+    if (!tabRow) return;
+    tabRow.menu.setAttribute("aria-expanded", folded ? "false" : "true");
+    tabRow.menu.title = folded ? "Show the sections" : "Hide the sections";
+  }
+
+  /** Into or out of phone mode, as the screen says. */
+  function phoneCheck() {
+    const wanted = phoneQuery.matches;
+    if (wanted === phone) return;
+    phone = wanted;
+    const root = document.documentElement;
+    root.classList.toggle("phone", phone);
+    closeMenu();
+    if (phone) {
+      // The keyboard's Enter says what it does. It already sends.
+      input.setAttribute("enterkeyhint", "send");
+      // One line that scrolls sideways rather than wrapping onto a second.
+      input.setAttribute("wrap", "off");
+    } else {
+      input.removeAttribute("enterkeyhint");
+      input.removeAttribute("wrap");
+      delete root.dataset.tab;
+      delete root.dataset.slide;
+      root.classList.remove("phone-folded");
+    }
+    growInput();
+    applyGeometry();
+    fitKeyboard();
+    if (!phone) {
+      // Back at a computer: its screen is the one that lays the room out.
+      screenSaid = "";
+      tellScreen();
+    }
+  }
+
+  /**
+   * The one arrangement a phone has, in place of `applyGeometry`'s three.
+   *
+   * Nothing saved is changed: the pinned or floating window, the carried-off
+   * map and the theme are all still there for the next time this is a
+   * computer. Only what is on the page is put back to where the stylesheet
+   * wants it.
+   */
+  function phoneLayout() {
+    const root = document.documentElement;
+    // The desktop's own two themes, so every window and control is drawn the
+    // way that theme already draws it: the default for dark, paper for light.
+    root.dataset.theme = currentLook() === "light" ? "paper" : "aqua";
+    root.dataset.tab = phoneTab;
+    root.style.setProperty("--phone-text", phoneTextSize + "px");
+    desktop.classList.remove("text-pinned", "text-floating", "map-pinned", "text-minimized");
+    textwindow.classList.remove("minimized");
+    place(textwindow, null);
+    place(mapPanel, null);
+    place(form, null);
+    textwindow.style.width = "";
+    textwindow.style.height = "";
+    form.style.width = "";
+    desktop.style.removeProperty("--text-height");
+    desktop.style.removeProperty("--text-width");
+    measureInput();
+    refitFaces();
+    drawTabs();
+    drawFold();
+  }
+
+  /** Which tab is lit, and which look is ticked. */
+  function drawTabs() {
+    if (!tabRow) return;
+    for (const pair of TABS) {
+      const button = tabRow.buttons[pair[0]];
+      const on = pair[0] === phoneTab;
+      button.setAttribute("aria-selected", on ? "true" : "false");
+      button.tabIndex = on ? 0 : -1;
+    }
+    const look = currentLook();
+    for (const name of ["dark", "light"]) {
+      tabRow.choices[name].setAttribute("aria-checked", name === look ? "true" : "false");
+    }
+  }
+
+  /** Show one section, sliding in from the side it is on. */
+  function showTab(tab) {
+    if (!TABS.some(function (pair) { return pair[0] === tab; })) return;
+    const from = TABS.findIndex(function (pair) { return pair[0] === phoneTab; });
+    const to = TABS.findIndex(function (pair) { return pair[0] === tab; });
+    // A list open over one section does not follow to the next, and tabs
+    // opened out over the keyboard have done their job.
+    closeMenu();
+    tabsOpen = false;
+    drawFold();
+    // The line you type into is only on Text, so leaving it puts the
+    // keyboard away rather than leaving it up over nothing.
+    if (tab !== "text" && document.activeElement === input) input.blur();
+    if (tab === "text") hideNewText(true);
+    if (tab === phoneTab) {
+      drawTabs();
+      return;
+    }
+    phoneTab = tab;
+    savePhone();
+    const root = document.documentElement;
+    root.dataset.tab = tab;
+    root.dataset.slide = to > from ? "left" : "right";
+    if (slideTimer) stop(slideTimer);
+    slideTimer = after(260, function () {
+      slideTimer = null;
+      delete root.dataset.slide;
+    });
+    drawTabs();
+    // The log was hidden while text arrived; land at the end of it.
+    if (tab === "text" && following) output.scrollTop = output.scrollHeight;
+  }
+
+  /** The next section along, or the one before. */
+  function step(by) {
+    const at = TABS.findIndex(function (pair) { return pair[0] === phoneTab; });
+    const next = Math.max(0, Math.min(TABS.length - 1, at + by));
+    showTab(TABS[next][0]);
+  }
+
+  /** A line has arrived while the text is out of sight. */
+  function phoneNewText(text) {
+    if (!tabRow) return;
+    tabRow.dot.hidden = false;
+    const said = String(text || "").trim();
+    tabRow.pillText.textContent = said.length > 90 ? said.slice(0, 89) + "…" : said;
+    tabRow.pill.hidden = false;
+    tabRow.pill.classList.add("shown");
+    // A burst keeps one pill up rather than stacking them.
+    if (pillTimer) stop(pillTimer);
+    pillTimer = after(3000, function () {
+      pillTimer = null;
+      hideNewText(false);
+    });
+  }
+
+  /** Take the pill down; `read` takes the dot on the Text tab with it. */
+  function hideNewText(read) {
+    if (!tabRow) return;
+    if (pillTimer) {
+      stop(pillTimer);
+      pillTimer = null;
+    }
+    tabRow.pill.classList.remove("shown");
+    tabRow.pill.hidden = true;
+    if (read) tabRow.dot.hidden = true;
+  }
+
+  /** The bell's number, on the Applications tab. */
+  function phoneCount(count) {
+    if (!tabRow) return;
+    tabRow.count.hidden = !count;
+    tabRow.count.textContent = count > 99 ? "99+" : String(count || "");
+    tabRow.buttons.applications.setAttribute(
+      "aria-label",
+      count ? "Applications, " + count + " new" : "Applications"
+    );
+  }
+
+  /** A text size within bounds, to the nearest half pixel. */
+  function textSize(px) {
+    const size = Math.round(Number(px) * 2) / 2;
+    if (!isFinite(size)) return PHONE_TEXT_DEFAULT;
+    return Math.max(PHONE_TEXT_LEAST, Math.min(PHONE_TEXT_MOST, size));
+  }
+
+  // ---- Pinching the log's text bigger or smaller ----
+  //
+  // Two fingers on the log: spread them and the text grows, pinch them and it
+  // shrinks. The page itself is not zoomed — `touch-action` keeps the browser
+  // out of it, and the move is cancelled here as well for browsers that
+  // decide for themselves — so nothing else on the screen changes size.
+
+  /** The pinch in progress: how far apart it started, and from what size. */
+  let pinch = null;
+
+  function fingersApart(touches) {
+    const a = touches[0];
+    const b = touches[1];
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  }
+
+  bind(output, "touchstart", function (event) {
+    if (!phone || event.touches.length !== 2) return;
+    pinch = {
+      from: Math.max(1, fingersApart(event.touches)),
+      size: phoneTextSize,
+      // Where the reader was, as a share of the whole, so the same lines are
+      // in front of them at the new size.
+      at: output.scrollTop / Math.max(1, output.scrollHeight),
+    };
+  }, { passive: true });
+
+  bind(output, "touchmove", function (event) {
+    if (!pinch || event.touches.length !== 2) return;
+    event.preventDefault();
+    const size = textSize(pinch.size * (fingersApart(event.touches) / pinch.from));
+    if (size === phoneTextSize) return;
+    phoneTextSize = size;
+    document.documentElement.style.setProperty("--phone-text", size + "px");
+    if (following) {
+      output.scrollTop = output.scrollHeight;
+    } else {
+      output.scrollTop = pinch.at * output.scrollHeight;
+    }
+  }, { passive: false });
+
+  function pinchEnded(event) {
+    if (!pinch || event.touches.length >= 2) return;
+    pinch = null;
+    savePhone();
+  }
+  bind(output, "touchend", pinchEnded);
+  bind(output, "touchcancel", pinchEnded);
+
+  // Safari's own pinch, which it starts whatever `touch-action` says.
+  bind(output, "gesturestart", function (event) {
+    if (phone) event.preventDefault();
+  });
+
+  /** Somebody asked for something to be opened, from the section they are on. */
+  function phoneAsked() {
+    askedFrom = phoneTab;
+    askedAt = Date.now();
+  }
+
+  /**
+   * Which section a new window belongs to.
+   *
+   * The one it was asked for from, if that was Applications — a window opened
+   * from the things on every desktop stays among them — and otherwise the
+   * Desktop, which is where a window opened by a command, a script or a face
+   * goes. The phone moves to it: something was opened to be looked at.
+   */
+  function phoneTagWindow(panel) {
+    const fromApps = askedFrom === "applications" && Date.now() - askedAt < 5000;
+    panel.dataset.tab = fromApps ? "applications" : "desktop";
+    askedFrom = null;
+    if (phone && !restoring && panel.dataset.tab !== phoneTab) showTab(panel.dataset.tab);
+  }
+
+  /** The notifications list, as a sheet filling the Applications section. */
+  function phoneSheet(panel) {
+    if (phoneTab !== "applications") showTab("applications");
+    floatAt(panel, 0, 0);
+    panel.style.left = "";
+    panel.style.top = "";
+    panel.classList.add("phone-sheet");
+    panel.classList.remove("notify-above", "notify-below");
+    panel.nub.hidden = true;
+  }
+
+  /** Whether a swipe that started here may change section. */
+  function swipeable(target) {
+    if (!target || !target.closest) return false;
+    // Typing, the map (which is dragged to look around), and anything that
+    // says it wants its own sideways movement.
+    if (target.closest("#inputbar, #map, input, textarea, select, [contenteditable], [data-no-swipe]")) {
+      return false;
+    }
+    // Something that scrolls sideways is scrolled, not swiped past.
+    for (let at = target; at && at !== document.body; at = at.parentElement) {
+      if (at.scrollWidth > at.clientWidth + 2) {
+        const overflow = getComputedStyle(at).overflowX;
+        if (overflow === "auto" || overflow === "scroll") return false;
+      }
+    }
+    const selected = window.getSelection && window.getSelection();
+    return !(selected && String(selected).length);
+  }
+
+  /** Two taps close together on the same thing are a double-click. */
+  function tapped(event, target) {
+    const now = Date.now();
+    if (
+      lastTap &&
+      lastTap.target === target &&
+      now - lastTap.at < TAP_GAP_MS &&
+      Math.abs(event.clientX - lastTap.x) + Math.abs(event.clientY - lastTap.y) < TAP_REACH
+    ) {
+      lastTap = null;
+      tappedTwiceAt = now;
+      // The same event a mouse sends, so every double-click handler on the
+      // desktop — icons, shortcuts, faces, the rows in a list — answers to
+      // it unchanged.
+      target.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        })
+      );
+      return;
+    }
+    lastTap = { target: target, at: now, x: event.clientX, y: event.clientY };
+  }
+
+  bind(document, "pointerdown", function (event) {
+    if (!phone || event.pointerType === "mouse" || !event.isPrimary) {
+      touchFrom = null;
+      return;
+    }
+    touchFrom = { x: event.clientX, y: event.clientY, at: Date.now(), target: event.target };
+  }, true);
+
+  bind(document, "pointercancel", function () {
+    touchFrom = null;
+  }, true);
+
+  bind(document, "pointerup", function (event) {
+    if (!phone || !touchFrom) return;
+    const from = touchFrom;
+    touchFrom = null;
+    const dx = event.clientX - from.x;
+    const dy = event.clientY - from.y;
+    const took = Date.now() - from.at;
+    if (Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dy) < Math.abs(dx) / 2 && took < SWIPE_MS) {
+      lastTap = null;
+      if (swipeable(from.target)) step(dx < 0 ? 1 : -1);
+      return;
+    }
+    if (Math.abs(dx) + Math.abs(dy) < 12 && took < 400) {
+      if (from.target.closest && from.target.closest("input, textarea, select, [contenteditable]")) return;
+      tapped(event, from.target);
+    }
+  }, true);
+
+  // A phone that also turns a double-tap into a double-click of its own would
+  // open the thing and then, a moment later, shut it again.
+  bind(document, "dblclick", function (event) {
+    if (phone && event.isTrusted && Date.now() - tappedTwiceAt < 700) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }
+  }, true);
+
+  bind(phoneQuery, "change", phoneCheck);
+  bind(darkQuery, "change", function () {
+    if (phone && !phoneLook) phoneLayout();
+  });
+
+  // ---- Keeping the text above the keyboard ----
+  //
+  // The on-screen keyboard covers the bottom of the page without the page
+  // being told. What a phone browser does say is where the part you can see
+  // is — the visual viewport: how far down the page it starts, and how tall
+  // it is. The log and the line you type into are hung from that, and from
+  // nothing else.
+  //
+  // In particular not from `window.innerHeight`, which this used to subtract
+  // from. Phone browsers change it on their own account whenever a toolbar
+  // or the address bar slides in or out — which is what swiping up above the
+  // keyboard does — and not at the same moment as the visual viewport. A
+  // sum made between the two left the line floating a toolbar's height above
+  // the keyboard until something else happened to move.
+
+  const viewport = window.visualViewport;
+  /** What was last written, so a check that finds nothing new writes nothing. */
+  let fitted = "";
+  /** The tallest the visible part has been, this way up, in screen pixels. */
+  let tallest = 0;
+  let tallestWide = 0;
+  /** The check after the browser has finished moving things, if one is due. */
+  let fitLater = null;
+  /** A check every so often while the line has the cursor; see below. */
+  let keyboardWatch = null;
+
+  function fitKeyboard() {
+    if (!viewport) return;
+    const root = document.documentElement;
+    const top = Math.round(viewport.offsetTop);
+    const tall = Math.round(viewport.height);
+    const said = top + ":" + tall;
+    if (said !== fitted) {
+      fitted = said;
+      root.style.setProperty("--vv-top", top + "px");
+      root.style.setProperty("--vv-height", tall + "px");
+    }
+    // The keyboard, measured as how much shorter the visible part is than the
+    // tallest it has been the same way up. Zooming in leaves that alone — it
+    // shrinks the part you can see and enlarges it by the same amount — and a
+    // toolbar sliding away is tens of pixels where a keyboard is hundreds.
+    const seen = viewport.height * viewport.scale;
+    const wide = Math.round(viewport.width * viewport.scale);
+    if (wide !== tallestWide) {
+      // Turned round, so the tallest it has been means nothing any more.
+      tallestWide = wide;
+      tallest = 0;
+    }
+    tallest = Math.max(tallest, seen);
+    // While the keyboard is up the tabs fold away and give their height to
+    // the log. With it gone they are as they were before it came.
+    const up = phone && tallest - seen > PHONE_KEYBOARD;
+    if (up !== keyboardUp) {
+      keyboardUp = up;
+      if (!up) tabsOpen = false;
+      drawFold();
+    }
+  }
+
+  /**
+   * Now, and once more when the browser has finished moving things. Several
+   * of them say a viewport has changed before the change has settled, and
+   * never say so again once it has.
+   */
+  function fitSoon() {
+    fitKeyboard();
+    if (fitLater) stop(fitLater);
+    fitLater = after(250, function () {
+      fitLater = null;
+      fitKeyboard();
+    });
+  }
+
+  if (viewport) {
+    bind(viewport, "resize", fitSoon);
+    bind(viewport, "scroll", fitSoon);
+  }
+  bind(window, "resize", fitSoon);
+  bind(window, "scroll", fitSoon);
+
+  // A finger dragged up or down on the line you type into moves nothing.
+  // `touch-action` says so too, but a browser with the page zoomed, or with
+  // the keyboard up, may pan the page all the same — so the move is refused
+  // here, where it cannot be argued with. Sideways is still the line's own,
+  // for scrolling back along what has been typed.
+  let lineTouch = null;
+  bind(form, "touchstart", function (event) {
+    lineTouch = phone && event.touches.length === 1
+      ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
+      : null;
+  }, { passive: true });
+  bind(form, "touchmove", function (event) {
+    if (!lineTouch || event.touches.length !== 1) return;
+    const dx = Math.abs(event.touches[0].clientX - lineTouch.x);
+    const dy = Math.abs(event.touches[0].clientY - lineTouch.y);
+    if (dy > dx) event.preventDefault();
+  }, { passive: false });
+
+  // And while the line has the cursor, a look four times a second, because
+  // the keyboard is up and the one thing that matters is that the line sits on
+  // top of it. A look that finds nothing changed writes nothing; it is there
+  // for the browser that moved something and said nothing about it.
+  bind(input, "focus", function () {
+    if (!phone) return;
+    fitSoon();
+    if (!keyboardWatch) keyboardWatch = every(250, fitKeyboard);
+  });
+  bind(input, "blur", function () {
+    if (keyboardWatch) {
+      stop(keyboardWatch);
+      keyboardWatch = null;
+    }
+    fitSoon();
+  });
+
+  /** Give the page back as a desktop found it, for whatever comes next. */
+  function phoneLeave() {
+    if (tabRow) {
+      tabRow.nav.remove();
+      tabRow.menu.remove();
+      tabRow.pill.remove();
+      tabRow.look.remove();
+      tabRow = null;
+    }
+    phone = false;
+    const root = document.documentElement;
+    root.classList.remove("phone");
+    delete root.dataset.tab;
+    delete root.dataset.slide;
+    root.style.removeProperty("--vv-top");
+    root.style.removeProperty("--vv-height");
+    root.style.removeProperty("--phone-text");
+    if (keyboardWatch) {
+      stop(keyboardWatch);
+      keyboardWatch = null;
+    }
+    root.classList.remove("phone-folded");
+    keyboardUp = false;
+    tabsOpen = false;
+    input.removeAttribute("enterkeyhint");
+    input.removeAttribute("wrap");
+  }
+
+  loadPhone();
+  buildTabs();
+  phoneCheck();
 
   restore(saved);
 
@@ -10622,6 +14838,7 @@ have a description written";
     closed: closed,
     note: sayLine,
     offerReload: offerReload,
+    snapshot: snapshot,
     detach: detach,
   };
 }
@@ -10637,6 +14854,11 @@ have a description written";
 
 let live = null;
 
+/** Which version of this file is running, filled in by the server as it sent
+    it. The shell reads it after importing, because what it asked for and what
+    it got are not always the same file. */
+export const TAG = "__GOM_TAG__";
+
 export function attach(ctx, saved) {
   live = makeApp(ctx, saved);
 }
@@ -10648,6 +14870,12 @@ export function detach() {
   return saved;
 }
 
+/** What the desktop is looking at, without taking it down: for a reload,
+    which leaves nothing behind to take down. */
+export function snapshot() {
+  return live ? live.snapshot() : null;
+}
+
 export function receive(message) {
   if (live) live.receive(message);
 }
@@ -10657,8 +14885,8 @@ export function picture(buffer) {
   if (live) live.picture(buffer);
 }
 
-export function opened() {
-  if (live) live.opened();
+export function opened(how) {
+  if (live) live.opened(how);
 }
 
 export function closed() {
@@ -10669,6 +14897,6 @@ export function note(text) {
   if (live) live.note(text);
 }
 
-export function offerReload() {
-  if (live) live.offerReload();
+export function offerReload(stubborn) {
+  if (live) live.offerReload(stubborn);
 }

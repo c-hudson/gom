@@ -2,6 +2,14 @@
 #
 # Every value below is also the built-in default, so this file may be trimmed to
 # only what you want to change, or deleted entirely.
+#
+# Most of these are now kept in the database and changed from inside the game,
+# by God: Admin → Server Settings, or @config from a terminal. The first time a
+# world starts without any, it takes them from this file — after that the
+# database is what counts, and a value here that disagrees is logged as ignored.
+#
+# This file still decides only what is needed before there is a database to
+# read: [server] bind, port and telnet_port, and [db] dir.
 
 [server]
 bind = "0.0.0.0"
@@ -12,6 +20,11 @@ name = "GOM"
 # telnet. Browsers and TLS clients announce themselves at once; a person at a
 # telnet prompt says nothing until they have seen the banner.
 protocol_detect_ms = 250
+# The port above never speaks first, because a browser's idle connection is as
+# silent as a person at a telnet prompt — so plain telnet presses Enter to see
+# the login screen. Set this to open a second port for straight telnet only,
+# greeted the moment it connects. Off unless set.
+# telnet_port = 4202
 
 [tls]
 enabled = true
@@ -118,9 +131,54 @@ max_chars = 1200
 sound_command = ""
 sound_args = ["-f", "{sound}", "-p", "{prompt}"]
 
+# Copies of YouTube videos, for the ones YouTube will only play on its own site.
+# Their owners have told YouTube to refuse every embedded player, and the media
+# window can only say so. With this switched on, the window also offers "Get a
+# copy", and `@download <player>=<link>` does the same from a terminal. The
+# copy is kept like a file somebody dropped in: it waits for approval, and the
+# [web] size limits for sounds and videos apply to it.
+#
+# Downloading from YouTube is against YouTube's terms of service. Whether to
+# switch this on is your decision.
+#
+# Needs yt-dlp. Video also needs ffmpeg, to put the picture and the sound
+# together; without it a video copy is the small ready-made kind, about 360
+# lines tall. Recent yt-dlp needs Deno, or another JavaScript runtime, to read
+# YouTube. Keep yt-dlp up to date (`yt-dlp -U`): YouTube changes often and an
+# old copy stops working. An empty `command`, which is the default, means off.
+#
+# [download]
+# command = "/usr/local/bin/yt-dlp"
+# # "audio" or "video": what a copy keeps, unless a media player's own
+# # DOWNLOAD attribute says otherwise.
+# keep = "audio"
+# # The tallest picture a video copy keeps.
+# max_height = 720
+# # The longest video worth copying.
+# max_minutes = 20
+# # Given up after this, and whatever it started is killed with it.
+# timeout_secs = 600
+# # Passed to yt-dlp as written. A browser's cookies, for when YouTube starts
+# # asking this server to prove it is not a robot:
+# # extra_args = ["--cookies", "/etc/gom/youtube-cookies.txt"]
+# extra_args = []
+
 [web]
-root = "web"
+# The page is built into the server, so nothing here needs to say where it is.
+# While working on the page, point dev_root at the folder to see edits without
+# rebuilding. Leave it unset everywhere else.
+# dev_root = "web"
 session_ttl_secs = 86400
+# How long a page whose connection was lost is waited for before its owner is
+# taken to have gone (a phone locked, Wi-Fi blinking), and how long for a page
+# that closed its own socket (a tab closed, a reload). A page back in time gets
+# its connection back with everything it missed, and nobody is told anything.
+# reconnect_grace_secs = 120
+# closed_grace_secs = 15
+# How often a page's socket is pinged, and how long it may say nothing before
+# it is taken to be dead.
+# keepalive_secs = 20
+# dead_after_secs = 45
 # This server's address as people outside reach it, e.g.
 # "https://gom.example.org:4201". Only needed for a link sent as text: somebody
 # on a terminal is offered a file as a link rather than an Accept button, and

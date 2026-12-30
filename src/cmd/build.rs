@@ -10,6 +10,7 @@ use crate::db::attr;
 use crate::db::grid::{self, Direction};
 use crate::db::object::{Dbref, ObjType, canon_attr_name};
 use crate::db::world::World;
+use crate::net::music;
 
 pub static COMMANDS: &[Command] = &[
     Command {
@@ -73,6 +74,14 @@ pub static COMMANDS: &[Command] = &[
         help: "@caption <object> — have its picture looked at and described. \
                @caption <object>=accept to keep it, =discard to throw it away.",
         handler: cmd_caption,
+    },
+    Command {
+        name: "@download",
+        aliases: &[],
+        help: "@download <media player>=<YouTube link> — put a copy of a YouTube \
+               video into a media player, for the ones YouTube will only play on \
+               its own site.",
+        handler: cmd_download,
     },
     Command {
         name: "@picture",
@@ -484,6 +493,43 @@ fn cmd_caption(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     }
 }
 
+/// Ask for a copy of a YouTube video to be put into a media player.
+///
+/// For the videos whose owners have told YouTube to play them nowhere but on
+/// its own site, which the player's embed can only refuse. The copy becomes a
+/// track like any file somebody dropped in: theirs, waiting for approval, and
+/// held to the same rules — so this asks what an upload asks, in the same
+/// order.
+///
+/// Only what can be seen from here is checked here. Whether downloading is
+/// turned on at all, how many of the actor's sounds are already waiting, and
+/// whether the same video is already on its way belong to the hub, which
+/// gives the one answer.
+fn cmd_download(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    let Some((what, link)) = split_eq(args).filter(|(what, link)| !what.is_empty() && !link.is_empty())
+    else {
+        return Err(CmdError::NeedsArgument("@download <media player>=<YouTube link>"));
+    };
+    // A copy is an upload by another road.
+    if !crate::perm::may_run(ctx.world, ctx.actor, "@upload") {
+        return Err(fail("You are not allowed to upload."));
+    }
+    let player = target(ctx, what)?;
+    let name = ctx.world.expect(player)?.name.clone();
+    // The approval queue is a player too, and the one thing nobody adds to.
+    if !music::is_player(ctx.world, player) || music::is_queue(ctx.world, player) {
+        return Err(fail(format!("{name} is not a media player.")));
+    }
+    let Some(video) = music::youtube_video(link) else {
+        return Err(fail("That is not a YouTube video."));
+    };
+    if music::holds_copy_of(ctx.world, player, &video) {
+        return Err(fail(format!("There is already a copy of that in {name}.")));
+    }
+    ctx.download_wanted = Some((player, video));
+    Ok(())
+}
+
 /// What there is on an object to describe, or why there is nothing.
 ///
 /// Every kind counts: a picture somebody uploaded, one the server itself holds
@@ -615,6 +661,93 @@ mod tests {
             "nothing was asked for, so nothing will ever be looked at"
         );
         assert_eq!(ctx.caption_wanted.as_ref().unwrap().0, lamp);
+    }
+
+    #[test]
+    fn a_copy_is_asked_for_only_into_a_media_player_somebody_controls() {
+        let (mut w, p, alice) = scene();
+        let jukebox = w.create(ObjType::Thing, "Jukebox", alice).unwrap();
+        w.move_to(jukebox, Dbref::LIMBO).unwrap();
+        w.set_attr(jukebox, "VIEW", "media", alice).unwrap();
+        let lamp = with_a_picture(&mut w, alice);
+        let radio = w.create(ObjType::Thing, "Radio", Dbref::GOD).unwrap();
+        w.move_to(radio, Dbref::LIMBO).unwrap();
+        w.set_attr(radio, "VIEW", "media", Dbref::GOD).unwrap();
+        // The link the owner pasted, playlist and all.
+        let link = "https://www.youtube.com/watch?v=GWOIDN-akrY&list=RDGWOIDN-akrY&start_radio=1";
+
+        for (line, refusal) in [
+            ("@download".to_string(), "@download <media player>=<YouTube link>"),
+            (format!("@download #{}=", jukebox.as_i64()), "@download <media player>=<YouTube link>"),
+            (format!("@download #{}={link}", lamp.as_i64()), "Lamp is not a media player."),
+            (format!("@download #{}={link}", radio.as_i64()), "You do not control Radio."),
+            (
+                format!("@download #{}=https://vimeo.com/76979871", jukebox.as_i64()),
+                "That is not a YouTube video.",
+            ),
+        ] {
+            let mut ctx = Ctx::new(&mut w, &p, alice);
+            dispatch(&mut ctx, crate::cmd::commands(), &line);
+            assert!(ctx.download_wanted.is_none(), "{line} was asked for");
+            let said = ctx.out.lines_for(alice).join("\n");
+            assert!(said.contains(refusal), "{line}: {said}");
+        }
+
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@download Jukebox={link}"));
+        assert_eq!(ctx.download_wanted, Some((jukebox, "GWOIDN-akrY".to_string())));
+        // Nothing said yet: the world answers, once it has checked what only
+        // it can see.
+        assert!(ctx.out.lines_for(alice).is_empty(), "{:?}", ctx.out.lines_for(alice));
+
+        // A copy already in it, waiting or not, is a copy.
+        let track = w.create(ObjType::Thing, "Lola Montez", alice).unwrap();
+        w.move_to(track, jukebox).unwrap();
+        w.set_attr_internal(track, "_SND_STATE", "pending").unwrap();
+        w.set_attr_internal(track, "_SND_FROM", "GWOIDN-akrY").unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@download Jukebox={link}"));
+        assert!(ctx.download_wanted.is_none());
+        assert!(
+            ctx.out.lines_for(alice).join("\n").contains("There is already a copy of that in Jukebox."),
+            "{:?}",
+            ctx.out.lines_for(alice)
+        );
+
+        // And the approval queue is the one player nobody adds to, God included.
+        let queue = w
+            .iter()
+            .find(|o| o.attr_value("_TOOL").unwrap_or_default() == "sound-approval")
+            .map(|o| (o.id, o.name.clone()))
+            .unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, Dbref::GOD);
+        dispatch(&mut ctx, crate::cmd::commands(), &format!("@download #{}={link}", queue.0.as_i64()));
+        assert!(ctx.download_wanted.is_none());
+        assert!(
+            ctx.out.lines_for(Dbref::GOD).join("\n").contains(&format!("{} is not a media player.", queue.1)),
+            "{:?}",
+            ctx.out.lines_for(Dbref::GOD)
+        );
+    }
+
+    #[test]
+    fn a_link_pasted_out_of_a_terminal_can_be_copied() {
+        let (mut w, p, alice) = scene();
+        let jukebox = w.create(ObjType::Thing, "Jukebox", alice).unwrap();
+        w.move_to(jukebox, Dbref::LIMBO).unwrap();
+        w.set_attr(jukebox, "VIEW", "media", alice).unwrap();
+        let mut ctx = Ctx::new(&mut w, &p, alice);
+        dispatch(
+            &mut ctx,
+            crate::cmd::commands(),
+            r"@download Jukebox=https://www.youtube.com/watch\?v=GWOIDN-akrY\&list=RDGWOIDN-akrY",
+        );
+        assert_eq!(
+            ctx.download_wanted,
+            Some((jukebox, "GWOIDN-akrY".to_string())),
+            "{:?}",
+            ctx.out.lines_for(alice)
+        );
     }
 
     #[test]

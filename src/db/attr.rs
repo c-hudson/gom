@@ -81,6 +81,13 @@ pub const THEMES: &[&str] = &["aqua", "paper", "xfce", "adwaita", "fluent"];
 /// others are on offer.
 pub const ARRANGEMENTS: &[&str] = &["default", "name", "arrival"];
 
+/// Whether a telnet connection draws a split screen: off, or on.
+pub const VISUALS: &[&str] = &["off", "on"];
+
+/// What a copy downloaded from YouTube into a media player keeps. `default`
+/// is whatever the server's `[download] keep` says.
+pub const DOWNLOADS: &[&str] = &["default", "audio", "video"];
+
 /// What an object's window shows when it is opened.
 ///
 /// `auto` is the default and has to be: every object in every world gets this
@@ -101,6 +108,8 @@ pub const VIEWS: &[&str] = &[
     // says, and none of them should stop working because it plays films now.
     "media",
     "profiles",
+    "calendar",
+    "board",
     "profilefolder",
     // A game of Doom, played in the server; see `net::doom_table`.
     "doom",
@@ -108,6 +117,10 @@ pub const VIEWS: &[&str] = &[
     "messages",
     // The bell: letters and news waiting; see `net::newsroom`.
     "notifications",
+    // Server Settings, God's alone; see `crate::settings`.
+    "settings",
+    // The banned-addresses window, God's alone; see `crate::net::guard`.
+    "bans",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -302,6 +315,19 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               default, name or arrival. The desktop's own Arrange menu sets it.",
     },
     AttrSpec {
+        name: "VISUAL",
+        applies_to: applies::PLAYER,
+        kind: AttrKind::Enum(VISUALS),
+        default: "off",
+        internal: false,
+        doc: "For playing over telnet without a MUD client: on splits the \
+              screen like clay's visual mode, with what is said above a bar \
+              and what you type below it, lines wrapped at a word, and a pause \
+              with More on the bar when a page has gone by — Tab lets the \
+              next page through. It only draws the screen: there are no \
+              /commands. No effect on the desktop.",
+    },
+    AttrSpec {
         name: "VIEW",
         // Things only. A player is a person and opening one shows who they
         // are; a room will want its own list of views one day, and inventing
@@ -315,6 +341,16 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               list, a page of text, or its settings. Auto works it out.",
     },
     AttrSpec {
+        name: "DOWNLOAD",
+        applies_to: applies::THING,
+        kind: AttrKind::Enum(DOWNLOADS),
+        default: "default",
+        internal: false,
+        doc: "What a copy downloaded from YouTube into this media player keeps: \
+              its sound, or the video with its sound. Default follows the \
+              server's setting.",
+    },
+    AttrSpec {
         name: "TEXT",
         applies_to: applies::TANGIBLE,
         kind: AttrKind::Text,
@@ -325,6 +361,25 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
               master room it is also the screen a telnet connection is greeted \
               with, used exactly as written; leave it empty for the built-in \
               one.",
+    },
+    AttrSpec {
+        name: "CHECKMARKS",
+        applies_to: applies::THING,
+        kind: AttrKind::Bool,
+        default: "no",
+        internal: false,
+        doc: "For a note: a box beside each line, which whoever controls the note \
+              can tick and untick. A tick is kept as [x] at the start of its line.",
+    },
+    AttrSpec {
+        name: "GUEST_ADD",
+        applies_to: applies::THING,
+        kind: AttrKind::Bool,
+        default: "no",
+        internal: false,
+        doc: "For a note: anybody, guests included, may add lines to the end of it. \
+              Only somebody who controls the note may change or remove what is \
+              already there.",
     },
     AttrSpec {
         name: "VISIBLE_TO",
@@ -477,6 +532,15 @@ pub const ATTR_SPECS: &[AttrSpec] = &[
         default: "",
         internal: true,
         doc: "What the file was called, for the playlist to show.",
+    },
+    AttrSpec {
+        name: "_SND_FROM",
+        applies_to: applies::TANGIBLE,
+        kind: AttrKind::Line,
+        default: "",
+        internal: true,
+        doc: "The YouTube video a downloaded copy was made from, so the same \
+              one is not downloaded into a player twice.",
     },
     AttrSpec {
         name: "_PASSWORD",

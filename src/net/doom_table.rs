@@ -19,6 +19,7 @@ use crate::ipc::protocol::{DoomTable, ToGate};
 use crate::net::doom::SLOTS;
 
 use super::Hub;
+use tokio::sync::mpsc;
 
 /// What an object has to say about itself to be a Doom.
 pub const VIEW: &str = "doom";
@@ -80,8 +81,58 @@ fn error(text: &str) -> Option<serde_json::Value> {
 impl Hub {
     /// Say where the game data is. With none there, starting a game is
     /// refused with a sentence rather than failing somewhere out of sight.
-    pub fn plays_doom(&mut self, wad: std::path::PathBuf) {
+    pub fn plays_doom(&mut self, wad: std::path::PathBuf, program: Option<std::path::PathBuf>) {
         self.doom_wad = Some(wad);
+        self.doom_program = program;
+    }
+
+    /// Where to send a request for Freedoom when it is not here. Without one,
+    /// a missing file is only reported.
+    pub fn attach_doom_fetcher(&mut self, fetch: mpsc::UnboundedSender<std::path::PathBuf>) {
+        self.doom_fetch = Some(fetch);
+    }
+
+    /// Somebody wanted to play and there is no game data. Freedoom is fetched,
+    /// once however many ask, when the file wanted is Freedoom; anything else
+    /// somebody named themselves is theirs to put there.
+    fn doom_data_missing(&mut self, who: Dbref) -> Option<serde_json::Value> {
+        let wad = self.doom_wad.clone()?;
+        let freedoom = wad.file_name().is_some_and(|name| name == "freedoom2.wad");
+        let Some(fetch) = self.doom_fetch.as_ref().filter(|_| freedoom) else {
+            return error(
+                "Doom's game data is not on this server. [doom] wad in gom.toml \
+                 says where it should be.",
+            );
+        };
+        if !self.doom_fetching {
+            if fetch.send(wad).is_err() {
+                return error("Doom's game data is not on this server, and cannot be fetched.");
+            }
+            self.doom_fetching = true;
+        }
+        if !self.doom_waiting.contains(&who) {
+            self.doom_waiting.push(who);
+        }
+        error(
+            "Doom's game data is being fetched — Freedoom, 28 MB, the first time \
+             anybody plays here. You will be told when it is ready.",
+        )
+    }
+
+    /// The fetch has finished, one way or the other. Everybody who asked is told.
+    pub fn doom_data_arrived(&mut self, outcome: Result<(), String>) {
+        self.doom_fetching = false;
+        let said = match &outcome {
+            Ok(()) => "Doom is ready. Double-click it and start a game.".to_string(),
+            Err(why) => format!("Doom's game data could not be fetched: {why}"),
+        };
+        match &outcome {
+            Ok(()) => tracing::info!("Freedoom fetched"),
+            Err(why) => tracing::warn!(error = %why, "Freedoom could not be fetched"),
+        }
+        for who in std::mem::take(&mut self.doom_waiting) {
+            self.send_text(who, &said);
+        }
     }
 
     /// A Doom double-clicked: the window, showing whatever is going on.
@@ -114,11 +165,14 @@ impl Hub {
                 if self.doom.contains_key(&room) {
                     return self.doom_act(who, thing, Act::Join);
                 }
-                if !self.doom_wad.as_ref().is_some_and(|w| w.exists()) {
+                if self.doom_program.as_ref().is_some_and(|p| !p.exists()) {
                     return error(
-                        "Doom's game data is not on this server. `fetch-art --doom` \
-                         fetches Freedoom; [doom] wad in gom.toml says where it is.",
+                        "Doom is not installed on this server: gom-doom has to be \
+                         beside gom.",
                     );
+                }
+                if !self.doom_wad.as_ref().is_some_and(|w| w.exists()) {
+                    return self.doom_data_missing(who);
                 }
                 let mut seats = [None; SLOTS];
                 seats[0] = Some(who);

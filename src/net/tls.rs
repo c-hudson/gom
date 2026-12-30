@@ -143,7 +143,8 @@ fn load_or_generate_in(config: &Config, here: &Path) -> Result<(String, String)>
 /// down until somebody noticed. A reload that fails leaves the certificate
 /// that is working exactly where it is and says what went wrong.
 pub struct Certificates {
-    config: Arc<Config>,
+    /// The settings the files are found by. Replaced when God changes them.
+    config: RwLock<Arc<Config>>,
     current: RwLock<Option<Arc<ServerConfig>>>,
 }
 
@@ -155,11 +156,12 @@ impl Certificates {
     /// HTTP, and taking those down over a certificate would be a worse failure
     /// than serving them without TLS and saying so loudly.
     pub fn load(config: Arc<Config>) -> Arc<Certificates> {
+        let enabled = config.tls.enabled;
         let certificates = Arc::new(Certificates {
-            config,
+            config: RwLock::new(config),
             current: RwLock::new(None),
         });
-        if !certificates.config.tls.enabled {
+        if !enabled {
             return certificates;
         }
         if let Err(e) = certificates.reload() {
@@ -174,8 +176,13 @@ impl Certificates {
     /// is replaced often, certificates change rarely, and neither should have
     /// to wait for the other.
     pub fn reload(&self) -> Result<()> {
-        anyhow::ensure!(self.config.tls.enabled, "TLS is turned off in the configuration");
-        let (cert_pem, key_pem) = load_or_generate(&self.config)?;
+        let config = self
+            .config
+            .read()
+            .map(|c| Arc::clone(&c))
+            .map_err(|_| anyhow::anyhow!("the settings lock is poisoned"))?;
+        anyhow::ensure!(config.tls.enabled, "TLS is turned off in the server settings");
+        let (cert_pem, key_pem) = load_or_generate(&config)?;
         // Parsed before anything is swapped, so a half-written file during a
         // renewal cannot leave the server without a certificate.
         let prepared = Arc::new(server_config(&cert_pem, &key_pem)?);
@@ -190,6 +197,24 @@ impl Certificates {
             }
             Err(_) => anyhow::bail!("the certificate lock is poisoned"),
         }
+    }
+
+    /// New TLS settings: turned off, or the certificate read again by them.
+    ///
+    /// Turning TLS off stops it at once. Anything else is a reload, and as with
+    /// every reload, one that fails leaves what was serving where it is.
+    pub fn adopt(&self, config: Arc<Config>) -> Result<()> {
+        let enabled = config.tls.enabled;
+        if let Ok(mut held) = self.config.write() {
+            *held = config;
+        }
+        if !enabled {
+            if let Ok(mut current) = self.current.write() {
+                *current = None;
+            }
+            return Ok(());
+        }
+        self.reload()
     }
 
     /// An acceptor for one connection, or `None` when there is no certificate.
@@ -207,7 +232,7 @@ impl Certificates {
     #[cfg(test)]
     pub fn from_config(config: Arc<Config>, prepared: ServerConfig) -> Arc<Certificates> {
         Arc::new(Certificates {
-            config,
+            config: RwLock::new(config),
             current: RwLock::new(Some(Arc::new(prepared))),
         })
     }
@@ -264,10 +289,16 @@ pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<ServerConfig> {
             .context("parsing the private key")?
             .ok_or_else(|| anyhow::anyhow!("the key file holds no private key"))?;
 
-    ServerConfig::builder()
+    let mut config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
-        .context("building the TLS configuration")
+        .context("building the TLS configuration")?;
+    // Offered so that a browser names itself during the handshake. Every HTTP
+    // client asks for an application protocol and no MUD client does, which is
+    // how a silent connection inside TLS can be told apart: see `serve`. Only
+    // HTTP/1.1, because that is all hyper is set up to speak here.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 #[cfg(test)]

@@ -159,32 +159,16 @@ async fn serve_one_world(listener: &UnixListener, link: &Arc<WorldLink>, gate: &
         None => return false,
     };
 
+    // This world has been told about nobody yet. Everybody already here is
+    // introduced to it when it says hello — by the gate, under the lock new
+    // connections are told about under, so that a connection opening or
+    // closing in the middle of the handover is told once and in order.
+    gate.world_gone();
     let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel();
     link.attach(outbound_tx);
 
-    // Everybody who was already here is introduced to the new world before
-    // anything else is said, so that the first thing anyone types afterwards
-    // arrives on a connection it knows about.
     let ears: Arc<dyn GateEars> = Arc::clone(gate) as Arc<dyn GateEars>;
-    let reintroducing = {
-        let link = Arc::clone(link);
-        let waiting = gate.to_reintroduce();
-        tokio::spawn(async move {
-            if link
-                .wait_until_present(std::time::Duration::from_secs(30))
-                .await
-                && !waiting.is_empty()
-            {
-                tracing::info!(count = waiting.len(), "handing the connections over");
-                for (session, event) in waiting {
-                    link.session(session, event);
-                }
-            }
-        })
-    };
-
     let outcome = run_gate_side(Arc::clone(link), ears, stream, outbound_rx).await;
-    reintroducing.abort();
     outcome.unwrap_or(false)
 }
 

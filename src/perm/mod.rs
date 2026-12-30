@@ -396,16 +396,16 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_for_god_and_admins_and_nobody_else() {
+    fn an_address_is_for_god_admins_and_wizards_and_nobody_else() {
         // The whole reason this is a command rather than a field: the profile
         // system decides it, so God can hand `@hosts` to a profile and every
-        // place that shows an address follows. Neither the wizard nor the
-        // builder profile lists it, which is what makes it admins-only today
-        // without anything saying "admin" in code.
+        // place that shows an address follows. The wizard profile lists it and
+        // the builder profile does not, which is what draws the line without
+        // anything saying "admin" in code.
         let s = scene();
         assert!(may_see_hosts(&s.world, Dbref::GOD));
         assert!(may_see_hosts(&s.world, who(&s, "admin")));
-        assert!(!may_see_hosts(&s.world, who(&s, "wizard")));
+        assert!(may_see_hosts(&s.world, who(&s, "wizard")));
         assert!(!may_see_hosts(&s.world, who(&s, "builder")));
         assert!(!may_see_hosts(&s.world, who(&s, "player")));
         assert!(!may_see_hosts(&s.world, who(&s, "guest")));
@@ -413,11 +413,22 @@ mod tests {
 
     #[test]
     fn controlling_somebody_is_not_being_told_where_they_are() {
-        // Deliberately narrower than `can(.., Write)`. A wizard may edit
+        // Deliberately narrower than `can(.., Write)`. Somebody may edit
         // somebody's description without being told what part of the world
-        // they sit in; those are different questions.
+        // they sit in; those are different questions. The built-in wizard
+        // holds both, so the proof is a wizard with `@hosts` taken away.
         let mut s = scene();
-        let wizard = who(&s, "wizard");
+        let mut caretaker = profile::get(&s.world, "wizard").unwrap();
+        caretaker.name = "caretaker".into();
+        if let profile::Commands::Only(held) = &mut caretaker.commands {
+            held.remove("@hosts");
+        }
+        profile::put(&mut s.world, &caretaker).unwrap();
+        let wizard = s
+            .world
+            .create(ObjType::Player, "caretaker-character", Dbref::GOD)
+            .unwrap();
+        profile::assign(&mut s.world, wizard, &["caretaker".to_string()]).unwrap();
         // A character who owns themselves, as one made by logging in does. The
         // cast are God's, and a wizard may not touch God's.
         let ada = s.world.create(ObjType::Player, "Ada", Dbref::NOTHING).unwrap();

@@ -61,7 +61,20 @@ fn tls_client(server: &Server) -> rustls::ClientConfig {
 }
 
 fn tls_connect(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
-    let config = Arc::new(tls_client(server));
+    tls_connect_asking(server, &[])
+}
+
+/// A TLS connection that asks for these application protocols by ALPN.
+///
+/// A browser asks for `http/1.1`; a MUD client asks for nothing, which is
+/// what [`tls_connect`] does.
+fn tls_connect_asking(
+    server: &Server,
+    alpn: &[&[u8]],
+) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let mut config = tls_client(server);
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    let config = Arc::new(config);
     let name = ServerName::try_from("localhost").expect("a valid server name");
     let connection = rustls::ClientConnection::new(config, name).expect("starting the handshake");
     let socket = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
@@ -98,7 +111,7 @@ fn one_port_serves_all_four_protocols() {
 
     // 3. HTTPS: the handshake succeeds against the server's own certificate,
     //    and what is inside is then recognised as HTTP.
-    let mut https = tls_connect(&server);
+    let mut https = tls_connect_asking(&server, &[b"http/1.1"]);
     let secure_page = exchange(
         &mut https,
         "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -194,4 +207,97 @@ fn the_web_refuses_a_wrong_password_and_accepts_a_right_one() {
     // The cookie is not reachable from script, and is not sent across sites.
     says(&reply, "HttpOnly");
     says(&reply, "SameSite=Strict");
+}
+
+/// Read whatever arrives within `wait`, or nothing.
+fn read_within<S: Read>(stream: &mut S, wait: Duration) -> String {
+    let deadline = std::time::Instant::now() + wait;
+    let mut got = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while std::time::Instant::now() < deadline {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                got.extend_from_slice(&buffer[..n]);
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[test]
+fn a_mud_client_over_tls_is_greeted_without_speaking_first() {
+    let server = Server::start_with(
+        "tls-greeting",
+        Options {
+            tls: true,
+            ..Options::default()
+        },
+    );
+
+    // What Mudlet or TinTin++ does with TLS ticked: shake hands, ask for no
+    // application protocol, and wait for the banner.
+    let mut mud = tls_connect(&server);
+    mud.sock
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("setting a read timeout");
+    let banner = read_within(&mut mud, Duration::from_secs(20));
+    says(&banner, "Test GOM");
+    says(&banner, "connect");
+
+    write!(mud, "connect God {}\r\n", harness::GOD_PASSWORD).expect("writing");
+    mud.flush().expect("flushing");
+    says(&read_within(&mut mud, Duration::from_secs(30)), "Limbo");
+
+    // A browser asks for HTTP by ALPN, and one that has opened a connection
+    // and not used it yet must not be sent a banner it would take for a reply.
+    let mut browser = tls_connect_asking(&server, &[b"http/1.1"]);
+    browser
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .expect("setting a read timeout");
+    let unasked = read_within(&mut browser, Duration::from_secs(2));
+    assert!(unasked.is_empty(), "a silent browser connection was greeted: {unasked:?}");
+    browser
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("setting a read timeout");
+    let page = exchange(
+        &mut browser,
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    says(&page, "200 OK");
+}
+
+#[test]
+fn the_telnet_only_port_greets_at_once_and_the_main_port_still_waits() {
+    let server = Server::start_with(
+        "telnet-port",
+        Options {
+            telnet_port: true,
+            ..Options::default()
+        },
+    );
+
+    // Straight telnet, nothing typed: the login screen arrives on its own,
+    // because nothing but a person ever connects here.
+    let mut person = harness::Telnet::connect(server.telnet_port());
+    let banner = person.read_for(Duration::from_secs(6));
+    says(&banner, "Test GOM");
+    says(&banner, "connect");
+    says(&person.send_slow(&format!("connect God {}", harness::GOD_PASSWORD)), "Limbo");
+
+    // The main port is as it was: silence is left alone, because it could be a
+    // browser, and pressing Enter is what gets the screen.
+    let mut shared = server.telnet();
+    let quiet = shared.read_for(Duration::from_millis(1500));
+    assert!(quiet.is_empty(), "the shared port spoke first: {quiet:?}");
+    says(&shared.banner(), "Test GOM");
+
+    // And it still serves the web.
+    let mut http = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
+    let reply = exchange(&mut http, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply:.200}");
 }

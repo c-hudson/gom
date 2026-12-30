@@ -8,9 +8,6 @@ use crate::db::news;
 use crate::db::object::Dbref;
 use crate::perm;
 
-/// The most the bell lists at once.
-const SHOWN: usize = 50;
-
 /// Whether an object is the bell. Its `VIEW`, like Messages.
 pub fn is_notifications(world: &crate::db::world::World, id: Dbref) -> bool {
     world.get(id).is_some_and(|o| o.otype == crate::db::object::ObjType::Thing)
@@ -74,7 +71,8 @@ impl Hub {
     }
 
     /// Said on arrival: how much news is waiting, if any.
-    pub(super) fn remind_of_news(&mut self, who: Dbref) {
+    /// To the connection that arrived only, as with letters.
+    pub(super) fn remind_of_news(&mut self, who: Dbref, session: u64) {
         if !perm::may_run(&self.world, who, "@news") {
             return;
         }
@@ -84,12 +82,13 @@ impl Hub {
             1 => "There is 1 item of news you have not read.".to_string(),
             n => format!("There are {n} items of news you have not read."),
         };
-        self.send_text(who, &format!("{said} Type @news to read, or open News."));
+        self.send_text_to_session(session, &format!("{said} Type @news to read, or open News."));
     }
 
     /// Everything waiting for somebody, newest first: their unread letters and
     /// the news they have not opened. The whole count, and at most
-    /// [`SHOWN`] of the items — a bubble of a thousand rows helps nobody.
+    /// `news.bell_items` of the items — a bubble of a thousand rows helps
+    /// nobody.
     pub(super) fn notifications(&self, who: Dbref) -> (usize, Vec<serde_json::Value>) {
         let mut items: Vec<(i64, serde_json::Value)> = Vec::new();
         if let Some(mail) = self.mail.as_ref()
@@ -136,9 +135,24 @@ impl Hub {
                 ));
             }
         }
+        // Events whose reminder has gone out and which are not over.
+        if perm::may_run(&self.world, who, "@calendar") {
+            self.calendar_notices(who, &mut items);
+        }
+        // Pictures shown to a room, for as long as they last. They stay on the
+        // list once opened, so they can be opened again, but only count while
+        // they are new.
+        for id in super::shared::all(&self.world) {
+            if super::shared::receives(&self.world, &self.presence, who, id)
+                && let Some(item) = super::shared::bell_item(&self.world, who, id)
+            {
+                items.push(item);
+            }
+        }
         items.sort_by(|a, b| b.0.cmp(&a.0));
-        let count = items.len();
-        (count, items.into_iter().take(SHOWN).map(|(_, v)| v).collect())
+        let count = items.iter().filter(|(_, v)| v["seen"] != true).count();
+        let shown = self.config.news.bell_items;
+        (count, items.into_iter().take(shown).map(|(_, v)| v).collect())
     }
 
     /// What the bell shows somebody. `show` asks the page to open it — a

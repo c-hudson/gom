@@ -52,6 +52,9 @@ pub enum As {
     Icon,
     Picture,
     Background,
+    /// Shown to everybody in the room rather than hung on anything: dropped
+    /// on the text window. See [`crate::net::shared`].
+    Share,
 }
 
 impl As {
@@ -62,6 +65,7 @@ impl As {
             "icon" => As::Icon,
             "picture" => As::Picture,
             "background" => As::Background,
+            "share" => As::Share,
             _ => As::Default,
         }
     }
@@ -72,6 +76,7 @@ impl As {
             As::Icon => "icon",
             As::Picture => "picture",
             As::Background => "background",
+            As::Share => "share",
         }
     }
 }
@@ -112,6 +117,15 @@ pub fn audio_type(bytes: &[u8]) -> Option<&'static str> {
     }
     if bytes.starts_with(b"fLaC") {
         return Some("audio/flac");
+    }
+    // An M4A: the MP4 container with only sound in it, which `video_type`
+    // already declines. AAC in one of these is what a phone records and what a
+    // copy from YouTube keeps.
+    if bytes.len() > 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand.starts_with(b"M4A") || brand.starts_with(b"M4B") {
+            return Some("audio/mp4");
+        }
     }
     if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
         return Some("audio/wav");
@@ -197,6 +211,7 @@ fn destination(otype: ObjType, wanted: As) -> Result<(&'static str, Purpose), St
         As::Icon => ("ICON", Purpose::Picture),
         As::Picture => ("PICTURE", Purpose::Picture),
         As::Background => ("BACKGROUND", Purpose::Background),
+        As::Share => ("PICTURE", Purpose::Picture),
     })
 }
 
@@ -255,7 +270,13 @@ pub fn answer_upload(
         let Some(object) = world.get(target) else {
             return refused(format!("There is no object {target}."));
         };
-        if !perm::can(world, who, target, perm::Access::Write) {
+        if which == As::Share {
+            // Shown to a room rather than changing it, so what matters is
+            // being there, not owning the place.
+            if world.get(who).map(|o| o.location) != Some(target) {
+                return refused("You can only share a picture with the room you are in.");
+            }
+        } else if !perm::can(world, who, target, perm::Access::Write) {
             return refused(format!("You do not control {}.", object.name));
         }
         let (attribute, purpose) = match destination(object.otype, which) {
@@ -270,7 +291,8 @@ pub fn answer_upload(
             let waiting = pending_for(world, who);
             // Replacing the picture on something that is already waiting does
             // not add to the queue, so it stays allowed at the limit.
-            let replacing = object.attr_value("_PIC_STATE").unwrap_or_default() == "pending"
+            let replacing = which != As::Share
+                && object.attr_value("_PIC_STATE").unwrap_or_default() == "pending"
                 && object.attr_value("_PIC_BY").unwrap_or_default() == who.to_string();
             if waiting >= most && !replacing {
                 return refused(format!(
@@ -297,6 +319,9 @@ pub fn answer_upload(
             return Reply::Away;
         };
         hub.world.set_actor(who);
+        if which == As::Share {
+            return shared_upload(&mut hub, config, who, target, &derived);
+        }
         match keep(&mut hub.world, target, who, allowed.attribute, &derived) {
             Ok(state) => {
                 hub.push_views();
@@ -311,6 +336,38 @@ pub fn answer_upload(
             "ok": true,
             "dbref": target.as_i64(),
             "state": outcome,
+            "width": derived.width,
+            "height": derived.height,
+        })
+        .to_string(),
+    }
+}
+
+/// The rest of a picture dropped on the text window: make it, tell the room.
+fn shared_upload(
+    hub: &mut crate::net::Hub,
+    config: &crate::config::Config,
+    who: Dbref,
+    room: Dbref,
+    derived: &media::Derived,
+) -> Reply {
+    let id = match super::shared::share(&mut hub.world, &hub.presence, who, room, derived) {
+        Ok(id) => id,
+        Err(why) => return refused(why),
+    };
+    let state = hub
+        .world
+        .attr_value(id, "_PIC_STATE")
+        .unwrap_or_default()
+        .to_string();
+    hub.announce_share(who, id, config.server.port);
+    hub.push_views();
+    Reply::Uploaded {
+        body: serde_json::json!({
+            "ok": true,
+            "shared": true,
+            "dbref": id.as_i64(),
+            "state": state,
             "width": derived.width,
             "height": derived.height,
         })
@@ -389,6 +446,7 @@ fn answer_sound_upload(
         }
     }
 
+    let was = hub.playing_src(into);
     hub.world.set_actor(who);
     let track = match keep_sound(&mut hub.world, into, who, name, content_type, bytes) {
         Ok(track) => track,
@@ -399,6 +457,9 @@ fn answer_sound_upload(
         .attr_value(track, "_SND_STATE")
         .unwrap_or_default()
         .to_string();
+    // Everybody with the player's window open, who would otherwise not see
+    // the new track until they closed it and opened it again.
+    hub.refresh_player(into, was);
     hub.push_views();
 
     Reply::Uploaded {
@@ -422,6 +483,22 @@ fn keep_sound(
     content_type: &'static str,
     bytes: Vec<u8>,
 ) -> Result<Dbref, String> {
+    keep_named(world, into, who, track_name(name), content_type, bytes)
+}
+
+/// The same, under a name that is already fit to show.
+///
+/// A file's name has a path and an extension to take off; a downloaded copy's
+/// title has neither, and "Mr. Brightside" or "AC/DC – Thunderstruck" put
+/// through [`track_name`] would come out as "Mr" and "DC – Thunderstruck".
+pub(crate) fn keep_named(
+    world: &mut crate::db::world::World,
+    into: Dbref,
+    who: Dbref,
+    shown: String,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Result<Dbref, String> {
     let full = world.put_blob(bytes).map_err(|e| e.to_string())?;
     // Somebody who could already approve a sound has, by uploading it,
     // approved this one.
@@ -430,7 +507,6 @@ fn keep_sound(
     } else {
         "pending"
     };
-    let shown = track_name(name);
     let track = world
         .create(ObjType::Thing, shown.clone(), who)
         .map_err(|e| e.to_string())?;
@@ -484,7 +560,7 @@ fn refused(message: impl Into<String>) -> Reply {
 /// reserved `_` namespace, which refuses writes from everyone including God.
 /// If a builder could set `_PIC_STATE` they could approve their own picture and
 /// the queue would be decoration.
-fn keep(
+pub(crate) fn keep(
     world: &mut crate::db::world::World,
     target: Dbref,
     who: Dbref,
@@ -617,9 +693,28 @@ pub fn answer_picture(
     thumb: bool,
     review: bool,
 ) -> Option<Errand> {
-    let (hash, content_type) = served_to(&hub.world, viewer, target, thumb, review)?;
+    // A picture shared with a room is for the people who were in it, and for
+    // whoever is asked to approve it — not for anybody who counts dbrefs.
+    if super::shared::is_shared(&hub.world, target)
+        && !super::shared::receives(&hub.world, &hub.presence, viewer, target)
+        && !perm::may_moderate(&hub.world, viewer)
+    {
+        return None;
+    }
+    errand_for(&hub.world, viewer, target, thumb, review)
+}
+
+/// Which bytes to fetch for somebody, as an errand to run off the lock.
+pub(crate) fn errand_for(
+    world: &crate::db::world::World,
+    viewer: Dbref,
+    target: Dbref,
+    thumb: bool,
+    review: bool,
+) -> Option<Errand> {
+    let (hash, content_type) = served_to(world, viewer, target, thumb, review)?;
     Some(Errand {
-        store: hub.world.blobs()?.clone(),
+        store: world.blobs()?.clone(),
         hash,
         content_type: content_type.to_string(),
     })
@@ -641,6 +736,31 @@ pub struct Errand {
     pub content_type: String,
 }
 
+/// The most one ranged answer carries.
+///
+/// A media element asks for `bytes=N-` — everything from here on — on its
+/// first request and on every seek. Answered literally, a seek in a 64 MB film
+/// read the rest of the film into memory and sent it to the gate as one
+/// message before the browser saw a byte of it: the wait grew with the file,
+/// the player fell behind the room and seeked again, and the one ordered
+/// channel everybody's chat rides on carried the whole film in between.
+///
+/// A server may answer a range with less than was asked, saying exactly what
+/// it sent in `Content-Range`, and every browser's media element simply asks
+/// for the next piece as it plays. Four megabytes is a few seconds of the
+/// largest film and a few milliseconds across the link.
+///
+/// Only for what a media element plays ([`run_media_errand`]). A download is
+/// left whole: a resumed one asks `bytes=N-` too, and a download manager
+/// handed less is not something to find out about from a user.
+pub const MAX_SPAN: u64 = 4 * 1024 * 1024;
+
+/// [`run_errand`], for something a media element will play: a range is
+/// answered at most [`MAX_SPAN`] at a time.
+pub fn run_media_errand(errand: Option<Errand>, span: Option<Span>) -> Reply {
+    errand_within(errand, span, MAX_SPAN)
+}
+
 /// Do the errand: read the bytes, or the part of them that was asked for.
 ///
 /// Called with the world lock **not** held. Nothing here touches the world —
@@ -652,6 +772,13 @@ pub struct Errand {
 /// inclusively and a Rust slice does not; converting in one place is how that
 /// stays a detail rather than an off-by-one waiting to happen.
 pub fn run_errand(errand: Option<Errand>, span: Option<Span>) -> Reply {
+    errand_within(errand, span, u64::MAX)
+}
+
+/// The errand, with a range cut to at most `most` bytes. A request with no
+/// range at all is still the whole thing, because nothing but a range can say
+/// "and now the next piece".
+fn errand_within(errand: Option<Errand>, span: Option<Span>, most: u64) -> Reply {
     let Some(errand) = errand else {
         return Reply::NotFound;
     };
@@ -692,6 +819,7 @@ pub fn run_errand(errand: Option<Errand>, span: Option<Span>) -> Reply {
     if total == 0 || first >= total || first > last {
         return Reply::TooFar { total };
     }
+    let last = last.min(first.saturating_add(most - 1));
     let len = (last - first + 1) as usize;
     let Ok(Some(bytes)) = errand.store.get_span(&errand.hash, first, len) else {
         return Reply::NotFound;
@@ -756,16 +884,27 @@ pub fn answer_splash(hub: &crate::net::Hub, config: &crate::config::Config) -> R
     let Some(relative) = crate::net::http::safe_path(&background) else {
         return Reply::NotFound;
     };
-    let path = config.web.root.join(&relative);
-    match std::fs::read(&path) {
-        Ok(bytes) => Reply::Bytes {
+    // A folder being worked on wins, as it does for the rest of the page.
+    if let Some(dev) = &config.web.dev_root
+        && let Ok(bytes) = std::fs::read(dev.join(&relative))
+    {
+        return Reply::Bytes {
             content_type: crate::net::http::content_type(&relative).to_string(),
             etag: String::new(),
             from: 0,
             total: bytes.len() as u64,
             bytes,
+        };
+    }
+    match crate::web_assets::get(&relative) {
+        Some(asset) => Reply::Bytes {
+            content_type: asset.content_type.to_string(),
+            etag: format!("\"{}\"", asset.tag),
+            from: 0,
+            total: asset.bytes.len() as u64,
+            bytes: asset.bytes.to_vec(),
         },
-        Err(_) => Reply::NotFound,
+        None => Reply::NotFound,
     }
 }
 
@@ -1103,6 +1242,9 @@ mod tests {
         m4a.extend_from_slice(b"ftypM4A ");
         m4a.extend_from_slice(b"\0\0\x02\0");
         assert_eq!(video_type(&m4a), None);
+        // It is a sound, which is what it was all along.
+        assert_eq!(audio_type(&m4a), Some("audio/mp4"));
+        assert_eq!(audio_type(&mp4), None, "a film was taken for a song");
 
         assert_eq!(video_type(b"ID3\x03\x00\x00\x00"), None);
         assert_eq!(video_type(b"\xff\xd8\xff\xe0 a jpeg"), None);
@@ -1175,6 +1317,15 @@ mod tests {
         }
     }
 
+    fn played(errand: Errand, span: Option<Span>) -> (u64, u64, Vec<u8>) {
+        match run_media_errand(Some(errand), span) {
+            Reply::Bytes {
+                from, total, bytes, ..
+            } => (from, total, bytes),
+            other => panic!("expected bytes, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_range_covers_both_of_the_bytes_it_names() {
         // HTTP counts both ends in and a Rust slice does not. This is the one
@@ -1203,6 +1354,38 @@ mod tests {
             }),
         );
         assert_eq!((from, total, bytes.len()), (900, 1000, 100));
+    }
+
+    #[test]
+    fn an_open_ended_range_is_answered_a_piece_at_a_time() {
+        // What every media element sends, first and on every seek. Answered
+        // whole, a seek in a large film waited for the rest of the film to be
+        // read and carried before a byte of it arrived.
+        let size = (MAX_SPAN + MAX_SPAN / 2) as usize;
+        let (_dir, errand) = a_blob_of(size);
+        let copy = |e: &Errand| Errand {
+            store: e.store.clone(),
+            hash: e.hash.clone(),
+            content_type: e.content_type.clone(),
+        };
+        let (again, download) = (copy(&errand), copy(&errand));
+        let (from, total, first) = played(errand, Some(Span::Whence { first: 0, last: None }));
+        assert_eq!((from, total, first.len() as u64), (0, size as u64, MAX_SPAN));
+        // And the next ask carries on exactly where that one stopped.
+        let (from, total, rest) = played(
+            again,
+            Some(Span::Whence {
+                first: MAX_SPAN,
+                last: None,
+            }),
+        );
+        assert_eq!((from, total), (MAX_SPAN, size as u64));
+        assert_eq!(rest.len(), size - MAX_SPAN as usize);
+        let expected: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        assert_eq!([first, rest].concat(), expected, "the two pieces do not make the file");
+        // A download resuming is not a media element, and is left whole.
+        let (_, _, whole) = sliced(download, Some(Span::Whence { first: 0, last: None }));
+        assert_eq!(whole.len(), size);
     }
 
     #[test]

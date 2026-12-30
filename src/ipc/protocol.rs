@@ -26,7 +26,7 @@ use crate::net::Wire;
 /// symptom is a button that does nothing and a question that times out thirty
 /// seconds later. Refusing the handshake is the only place a mismatch can be
 /// reported as what it is.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 10;
 
 /// Which side of the world a connection is on.
 ///
@@ -127,6 +127,12 @@ pub enum SessionEvent {
     Message { body: String },
     /// The far end went away.
     Closed,
+    /// The page on this connection has been reloaded, or has missed more than
+    /// the gate kept for it, and has to be drawn again from the beginning.
+    ///
+    /// Not `Rejoined`: the connection never went anywhere, so nobody's
+    /// presence changes — only what this one page has on it.
+    Refreshed,
 }
 
 /// The things HTTP cannot answer without the world.
@@ -168,6 +174,18 @@ pub enum Call {
     },
     /// The master room's background, for the login page.
     Splash,
+    /// A file of the page, from the copy built into the world.
+    ///
+    /// The world's rather than the gate's own, because `@reload` replaces the
+    /// world and never the gate: a page that came out of the gate would stay
+    /// whatever it was when the server was started. Answered as `Bytes`, with
+    /// the file's tag as the ETag; `tag_only` leaves the bytes out, for
+    /// `/version`, which only wants to know whether anything has changed.
+    Asset {
+        path: String,
+        #[serde(default)]
+        tag_only: bool,
+    },
     Picture {
         viewer: Dbref,
         target: Dbref,
@@ -384,6 +402,22 @@ pub enum ToWorld {
         #[serde(flatten)]
         call: Call,
     },
+    /// A connection asked for a URL that marks it as an attacker.
+    ///
+    /// From the gate, which saw the request and has already shut the door,
+    /// to the world, which keeps the durable record: the ban that survives a
+    /// restart, the audit line, and the tally that teaches new patterns.
+    /// `matched` names the pattern that earned an instant ban; `None` is a
+    /// suspicious shape reported for the tally only. See [`crate::net::guard`].
+    Struck {
+        host: String,
+        url: String,
+        matched: Option<String>,
+    },
+    /// The operator sent the gate SIGHUP: replace this world with the binary
+    /// on disk, as `@reload` does. The world makes the same checks `@reload`
+    /// makes and goes down the same way, so the gate starts the next one.
+    Reload,
 }
 
 /// World to gate.
@@ -391,6 +425,12 @@ pub enum ToWorld {
 #[serde(tag = "to_gate", rename_all = "snake_case")]
 pub enum ToGate {
     Hello(Hello),
+    /// The server's settings, as the world has them: `gom.toml` with what God
+    /// has set in the game laid over it. Sent when a world says hello and
+    /// whenever God changes one, so the half that holds the sockets — which
+    /// cannot read the database — runs with the same settings as the half that
+    /// can. See [`crate::settings`].
+    Settings { config: Box<crate::config::Config> },
     /// Output for one connection: a line, or the structured state a desktop
     /// draws. Exactly what a connection has always been sent.
     Send { session: u64, wire: Wire },
@@ -449,6 +489,36 @@ pub enum ToGate {
     /// what it has match what it is told, so an order lost or repeated puts
     /// nothing out of step. Nobody playing ends the game.
     Doom(DoomTable),
+    /// Every address banned, and until when, RFC 3339.
+    ///
+    /// The whole table, replacing whatever the gate held — never merged.
+    /// Replacement is what makes `@bans pardon` stick: a union would let a
+    /// provisional entry the gate made for itself outlive every pardon. A
+    /// provisional ban lost this way is re-made by the scanner's next probe.
+    Bans { bans: Vec<Ban> },
+    /// Every room with a radio station on, whole, replacing what the gate
+    /// held — the Doom table's shape: absence is stop, and an order lost or
+    /// repeated puts nothing out of step. `listeners` is who may fetch the
+    /// room's relay, because the gate does not know who stands where.
+    Radio { rooms: Vec<RadioRoom> },
+}
+
+/// One room's station.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadioRoom {
+    pub room: Dbref,
+    /// The station's real address. It never goes further than the gate.
+    pub url: String,
+    pub name: String,
+    pub listeners: Vec<Dbref>,
+}
+
+/// One banned address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ban {
+    pub host: String,
+    /// When it ends, RFC 3339 UTC.
+    pub until: String,
 }
 
 /// One room's game of Doom, as the world wants it.

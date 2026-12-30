@@ -43,19 +43,25 @@ impl Scripts {
 
     /// The compiled program for an object, compiling it if need be.
     pub fn program(&mut self, world: &World, object: Dbref) -> Option<Result<Arc<Program>, String>> {
-        let source = source_of(world, object)?;
+        // Compared where it lives rather than copied out: this runs for every
+        // object in earshot of every word nobody built in answers, and the
+        // cache being up to date is the ordinary case.
+        let source = world.attr_value(object, ATTR)?;
+        if source.trim().is_empty() {
+            return None;
+        }
 
         if let Some((cached_source, program)) = self.compiled.get(&object)
-            && *cached_source == source
+            && cached_source == source
         {
             return Some(Ok(Arc::clone(program)));
         }
 
-        match compiler::build(&source) {
+        match compiler::build(source) {
             Ok(program) => {
                 let program = Arc::new(program);
                 self.compiled
-                    .insert(object, (source, Arc::clone(&program)));
+                    .insert(object, (source.to_string(), Arc::clone(&program)));
                 Some(Ok(program))
             }
             Err(e) => {
@@ -99,12 +105,14 @@ pub enum Fired {
 /// The priority comes from the **owner's** profile, not the actor's: a script
 /// is its owner's work however it was set off, and should cost them their own
 /// share of the machine rather than someone else's.
+#[allow(clippy::too_many_arguments)]
 pub fn fire(
     world: &World,
     scripts: &mut Scripts,
     scheduler: &mut Scheduler,
     object: Dbref,
     actor: Dbref,
+    origin: Option<u64>,
     event: &str,
     arguments: &[Value],
 ) -> Fired {
@@ -126,12 +134,12 @@ pub fn fire(
         HandlerKind::On,
         event,
         arguments,
-        Scheduler::limits_for(priority),
+        scheduler.limits(priority),
     ) else {
         return Fired::Nothing;
     };
 
-    match scheduler.spawn(object, owner, actor, event, priority, vm) {
+    match scheduler.spawn(object, owner, actor, origin, event, priority, vm) {
         Ok(pid) => Fired::Started(pid),
         Err(SpawnError::TooManyQueued { .. }) => Fired::TooBusy,
         Err(SpawnError::NoSuchHandler) => Fired::Nothing,
@@ -155,6 +163,7 @@ pub fn fire_in_room(
     room: Dbref,
     actor: Dbref,
     except: &[Dbref],
+    origin: Option<u64>,
     event: &str,
     arguments: &[Value],
 ) -> Vec<(Dbref, Fired)> {
@@ -164,7 +173,7 @@ pub fn fire_in_room(
     targets
         .into_iter()
         .filter(|id| !except.contains(id))
-        .map(|id| (id, fire(world, scripts, scheduler, id, actor, event, arguments)))
+        .map(|id| (id, fire(world, scripts, scheduler, id, actor, origin, event, arguments)))
         .filter(|(_, outcome)| *outcome != Fired::Nothing)
         .collect()
 }
@@ -209,7 +218,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::Nothing
         );
         assert!(sched.is_empty());
@@ -222,7 +231,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::Nothing
         );
     }
@@ -235,7 +244,7 @@ mod tests {
         let mut sched = Scheduler::default();
 
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::Started(_)
         ));
         assert_eq!(sched.len(), 1);
@@ -248,7 +257,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::Started(_)
         ));
     }
@@ -260,7 +269,7 @@ mod tests {
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
 
-        match fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]) {
+        match fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]) {
             Fired::Broken(e) => assert!(e.contains("into"), "{e}"),
             other => panic!("{other:?}"),
         }
@@ -315,7 +324,7 @@ mod tests {
 
         let mut scripts = Scripts::new();
         let mut sched = Scheduler::default();
-        let Fired::Started(pid) = fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[])
+        let Fired::Started(pid) = fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[])
         else {
             panic!("it should have started");
         };
@@ -336,6 +345,7 @@ mod tests {
                 &mut sched,
                 lamp,
                 alice,
+                None,
                 "arrive",
                 &[Value::Object(alice)]
             ),
@@ -354,11 +364,11 @@ mod tests {
         });
 
         assert!(matches!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::Started(_)
         ));
         assert_eq!(
-            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, "arrive", &[]),
+            fire(&world, &mut scripts, &mut sched, lamp, Dbref::NOTHING, None, "arrive", &[]),
             Fired::TooBusy
         );
     }
@@ -380,6 +390,7 @@ mod tests {
             Dbref::LIMBO,
             Dbref::NOTHING,
             &[],
+            None,
             "say_heard",
             &[],
         );
@@ -402,6 +413,7 @@ mod tests {
             Dbref::LIMBO,
             Dbref::NOTHING,
             &[lamp],
+            None,
             "say_heard",
             &[],
         );
@@ -426,6 +438,7 @@ mod tests {
             Dbref::LIMBO,
             Dbref::NOTHING,
             &[],
+            None,
             "arrive",
             &[],
         );

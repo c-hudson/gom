@@ -33,6 +33,10 @@ pub trait Host {
     ) {
     }
 
+    /// Tell the host which connection the running script was set off from,
+    /// if a person did it from one. Known only to the real host.
+    fn acting_on(&mut self, _origin: Option<u64>) {}
+
     /// Run a verb for its effect: `say "hello"`, `move me to #7`.
     fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String>;
 
@@ -116,7 +120,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            statements_per_slice: 10,
+            // Kept in step with `sched::TOP_SPEED` by hand — this module is
+            // beneath the scheduler and cannot name it.
+            statements_per_slice: 100,
             instructions_per_statement: 10_000,
             instructions_total: 1_000_000,
             depth: 64,
@@ -185,7 +191,7 @@ impl Vm {
             variables.insert(param.to_lowercase(), value.clone());
         }
         let frame = Frame {
-            chunk: Arc::new(handler.chunk.clone()),
+            chunk: Arc::clone(&handler.chunk),
             pc: 0,
             stack: Vec::new(),
             variables,
@@ -461,7 +467,7 @@ impl Vm {
             }
             let line = handler.line;
             self.frames.push(Frame {
-                chunk: Arc::new(handler.chunk.clone()),
+                chunk: Arc::clone(&handler.chunk),
                 pc: 0,
                 stack: Vec::new(),
                 variables,

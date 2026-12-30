@@ -7,6 +7,8 @@ pub mod explore;
 pub mod http;
 pub mod map;
 pub mod gate;
+pub mod guard;
+pub mod radio;
 pub mod mux;
 pub mod service;
 pub mod supervise;
@@ -15,6 +17,7 @@ pub mod maintenance;
 pub mod pictures;
 pub mod ws;
 pub mod telnet;
+pub mod screen;
 pub mod tls;
 pub mod view;
 pub mod routes;
@@ -22,7 +25,12 @@ pub mod transfer;
 pub mod doom;
 pub mod doom_table;
 pub mod mailroom;
+pub mod board;
+pub mod calendar;
 pub mod newsroom;
+pub mod downloads;
+pub mod notes;
+pub mod shared;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -55,18 +63,12 @@ use crate::ipc::protocol::ToGate;
 use crate::net::mux::Protocol;
 use crate::session::Presence;
 
-/// How many login attempts a connection gets before it is dropped.
-const MAX_LOGIN_ATTEMPTS: u32 = 5;
-
 /// How many icons one gesture may place.
 ///
 /// Tidying a room places every icon in it at once, so this is not small — but
 /// it is not unbounded either, and a page is not a thing to be trusted about
 /// how much work to do.
 const MOST_PLACED_AT_ONCE: usize = 200;
-
-/// Lines kept in a character's `_LOGIN_HISTORY`.
-const LOGIN_HISTORY_LINES: usize = 20;
 
 /// How far into containers a typed word is carried when looking for something
 /// that answers it.
@@ -83,10 +85,6 @@ const OFFER_DEPTH: usize = 3;
 /// answers to — every typo, in other words — and a room somebody has filled
 /// with a thousand things must not turn each of those into a thousand lookups.
 const OFFER_MOST: usize = 256;
-
-/// The profile a newly made character holds, and whose login lists decide
-/// whether characters may be made from a given host at all.
-const DEFAULT_PROFILE: &str = "player";
 
 /// One thing sent to one connection.
 ///
@@ -118,11 +116,17 @@ pub enum Wire {
 /// The next entry that can actually be played, from `from` and going `step`.
 ///
 /// Tracks waiting for approval are stepped over rather than stopped at: they
-/// are in the list, and they are marked, and they are not music yet.
+/// are in the list, and they are marked, and they are not music yet. A YouTube
+/// link with an approved copy here is played as the copy (see `Track::copy`).
 fn playable_at(list: &[crate::net::music::Track], from: usize, step: isize) -> Option<usize> {
     let mut at = from as isize;
     while at >= 0 && (at as usize) < list.len() {
-        if !list[at as usize].waiting {
+        let track = &list[at as usize];
+        // A link YouTube will not play here, with a copy that will: the copy.
+        if let Some(copy) = track.copy {
+            return Some(copy);
+        }
+        if !track.waiting {
             return Some(at as usize);
         }
         at += step;
@@ -143,7 +147,58 @@ struct InFlight {
     looked: usize,
 }
 
+/// A remaining span as a person reads it: `23h 59m`.
+fn left_of(until: OffsetDateTime, now: OffsetDateTime) -> String {
+    let left = until - now;
+    format!(
+        "{}h {:02}m",
+        left.whole_hours().max(0),
+        (left.whole_minutes() % 60).max(0)
+    )
+}
+
+/// One banned address, as the world remembers it.
+#[derive(Debug, Clone)]
+struct BanRecord {
+    until: OffsetDateTime,
+    /// The request that earned it, for `@bans`.
+    url: String,
+    /// What the request matched.
+    pattern: String,
+}
+
+/// Where the ban table is kept: an internal attribute on the master room,
+/// like `_SETTINGS`, so bans are journalled, snapshotted, and come back after
+/// a restart.
+pub const BANS_ATTR: &str = "_BANS";
+
 pub struct Hub {
+    /// Addresses banned for probing, host → record. The gate enforces its
+    /// own copy; this is the durable truth that is pushed to it.
+    bans: std::collections::HashMap<String, BanRecord>,
+    /// Searches on their way to the station directory, when a runner is
+    /// attached. `None` in tests, which call the parser directly.
+    radio_search: Option<crate::net::radio::Searcher>,
+    /// The last radio table the gate was told, so one is sent only when the
+    /// rooms on the air — or who stands in them — actually change.
+    radio_told: Vec<crate::ipc::protocol::RadioRoom>,
+    /// Suspect URL shapes being tallied, shape → the addresses that asked.
+    /// In memory only: a tally lost to a restart is three probes away from
+    /// being back.
+    suspects: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// How the script ticker is told there is new work, when there is one.
+    ///
+    /// A player's click or typed word fires a handler, and the handler used
+    /// to sit in the queue until the next interval tick came round — up to a
+    /// whole tick of waiting before anything ran at all. A nudge here wakes
+    /// the ticker at once. `None` in tests, which drive ticks by hand.
+    script_waker: Option<Arc<tokio::sync::Notify>>,
+    /// When a room's people fold into a crowd, from `config.world`.
+    crowd: view::CrowdRules,
+    /// The settings the server runs with: `gom.toml` with the database's laid
+    /// over it (see [`crate::settings`]). Replaced whole when God changes one,
+    /// so anything reading it per use sees the change at once.
+    config: Arc<Config>,
     pub world: World,
     pub presence: Presence,
     /// Browsers holding a login cookie. Separate from `presence`: a cookie
@@ -177,18 +232,22 @@ pub struct Hub {
     /// Beside the fetcher because it is the same problem: work that takes far
     /// longer than a tick and must not be waited for while the world is held.
     captioner: Option<crate::caption::Captioner>,
-    /// Where the pictures this server ships itself are kept.
+    /// Where the pictures this server ships itself are written out, when one
+    /// needs describing.
     ///
-    /// The web root, and it is here for one reason: a room given one of the
-    /// built-in scenes when it was dug has a picture like any other, and the
-    /// only thing standing between it and a description was that nothing in
-    /// the world knew where that file was. Held beside the captioner because
+    /// They are built into the program (`web_assets`), and the program that
+    /// describes a picture is handed a file. So a room given one of the
+    /// built-in scenes has that scene written here once, by its tag, and the
+    /// file is what the captioner is given. Held beside the captioner because
     /// the captioner is the only thing that asks.
     art: Option<std::path::PathBuf>,
     /// Files on their way from one person to another. See [`transfer`].
     transfers: Option<transfer::Transfers>,
     /// What reads those files for viruses before anybody is offered one.
     scanner: Option<crate::scan::Scanner>,
+    /// Copies of YouTube videos on their way into media players. See
+    /// [`downloads`].
+    downloads: Option<downloads::Downloads>,
     /// How much each object's scripts have said. Cleared when nothing is
     /// running, so an object gets its allowance back once it is quiet.
     spoken: HashMap<Dbref, usize>,
@@ -301,10 +360,42 @@ pub struct Hub {
     said: HashMap<u64, Said>,
     /// The id the next thing said will be given.
     next_said: u64,
+    /// Boards being drawn on, by object, read from the world when first
+    /// opened and written back now and then. See [`board`].
+    boards: HashMap<Dbref, board::Board>,
+    /// The connection a person's double-click, button or typed word is
+    /// being handled on right now, so a script it sets off that says `quit`
+    /// finishes the one window the way typing `quit` there would. Set at the
+    /// edge of handling a message and cleared again; the process carries it
+    /// from there.
+    firing_origin: Option<u64>,
+    /// Scripts that stopped with a fault, newest last, at most a hundred: a
+    /// handler that dies is only logged, and a test of a script has to be
+    /// able to ask whether one did.
+    pub script_faults: Vec<(String, String)>,
+    /// Where each connected person was at the last push, so a move nobody
+    /// announced — a teleport by somebody else, a script, a destroyed room —
+    /// still tells them what is playing where they are now.
+    last_rooms: HashMap<Dbref, Option<Dbref>>,
+    /// Rooms whose playing state has been written down, so a room that has
+    /// stopped can have its note cleared. See [`Hub::note_playing`].
+    playing_noted: std::collections::HashSet<Dbref>,
+    /// When reminders were last looked for. See [`calendar`].
+    calendar_swept: i64,
+    /// What was on everybody's calendar at the last look, by id and time,
+    /// so a new event is told once. `None` until the first look.
+    calendar_known: Option<std::collections::HashSet<(u64, i64)>>,
     /// Games of Doom, by room. See [`doom_table`].
     doom: HashMap<Dbref, doom_table::Game>,
     /// Where Doom's game data is, once the server has said.
     doom_wad: Option<std::path::PathBuf>,
+    /// The program that plays it, once the server has said.
+    doom_program: Option<std::path::PathBuf>,
+    /// Where to ask for Freedoom to be fetched, when it is not here yet.
+    doom_fetch: Option<mpsc::UnboundedSender<std::path::PathBuf>>,
+    /// Whether it is being fetched now, and who asked while it was.
+    doom_fetching: bool,
+    doom_waiting: Vec<Dbref>,
     /// Letters, kept beside the world. See [`crate::mail`].
     mail: Option<crate::mail::Mail>,
     mail_settings: crate::config::Mail,
@@ -312,10 +403,25 @@ pub struct Hub {
     mail_sent: HashMap<Dbref, Vec<i64>>,
     /// Letters waiting for their files to be checked.
     mail_held: Vec<mailroom::Held>,
+    /// When this world started, and whether shared pictures have been checked
+    /// against the connections that came back. See [`Hub::prune_shares_once`].
+    started: std::time::Instant,
+    shares_pruned: bool,
 }
 
 /// How long something said may still be changed.
 pub const EDIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// How long something said is remembered at all: a day, so that a reaction
+/// or a reply the next morning still finds the line it points at. Changing
+/// the words is still only allowed within [`EDIT_WINDOW`].
+pub const KEEP_SAID: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The most things said that are remembered, whatever their age.
+const MOST_SAID: usize = 2000;
+
+/// How much of a line a reply quotes, in characters.
+const EXCERPT: usize = 60;
 
 /// Something said, and every connection that heard it.
 ///
@@ -333,6 +439,38 @@ struct Said {
     at: std::time::Instant,
     /// Each connection, and whether its copy was the speaker's own wording.
     heard: Vec<(u64, bool)>,
+    /// Each emoji given to it, in the order first given, and by whom.
+    reactions: Vec<(String, Vec<Dbref>)>,
+    /// What it was said in answer to, when it was.
+    reply: Option<Quoted>,
+}
+
+/// The line a reply answers, as the reply carries it: enough to show what was
+/// meant without going back for the words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Quoted {
+    said: u64,
+    name: String,
+    excerpt: String,
+}
+
+/// A terminal's line for a reply: the quote goes on the end, since a terminal
+/// has no earlier line to point back to.
+fn replying(line: &str, quoted: &Quoted) -> String {
+    format!("{line} (replying to {}: \"{}\")", quoted.name, quoted.excerpt)
+}
+
+/// The start of a line, for quoting it: colour markup gone, cut on a
+/// character, with an ellipsis where it was cut.
+fn excerpt(text: &str) -> String {
+    let plain = crate::colour::strip(text);
+    let mut chars = plain.chars();
+    let head: String = chars.by_ref().take(EXCERPT).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
 }
 
 /// Why a login did not succeed.
@@ -365,8 +503,8 @@ impl std::fmt::Display for LoginError {
             LoginError::BadName(why) => f.write_str(why),
             LoginError::NoGuestsFree => write!(
                 f,
-                "Every guest is out at the moment — {MAX_GUESTS} of them, and \
-                 all busy. Try again shortly, or make a character of your own."
+                "Every guest is out at the moment. Try again shortly, or make a \
+                 character of your own."
             ),
             LoginError::Password(e) => write!(f, "{e}"),
         }
@@ -391,7 +529,18 @@ impl Hub {
     /// next setting the server has to know about is not a third parameter and a
     /// fourth call site.
     pub fn with_settings(world: World, settings: &crate::config::World) -> Self {
+        // What the rooms were playing when the world last ran.
+        let playing = music::restored(&world);
+        // And the boards that were up for everybody.
+        let boards = board::restored(&world);
         Hub {
+            bans: std::collections::HashMap::new(),
+            radio_search: None,
+            radio_told: Vec::new(),
+            suspects: std::collections::HashMap::new(),
+            script_waker: None,
+            crowd: view::CrowdRules::default(),
+            config: Arc::new(Config::default()),
             world,
             presence: Presence::new(),
             map_radius: settings.map_radius,
@@ -405,11 +554,13 @@ impl Hub {
             art: None,
             transfers: None,
             scanner: None,
+            downloads: None,
             spoken: HashMap::new(),
             gate: None,
             stages: HashMap::new(),
             hosts: HashMap::new(),
-            playing: HashMap::new(),
+            playing_noted: playing.keys().copied().collect(),
+            playing,
             reviewing: HashMap::new(),
             searches: HashMap::new(),
             swept: 0,
@@ -417,13 +568,28 @@ impl Hub {
             live: std::collections::HashSet::new(),
             browsers: std::collections::HashSet::new(),
             said: HashMap::new(),
-            next_said: 1,
+            // From the clock rather than from one: a page keeps its lines
+            // across `@reload`, and a line from before must never share an id
+            // with one from after.
+            next_said: music::now_ms().max(1) as u64,
+            boards,
+            firing_origin: None,
+            script_faults: Vec::new(),
+            last_rooms: HashMap::new(),
+            calendar_swept: 0,
+            calendar_known: None,
             doom: HashMap::new(),
             doom_wad: None,
+            doom_program: None,
+            doom_fetch: None,
+            doom_fetching: false,
+            doom_waiting: Vec::new(),
             mail: None,
             mail_settings: crate::config::Mail::default(),
             mail_sent: HashMap::new(),
             mail_held: Vec::new(),
+            started: std::time::Instant::now(),
+            shares_pruned: false,
             last_view: HashMap::new(),
             screens: HashMap::new(),
             panel_drafts: HashMap::new(),
@@ -434,6 +600,31 @@ impl Hub {
     /// Point the world at the thing holding the sockets.
     pub fn attach_gate(&mut self, gate: mpsc::UnboundedSender<ToGate>) {
         self.gate = Some(gate);
+    }
+
+    /// How to wake the script ticker. Attached once, when the world starts.
+    pub fn attach_script_waker(&mut self, waker: Arc<tokio::sync::Notify>) {
+        self.script_waker = Some(waker);
+    }
+
+    /// Somebody just set a script off: wake the ticker rather than leaving
+    /// the handler to wait out the rest of the interval.
+    ///
+    /// Only ever called for work a *person* started — a click, a typed word.
+    /// Work the scripts make for themselves (sends, loops mid-run) never
+    /// nudges, which is what keeps a runaway down to the interval's pace.
+    fn nudge_scripts(&self) {
+        if let Some(waker) = &self.script_waker {
+            waker.notify_one();
+        }
+    }
+
+    /// Tell the gate the settings the world runs with. It cannot read the
+    /// database, and without this it would go on with the file's.
+    pub fn tell_gate_settings(&self) {
+        self.to_gate(ToGate::Settings {
+            config: Box::new((*self.config).clone()),
+        });
     }
 
     /// Note that a connection exists.
@@ -469,7 +660,11 @@ impl Hub {
             .to_string();
         self.to_gate(ToGate::Send {
             session,
-            wire: Wire::Text(telnet::login_screen(&custom, server_name)),
+            wire: Wire::Text(telnet::login_screen_within(
+                &custom,
+                server_name,
+                self.config.server.max_banner,
+            )),
         });
     }
 
@@ -519,9 +714,32 @@ impl Hub {
         // it knows — which after a restart is silence, honestly said rather
         // than left for somebody to work out from the quiet.
         self.tell_sound_here(who);
+        self.tell_boards_here(who);
         if client == crate::ipc::protocol::Client::Browser {
             self.resend_transfers(who);
         }
+    }
+
+    /// Draw a page again from the beginning, for a connection that never went
+    /// anywhere.
+    ///
+    /// The page was reloaded, or missed more than the gate kept for it while it
+    /// was away. Everything it shows, sent again — and nothing anybody else
+    /// sees: its owner did not leave or arrive, so nobody is told they did.
+    pub fn refreshed(&mut self, session: u64, config: &Config) {
+        let Some(Stage::Playing { who }) = self.stages.get(&session).cloned() else {
+            return;
+        };
+        if self.browsers.contains(&session) {
+            self.say_hello(session, who, config);
+        }
+        self.invalidate_view(session);
+        self.push_views();
+        self.tell_sound_here(who);
+        // A page drawn again has no windows: any board up here opens again.
+        self.boards_redrawn(session);
+        self.tell_boards_here(who);
+        self.resend_transfers(who);
     }
 
     /// A browser has arrived, with a cookie the gate has already checked.
@@ -547,10 +765,12 @@ impl Hub {
         // them: playback is announced when somebody touches a control, and an
         // arrival was not in the room when that happened.
         self.tell_sound_here(who);
+        // And any board somebody has put up for everybody here.
+        self.tell_boards_here(who);
         // Files waiting for them, or on their way from them.
         self.resend_transfers(who);
-        self.remind_of_mail(who);
-        self.remind_of_news(who);
+        self.remind_of_mail(who, session);
+        self.remind_of_news(who, session);
     }
 
     /// Tell a browser who it is, and what this build will accept.
@@ -584,6 +804,12 @@ impl Hub {
                     "enabled": self.transfers_enabled(),
                     "max_bytes": config.transfer.max_bytes,
                 },
+                // Whether a media player can be asked for a copy of a video
+                // YouTube will not play here. Off when no program is named,
+                // so the page does not offer what the server will refuse.
+                "download": {
+                    "enabled": self.downloads_enabled(),
+                },
                 // Whether a letter can carry files, and how many and how large.
                 "mail": {
                     "files": self.mail.is_some()
@@ -594,7 +820,7 @@ impl Hub {
                 },
                 // Same reasoning: the page tells somebody how long a password
                 // must be, and should be told rather than deciding for itself.
-                "password_min": crate::db::password::MIN_LENGTH,
+                "password_min": self.config.login.min_password,
                 // How far a picture may be zoomed, from the registry that
                 // refuses anything outside it. The picture editor's slider and
                 // its wheel used to carry their own pair of numbers.
@@ -657,15 +883,21 @@ impl Hub {
             return;
         };
         let answer = match message {
-            ClientMessage::Cmd { line, quiet } => {
+            ClientMessage::Cmd { line, quiet, reply_to } => {
                 // The same dispatcher, the same command table, the same world.
                 // `quiet` changes nothing about what happens — only whether
                 // the confirmation is echoed to somebody who did not type it.
-                self.run_command_maybe_quietly(who, &line, quiet, Some(session));
+                self.run_command_maybe_quietly(who, &line, quiet, Some(session), reply_to);
                 None
             }
-            ClientMessage::Open { dbref } => self.double_clicked(who, Dbref::new(dbref)),
+            ClientMessage::Open { dbref } => {
+                self.firing_origin = Some(session);
+                let answered = self.double_clicked(who, Dbref::new(dbref));
+                self.firing_origin = None;
+                answered
+            }
             ClientMessage::EditSaid { said, text } => self.edit_said(who, said, &text),
+            ClientMessage::React { said, emoji } => self.react(who, said, &emoji),
             ClientMessage::Mail { act, folder, id, to, subject, body, read, attachments } => {
                 let folder = crate::mail::Folder::parse(&folder).unwrap_or(crate::mail::Folder::Inbox);
                 let ask = match act.as_str() {
@@ -713,27 +945,44 @@ impl Hub {
                         crate::lang::value::Value::text(button),
                         crate::lang::value::Value::text(selection.join(" ")),
                     ];
-                    self.panel_answer(who, &id, "panel_action", &arguments, true)
-                        .map(|why| serde_json::json!({ "type": "error", "text": why }))
+                    self.firing_origin = Some(session);
+                    let answered = self.panel_answer(who, &id, "panel_action", &arguments, true)
+                        .map(|why| serde_json::json!({ "type": "error", "text": why }));
+                    self.firing_origin = None;
+                    answered
                 }
             }
             ClientMessage::PanelOpen { id, item } => {
                 // Opening an item leaves the panel where it is: looking at one
                 // picture should not throw away the list you were working
                 // through.
-                self.panel_answer(
-                    who,
-                    &id,
-                    "panel_open",
-                    &[crate::lang::value::Value::text(item)],
-                    false,
-                )
-                .map(|why| serde_json::json!({ "type": "error", "text": why }))
+                self.firing_origin = Some(session);
+                let answered = self
+                    .panel_answer(
+                        who,
+                        &id,
+                        "panel_open",
+                        &[crate::lang::value::Value::text(item)],
+                        false,
+                    )
+                    .map(|why| serde_json::json!({ "type": "error", "text": why }));
+                self.firing_origin = None;
+                answered
             }
             ClientMessage::Properties { dbref } => {
                 let target = Dbref::new(dbref);
                 Some(
                     crate::net::view::properties_event(&self.world, &self.presence, who, target)
+                        .map(|mut event| {
+                            // A media player's properties carry its station
+                            // search, for whoever may change what it plays.
+                            // Said here, because whether the radio is on is
+                            // the server's setting and not the object's.
+                            event["may_tune"] = serde_json::json!(
+                                self.config.radio.enabled && self.may_tune(who, target)
+                            );
+                            event
+                        })
                         .unwrap_or_else(|| {
                             serde_json::json!({
                                 "type": "error",
@@ -840,6 +1089,27 @@ impl Hub {
                 self.profiles(session, who, &action, &name, change.as_ref());
                 None
             }
+            ClientMessage::Settings { action, changes } => {
+                self.settings_window(session, who, &action, &changes);
+                None
+            }
+            ClientMessage::Bans { action, hosts } => {
+                self.bans_window(session, who, &action, &hosts);
+                None
+            }
+            ClientMessage::Board { dbref, action, stroke } => {
+                self.board_action(session, who, Dbref::new(dbref), &action, &stroke);
+                None
+            }
+            ClientMessage::Calendar { action, calendar, id, title, at, minutes, remind, place, answer } => {
+                let ask = calendar::Ask { action, calendar, id, title, at, minutes, remind, place, answer };
+                self.calendar_window(session, who, ask);
+                None
+            }
+            ClientMessage::Radio { action, query, dbref, url, name, tracks } => {
+                self.radio_control(session, who, &action, &query, Dbref::new(dbref), &url, &name, &tracks);
+                None
+            }
             ClientMessage::Sound {
                 dbref,
                 action,
@@ -847,6 +1117,24 @@ impl Hub {
                 track,
             } => {
                 self.sound_control(session, who, Dbref::new(dbref), &action, at, track);
+                None
+            }
+            ClientMessage::Note {
+                dbref,
+                action,
+                text,
+                line,
+                was,
+                next,
+            } => {
+                let ask = notes::NoteAsk {
+                    action: &action,
+                    text: &text,
+                    line,
+                    was: &was,
+                    next: &next,
+                };
+                self.note_action(session, who, Dbref::new(dbref), ask);
                 None
             }
             ClientMessage::Transfer { id, action } => self.transfer_action(who, &id, &action),
@@ -909,8 +1197,8 @@ impl Hub {
                         // Offers waiting, told again: a link sent as text went
                         // with the connection it was written to.
                         self.remind_of_transfers(who);
-                        self.remind_of_mail(who);
-                        self.remind_of_news(who);
+                        self.remind_of_mail(who, session);
+                        self.remind_of_news(who, session);
                         tracing::info!(%host, player = %who, "connected");
                         true
                     }
@@ -920,7 +1208,7 @@ impl Hub {
                         let attempts = attempts + 1;
                         self.stages.insert(session, Stage::Login { attempts });
                         self.say_to_session(session, &message);
-                        if attempts >= MAX_LOGIN_ATTEMPTS {
+                        if attempts >= self.config.login.max_attempts {
                             self.say_to_session(session, "Too many attempts.");
                             return false;
                         }
@@ -937,6 +1225,11 @@ impl Hub {
     /// A connection has gone.
     pub fn closed(&mut self, session: u64) {
         self.hosts.remove(&session);
+        // Whose it was, for the boards: once it is gone it cannot be asked.
+        let leaving = match self.stages.get(&session) {
+            Some(Stage::Playing { who }) => Some(*who),
+            _ => None,
+        };
         match self.stages.remove(&session) {
             Some(Stage::Playing { who }) => {
                 // Only if this call is what ended it: a booted connection has
@@ -953,6 +1246,10 @@ impl Hub {
             _ => self.detach(session),
         }
         self.detach(session);
+        // Whether or not this call is what logged them out: a booted
+        // connection was logged out already, and still held its pictures.
+        self.lose_shares(session);
+        self.boards_forget(session, leaving);
     }
 
     /// Handle a line typed before anyone has connected.
@@ -1043,6 +1340,31 @@ impl Hub {
         }
         tracing::info!(%asked_by, "@reload: the world is going down to be replaced");
         self.restart_wanted = Some(asked_by);
+    }
+
+    /// `@reload`, asked for by a signal rather than a command: SIGHUP to the
+    /// gate, passed on, or SIGHUP to this process directly.
+    ///
+    /// The same checks `@reload` makes — the binary on disk must at least
+    /// start — and the same way down. A `pkill -HUP gom` reaches both
+    /// processes, and both copies land here, on the world being replaced:
+    /// asking twice sets one flag, and one world goes down.
+    pub fn reload_asked(&mut self, how: &str) {
+        let running = crate::exe::running_build();
+        let loading = crate::exe::on_disk_build();
+        if let Err(why) = crate::exe::check_replacement() {
+            tracing::error!(how, "not replacing the world: {why} The one running is still running.");
+            if self.presence.is_connected(Dbref::GOD) {
+                self.send_text(Dbref::GOD, &format!("{how}: not replacing the world: {why} The one you have is still running."));
+            }
+            return;
+        }
+        if running == loading {
+            tracing::info!(how, %running, "the binary on disk is the one running; restarting anyway");
+        } else {
+            tracing::info!(how, %running, %loading, "replacing the world with the binary on disk");
+        }
+        self.begin_restart(Dbref::GOD);
     }
 
     // ---- The object explorer ----
@@ -1317,6 +1639,11 @@ impl Hub {
     /// that ever stops their audio is being told to.
     fn tell_sound_here(&mut self, who: Dbref) {
         use crate::net::music;
+        // Before the event, always: the event tells a page to fetch the
+        // room's radio relay, and the gate must have been told the page's
+        // owner may — both ride one queue, so first sent is first obeyed.
+        // The walk path reaches here before push_views does.
+        self.keep_radio();
 
         let sessions: Vec<u64> = self
             .presence
@@ -1329,6 +1656,8 @@ impl Hub {
         }
         let now = music::now_ms();
         let here = music::room_of(&self.world, who);
+        // Told now, so the sweep after this does not tell them again.
+        self.last_rooms.insert(who, here);
         // One entry, because a room plays one thing. This used to be a scan of
         // every player in the world filtered down to the ones standing here,
         // which could answer with several events in whatever order the map
@@ -1356,8 +1685,55 @@ impl Hub {
             return;
         };
         let event = music::event(&self.world, sounding.player, Some(&sounding.state), now);
+        // A terminal cannot play it, but it can be told.
+        let line = music::playing_line(&event);
         for session in sessions {
-            self.send_event(session, event.clone());
+            if self.browsers.contains(&session) {
+                self.send_event(session, event.clone());
+            } else if let Some(line) = &line {
+                self.send_text_to_session(session, line);
+            }
+        }
+    }
+
+    /// Tell anybody whose room changed by a way that did not say so.
+    ///
+    /// Walking tells on the way. A teleport by somebody else, a script's
+    /// `move`, and the refuge a destroyed room sends its people to do not —
+    /// so every push compares where everybody is with where they were, and
+    /// every way of arriving ends in the same place: told what is playing.
+    fn follow_room_changes(&mut self) {
+        let connected = self.presence.connected();
+        self.last_rooms.retain(|who, _| connected.contains(who));
+        for who in connected {
+            let here = music::room_of(&self.world, who);
+            if let Some(before) = self.last_rooms.insert(who, here)
+                && before != here
+            {
+                self.tell_sound_here(who);
+                self.tell_boards_here(who);
+            }
+        }
+    }
+
+    /// Write down what each room is playing when it changes, and clear the
+    /// note of a room that has stopped, so a world that starts again —
+    /// `@reload` keeps everybody connected — carries on where it was.
+    /// A handful of writes a session, never one per tick.
+    fn note_playing(&mut self) {
+        let mut stopped = std::mem::take(&mut self.playing_noted);
+        for (room, sounding) in &self.playing {
+            stopped.remove(room);
+            self.playing_noted.insert(*room);
+            let text = serde_json::to_string(sounding).unwrap_or_default();
+            if self.world.attr_value(*room, music::PLAYING).map(str::trim) != Some(text.as_str()) {
+                let _ = self.world.set_attr_internal(*room, music::PLAYING, text);
+            }
+        }
+        for room in stopped {
+            if self.world.attr_value(room, music::PLAYING).is_some_and(|v| !v.trim().is_empty()) {
+                let _ = self.world.set_attr_internal(room, music::PLAYING, "");
+            }
         }
     }
 
@@ -1418,6 +1794,7 @@ impl Hub {
         }
 
         let list = music::playlist(&self.world, player);
+        let radio_at = |index: usize| list.get(index).is_some_and(|t| t.radio);
         let now = music::now_ms();
         // Where this is heard, and therefore where the state lives. A player
         // with no room is one nobody can hear; it still answers whoever asked,
@@ -1467,6 +1844,34 @@ impl Hub {
             "play" => {
                 let wanted = track.or(held.map(|s| s.track)).unwrap_or(0);
                 match playable_at(&list, wanted, 1) {
+                    Some(index) if radio_at(index) && !self.config.radio.enabled => {
+                        self.send_event(
+                            session,
+                            serde_json::json!({
+                                "type": "error",
+                                "text": "The radio is switched off on this server.",
+                            }),
+                        );
+                        held
+                    }
+                    Some(index)
+                        if radio_at(index)
+                            && held.is_none_or(|s| s.paused || !radio_at(s.track))
+                            && self.rooms_on_air(here) >= self.config.radio.max_rooms =>
+                    {
+                        self.send_event(
+                            session,
+                            serde_json::json!({
+                                "type": "error",
+                                "text": format!(
+                                    "The radio can carry {} room(s) at once, and every \
+                                     place is taken.",
+                                    self.config.radio.max_rooms
+                                ),
+                            }),
+                        );
+                        held
+                    }
                     Some(index) => Some(music::Playing {
                         track: index,
                         since: now,
@@ -1484,11 +1889,37 @@ impl Hub {
                     }
                 }
             }
-            "seek" => held.map(|state| music::Playing {
-                offset: at.max(0.0),
-                since: now,
-                ..state
+            // A live stream has nowhere to seek to.
+            "seek" => held.map(|state| {
+                if radio_at(state.track) {
+                    state
+                } else {
+                    music::Playing {
+                        offset: at.max(0.0),
+                        since: now,
+                        ..state
+                    }
+                }
             }),
+            // An entry picked in the list while the room is paused on this
+            // player. It waits at its own beginning for play, so what the
+            // handle and the buttons work is what is highlighted. Playing,
+            // the page asks for `play` instead; stopped, there is nothing
+            // here to change, and the highlight is the page's own.
+            "pick" => match (held, track) {
+                (Some(state), Some(wanted)) if state.paused => {
+                    match playable_at(&list, wanted, 1) {
+                        Some(index) if index != state.track => Some(music::Playing {
+                            track: index,
+                            since: now,
+                            offset: 0.0,
+                            paused: true,
+                        }),
+                        _ => held,
+                    }
+                }
+                _ => held,
+            },
             "next" | "prev" => {
                 let step: isize = if action == "next" { 1 } else { -1 };
                 let from = held.map_or(0, |s| s.track as isize + step);
@@ -1502,6 +1933,9 @@ impl Hub {
             // A track finished. Ignored unless it is the one actually playing,
             // so two listeners reaching the end together cannot skip two.
             "ended" => match (held, track) {
+                // A radio stream ending is a hiccup, not a track finishing:
+                // the page reconnects, and the playlist does not advance.
+                (Some(state), Some(said)) if said == state.track && radio_at(state.track) => held,
                 (Some(state), Some(said)) if said == state.track => {
                     playable_at(&list, state.track + 1, 1).map(|index| music::Playing {
                         track: index,
@@ -1561,6 +1995,10 @@ impl Hub {
             _ => None,
         };
 
+        // The gate hears what the room now plays before anybody is told to
+        // fetch it; see keep_radio.
+        self.keep_radio();
+
         // The one it took over from, told it has stopped. Its window is open in
         // front of somebody, showing a handle that is no longer moving.
         if let (Some(was), Some(room)) = (stopped, here) {
@@ -1579,6 +2017,28 @@ impl Hub {
         if began {
             event["began"] = serde_json::json!(true);
         }
+        // Whether *this* person may add to it, which the room's event cannot
+        // carry: it is one event for everybody standing here, and the answer
+        // is different for each of them. Before the list, so a window that
+        // opens knows what to offer when it first draws.
+        if action == "ask" {
+            let may_add = self.may_add_tracks(who, player);
+            // Taking entries out of the list is editing its text, so it
+            // needs Write and nothing more — the radio being off does not
+            // stop somebody deleting a link they wrote.
+            let may_change = self.may_tune(who, player);
+            let may_tune = self.config.radio.enabled && may_change;
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "sound_rights",
+                    "dbref": player.as_i64(),
+                    "may_add": may_add,
+                    "may_tune": may_tune,
+                    "may_change": may_change,
+                }),
+            );
+        }
         match here {
             Some(room) => self.send_room_event(room, &event),
             // Nowhere to be heard, but whoever asked still gets an answer.
@@ -1586,11 +2046,737 @@ impl Hub {
         }
     }
 
+    /// Whether somebody may put stations into this player's list, or take
+    /// entries out of it.
+    ///
+    /// Write on the player, exactly as editing its playlist by hand needs —
+    /// and not `may_add_tracks`, whose `@upload`/`@download` demands are
+    /// about storing files, which a station never is.
+    fn may_tune(&self, who: Dbref, player: Dbref) -> bool {
+        music::is_player(&self.world, player)
+            && !music::is_queue(&self.world, player)
+            && perm::can(&self.world, who, player, perm::Access::Write)
+    }
+
+    /// The Media Player's radio: a search, or a station written in — and
+    /// entries of any kind taken out of the list.
+    #[allow(clippy::too_many_arguments)]
+    fn radio_control(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        action: &str,
+        query: &str,
+        player: Dbref,
+        url: &str,
+        name: &str,
+        tracks: &[usize],
+    ) {
+        let refuse = |hub: &Hub, text: &str| {
+            hub.send_event(session, serde_json::json!({ "type": "error", "text": text }));
+        };
+        // Finding and adding stations is the radio. Taking an entry out is
+        // editing the list, whatever the entry is, and works with it off.
+        if !self.config.radio.enabled && action != "remove" {
+            refuse(self, "The radio is switched off on this server.");
+            return;
+        }
+        match action {
+            "search" => {
+                let query = query.trim();
+                if query.is_empty() {
+                    refuse(self, "Search for what? A name, or a kind of music.");
+                    return;
+                }
+                let Some(searcher) = self.radio_search.as_ref() else {
+                    refuse(self, "The station directory is not reachable from here.");
+                    return;
+                };
+                searcher.want(crate::net::radio::Ask {
+                    session,
+                    query: query.to_string(),
+                    directory: self.config.radio.directory.clone(),
+                });
+            }
+            "add" => {
+                if !self.may_tune(who, player) {
+                    refuse(self, "You may not change what that plays.");
+                    return;
+                }
+                let url = url.trim();
+                if !music::playable_url(url) || url.chars().any(char::is_control) {
+                    refuse(self, "That is not a station address.");
+                    return;
+                }
+                // One line, however the directory spelled the name.
+                let name: String = name
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(80)
+                    .collect();
+                let mut text = self
+                    .world
+                    .attr_value(player, "TEXT")
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_string();
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!("radio {url} {name}"));
+                self.world.set_actor(who);
+                // The list is about to change shape, and the room may be in
+                // the middle of a numbered track: the same dance an upload
+                // does, so what plays goes on playing.
+                let was = self.playing_src(player);
+                if let Err(why) = self.world.set_attr(player, "TEXT", &text, who) {
+                    refuse(self, &why.to_string());
+                    return;
+                }
+                self.refresh_player(player, was);
+                self.send_text(
+                    who,
+                    &format!("{} is in the list now.", if name.is_empty() { url } else { &name }),
+                );
+            }
+            "remove" => {
+                if !self.may_tune(who, player) {
+                    refuse(self, "You may not change what that plays.");
+                    return;
+                }
+                // Only what is written in the text: a stored copy is a thing
+                // of its own, and goes the way things go.
+                let list = music::playlist(&self.world, player);
+                let gone: Vec<String> = tracks
+                    .iter()
+                    .filter_map(|at| list.get(*at))
+                    .filter(|track| track.dbref.is_none())
+                    .map(|track| track.name.clone())
+                    .collect();
+                if gone.is_empty() {
+                    refuse(self, "There is nothing there that can be taken out of the list.");
+                    return;
+                }
+                let text = self.world.attr_value(player, "TEXT").unwrap_or_default().to_string();
+                let kept = music::without_lines(&text, tracks);
+                self.world.set_actor(who);
+                let was = self.playing_src(player);
+                if let Err(why) = self.world.set_attr(player, "TEXT", &kept, who) {
+                    refuse(self, &why.to_string());
+                    return;
+                }
+                self.refresh_player(player, was);
+                self.send_text(
+                    who,
+                    &match gone.len() {
+                        1 => format!("{} is out of the list.", gone[0]),
+                        n => format!("{n} entries are out of the list."),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// How many rooms besides this one have a station on.
+    fn rooms_on_air(&self, here: Option<Dbref>) -> usize {
+        self.playing
+            .iter()
+            .filter(|(room, _)| Some(**room) != here)
+            // Paused rooms hold no relay, so they take no place.
+            .filter(|(_, sounding)| !sounding.state.paused)
+            .filter(|(_, sounding)| {
+                music::playlist(&self.world, sounding.player)
+                    .get(sounding.state.track)
+                    .is_some_and(|t| t.radio)
+            })
+            .count()
+    }
+
+    /// Tell the gate which rooms have a radio station on, and who is in
+    /// them, when that has changed.
+    ///
+    /// The Doom table's shape: the whole truth every time, compared against
+    /// what was last said. Paused rooms are left out — nobody can hear a
+    /// paused radio, so the upstream connection has nothing to carry.
+    fn keep_radio(&mut self) {
+        // Every way playing changes comes through here; what is playing is
+        // written down on the way.
+        self.note_playing();
+        let mut rooms: Vec<crate::ipc::protocol::RadioRoom> = Vec::new();
+        if self.config.radio.enabled {
+            for (room, sounding) in &self.playing {
+                if sounding.state.paused {
+                    continue;
+                }
+                let list = music::playlist(&self.world, sounding.player);
+                let Some(track) = list.get(sounding.state.track) else { continue };
+                if !track.radio {
+                    continue;
+                }
+                let listeners: Vec<Dbref> = self
+                    .presence
+                    .connected()
+                    .into_iter()
+                    .filter(|who| music::room_of(&self.world, *who) == Some(*room))
+                    .collect();
+                rooms.push(crate::ipc::protocol::RadioRoom {
+                    room: *room,
+                    url: track.src.clone(),
+                    name: track.name.clone(),
+                    listeners,
+                });
+            }
+            rooms.sort_by_key(|r| r.room);
+        }
+        if rooms != self.radio_told {
+            self.to_gate(ToGate::Radio { rooms: rooms.clone() });
+            self.radio_told = rooms;
+        }
+    }
+
+    /// The address of what a player is playing, if it is.
+    ///
+    /// Taken before its list changes, and handed to [`Self::refresh_player`]
+    /// after. The room remembers a *position* in the list, and a track
+    /// arriving or leaving moves the positions after it — numbers are reused,
+    /// so a new track is not always at the end — which would have the room
+    /// jump to a different song halfway through this one.
+    pub(super) fn playing_src(&self, player: Dbref) -> Option<String> {
+        use crate::net::music;
+        let room = music::room_of(&self.world, player)?;
+        let sounding = self.playing.get(&room).filter(|s| s.player == player)?;
+        music::playlist(&self.world, player)
+            .get(sounding.state.track)
+            .map(|track| track.src.clone())
+    }
+
+    /// Show everybody standing by a player what is in it now.
+    ///
+    /// For the changes nobody made through its window: a file dropped on it,
+    /// a copy arriving, a moderator's verdict. The window draws its list from
+    /// the `sound` event, and without one it goes on showing the list it
+    /// opened with — a new track nowhere, an approved one still waiting.
+    ///
+    /// `was` is what [`Self::playing_src`] said before the change.
+    pub(super) fn refresh_player(&mut self, player: Dbref, was: Option<String>) {
+        use crate::net::music;
+        if !music::is_player(&self.world, player) || music::is_queue(&self.world, player) {
+            return;
+        }
+        let Some(room) = music::room_of(&self.world, player) else {
+            return;
+        };
+        if let Some(src) = was {
+            let list = music::playlist(&self.world, player);
+            let held = self.playing.get(&room).filter(|s| s.player == player).map(|s| s.state.track);
+            if let Some(old) = held {
+                // The nearest track with the same address: a link written
+                // twice is two tracks, and the one playing is the one nearer
+                // where it was.
+                let found = list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| track.src == src)
+                    .map(|(at, _)| at)
+                    .min_by_key(|at| at.abs_diff(old));
+                match found {
+                    Some(at) => {
+                        if let Some(sounding) = self.playing.get_mut(&room) {
+                            sounding.state.track = at;
+                        }
+                    }
+                    // Gone from the list. Stopped, rather than carrying on
+                    // with whatever has slid into its place.
+                    None => {
+                        self.playing.remove(&room);
+                    }
+                }
+            }
+        }
+        let now = music::now_ms();
+        let state = self
+            .playing
+            .get(&room)
+            .filter(|s| s.player == player)
+            .map(|s| s.state);
+        let event = music::event(&self.world, player, state.as_ref(), now);
+        self.send_room_event(room, &event);
+    }
+
     /// The profile editor: show what is there, or write what was asked for.
     ///
     /// Answered to the one connection that asked. A profile is not a room's
     /// business, and two administrators looking at one at the same time are
     /// looking at their own copies until one of them presses OK.
+    /// Change some of the server's settings. God's alone.
+    ///
+    /// All or nothing: every value is checked against its setting and the
+    /// result against everything the file would be checked against, before
+    /// anything is kept. Then the database holds the new set, the world runs
+    /// with it, the gate is told, and each change goes in the audit log —
+    /// which is the record that God's password was used to do something to
+    /// the server, and is kept with the rest of what admins do.
+    pub fn change_settings(
+        &mut self,
+        who: Dbref,
+        requested: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<crate::settings::Change>, String> {
+        if who != Dbref::GOD {
+            return Err("Only God may change the server's settings.".into());
+        }
+        let applied = crate::settings::apply(&self.config, requested)?;
+        // The one setting only the world can check: it names a profile, and
+        // the profiles are in the database.
+        let starting = profile::canon(&applied.config.login.new_profile);
+        if profile::get(&self.world, &starting).is_none() {
+            return Err(format!(
+                "There is no profile called {starting:?} to give new characters. \
+                 The profiles are: {}.",
+                profile::names(&self.world).join(", ")
+            ));
+        }
+        if applied.changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.world.set_actor(who);
+        crate::settings::store(&mut self.world, &applied.config)?;
+        for change in &applied.changes {
+            tracing::info!(setting = change.key, "server setting changed");
+            self.remember(
+                crate::history::Kind::Settings,
+                who,
+                None,
+                format!(
+                    "{} {} → {}",
+                    change.key,
+                    crate::settings::show(&change.old),
+                    crate::settings::show(&change.new)
+                ),
+            );
+        }
+        self.set_config(Arc::new(applied.config));
+        self.tell_gate_settings();
+        // Crowds and the map are drawn from these.
+        self.push_views();
+        Ok(applied.changes)
+    }
+
+    /// The Server Settings window: shown, or changed and shown again.
+    fn settings_window(
+        &mut self,
+        session: u64,
+        who: Dbref,
+        action: &str,
+        changes: &serde_json::Map<String, serde_json::Value>,
+    ) {
+        if who != Dbref::GOD {
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "error",
+                    "text": "Only God may see or change the server's settings.",
+                }),
+            );
+            return;
+        }
+        let mut summary = None;
+        if action == "apply" || action == "apply_reload" {
+            match self.change_settings(who, changes) {
+                Ok(changed) => summary = Some(changed),
+                Err(why) => {
+                    self.send_event(session, serde_json::json!({ "type": "error", "text": why }));
+                }
+            }
+        }
+        // Whatever happened, the window is shown where things now stand.
+        let mut event = crate::settings::event(&self.config);
+        if let Some(changed) = &summary {
+            event["summary"] = serde_json::Value::Array(
+                changed
+                    .iter()
+                    .map(|c| {
+                        serde_json::json!({
+                            "key": c.key,
+                            "label": c.label,
+                            "old": crate::settings::show(&c.old),
+                            "new": crate::settings::show(&c.new),
+                            "when": c.applies.says(),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        self.send_event(session, event);
+        if action == "apply_reload" && summary.is_some() {
+            // The command itself, so the replacement is checked the way a
+            // typed @reload checks it, and refused the way it would be.
+            self.run_command_from(who, "@reload", session);
+        }
+    }
+
+    // ---- Bans: scanners probing for other people's holes ----
+
+    /// The gate saw an attack probe. Record it, and teach from it.
+    ///
+    /// The gate has already shut the door on a matched pattern; this is the
+    /// half that lasts — the ban that survives a restart, the audit line, and
+    /// the tally that turns repeated new shapes into stored patterns. The
+    /// whitelist is checked again here because this side's answer is the one
+    /// that is kept.
+    pub fn struck(&mut self, host: &str, url: &str, matched: Option<&str>) {
+        let sec = self.config.security.clone();
+        if !sec.bans {
+            return;
+        }
+        let host = guard::canonical_host(host);
+        if guard::whitelisted(&host, &sec.never_ban) {
+            return;
+        }
+        if let Some(pattern) = matched {
+            self.place_ban(&host, url, pattern, sec.ban_hours);
+            self.ban_store();
+            self.tell_gate_bans();
+            return;
+        }
+        // A shape with no pattern yet: count who asks for it, and once
+        // enough different addresses have, it has named itself.
+        if !sec.learn {
+            return;
+        }
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        let Some(candidate) = guard::candidate_of(path) else {
+            return;
+        };
+        if sec
+            .ban_patterns
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(&candidate))
+        {
+            // Already a pattern — the gate's copy was merely behind.
+            return;
+        }
+        let asked = self.suspects.entry(candidate.clone()).or_default();
+        asked.insert(host);
+        if asked.len() < sec.learn_after.max(1) {
+            return;
+        }
+        let teachers: Vec<String> = asked.iter().cloned().collect();
+        self.suspects.remove(&candidate);
+
+        // Into the setting through the same door the editor uses, so it is
+        // validated, stored, written to history and pushed like any change.
+        let mut patterns = sec.ban_patterns.clone();
+        patterns.push(candidate.clone());
+        let mut ask = serde_json::Map::new();
+        ask.insert(
+            "security.ban_patterns".to_string(),
+            serde_json::Value::from(patterns),
+        );
+        if let Err(why) = self.change_settings(Dbref::GOD, &ask) {
+            tracing::warn!(candidate, why, "could not store a learned pattern");
+            return;
+        }
+        self.remember(
+            crate::history::Kind::Ban,
+            Dbref::GOD,
+            None,
+            format!(
+                "the server learned a pattern: {candidate} ({} addresses)",
+                teachers.len()
+            ),
+        );
+        tracing::info!(pattern = candidate, taught_by = teachers.len(), "learned a ban pattern");
+        // And the ones that taught it are banned by it, as they would have
+        // been had the pattern existed a minute earlier.
+        for teacher in teachers {
+            self.place_ban(&teacher, url, &candidate, sec.ban_hours);
+        }
+        self.ban_store();
+        self.tell_gate_bans();
+    }
+
+    /// One ban, recorded and written to history. The caller stores and
+    /// pushes when it has placed everything it means to.
+    fn place_ban(&mut self, host: &str, url: &str, pattern: &str, hours: u32) {
+        let until = OffsetDateTime::now_utc() + time::Duration::hours(i64::from(hours.max(1)));
+        // A line of somebody else's choosing goes into the log bounded, not
+        // as long as a scanner cared to make it.
+        let mut url = url.to_string();
+        url.truncate(200);
+        self.remember(
+            crate::history::Kind::Ban,
+            Dbref::GOD,
+            Some(host.to_string()),
+            format!("{url} matched {pattern}, banned {}h", hours.max(1)),
+        );
+        self.bans.insert(
+            host.to_string(),
+            BanRecord { until, url, pattern: pattern.to_string() },
+        );
+    }
+
+    /// Lift one ban. `true` when there was one to lift.
+    pub fn pardon(&mut self, host: &str) -> bool {
+        let host = guard::canonical_host(host);
+        let lifted = self.bans.remove(&host).is_some();
+        if lifted {
+            self.ban_store();
+            self.tell_gate_bans();
+        }
+        lifted
+    }
+
+    /// Let expired bans go, and say so to the gate if any went.
+    pub fn prune_bans(&mut self) {
+        let now = OffsetDateTime::now_utc();
+        let before = self.bans.len();
+        self.bans.retain(|_, ban| ban.until > now);
+        if self.bans.len() != before {
+            self.ban_store();
+            self.tell_gate_bans();
+        }
+    }
+
+    /// Keep the table on the master room, where a restart finds it.
+    fn ban_store(&mut self) {
+        let map: serde_json::Map<String, serde_json::Value> = self
+            .bans
+            .iter()
+            .map(|(host, ban)| {
+                let until = ban
+                    .until
+                    .format(&Rfc3339)
+                    .unwrap_or_default();
+                (
+                    host.clone(),
+                    serde_json::json!({
+                        "until": until,
+                        "url": ban.url,
+                        "pattern": ban.pattern,
+                    }),
+                )
+            })
+            .collect();
+        let text = serde_json::Value::Object(map).to_string();
+        if let Err(e) = self.world.set_attr_internal(Dbref::MASTER, BANS_ATTR, &text) {
+            tracing::error!(error = %e, "could not keep the ban table");
+        }
+    }
+
+    /// Read the table back, dropping anything that expired while the server
+    /// was down. Called once, as the world starts.
+    pub fn load_bans(&mut self) {
+        let stored = self
+            .world
+            .attr_value(Dbref::MASTER, BANS_ATTR)
+            .unwrap_or_default()
+            .to_string();
+        if stored.trim().is_empty() {
+            return;
+        }
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&stored) else {
+            tracing::error!("the stored ban table is unreadable; starting empty");
+            return;
+        };
+        let now = OffsetDateTime::now_utc();
+        for (host, entry) in map {
+            let Some(until) = entry["until"]
+                .as_str()
+                .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+            else {
+                continue;
+            };
+            if until <= now {
+                continue;
+            }
+            self.bans.insert(
+                host,
+                BanRecord {
+                    until,
+                    url: entry["url"].as_str().unwrap_or_default().to_string(),
+                    pattern: entry["pattern"].as_str().unwrap_or_default().to_string(),
+                },
+            );
+        }
+    }
+
+    /// Hand the gate the whole table. Sorted, so two pushes of the same
+    /// table are the same frame.
+    pub fn tell_gate_bans(&self) {
+        let mut bans: Vec<crate::ipc::protocol::Ban> = self
+            .bans
+            .iter()
+            .map(|(host, ban)| crate::ipc::protocol::Ban {
+                host: host.clone(),
+                until: ban.until.format(&Rfc3339).unwrap_or_default(),
+            })
+            .collect();
+        bans.sort_by(|a, b| a.host.cmp(&b.host));
+        self.to_gate(ToGate::Bans { bans });
+    }
+
+    /// The Bans window: shown, or some addresses pardoned and shown again.
+    fn bans_window(&mut self, session: u64, who: Dbref, action: &str, hosts: &[String]) {
+        if who != Dbref::GOD {
+            self.send_event(
+                session,
+                serde_json::json!({
+                    "type": "error",
+                    "text": "Only God may see who is banned.",
+                }),
+            );
+            return;
+        }
+        let mut pardoned = 0;
+        if action == "pardon" {
+            for host in hosts {
+                if self.pardon(host) {
+                    pardoned += 1;
+                }
+            }
+        }
+        let mut event = self.bans_event();
+        if action == "pardon" {
+            event["pardoned"] = serde_json::json!(pardoned);
+        }
+        self.send_event(session, event);
+    }
+
+    /// The table as the window draws it.
+    fn bans_event(&self) -> serde_json::Value {
+        let now = OffsetDateTime::now_utc();
+        let mut rows: Vec<(&String, &BanRecord)> = self.bans.iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(b.0));
+        let rows: Vec<serde_json::Value> = rows
+            .into_iter()
+            .filter(|(_, ban)| ban.until > now)
+            .map(|(host, ban)| {
+                serde_json::json!({
+                    "host": host,
+                    "left": left_of(ban.until, now),
+                    "url": ban.url,
+                    "pattern": ban.pattern,
+                })
+            })
+            .collect();
+        let mut watched: Vec<(&String, usize)> =
+            self.suspects.iter().map(|(p, hosts)| (p, hosts.len())).collect();
+        watched.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let watched: Vec<serde_json::Value> = watched
+            .into_iter()
+            .map(|(pattern, count)| serde_json::json!({ "pattern": pattern, "count": count }))
+            .collect();
+        serde_json::json!({
+            "type": "bans",
+            "rows": rows,
+            "watched": watched,
+            "learn_after": self.config.security.learn_after,
+            "ban_hours": self.config.security.ban_hours,
+            "enabled": self.config.security.bans,
+        })
+    }
+
+    /// `@bans`: the table and the tallies, as lines for whoever asked.
+    pub fn bans_report(&self) -> Vec<String> {
+        let now = OffsetDateTime::now_utc();
+        let mut lines = Vec::new();
+        let mut rows: Vec<(&String, &BanRecord)> = self.bans.iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(b.0));
+        if rows.is_empty() {
+            lines.push("Nobody is banned.".to_string());
+        } else {
+            lines.push(format!("{} address(es) banned:", rows.len()));
+            for (host, ban) in rows {
+                let left = left_of(ban.until, now);
+                lines.push(format!("  {host:<15} {left} left — {} matched {}", ban.url, ban.pattern));
+            }
+        }
+        if !self.suspects.is_empty() {
+            let mut watched: Vec<(&String, usize)> =
+                self.suspects.iter().map(|(p, hosts)| (p, hosts.len())).collect();
+            watched.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            lines.push(format!(
+                "Watching {} new shape(s), stored at {} addresses:",
+                watched.len(),
+                self.config.security.learn_after
+            ));
+            for (pattern, count) in watched {
+                lines.push(format!("  {pattern} — {count} address(es) so far"));
+            }
+        }
+        lines.push("Banned addresses cannot connect at all, telnet included. @bans pardon <address> lifts one.".to_string());
+        lines
+    }
+
+    /// `@config`, which the command layer recorded for the hub to answer.
+    fn config_command(&mut self, who: Dbref, ask: cmd::ConfigAsk) {
+        use crate::settings;
+        let lines: Vec<String> = match ask {
+            cmd::ConfigAsk::List(None) => {
+                let mut lines = vec!["Server settings, by section. @config <section> lists one; \
+                     @config <key>=<value> changes one."
+                    .to_string()];
+                for (id, name) in settings::SECTIONS {
+                    let count = settings::SPECS.iter().filter(|s| s.section() == *id).count();
+                    if count > 0 {
+                        lines.push(format!("  {id:<10} {name} ({count})"));
+                    }
+                }
+                lines.push("Kept in gom.toml: server.bind, server.port, server.telnet_port, db.dir.".into());
+                lines
+            }
+            cmd::ConfigAsk::List(Some(section)) => {
+                let wanted = section.to_lowercase();
+                let found: Vec<&settings::SettingSpec> = settings::SPECS
+                    .iter()
+                    .filter(|s| s.section() == wanted || s.key == wanted)
+                    .collect();
+                if found.is_empty() {
+                    vec![format!("There is no section or setting called {section}.")]
+                } else {
+                    found
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "{} = {}   ({}; applies {})",
+                                s.key,
+                                settings::show(&settings::get(&self.config, s.key)),
+                                s.label,
+                                s.applies.says()
+                            )
+                        })
+                        .collect()
+                }
+            }
+            cmd::ConfigAsk::Set(key, value) => {
+                let mut ask = serde_json::Map::new();
+                ask.insert(key, serde_json::Value::String(value));
+                match self.change_settings(who, &ask) {
+                    Ok(changed) if changed.is_empty() => vec!["Nothing changed.".into()],
+                    Ok(changed) => {
+                        let mut lines = vec!["Changed:".to_string()];
+                        lines.extend(changed.iter().map(|c| format!("  {}", c.line())));
+                        if changed.iter().any(|c| {
+                            matches!(
+                                c.applies,
+                                settings::Applies::Reload | settings::Applies::GateAndReload
+                            )
+                        }) {
+                            lines.push("@reload to apply the rest; nobody is disconnected.".into());
+                        }
+                        lines
+                    }
+                    Err(why) => vec![why],
+                }
+            }
+        };
+        for line in lines {
+            self.send_text(who, &line);
+        }
+    }
+
     fn profiles(
         &mut self,
         session: u64,
@@ -1695,6 +2881,9 @@ impl Hub {
                     );
                     return;
                 };
+                // The player it is in, whose window is showing it as waiting.
+                let home = self.world.get(target).map(|o| o.location);
+                let was = home.and_then(|home| self.playing_src(home));
                 self.world.set_actor(who);
                 let said = if action == "approve" {
                     match self.world.set_attr_internal(target, "_SND_STATE", "approved") {
@@ -1718,6 +2907,9 @@ impl Hub {
                 // Whatever was playing was very likely the thing just judged.
                 self.reviewing.remove(&player);
                 self.send_text(who, &said);
+                if let Some(home) = home {
+                    self.refresh_player(home, was);
+                }
                 self.push_views();
             }
             "stop" | "pause" => {
@@ -1940,18 +3132,49 @@ impl Hub {
     /// words as a `text` event carrying the id, so that the line can be found
     /// again if it is changed — and the speaker's own pages get the words as
     /// typed, and how long is left, so they can offer to change it.
-    fn deliver_said(&mut self, out: &Output, actor: Dbref, origin: Option<u64>, spoken: cmd::Spoken) {
-        // Old ones go when a new one arrives: nothing else needs them gone
-        // sooner, and it keeps the map to ten minutes of talk.
-        self.said.retain(|_, said| said.at.elapsed() < EDIT_WINDOW);
+    fn deliver_said(
+        &mut self,
+        out: &Output,
+        actor: Dbref,
+        origin: Option<u64>,
+        spoken: cmd::Spoken,
+        reply_to: Option<u64>,
+    ) {
+        // Old ones go when a new one arrives: a day's worth, and never more
+        // than a long day's talk, so a reply or a reaction the next morning
+        // still finds its line without the map growing for ever.
+        self.said.retain(|_, said| said.at.elapsed() < KEEP_SAID);
+        while self.said.len() >= MOST_SAID {
+            let Some(oldest) = self.said.iter().min_by_key(|(_, s)| s.at).map(|(id, _)| *id) else {
+                break;
+            };
+            self.said.remove(&oldest);
+        }
         let id = self.next_said;
         self.next_said += 1;
+        // A reply is to something the speaker heard, or said. Who is shown the
+        // quote is decided line by line below: the speaker, and whoever heard
+        // the original — so an answer to a whisper does not repeat the whisper
+        // to the room.
+        let mine: Vec<u64> = self.presence.sessions_for(actor).iter().map(|s| s.id).collect();
+        let quoted = reply_to
+            .and_then(|target| self.said.get(&target).map(|said| (target, said)))
+            .filter(|(_, said)| said.speaker == actor || said.heard.iter().any(|(s, _)| mine.contains(s)))
+            .map(|(target, said)| {
+                let who_heard: Vec<u64> = said.heard.iter().map(|(s, _)| *s).collect();
+                let quoted = Quoted { said: target, name: said.name.clone(), excerpt: excerpt(&said.text) };
+                (quoted, who_heard)
+            });
         let mut heard = Vec::new();
         for (session, delivery) in self.routes(out, actor, origin) {
             if !self.live.contains(&session) {
                 continue;
             }
             let own = delivery.to == actor && delivery.audience == Audience::Personal;
+            let quote = quoted
+                .as_ref()
+                .filter(|(_, who_heard)| delivery.to == actor || who_heard.contains(&session))
+                .map(|(quoted, _)| quoted);
             if self.browsers.contains(&session) {
                 let mut event = serde_json::json!({
                     "type": "text",
@@ -1960,11 +3183,21 @@ impl Hub {
                 });
                 if delivery.to == actor {
                     event["raw"] = serde_json::json!(spoken.text);
-                    event["left_ms"] = serde_json::json!(EDIT_WINDOW.as_millis() as u64);
+                    event["left_ms"] = serde_json::json!(self.edit_window().as_millis() as u64);
+                }
+                if let Some(quoted) = quote {
+                    event["reply"] = serde_json::json!({
+                        "said": quoted.said,
+                        "name": quoted.name,
+                        "excerpt": quoted.excerpt,
+                    });
                 }
                 self.send_event(session, event);
             } else {
-                self.send_text_to_session(session, &delivery.text);
+                match quote {
+                    Some(quoted) => self.send_text_to_session(session, &replying(&delivery.text, quoted)),
+                    None => self.send_text_to_session(session, &delivery.text),
+                }
             }
             heard.push((session, own));
         }
@@ -1978,8 +3211,87 @@ impl Hub {
                 text: spoken.text,
                 at: std::time::Instant::now(),
                 heard,
+                reactions: Vec::new(),
+                reply: quoted.map(|(quoted, _)| quoted),
             },
         );
+    }
+
+    /// Give something said an emoji, or take back the one you gave.
+    ///
+    /// Only for a line you heard, or said. A page that heard it is sent the
+    /// whole tally and repaints; a terminal that heard it is told when one is
+    /// given, and nothing when one is taken back, since a line it printed
+    /// cannot be unprinted.
+    fn react(&mut self, who: Dbref, id: u64, emoji: &str) -> Option<serde_json::Value> {
+        let refuse = |why: &str| Some(serde_json::json!({ "type": "error", "text": why }));
+        let emoji = emoji.trim();
+        if emoji.is_empty()
+            || emoji.len() > 32
+            || emoji.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return refuse("That is not something to react with.");
+        }
+        let mine: Vec<u64> = self.presence.sessions_for(who).iter().map(|s| s.id).collect();
+        let Some(said) = self.said.get_mut(&id).filter(|said| {
+            said.speaker == who || said.heard.iter().any(|(s, _)| mine.contains(s))
+        }) else {
+            return refuse("That is not something you can react to.");
+        };
+        let given = match said.reactions.iter_mut().find(|(e, _)| e == emoji) {
+            Some((_, by)) => match by.iter().position(|g| *g == who) {
+                Some(at) => {
+                    by.remove(at);
+                    false
+                }
+                None => {
+                    by.push(who);
+                    true
+                }
+            },
+            None => {
+                said.reactions.push((emoji.to_string(), vec![who]));
+                true
+            }
+        };
+        said.reactions.retain(|(_, by)| !by.is_empty());
+        let said = said.clone();
+        let name = self.world.get(who).map_or_else(|| "Someone".to_string(), |o| o.name.clone());
+        let told = format!("{name} reacts {emoji} to \"{}\"", excerpt(&said.text));
+        for &(session, _) in &said.heard {
+            if !self.live.contains(&session) {
+                continue;
+            }
+            if self.browsers.contains(&session) {
+                let viewer = match self.stages.get(&session) {
+                    Some(Stage::Playing { who }) => *who,
+                    _ => Dbref::NOTHING,
+                };
+                self.send_event(session, self.reactions_event(id, &said, viewer));
+            } else if given {
+                self.send_text_to_session(session, &told);
+            }
+        }
+        None
+    }
+
+    /// The tally of reactions on a line as a page draws it: each emoji, how
+    /// many gave it, who, and whether the viewer is among them.
+    fn reactions_event(&self, id: u64, said: &Said, viewer: Dbref) -> serde_json::Value {
+        let name_of = |d: &Dbref| self.world.get(*d).map_or_else(|| "Someone".to_string(), |o| o.name.clone());
+        let reactions: Vec<serde_json::Value> = said
+            .reactions
+            .iter()
+            .map(|(emoji, by)| {
+                serde_json::json!({
+                    "emoji": emoji,
+                    "count": by.len(),
+                    "names": by.iter().map(name_of).collect::<Vec<String>>(),
+                    "mine": by.contains(&viewer),
+                })
+            })
+            .collect();
+        serde_json::json!({ "type": "reacted", "said": id, "reactions": reactions })
     }
 
     /// Change the words of something said, for everybody who heard it.
@@ -1997,8 +3309,9 @@ impl Hub {
         if text.contains('\n') || text.contains('\r') {
             return refuse("Something said is one line.");
         }
+        let window = self.edit_window();
         let Some(said) = self.said.get_mut(&id).filter(|said| {
-            said.speaker == who && said.at.elapsed() < EDIT_WINDOW
+            said.speaker == who && said.at.elapsed() < window
         }) else {
             return refuse("It is too late to change that.");
         };
@@ -2007,7 +3320,7 @@ impl Hub {
         }
         said.text = text.to_string();
         let said = said.clone();
-        let left = EDIT_WINDOW.saturating_sub(said.at.elapsed());
+        let left = self.edit_window().saturating_sub(said.at.elapsed());
         for &(session, own) in &said.heard {
             if !self.live.contains(&session) {
                 continue;
@@ -2025,6 +3338,12 @@ impl Hub {
                 }
                 self.send_event(session, event);
             } else {
+                // A terminal's copy carried the quote on the end; so does
+                // the correction.
+                let line = match &said.reply {
+                    Some(quoted) => replying(&line, quoted),
+                    None => line,
+                };
                 self.send_text_to_session(session, &format!("{line} (edited)"));
             }
         }
@@ -2123,7 +3442,7 @@ impl Hub {
         if name.is_empty() {
             return Err(LoginError::BadName("A character needs a name."));
         }
-        if name.len() > 32 {
+        if name.chars().count() > self.config.login.max_name {
             return Err(LoginError::BadName("That name is too long."));
         }
         // A name that parses as a dbref, or reads as a keyword, would make
@@ -2176,7 +3495,7 @@ impl Hub {
             return Ok(free);
         }
 
-        if existing.len() >= MAX_GUESTS {
+        if existing.len() >= self.config.login.max_guests {
             return Err(LoginError::NoGuestsFree);
         }
 
@@ -2226,6 +3545,7 @@ impl Hub {
         let _ = self.world.move_to(who, home);
         // The next visitor has read nothing.
         crate::db::news::forget(&mut self.world, who);
+        crate::db::calendar::forget(&mut self.world, who);
     }
 
     /// Make a new character.
@@ -2238,12 +3558,16 @@ impl Hub {
         pass: &str,
         host: &str,
     ) -> Result<Dbref, LoginError> {
-        if let Some(default) = profile::get(&self.world, DEFAULT_PROFILE)
+        // The profile a new character will hold, whose login lists decide
+        // whether characters may be made from this host at all.
+        let starting = self.new_profile();
+        if let Some(default) = profile::get(&self.world, &starting)
             && !default.admits(host)
         {
             return Err(LoginError::HostRefused);
         }
         self.check_name(name)?;
+        password::long_enough(pass, self.config.login.min_password).map_err(LoginError::Password)?;
         password::hash(pass).map_err(LoginError::Password)?;
 
         let who = self
@@ -2254,7 +3578,24 @@ impl Hub {
         let _ = self.world.set_owner(who, who);
         password::set_password(&mut self.world, who, pass).map_err(LoginError::Password)?;
         let _ = self.world.set_home(who, Dbref::LIMBO);
+        // Every character starts with the attribute's default, `player`; a
+        // server that has chosen otherwise gives its own.
+        if starting != "player" {
+            let _ = profile::assign(&mut self.world, who, std::slice::from_ref(&starting));
+        }
         Ok(who)
+    }
+
+    /// The profile new characters are given: `login.new_profile`, or `player`
+    /// if that names no profile — a setting must not leave new characters
+    /// holding nothing.
+    fn new_profile(&self) -> String {
+        let wanted = profile::canon(&self.config.login.new_profile);
+        if profile::get(&self.world, &wanted).is_some() {
+            wanted
+        } else {
+            "player".to_string()
+        }
     }
 
     /// Bring a character into the world on a new connection.
@@ -2327,6 +3668,11 @@ impl Hub {
         }
         let here = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
         crate::db::visits::mark(&mut self.world, who, here);
+        // What is playing where they have come in. A page is told after its
+        // hello, by `browser_opened`; a terminal is told now, in words.
+        if !self.browsers.contains(&session_id) {
+            self.tell_sound_here(who);
+        }
     }
 
     /// Force the next `push_views` to resend, whatever it last sent.
@@ -2367,7 +3713,7 @@ impl Hub {
         let mut lines: Vec<&str> = existing.lines().filter(|l| !l.is_empty()).collect();
         lines.push(line);
         // Bounded, or a much-visited character's history would grow forever.
-        let start = lines.len().saturating_sub(LOGIN_HISTORY_LINES);
+        let start = lines.len().saturating_sub(self.config.login.history_lines);
         let kept = lines[start..].join("\n");
         let _ = self.world.set_attr_internal(who, "_LOGIN_HISTORY", kept);
     }
@@ -2494,6 +3840,24 @@ impl Hub {
     }
 
     /// Start writing changes to disk.
+    /// The settings everything reads, set once the world has started.
+    pub fn set_config(&mut self, config: Arc<Config>) {
+        self.scheduler.set_limits(config.script.tick_limits());
+        self.crowd = view::CrowdRules::from(&config.world);
+        self.map_radius = config.world.map_radius;
+        self.default_home = Dbref(config.world.default_home);
+        self.config = config;
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// How long something said may still be changed: `speech.edit_window_secs`.
+    fn edit_window(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.speech.edit_window_secs)
+    }
+
     pub fn attach_journal(&mut self, journal: Journal) {
         self.journal = Some(journal);
     }
@@ -2669,10 +4033,18 @@ impl Hub {
                 // The address is dropped here rather than at the edge, and
                 // dropped by rebuilding the line: a viewer who may not have it
                 // is never handed a payload it was ever in.
-                let text = if addresses || !matches!(entry.kind, crate::history::Kind::Connect) {
+                let text = if addresses {
                     entry.describe()
                 } else {
-                    format!("{} connected", entry.name)
+                    match entry.kind {
+                        crate::history::Kind::Connect => format!("{} connected", entry.name),
+                        // A ban's address lives in `target`; the text never
+                        // holds one, so it can be shown as it is.
+                        crate::history::Kind::Ban => {
+                            format!("{} banned an address: {}", entry.name, entry.text)
+                        }
+                        _ => entry.describe(),
+                    }
                 };
                 serde_json::json!({
                     "at": entry.at,
@@ -2705,7 +4077,7 @@ impl Hub {
             // So the page can say why the boxes it is not offering are not
             // there, rather than showing three that quietly do nothing.
             "full": full,
-            "kept_days": crate::history::KEEP_DAYS,
+            "kept_days": self.config.history.keep_days,
             // What this list is and how far back it goes, in a sentence. The
             // page used to choose between three of them from `full` and
             // `kept_days` — which is this permission, read a second time by
@@ -2713,7 +4085,7 @@ impl Hub {
             "about": if full {
                 format!(
                     "Speech and connections are kept for {} days.",
-                    crate::history::KEEP_DAYS
+                    self.config.history.keep_days
                 )
             } else {
                 format!("You may see when {name} was connected, and no more.")
@@ -2871,7 +4243,8 @@ impl Hub {
         let Some(log) = self.history.as_mut() else {
             return 0;
         };
-        log.prune(OffsetDateTime::now_utc().date())
+        let keep = self.config.history.keep_days;
+        log.prune(OffsetDateTime::now_utc().date(), keep)
     }
 
     /// Read back what somebody did.
@@ -2889,6 +4262,9 @@ impl Hub {
     /// all, so a gap in the file sequence always means something is missing
     /// rather than that nothing happened.
     pub fn flush_journal(&mut self) -> usize {
+        // Whatever is drawn on a board goes into the world first, so that
+        // what is written is what people see.
+        self.flush_boards(true);
         let Some(journal) = self.journal.as_mut() else {
             return 0;
         };
@@ -2922,7 +4298,7 @@ impl Hub {
     /// Run one line of input and send out everything it produced.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn run_command(&mut self, who: Dbref, line: &str) {
-        self.run_command_maybe_quietly(who, line, false, None);
+        self.run_command_maybe_quietly(who, line, false, None, None);
     }
 
     /// Run a command somebody typed, on the connection they typed it at.
@@ -2931,7 +4307,7 @@ impl Hub {
     /// question came from. Two windows onto one character are two windows, not
     /// one screen shown twice.
     pub fn run_command_from(&mut self, who: Dbref, line: &str, session: u64) {
-        self.run_command_maybe_quietly(who, line, false, Some(session));
+        self.run_command_maybe_quietly(who, line, false, Some(session), None);
     }
 
     /// Run a command whose ordinary confirmation nobody asked to see.
@@ -2949,15 +4325,18 @@ impl Hub {
     /// invisible to the room.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn run_command_quietly(&mut self, who: Dbref, line: &str) {
-        self.run_command_maybe_quietly(who, line, true, None);
+        self.run_command_maybe_quietly(who, line, true, None, None);
     }
 
+    /// `reply_to` is the line this answers, if the page said it was one. It
+    /// matters only if the command turns out to say something.
     fn run_command_maybe_quietly(
         &mut self,
         who: Dbref,
         line: &str,
         quiet: bool,
         origin: Option<u64>,
+        reply_to: Option<u64>,
     ) {
         // The connection it came in on, where there is one: `who` counts
         // commands and measures idleness per window, not per person.
@@ -2969,12 +4348,13 @@ impl Hub {
         self.world.set_actor(who);
         let from = self.world.get(who).map_or(Dbref::NOTHING, |o| o.location);
 
-        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, remembered, spoken, mail_wanted, outcome) = {
+        let (mut out, moved, spoke, kill, leaving, refused, wanted_profiles, notice_wanted, wanted_caption, wanted_download, remembered, spoken, mail_wanted, config_wanted, bans_wanted, outcome) = {
             // The scheduler is handed over to be *read* — `@ps` lists it — and
             // a request to stop something comes back rather than being done
             // inside, so the queue is only ever changed in one place.
             let mut ctx =
                 Ctx::with_scripts(&mut self.world, &self.presence, &self.scheduler, who);
+            ctx.password_min = self.config.login.min_password;
             let outcome = cmd::dispatch(&mut ctx, cmd::commands(), line);
             let moved = match outcome {
                 cmd::Outcome::Moved { exit, to } => Some((exit, to)),
@@ -3015,9 +4395,12 @@ impl Hub {
                 ctx.show_profiles.clone(),
                 ctx.notice.clone(),
                 ctx.caption_wanted.clone(),
+                ctx.download_wanted.take(),
                 std::mem::take(&mut ctx.remembered),
                 ctx.spoken.take(),
                 ctx.mail_wanted.take(),
+                ctx.config_wanted.take(),
+                ctx.bans_wanted.take(),
                 outcome,
             )
         };
@@ -3040,8 +4423,16 @@ impl Hub {
         // prefix, so that a handler an object already has for something the
         // world does to it — `arrive`, `double_click` — does not silently
         // become a word people can type.
-        if matches!(outcome, cmd::Outcome::NotFound) && self.offer_to_the_room(who, line) {
-            out.hush(who);
+        if matches!(outcome, cmd::Outcome::NotFound) {
+            // So a word typed into one window that sets off a script which
+            // says `quit` — a Logout written to answer a command — finishes
+            // that window, not every one the person has open.
+            self.firing_origin = origin;
+            let offered = self.offer_to_the_room(who, line);
+            self.firing_origin = None;
+            if offered {
+                out.hush(who);
+            }
         }
         // Said before anyone is turned out, and that order is the whole point:
         // `deliver` routes through `presence`, so a message sent after the
@@ -3050,7 +4441,7 @@ impl Hub {
         //
         // Something said goes the same way, with an id a page can change it by.
         match spoken {
-            Some(spoken) => self.deliver_said(&out, who, origin, spoken),
+            Some(spoken) => self.deliver_said(&out, who, origin, spoken, reply_to),
             None => self.deliver_from(&out, who, origin),
         }
         // `@mail`'s answer, where it was typed.
@@ -3084,6 +4475,24 @@ impl Hub {
         // finishing with the world.
         if leaving {
             self.leave_one(who, origin);
+        }
+        if let Some(ask) = config_wanted {
+            self.config_command(who, ask);
+        }
+        if let Some(ask) = bans_wanted {
+            let lines = match ask {
+                cmd::BansAsk::List => self.bans_report(),
+                cmd::BansAsk::Pardon(address) => {
+                    if self.pardon(&address) {
+                        vec![format!("{address} may connect again.")]
+                    } else {
+                        vec![format!("{address} is not banned. @bans lists who is.")]
+                    }
+                }
+            };
+            for line in lines {
+                self.send_text(who, &line);
+            }
         }
         if kill.2 {
             self.begin_restart(who);
@@ -3122,6 +4531,10 @@ impl Hub {
         if let Some((about, subject, name)) = wanted_caption {
             self.want_caption(who, about, subject, name);
         }
+        // And a copy of a video, for the same reason.
+        if let Some((player, video)) = wanted_download {
+            self.want_download(who, player, video);
+        }
 
         // Whatever the command did, the room may now want to answer it.
         if let Some((exit, to)) = moved {
@@ -3131,6 +4544,8 @@ impl Hub {
             // What is playing *here* — which is silence, said out loud, when
             // they have walked away from it.
             self.tell_sound_here(who);
+            // And any board up for everybody where they have come in.
+            self.tell_boards_here(who);
         } else if spoke {
             self.announce_event(from, who, &[who], "say_heard", &[Value::Object(who)]);
         }
@@ -3193,6 +4608,9 @@ impl Hub {
             return Some(dialog("", "That is not your current password."));
         }
         self.world.set_actor(who);
+        if let Err(why) = crate::db::password::long_enough(new, self.config.login.min_password) {
+            return Some(dialog("", &why.to_string()));
+        }
         match crate::db::password::set_password(&mut self.world, who, new) {
             Ok(()) => Some(dialog("", "Your password is changed.")),
             Err(why) => Some(dialog("", &why.to_string())),
@@ -3246,7 +4664,14 @@ impl Hub {
             return None;
         }
         let mut moved = 0usize;
-        for spot in at.iter().take(MOST_PLACED_AT_ONCE) {
+        // Everything this gesture places, so that a thing's old place does not
+        // stand in the way of another that is being moved into it.
+        let batch: Vec<Dbref> = at
+            .iter()
+            .take(MOST_PLACED_AT_ONCE)
+            .map(|spot| Dbref::new(spot.dbref))
+            .collect();
+        for (index, spot) in at.iter().take(MOST_PLACED_AT_ONCE).enumerate() {
             let target = Dbref::new(spot.dbref);
             let Some(object) = self.world.get(target) else {
                 continue;
@@ -3264,7 +4689,13 @@ impl Hub {
             let (x, y) = if clearing {
                 (-1, -1)
             } else {
-                (spot.x.min(100_000), spot.y.min(100_000))
+                // On the grid, and not on top of anything: the page sends a
+                // free slot already, but a page that did not, or two people
+                // letting go in the same place at once, must not leave two
+                // things stacked or one a few pixels out of line.
+                let wanted = view::snapped(spot.x.min(100_000), spot.y.min(100_000));
+                let at = view::free_spot_near(&self.world, here, target, wanted, &batch[index + 1..]);
+                (at.x, at.y)
             };
             let _ = self.world.set_attr_internal(target, "_DX", x.to_string());
             let _ = self.world.set_attr_internal(target, "_DY", y.to_string());
@@ -3482,12 +4913,14 @@ impl Hub {
             {
                 continue;
             }
+            let origin = self.firing_origin;
             let fired = crate::lang::script::fire(
                 &self.world,
                 &mut self.scripts,
                 &mut self.scheduler,
                 object,
                 who,
+                origin,
                 &event,
                 &[Value::text(rest.clone())],
             );
@@ -3495,6 +4928,10 @@ impl Hub {
                 crate::lang::script::Fired::Nothing => {}
                 crate::lang::script::Fired::Broken(why) => {
                     tracing::info!(%object, event, why, "a script will not compile");
+                }
+                crate::lang::script::Fired::Started(_) => {
+                    taken = true;
+                    self.nudge_scripts();
                 }
                 _ => taken = true,
             }
@@ -3525,6 +4962,10 @@ impl Hub {
             room,
             actor,
             except,
+            // Side effects of a move — arrive, leave, say_heard — belong to no
+            // one window, so a script they wake that says `quit` turns the
+            // person out everywhere, as it did before.
+            None,
             event,
             args,
         );
@@ -3536,9 +4977,15 @@ impl Hub {
                 Fired::TooBusy => {
                     tracing::warn!(%object, event, "too many scripts already running")
                 }
-                _ => {}
+                Fired::Started(_) => self.nudge_scripts(),
+                Fired::Nothing => {}
             }
         }
+    }
+
+    /// Let the Media Player search for stations, through this.
+    pub fn attach_radio(&mut self, searcher: crate::net::radio::Searcher) {
+        self.radio_search = Some(searcher);
     }
 
     /// Let scripts reach outside, through this.
@@ -3594,11 +5041,20 @@ impl Hub {
                 // rather than a second reading of the same string. `subject_of`
                 // has already said this is one of ours; this says what it is
                 // called, and refuses anything that tries to leave the root.
-                let Some(path) = crate::net::http::safe_path(url) else {
+                let Some(asset) = crate::net::http::safe_path(url)
+                    .and_then(|path| crate::web_assets::get(&path))
+                else {
                     self.send_text(who, &format!("{name}'s picture cannot be found."));
                     return;
                 };
-                art.join(path)
+                match write_out(art, url, asset) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not write a built-in picture out to describe it");
+                        self.send_text(who, "There is nowhere to read the picture from.");
+                        return;
+                    }
+                }
             }
         };
         // Which of the two families the file belongs to, so it is staged under
@@ -3717,6 +5173,12 @@ impl Hub {
     }
 
     /// Give every waiting script a slice, and send out whatever they said.
+    /// The most links one run will follow in a chain of scripts starting
+    /// scripts. A safety rail behind the statement budget, which is the real
+    /// bound: a chain of tiny handlers could otherwise make a run arbitrarily
+    /// long while hardly spending any statements at all.
+    const MOST_CHAIN_LINKS: u32 = 32;
+
     pub fn run_scripts(&mut self) {
         // Answers from outside first, so a script that has been waiting gets
         // its turn in this tick rather than the next.
@@ -3734,9 +5196,30 @@ impl Hub {
         // Not gated on there being a script running: a caption is something a
         // person asked for, and the scheduler being idle is the ordinary case.
         self.take_captions();
+        // And stations found for whoever searched.
+        if let Some(radio) = self.radio_search.as_mut() {
+            for found in radio.drain() {
+                let event = match found.outcome {
+                    Ok(stations) => serde_json::json!({
+                        "type": "radio",
+                        "stations": stations,
+                    }),
+                    Err(why) => serde_json::json!({ "type": "radio", "failed": why }),
+                };
+                self.send_event(found.session, event);
+            }
+        }
         // And files the virus checker has finished with.
         self.take_scans();
+        // And copies of videos, which take longest of all.
+        self.take_downloads();
         self.expire_mail();
+        // And reminders whose time has come.
+        self.fire_reminders();
+        // And drawings that have waited long enough to be written down.
+        self.flush_boards(false);
+        // And boards up for somebody who has left the world.
+        self.sweep_boards();
 
         // Scripts whose object has been destroyed under them.
         //
@@ -3768,20 +5251,62 @@ impl Hub {
             return;
         }
 
-        let out = {
-            let mut host = WorldHost::new(&mut self.world, &self.presence)
-                .with_tally(&mut self.spoken)
-                .with_drafts(&mut self.panel_drafts);
-            if let Some(fetcher) = self.fetcher.as_mut() {
-                host = host.with_fetcher(fetcher);
+        // One present and one deadline for the whole run. The world is locked
+        // for all of it, so the bound has to cover the chain of ticks below
+        // and not each link; and one `now` is what keeps `wait` honest — a
+        // sleeper due after it cannot wake until a later run, however many
+        // links this one has.
+        let now = std::time::Instant::now();
+        let deadline = now + crate::lang::sched::MOST_HELD;
+        let mut remaining = self.config.script.tick_limits().statements_per_tick;
+        let most_said = self.config.script.max_output_lines;
+        let mut spoke = false;
+
+        // Scripts set each other off with `send`, and a sent event used to
+        // wait for the next tick — which made a game's click-move-draw chain
+        // cost a tenth of a second per link. Now the chain is followed to its
+        // end within one run: tick, start whatever the tick sent, tick again,
+        // until nothing new starts or this run's budget is spent. One budget
+        // and one deadline cover the whole chain, so a pair of scripts
+        // sending to each other forever get exactly what any runaway gets —
+        // the leftovers stay spawned, run next tick, and can be @killed.
+        for _ in 0..Self::MOST_CHAIN_LINKS {
+            let parts = {
+                let mut host = WorldHost::new(&mut self.world, &self.presence)
+                    .with_tally(&mut self.spoken)
+                    .with_most_said(most_said)
+                    .with_drafts(&mut self.panel_drafts);
+                if let Some(fetcher) = self.fetcher.as_mut() {
+                    host = host.with_fetcher(fetcher);
+                }
+                let report = self.scheduler.tick_capped(&mut host, now, remaining, deadline);
+                for (pid, why) in &report.failures {
+                    tracing::info!(pid, why, "a script stopped");
+                    self.script_faults.push((format!("{pid:?}"), why.clone()));
+                }
+                if self.script_faults.len() > 100 {
+                    let extra = self.script_faults.len() - 100;
+                    self.script_faults.drain(..extra);
+                }
+                remaining = remaining.saturating_sub(report.statements);
+                crate::lang::host::into_parts(host)
+            };
+            let started = self.deliver_parts(parts, &mut spoke);
+            if started == 0 || remaining == 0 || std::time::Instant::now() >= deadline {
+                break;
             }
-            let report = self.scheduler.tick(&mut host);
-            for (pid, why) in &report.failures {
-                tracing::info!(pid, why, "a script stopped");
-            }
-            crate::lang::host::into_parts(host)
-        };
-        let (out, shown, sent, booted, opened, explored, alerted) = out;
+        }
+        if spoke {
+            self.push_views();
+        }
+    }
+
+    /// Hand out everything one tick produced, and start what it sent.
+    ///
+    /// Returns how many sent events actually started a script, which is what
+    /// tells [`Hub::run_scripts`] whether the chain goes on.
+    fn deliver_parts(&mut self, parts: crate::lang::host::Parts, spoke: &mut bool) -> usize {
+        let (out, shown, sent, booted, opened, explored, alerted) = parts;
         for panel in shown {
             self.open_panel(panel);
         }
@@ -3860,12 +5385,23 @@ impl Hub {
         }
         // Anyone a script showed the door. After the panels, so a script that
         // says goodbye and then logs somebody out has its goodbye delivered.
-        for who in booted {
-            self.log_out_completely(who);
+        for (who, origin) in booted {
+            // A person who said goodbye from one window finishes with that one
+            // window, the way typing `quit` there would. Only a script that
+            // nobody set off from a connection — a timer turning somebody out
+            // — ends every session they have.
+            match origin {
+                Some(_) => self.leave_one(who, origin),
+                None => {
+                    self.log_out_completely(who);
+                }
+            }
         }
-        // One script asking another object to answer something. Fired after the
-        // tick rather than during it, so a chain of these is spread across
-        // ticks like anything else and cannot run away inside one statement.
+        // One script asking another object to answer something. Fired after
+        // the tick rather than during it, so a send is a whole statement's
+        // work however many things it reaches — and counted, so the caller
+        // knows whether the chain goes on.
+        let mut started = 0;
         for ask in sent {
             let fired = crate::lang::script::fire(
                 &self.world,
@@ -3873,17 +5409,23 @@ impl Hub {
                 &mut self.scheduler,
                 ask.to,
                 ask.actor,
+                ask.origin,
                 &ask.event,
                 &[Value::Object(ask.actor)],
             );
-            if let crate::lang::script::Fired::Broken(why) = fired {
-                tracing::info!(to = %ask.to, event = ask.event, why, "a script will not compile");
+            match fired {
+                crate::lang::script::Fired::Broken(why) => {
+                    tracing::info!(to = %ask.to, event = ask.event, why, "a script will not compile");
+                }
+                crate::lang::script::Fired::Started(_) => started += 1,
+                _ => {}
             }
         }
         if !out.is_empty() {
             self.deliver(&out);
-            self.push_views();
+            *spoke = true;
         }
+        started
     }
 
     /// Put a script's finished panel on somebody's screen.
@@ -3964,12 +5506,14 @@ impl Hub {
         }
 
         self.world.set_actor(who);
+        let origin = self.firing_origin;
         let fired = crate::lang::script::fire(
             &self.world,
             &mut self.scripts,
             &mut self.scheduler,
             owner,
             who,
+            origin,
             event,
             arguments,
         );
@@ -3981,7 +5525,11 @@ impl Hub {
             crate::lang::script::Fired::TooBusy => {
                 Some("That window is busy. Try again in a moment.".into())
             }
-            _ => None,
+            crate::lang::script::Fired::Started(_) => {
+                self.nudge_scripts();
+                None
+            }
+            crate::lang::script::Fired::Nothing => None,
         }
     }
 
@@ -4001,9 +5549,19 @@ impl Hub {
             }));
         }
 
+        // A picture shared with a room is for the people who were in it.
+        if !self.may_open_share(who, target) {
+            return Some(serde_json::json!({
+                "type": "error",
+                "text": format!("You cannot look at {target}."),
+            }));
+        }
+
         // Opening an item of news is reading it, however it was opened: from
         // the News folder, from the bell, or from anywhere else.
         self.opened_news(who, target);
+        self.opened_event(who, target);
+        self.opened_share(who, target);
 
         // A Doom opens its own window, whatever else it has.
         if doom_table::is_doom(&self.world, target) {
@@ -4040,18 +5598,23 @@ impl Hub {
         }
 
         self.world.set_actor(who);
+        let origin = self.firing_origin;
         let fired = crate::lang::script::fire(
             &self.world,
             &mut self.scripts,
             &mut self.scheduler,
             target,
             who,
+            origin,
             "double_click",
             &[Value::Object(who)],
         );
         match fired {
             // It has a script and the script has taken it from here.
-            crate::lang::script::Fired::Started(_) => None,
+            crate::lang::script::Fired::Started(_) => {
+                self.nudge_scripts();
+                None
+            }
             crate::lang::script::Fired::TooBusy => Some(serde_json::json!({
                 "type": "error",
                 "text": "That is busy. Try again in a moment.",
@@ -4101,10 +5664,12 @@ impl Hub {
         // Anything newly in News is stamped and told first, so the views that
         // follow count it.
         self.sweep_news();
+        self.sweep_calendar();
+        self.follow_room_changes();
         self.place_newcomers();
         let configured = self.map_radius;
         for who in self.presence.connected() {
-            if let Some(room) = view::room_event(&self.world, &self.presence, who) {
+            if let Some(room) = view::room_event_with(&self.world, &self.presence, who, self.crowd) {
                 self.push_if_changed(who, "room", room);
             }
             // Each person's own, because zooming is a thing you do to your map
@@ -4141,9 +5706,18 @@ impl Hub {
             self.push_if_changed(who, "shortcuts", shortcuts);
             self.push_if_changed(who, "notifications", notifications);
             self.push_if_changed(who, "prefs", view::prefs_event(&self.world, who));
+            // Whether a telnet connection draws the split screen. Sent when it
+            // changes, so `&VISUAL me=on` takes effect at the next prompt, and
+            // to every terminal that logs in, so it is on from the first line.
+            let visual = serde_json::json!({
+                "type": "visual",
+                "on": view::visual_of(&self.world, who),
+            });
+            self.push_to_terminals(who, "visual", visual);
         }
         // Whoever has walked out of a game of Doom, or into the room of one.
         self.keep_doom();
+        self.keep_radio();
     }
 
     /// Give anything newly arrived in an occupied room a place on the desktop.
@@ -4175,6 +5749,16 @@ impl Hub {
 
     /// Send one view to a player's connections, skipping any that already have it.
     fn push_if_changed(&mut self, who: Dbref, kind: &'static str, view: serde_json::Value) {
+        self.push_to(who, kind, view, false);
+    }
+
+    /// The same, to a player's terminals only: what a telnet connection is
+    /// told about itself, which a page has no use for.
+    fn push_to_terminals(&mut self, who: Dbref, kind: &'static str, view: serde_json::Value) {
+        self.push_to(who, kind, view, true);
+    }
+
+    fn push_to(&mut self, who: Dbref, kind: &'static str, view: serde_json::Value, terminals: bool) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
@@ -4190,6 +5774,9 @@ impl Hub {
             .collect();
         for id in sessions {
             if self.last_view.get(&(id, kind)) == Some(&digest) {
+                continue;
+            }
+            if terminals && self.browsers.contains(&id) {
                 continue;
             }
             if self.live.contains(&id) {
@@ -4281,6 +5868,26 @@ impl Hub {
         };
         self.deliver_from(&out, who, origin);
     }
+}
+
+/// A built-in picture as a file, for a program that can only be handed one.
+///
+/// Named by its tag, so it is written once however often it is described and
+/// a new build with a new picture never finds the old one under its name.
+fn write_out(
+    dir: &std::path::Path,
+    url: &str,
+    asset: crate::web_assets::Asset,
+) -> std::io::Result<std::path::PathBuf> {
+    let extension = url.rsplit('.').next().unwrap_or("bin");
+    let path = dir.join(format!("asset-{}.{extension}", asset.tag));
+    if !path.exists() {
+        std::fs::create_dir_all(dir)?;
+        let partial = path.with_extension("partial");
+        std::fs::write(&partial, asset.bytes)?;
+        std::fs::rename(&partial, &path)?;
+    }
+    Ok(path)
 }
 
 /// Shared handle to the hub.
@@ -4407,7 +6014,74 @@ pub async fn listen(
         tls = certificates.ready(),
         "listening — telnet, http and tls share this port"
     );
-    serve_listener(link, gate, config, listener, certificates).await
+
+    let Some(telnet_port) = config.server.telnet_port else {
+        return serve_listener(link, gate, config, listener, certificates).await;
+    };
+    let telnet_addr = SocketAddr::new(config.server.bind, telnet_port);
+    let telnet = TcpListener::bind(telnet_addr)
+        .await
+        .with_context(|| format!("binding the telnet-only port {telnet_addr}"))?;
+    let telnet_addr = telnet.local_addr().unwrap_or(telnet_addr);
+    // Not "listening": the main port's line is the one that says that, and
+    // the first line to say it is what tools read to find the port.
+    tracing::info!(addr = %telnet_addr, "telnet-only port open — greeted without a keypress");
+    tokio::try_join!(
+        serve_listener(
+            Arc::clone(&link),
+            Arc::clone(&gate),
+            Arc::clone(&config),
+            listener,
+            certificates,
+        ),
+        serve_telnet_listener(link, gate, config, telnet),
+    )?;
+    Ok(())
+}
+
+/// Accept connections on the telnet-only port.
+///
+/// Nothing here is guessed. The main port has to wait for a connection to say
+/// something before it knows whether a browser or a person is on the other
+/// end, so it never speaks first; on this port it is always a person, so the
+/// login screen goes out the moment they connect, as a MUD's always has.
+pub async fn serve_telnet_listener(
+    link: Arc<crate::ipc::link::WorldLink>,
+    gate: Arc<gate::Gate>,
+    config: Arc<Config>,
+    listener: TcpListener,
+) -> Result<()> {
+    gate.starts_with_if_unset(config);
+    if !link
+        .wait_until_present(std::time::Duration::from_secs(30))
+        .await
+    {
+        tracing::error!("no world answered; serving telnet anyway");
+    }
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::warn!(error = %e, "accept failed on the telnet-only port");
+                continue;
+            }
+        };
+        // Banned is banned on every port.
+        if gate.refuses(&peer.ip().to_string()) {
+            continue;
+        }
+        let link = Arc::clone(&link);
+        let config = gate.config();
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move {
+            let host = peer.ip().to_string();
+            let _ = stream.set_nodelay(true);
+            let (reader, writer) = stream.into_split();
+            if let Err(e) = serve_telnet(link, gate, reader, writer, host, config).await {
+                tracing::debug!(%peer, error = %e, "connection ended");
+            }
+        });
+    }
 }
 
 /// Accept connections on an already-bound listener.
@@ -4420,6 +6094,7 @@ pub async fn serve_listener(
     listener: TcpListener,
     certificates: Arc<tls::Certificates>,
 ) -> Result<()> {
+    gate.starts_with_if_unset(config);
     // Nothing is accepted until the world has said hello. The very first
     // request would otherwise race the handshake and be told the world is
     // away — true for about a millisecond, and baffling to whoever got it.
@@ -4439,8 +6114,15 @@ pub async fn serve_listener(
                 continue;
             }
         };
+        // A banned address is turned away here, before TLS or protocol
+        // detection spends anything on it. The connection is simply closed.
+        if gate.refuses(&peer.ip().to_string()) {
+            continue;
+        }
         let link = Arc::clone(&link);
-        let config = Arc::clone(&config);
+        // The settings as they are now, not as they were when the server
+        // started: God may have changed them in the game since.
+        let config = gate.config();
         let gate = Arc::clone(&gate);
         // Asked for per connection rather than captured once, which is what
         // lets a reloaded certificate take effect on the very next handshake.
@@ -4585,12 +6267,20 @@ async fn serve(
             let stream = mux::PeekStream::new(rejoined, peeked);
 
             let tls_stream = acceptor.accept(stream).await.context("TLS handshake")?;
+            // Silence cannot be greeted on a bare socket, because a browser's
+            // idle connection is silent too. Inside TLS the handshake has
+            // already said who is calling: a browser asks for an application
+            // protocol and a MUD client asks for none, and then sits waiting
+            // for the banner. So a client that named nothing is greeted after
+            // `protocol_detect_ms`, the way `greet_silent_telnet` would.
+            let named = tls_stream.get_ref().1.alpn_protocol().is_some();
+            let greet_inner = greet || !named;
             let (reader, writer) = tokio::io::split(tls_stream);
 
             // What is inside TLS is a protocol in its own right, so it is
             // classified all over again. TLS within TLS cannot arise: this
             // dispatches to the handlers, never back to here.
-            let (inner, reader) = mux::detect(reader, patience, greet).await?;
+            let (inner, reader) = mux::detect(reader, patience, greet_inner).await?;
             tracing::debug!(%host, ?inner, "tls connection classified");
             match inner {
                 Protocol::Http => {
@@ -4657,10 +6347,15 @@ where
 /// *means* — the login prompt, the attempt count, who is on the connection —
 /// lives in the world, where the passwords are and where it can be told to a
 /// replacement world after a restart.
+///
+/// The one thing it does draw is the split screen for a player who has set
+/// `VISUAL` on (see [`screen`]). That lives here rather than in the world for
+/// the same reason the socket does: it is about this connection and nothing
+/// else, and it has to survive the world being replaced underneath it.
 async fn serve_telnet<R, W>(
     link: Arc<crate::ipc::link::WorldLink>,
     gate: Arc<gate::Gate>,
-    reader: R,
+    mut reader: R,
     mut writer: W,
     host: String,
     config: Arc<Config>,
@@ -4669,22 +6364,11 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    use tokio::io::AsyncReadExt;
+
     // Output goes through a channel so that a slow client can never stall a
     // command: the world sends and moves on, and this task does the waiting.
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
-    let pump = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            // A terminal has nowhere to put structured state, so it is dropped
-            // here rather than being kept out of the channel upstream.
-            let Wire::Text(line) = message else { continue };
-            let mut bytes = line.into_bytes();
-            bytes.extend_from_slice(b"\r\n");
-            if writer.write_all(&bytes).await.is_err() {
-                break;
-            }
-        }
-        let _ = writer.shutdown().await;
-    });
 
     // How the world asks this connection to close itself.
     let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
@@ -4694,32 +6378,62 @@ where
     // artefact of the world minting it. The gate holds the socket across a
     // restart, so the gate names it.
     let session = gate.next_session();
-    gate.attach(
-        session,
-        tx.clone(),
-        Some(closer),
-        crate::ipc::protocol::Client::Telnet,
-        &host,
-        // Nobody yet. The world says who, once somebody has proved it.
-        None,
-    );
-    let _ = &config;
-    link.session(
-        session,
-        crate::ipc::protocol::SessionEvent::Opened {
-            client: crate::ipc::protocol::Client::Telnet,
-            host: host.clone(),
-            who: None,
-        },
-    );
+    // Nobody on it yet: the world says who, once somebody has proved it. The
+    // gate tells the world it exists, now or when the next world says hello.
+    gate.open_terminal(session, tx.clone(), closer, &host);
 
-    let mut lines = telnet::LineReader::new(reader);
-    loop {
-        let line = tokio::select! {
-            read = lines.next_line() => match read {
-                Ok(Some(line)) => line,
-                // Closed cleanly.
-                Ok(None) => break,
+    let typed = |line: String| {
+        link.session(session, crate::ipc::protocol::SessionEvent::Input { line });
+    };
+
+    let mut decoder = telnet::Decoder::new();
+    let mut lines = telnet::Lines::new();
+    // The split screen, while the player has it on.
+    let mut visual: Option<screen::Screen> = None;
+    // The window, once the client has said; until then a split screen is
+    // drawn for the commonest terminal there is.
+    let mut size: Option<(u16, u16)> = None;
+    let mut asked_size = false;
+    // Only the bar's clock needs it, and it changes once a minute.
+    let mut clock = tokio::time::interval(std::time::Duration::from_secs(15));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut chunk = [0u8; 1024];
+    // Whether the socket can still be written to, for the goodbye below.
+    let mut writable = true;
+
+    'session: loop {
+        let mut out: Vec<u8> = Vec::new();
+        tokio::select! {
+            read = reader.read(&mut chunk) => match read {
+                Ok(0) => {
+                    // A final line with no newline after it.
+                    if visual.is_none()
+                        && let Some(line) = lines.finish()
+                    {
+                        typed(line);
+                    }
+                    break 'session;
+                }
+                Ok(n) => {
+                    for heard in decoder.feed(&chunk[..n]) {
+                        match heard {
+                            telnet::Heard::Size { width, height } => {
+                                size = Some((width, height));
+                                if let Some(screen) = &mut visual {
+                                    out.extend(screen.resize(width, height));
+                                }
+                            }
+                            telnet::Heard::Data(bytes) => match &mut visual {
+                                Some(screen) => {
+                                    let (drawn, done) = screen.keys(&bytes);
+                                    out.extend(drawn);
+                                    done.into_iter().for_each(&typed);
+                                }
+                                None => lines.push(&bytes).into_iter().for_each(&typed),
+                            },
+                        }
+                    }
+                }
                 // Closed abruptly — a reset, which is what a client that goes
                 // away with output still queued to it produces, and therefore
                 // the *ordinary* way a window closes rather than an exotic
@@ -4730,25 +6444,97 @@ where
                 // connections and this one was already gone.
                 Err(e) => {
                     tracing::debug!(%host, session, error = %e, "connection reset");
-                    break;
+                    writable = false;
+                    break 'session;
                 }
             },
+            Some(message) = rx.recv() => match message {
+                Wire::Text(line) => match &mut visual {
+                    Some(screen) => out.extend(screen.text(&line)),
+                    None => {
+                        out.extend(line.into_bytes());
+                        out.extend_from_slice(b"\r\n");
+                    }
+                },
+                // The only structured thing a terminal is told: whether its
+                // player wants the split screen. Everything else is for pages,
+                // and a terminal has nowhere to put it.
+                Wire::Event(event) if event["type"] == "visual" => {
+                    let on = event["on"].as_bool().unwrap_or(false);
+                    match (on, visual.take()) {
+                        (true, None) => {
+                            let (width, height) = size.unwrap_or((80, 24));
+                            let title = &config.server.name;
+                            let mut screen = screen::Screen::new(title, width, height)
+                                .with_limits(config.terminal.history, config.terminal.max_waiting);
+                            screen.set_input(&lines.take_partial());
+                            // The client stops echoing and stops waiting for a
+                            // whole line, because the screen does both now.
+                            out.extend(telnet::negotiate(telnet::Verb::Will, telnet::ECHO));
+                            out.extend(telnet::negotiate(telnet::Verb::Will, telnet::SGA));
+                            if !asked_size {
+                                out.extend(telnet::negotiate(telnet::Verb::Do, telnet::NAWS));
+                                asked_size = true;
+                            }
+                            out.extend(screen.draw(&screen::clock_now()));
+                            visual = Some(screen);
+                        }
+                        (false, Some(mut screen)) => {
+                            out.extend(screen.leave());
+                            out.extend(telnet::negotiate(telnet::Verb::Wont, telnet::ECHO));
+                            out.extend(telnet::negotiate(telnet::Verb::Wont, telnet::SGA));
+                        }
+                        (_, kept) => visual = kept,
+                    }
+                }
+                Wire::Event(_) => {}
+            },
+            _ = clock.tick(), if visual.is_some() => {
+                if let Some(screen) = &mut visual {
+                    out.extend(screen.tick(&screen::clock_now()));
+                }
+            }
             // Asked to leave, rather than waiting for a keystroke that may
             // never come.
-            _ = &mut closed => break,
-        };
-        link.session(
-            session,
-            crate::ipc::protocol::SessionEvent::Input { line },
-        );
+            _ = &mut closed => break 'session,
+        }
+        if !out.is_empty() && writer.write_all(&out).await.is_err() {
+            writable = false;
+            break;
+        }
     }
 
-    link.session(session, crate::ipc::protocol::SessionEvent::Closed);
-    gate.detach(session);
-    tracing::info!(%host, session, "telnet connection ended");
+    // Whatever the world said on the way out — `quit`'s goodbye, a `@boot`'s
+    // reason — that is still queued.
+    while let Ok(message) = rx.try_recv() {
+        if let (Wire::Text(line), true) = (message, writable) {
+            let bytes = match &mut visual {
+                Some(screen) => screen.text(&line),
+                None => format!("{line}\r\n").into_bytes(),
+            };
+            writable = writer.write_all(&bytes).await.is_ok();
+        }
+    }
+    // The terminal is somebody's own and goes back to them whole: a scrolling
+    // region left set would keep their shell in the top of the window.
+    if let (Some(screen), true) = (&mut visual, writable) {
+        let _ = writer.write_all(&screen.finish()).await;
+    }
+    let _ = writer.shutdown().await;
 
+    // A terminal has no page to come back for it, so it is over now, and the
+    // world is told — if it ever knew.
+    let _ = gate.ended(
+        session,
+        0,
+        crate::net::gate::Leaving::Asked,
+        crate::net::gate::Graces {
+            dropped: std::time::Duration::ZERO,
+            closed: std::time::Duration::ZERO,
+        },
+    );
+    tracing::info!(%host, session, "telnet connection ended");
     drop(tx);
-    let _ = pump.await;
     Ok(())
 }
 
@@ -5495,6 +7281,7 @@ mod tests {
             crate::net::ws::ClientMessage::Cmd {
                 line: "take nothing at all".to_string(),
                 quiet: false,
+                reply_to: None,
             },
         );
 
@@ -5525,6 +7312,7 @@ mod tests {
             crate::net::ws::ClientMessage::Cmd {
                 line: "@describe #0 = mine now".to_string(),
                 quiet: true,
+                reply_to: None,
             },
         );
 
@@ -5580,10 +7368,12 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_the_server_ships_is_handed_over_by_a_path_on_this_disk() {
-        // The blob store knows where a hash lives; nothing knew where the
-        // server's own pictures lived, which is the whole reason a room that
-        // had never had a photograph dropped on it could not be described.
+    fn a_scene_the_server_ships_is_written_out_and_handed_over_as_a_file() {
+        // The blob store knows where a hash lives; the server's own pictures
+        // are built into it, and the program that describes a picture can
+        // only be handed a file — so the scene is written out, once, by tag.
+        let scratch = std::env::temp_dir().join(format!("gom-shipped-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
         let (mut h, mut rx) = wired();
         let library = h
             .world
@@ -5597,20 +7387,17 @@ mod tests {
         let _ = lines(&mut rx);
 
         let (captioner, mut requests, _answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        h.attach_captioner(captioner, scratch.clone());
         h.input(3, &format!("@caption #{}", library.as_i64()));
 
         let asked = requests.try_recv().expect("nothing was sent off to be looked at");
+        assert!(asked.image.starts_with(&scratch), "{:?}", asked.image);
         assert_eq!(
-            asked.image,
-            std::path::PathBuf::from("web/assets/backgrounds/library.jpg"),
-            "the picture was looked for somewhere other than where it is"
+            std::fs::read(&asked.image).expect("the picture was not written out"),
+            crate::web_assets::get("assets/backgrounds/library.jpg").unwrap().bytes,
+            "what was written out is not the scene"
         );
-        assert!(
-            asked.image.exists(),
-            "{:?} is not a file, so the program would be handed nothing",
-            asked.image
-        );
+        let _ = std::fs::remove_dir_all(&scratch);
         assert_eq!(
             asked.subject,
             crate::caption::Subject::Shipped("/assets/backgrounds/library.jpg".to_string())
@@ -5634,7 +7421,7 @@ mod tests {
         let _ = lines(&mut rx);
 
         let (captioner, _requests, answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        h.attach_captioner(captioner, std::env::temp_dir().join(format!("gom-art-{}", std::process::id())));
         answers
             .send(crate::caption::Answer {
                 about: lamp,
@@ -5670,7 +7457,7 @@ mod tests {
         let _ = lines(&mut rx);
 
         let (captioner, _requests, answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        h.attach_captioner(captioner, std::env::temp_dir().join(format!("gom-art-{}", std::process::id())));
         answers
             .send(crate::caption::Answer {
                 about: lamp,
@@ -5703,7 +7490,7 @@ mod tests {
         let _ = lines(&mut rx);
 
         let (captioner, _requests, answers) = crate::caption::Captioner::new();
-        h.attach_captioner(captioner, std::path::PathBuf::from("web"));
+        h.attach_captioner(captioner, std::env::temp_dir().join(format!("gom-art-{}", std::process::id())));
         answers
             .send(crate::caption::Answer {
                 about: lamp,
@@ -5765,6 +7552,47 @@ mod tests {
             "the description arrived without its colour: {said:?}"
         );
         assert!(!said.contains("%xr"), "the markup arrived as markup: {said:?}");
+    }
+
+    /// The `visual` events a session was sent, as their `on`.
+    fn visuals(rx: &mut mpsc::UnboundedReceiver<ToGate>, session: u64) -> Vec<bool> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Send { session: to, wire: Wire::Event(event) } = frame
+                && to == session
+                && event["type"] == "visual"
+            {
+                out.push(event["on"].as_bool().unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_terminal_is_told_when_its_player_turns_the_split_screen_on_and_off() {
+        let (mut h, mut rx) = wired();
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        // Off to begin with, said once.
+        assert_eq!(visuals(&mut rx, 3), [false]);
+
+        h.input(3, "&VISUAL me=on");
+        assert_eq!(visuals(&mut rx, 3), [true]);
+        // Said when it changes, and not on every command after.
+        h.input(3, "look");
+        assert!(visuals(&mut rx, 3).is_empty());
+
+        h.input(3, "&VISUAL me=off");
+        assert_eq!(visuals(&mut rx, 3), [false]);
+    }
+
+    #[test]
+    fn a_page_is_never_told_about_the_split_screen() {
+        let (mut h, mut rx) = wired();
+        h.world.set_attr_internal(Dbref::GOD, "VISUAL", "on").unwrap();
+        h.browser_opened(4, Dbref::GOD, "10.0.0.1", &Config::default());
+        h.push_views();
+        assert!(visuals(&mut rx, 4).is_empty());
     }
 
     #[test]
@@ -6241,11 +8069,11 @@ mod tests {
     #[test]
     fn login_history_is_bounded() {
         let mut h = hub();
-        for _ in 0..(LOGIN_HISTORY_LINES + 15) {
+        for _ in 0..(Config::default().login.history_lines + 15) {
             h.log_in(Dbref::GOD, "10.0.0.1");
         }
         let history = h.world.attr_value(Dbref::GOD, "_LOGIN_HISTORY").unwrap();
-        assert_eq!(history.lines().count(), LOGIN_HISTORY_LINES);
+        assert_eq!(history.lines().count(), Config::default().login.history_lines);
     }
 
     #[test]
@@ -6893,8 +8721,17 @@ mod tests {
 
         /// Send a masked text frame, as a client must.
         async fn send(&mut self, text: &str) {
-            let payload = text.as_bytes();
-            let mut frame = vec![0x81];
+            self.send_frame(0x81, text.as_bytes()).await;
+        }
+
+        /// Answer a ping, as every browser does without being asked. A client
+        /// that did not would be taken for one whose connection had died.
+        async fn pong(&mut self, payload: &[u8]) {
+            self.send_frame(0x8a, payload).await;
+        }
+
+        async fn send_frame(&mut self, first: u8, payload: &[u8]) {
+            let mut frame = vec![first];
             let mask = [0x37u8, 0xfa, 0x21, 0x3d];
             if payload.len() < 126 {
                 frame.push(0x80 | payload.len() as u8);
@@ -6927,6 +8764,7 @@ mod tests {
 
             // Server frames are unmasked, which keeps this parser short.
             let mut out = Vec::new();
+            let mut pings: Vec<Vec<u8>> = Vec::new();
             let mut i = 0;
             while i + 2 <= self.buf.len() {
                 let opcode = self.buf[i] & 0x0f;
@@ -6949,9 +8787,15 @@ mod tests {
                             .into_owned(),
                     );
                 }
+                if opcode == 0x9 {
+                    pings.push(self.buf[i + header..i + header + len].to_vec());
+                }
                 i += header + len;
             }
             self.buf.drain(..i);
+            for payload in pings {
+                self.pong(&payload).await;
+            }
             out
         }
 
@@ -7783,7 +9627,8 @@ mod tests {
         // desktop, so tidying it tidies it for both.
         let (mut h, ada, bob) = two_owners();
         let lamp = thing(&mut h, "Lamp", ada);
-        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 300, y: 120 }]);
+        let (x, y) = (view::GRID_LEFT + 3 * view::GRID_STEP, view::GRID_TOP + view::GRID_STEP);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x, y }]);
 
         for viewer in [ada, bob] {
             let room = view::room_view(&h.world, &h.presence, viewer).expect("a room");
@@ -7793,7 +9638,7 @@ mod tests {
                 .find(|c| c.dbref == lamp.as_i64())
                 .expect("the lamp");
             let at = icon.at.expect("nobody was told where it is");
-            assert_eq!((at.x, at.y), (300, 120), "seen differently by {viewer}");
+            assert_eq!((at.x, at.y), (x, y), "seen differently by {viewer}");
         }
     }
 
@@ -7820,8 +9665,8 @@ mod tests {
         // tidied by whoever happens to own each thing in it.
         let (mut h, ada, bob) = two_owners();
         let hers = thing(&mut h, "Her Lamp", ada);
-        h.place_icons(bob, &[crate::net::ws::IconAt { dbref: hers.as_i64(), x: 88, y: 99 }]);
-        assert_eq!(h.world.attr_value(hers, "_DX").unwrap_or_default(), "88");
+        h.place_icons(bob, &[crate::net::ws::IconAt { dbref: hers.as_i64(), x: 116, y: 186 }]);
+        assert_eq!(h.world.attr_value(hers, "_DX").unwrap_or_default(), "116");
     }
 
     #[test]
@@ -7992,17 +9837,22 @@ mod tests {
         // the corner and moved a moment later.
         let (mut h, ada, _bob) = two_owners();
         let lamp = thing(&mut h, "Lamp", ada);
-        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 300, y: 120 }]);
+        let (x, y) = (view::GRID_LEFT + 3 * view::GRID_STEP, view::GRID_TOP + view::GRID_STEP);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x, y }]);
 
         let chair = thing(&mut h, "Chair", ada);
         h.push_views();
         let room = view::room_view(&h.world, &h.presence, ada).expect("a room");
         let icon = room.things.iter().find(|c| c.dbref == chair.as_i64()).unwrap();
         let at = icon.at.expect("the newcomer was left in the column");
-        // On the lattice, in the first column that has room — the room holds
-        // whatever was seeded into it as well, and those are newcomers too.
-        assert_eq!(at.x, view::GRID_LEFT);
-        assert_eq!((at.y - view::GRID_TOP) % view::GRID_STEP, 0, "off the grid: {at:?}");
+        // On the lattice and not dropped in the corner: it took a clean slot
+        // of its own. Which slot depends on how much the room already holds —
+        // whatever was seeded into it counts too, and every seeded tool is a
+        // newcomer the first time a world starts — so the column is not pinned
+        // here, only that the slot is a real one on the grid.
+        assert_eq!((at.x - view::GRID_LEFT) % view::GRID_STEP, 0, "off the column lattice: {at:?}");
+        assert_eq!((at.y - view::GRID_TOP) % view::GRID_STEP, 0, "off the row lattice: {at:?}");
+        assert!(at.x >= view::GRID_LEFT && at.y >= view::GRID_TOP, "placed above or left of the grid: {at:?}");
         // And nothing is on top of anything else.
         let places: Vec<(i64, i64)> = room
             .things
@@ -8021,7 +9871,7 @@ mod tests {
             .find(|c| c.dbref == lamp.as_i64())
             .and_then(|c| c.at)
             .expect("the lamp lost its place");
-        assert_eq!((lamp_at.x, lamp_at.y), (300, 120));
+        assert_eq!((lamp_at.x, lamp_at.y), (x, y));
     }
 
     #[test]
@@ -8048,15 +9898,73 @@ mod tests {
         let (mut h, ada, _bob) = two_owners();
         let a = thing(&mut h, "A", ada);
         let b = thing(&mut h, "B", ada);
+        let x = view::GRID_LEFT + 4 * view::GRID_STEP;
+        let (first, second) = (view::GRID_TOP, view::GRID_TOP + view::GRID_STEP);
         h.place_icons(
             ada,
             &[
-                crate::net::ws::IconAt { dbref: a.as_i64(), x: 1, y: 2 },
-                crate::net::ws::IconAt { dbref: b.as_i64(), x: 3, y: 4 },
+                crate::net::ws::IconAt { dbref: a.as_i64(), x, y: first },
+                crate::net::ws::IconAt { dbref: b.as_i64(), x, y: second },
             ],
         );
-        assert_eq!(h.world.attr_value(a, "_DY").unwrap_or_default(), "2");
-        assert_eq!(h.world.attr_value(b, "_DY").unwrap_or_default(), "4");
+        assert_eq!(h.world.attr_value(a, "_DY").unwrap_or_default(), first.to_string());
+        assert_eq!(h.world.attr_value(b, "_DY").unwrap_or_default(), second.to_string());
+    }
+
+    #[test]
+    fn a_thing_put_down_lands_on_the_grid() {
+        // A few pixels out is the grid's nearest point, so a nudge never
+        // leaves a thing slightly out of line with the rest.
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let (x, y) = (view::GRID_LEFT + 3 * view::GRID_STEP, view::GRID_TOP + 2 * view::GRID_STEP);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: x + 7, y: y - 6 }]);
+        assert_eq!(placed_at(&h, lamp), view::Spot { x, y });
+        // And never before where the grid begins — the first slot, or the
+        // nearest free one to it, since the room's own things are placed now.
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 3, y: 4 }]);
+        let at = placed_at(&h, lamp);
+        assert!(at.x >= view::GRID_LEFT && at.y >= view::GRID_TOP, "{at:?}");
+        assert_eq!((at.x - view::GRID_LEFT) % view::GRID_STEP, 0, "{at:?}");
+        assert_eq!((at.y - view::GRID_TOP) % view::GRID_STEP, 0, "{at:?}");
+        assert!(at.x <= view::GRID_LEFT + view::GRID_STEP && at.y <= view::GRID_TOP + view::GRID_STEP, "{at:?}");
+    }
+
+    /// Where a thing has been put down, as the world has it.
+    fn placed_at(h: &Hub, id: Dbref) -> view::Spot {
+        view::Spot {
+            x: h.world.attr_value(id, "_DX").unwrap().parse().unwrap(),
+            y: h.world.attr_value(id, "_DY").unwrap().parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_thing_put_down_on_another_goes_beside_it() {
+        let (mut h, ada, _bob) = two_owners();
+        let lamp = thing(&mut h, "Lamp", ada);
+        let chair = thing(&mut h, "Chair", ada);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: lamp.as_i64(), x: 404, y: 282 }]);
+        h.place_icons(ada, &[crate::net::ws::IconAt { dbref: chair.as_i64(), x: 404, y: 282 }]);
+        let (l, c) = (placed_at(&h, lamp), placed_at(&h, chair));
+        assert_ne!(l, c, "two things are stacked on one slot");
+        // Beside it: one step away, across, down or corner to corner.
+        assert!(
+            (l.x - c.x).abs() <= view::GRID_STEP && (l.y - c.y).abs() <= view::GRID_STEP,
+            "{l:?} and {c:?} are not neighbours"
+        );
+        assert_eq!((c.x - view::GRID_LEFT) % view::GRID_STEP, 0, "{c:?}");
+        assert_eq!((c.y - view::GRID_TOP) % view::GRID_STEP, 0, "{c:?}");
+
+        // Unless it is moving out of the way in the same gesture, as tidying
+        // the whole room does: then the place is free.
+        h.place_icons(
+            ada,
+            &[
+                crate::net::ws::IconAt { dbref: chair.as_i64(), x: l.x, y: l.y },
+                crate::net::ws::IconAt { dbref: lamp.as_i64(), x: c.x, y: c.y },
+            ],
+        );
+        assert_eq!((placed_at(&h, chair), placed_at(&h, lamp)), (l, c), "the two did not swap");
     }
 
     // ---- Dragging one thing into another ----
@@ -9552,42 +11460,59 @@ mod tests {
         );
     }
 
+    /// What a game's window says under its board, one line after another.
+    fn status_of(board: &serde_json::Value) -> String {
+        board["status"]
+            .as_array()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(|l| l.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+            .unwrap_or_default()
+    }
+
     #[test]
     fn each_board_says_whose_turn_it_is() {
         // And says it differently to the two of them: the one who has to move
         // wants to know that it is on them, and the one waiting wants to know
-        // what they are waiting for.
+        // what they are waiting for. Under the board, not in the title: the
+        // title is the game's name and nothing else.
         let (mut h, mut rx, game, ada, bob) = a_game();
         let mut watch = playing(&mut h, &mut rx, game, ada, bob);
 
-        let ada_title = watch.boards[&20]["title"].as_str().unwrap().to_string();
-        let bob_title = watch.boards[&21]["title"].as_str().unwrap().to_string();
-        assert!(ada_title.contains("your turn"), "Ada plays first: {ada_title}");
+        for session in [20, 21] {
+            assert_eq!(watch.boards[&session]["title"], "Connect Four");
+        }
+        let ada_says = status_of(&watch.boards[&20]);
+        let bob_says = status_of(&watch.boards[&21]);
+        assert!(ada_says.ends_with("Your turn."), "Ada plays first: {ada_says}");
         assert!(
-            bob_title.contains("Ada") && bob_title.contains("play"),
-            "Bob is not told who he is waiting for: {bob_title}"
+            bob_says.ends_with("Ada (red) to play."),
+            "Bob is not told who he is waiting for: {bob_says}"
         );
 
         // And it changes hands with the turn.
         play(&mut h, &mut rx, &mut watch, 20, "3");
-        let ada_title = watch.boards[&20]["title"].as_str().unwrap().to_string();
-        let bob_title = watch.boards[&21]["title"].as_str().unwrap().to_string();
-        assert!(bob_title.contains("your turn"), "{bob_title}");
-        assert!(
-            ada_title.contains("Bob") && !ada_title.contains("your turn"),
-            "{ada_title}"
-        );
+        let ada_says = status_of(&watch.boards[&20]);
+        let bob_says = status_of(&watch.boards[&21]);
+        assert!(bob_says.ends_with("Your turn."), "{bob_says}");
+        assert!(ada_says.ends_with("Bob (blue) to play."), "{ada_says}");
+        assert_eq!(watch.boards[&20]["title"], "Connect Four");
         let _ = game;
     }
 
     #[test]
-    fn the_board_says_which_symbol_somebody_is_playing() {
-        // "Bob to play" is no use on a board of O and X if you have forgotten
-        // which one you are.
+    fn the_board_says_which_colour_somebody_is_playing() {
+        // "Bob to play" is no use on a board of red and blue if you have
+        // forgotten which one you are.
         let (mut h, mut rx, game, ada, bob) = a_game();
         let watch = playing(&mut h, &mut rx, game, ada, bob);
-        let waiting = watch.boards[&21]["title"].as_str().unwrap();
-        assert!(waiting.contains("(O)"), "which symbol is not said: {waiting}");
+        let waiting = status_of(&watch.boards[&21]);
+        assert!(waiting.starts_with("Red: Ada"), "who is which is not said: {waiting}");
+        assert!(waiting.contains("Blue: Bob"), "{waiting}");
         let _ = (game, &mut rx);
     }
 
@@ -9601,12 +11526,12 @@ mod tests {
         }
         play(&mut h, &mut rx, &mut watch, 20, "1");
         for session in [20, 21] {
-            let title = watch.boards[&session]["title"].as_str().unwrap();
-            assert!(title.contains("Ada"), "board {session}: {title}");
-            assert!(title.contains("won"), "board {session}: {title}");
+            assert_eq!(watch.boards[&session]["title"], "Connect Four");
+            let says = status_of(&watch.boards[&session]);
+            assert!(says.contains("Ada won"), "board {session}: {says}");
             assert!(
-                !title.contains("your turn"),
-                "the game is over and a board still asks for a move: {title}"
+                !says.contains("Your turn"),
+                "the game is over and a board still asks for a move: {says}"
             );
         }
         let _ = game;
@@ -10064,6 +11989,47 @@ mod tests {
     }
 
     #[test]
+    fn the_logout_icon_finishes_the_one_window_it_was_double_clicked_in() {
+        // Reported: double-clicking Logout in one window logged the person out
+        // of every window they had open. The Logout script says `quit`, and a
+        // script's `quit` turned every session out — the wide logout, not the
+        // narrow one that typing `quit` in the window does.
+        let (mut h, mut rx) = wired();
+        crate::db::bootstrap::seed_admin_tools(&mut h.world);
+        let logout = h
+            .world
+            .iter()
+            .find(|o| o.attr_value(crate::db::bootstrap::TOOL_ATTR).unwrap_or_default() == "logout")
+            .map(|o| o.id)
+            .expect("no Logout was seeded");
+        let alice = h.create_character("Alice", "hunter2000", "10.0.0.1").unwrap();
+        h.world.move_to(alice, Dbref::LIMBO).unwrap();
+        h.browser_opened(30, alice, "10.0.0.1", &Config::default());
+        h.browser_opened(31, alice, "10.0.0.2", &Config::default());
+        while rx.try_recv().is_ok() {}
+
+        // The icon, double-clicked in the first window.
+        h.act(30, crate::net::ws::ClientMessage::Open { dbref: logout.as_i64() });
+        settle(&mut h);
+
+        let mut forgot = Vec::new();
+        let mut said_goodbye = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::ForgetLogin { session } => forgot.push(session),
+                ToGate::ForgetLogins { .. } => forgot.push(0),
+                ToGate::Send { session, wire: Wire::Event(event) } if event["type"] == "goodbye" => {
+                    said_goodbye.push(session);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(forgot, vec![30], "the wrong window's cookie was given up (0 means all of them)");
+        assert_eq!(said_goodbye, vec![30], "the wrong window was told to go");
+        assert!(h.script_faults.is_empty(), "{:?}", h.script_faults);
+    }
+
+    #[test]
     fn quitting_with_nothing_else_open_still_leaves() {
         // The ordinary case, and the one that must not have been broken in
         // narrowing the others.
@@ -10223,7 +12189,7 @@ mod tests {
         let (mut h, mut rx) = wired();
         h.opened(1, "10.0.0.1", "GOM");
         let mut last = true;
-        for _ in 0..MAX_LOGIN_ATTEMPTS {
+        for _ in 0..Config::default().login.max_attempts {
             last = h.input(1, "connect God wrong");
         }
         assert!(!last, "the connection was left open after every attempt failed");
@@ -10243,7 +12209,7 @@ mod tests {
         // Pressing return while reading the banner is not a wrong password.
         let (mut h, _rx) = wired();
         h.opened(1, "10.0.0.1", "GOM");
-        for _ in 0..MAX_LOGIN_ATTEMPTS * 2 {
+        for _ in 0..Config::default().login.max_attempts * 2 {
             assert!(h.input(1, "   "));
         }
         assert!(h.input(1, "connect God opensesame"));
@@ -10467,7 +12433,7 @@ mod tests {
         assert!(h.input(12, "@news/post One=1"));
         assert!(h.input(12, "@news/post Two=2"));
         let _ = frames(&mut rx);
-        h.remind_of_news(ada);
+        h.remind_of_news(ada, 10);
         let sent = frames(&mut rx);
         assert!(
             text_to(&sent, 10).iter().any(|l| l.starts_with("There are 2 items of news")),
@@ -10492,10 +12458,1520 @@ mod tests {
         assert!(listed.contains("News — 0 unread:") && listed.contains("  1  Hours"), "{listed}");
     }
 
+    /// Something the Calendar window would send, written as the page writes it.
+    fn calendar_ask(h: &mut Hub, session: u64, ask: serde_json::Value) {
+        let message: crate::net::ws::ClientMessage = serde_json::from_value(ask).unwrap();
+        h.act(session, message);
+    }
+
+    fn calendar_to(frames: &[(u64, Wire)], session: u64) -> Vec<serde_json::Value> {
+        events_to(frames, session, "calendar")
+    }
+
+    #[test]
+    fn an_event_posted_for_everybody_is_told_to_everyone_but_the_poster() {
+        let (mut h, mut rx, ada, _bob) = three_with_profiles();
+        assert!(h.input(12, "@calendar/post 2030-01-01 12:00 New Year party"));
+        let sent = frames(&mut rx);
+        assert_eq!(
+            dialogs(&sent, 10),
+            ["God put \"New Year party\" on the calendar for 2030-01-01 12:00 UTC"]
+        );
+        assert_eq!(dialogs(&sent, 11).len(), 1);
+        assert!(text_to(&sent, 10).iter().any(|l| l.contains("Type @calendar to see it")));
+        let god = text_to(&sent, 12);
+        assert!(
+            god.iter().any(|l| l == "\"New Year party\" is on everybody's calendar for 2030-01-01 12:00 UTC."),
+            "{god:?}"
+        );
+        assert!(!god.iter().any(|l| l.contains(" put ")), "{god:?}");
+        // Once: the views are pushed all the time.
+        h.push_views();
+        assert!(dialogs(&frames(&mut rx), 10).is_empty());
+
+        // A player may not post for everybody, but keeps their own; the list
+        // numbers both, and the week's view hides what is years away.
+        say(&mut h, 10, "@calendar/post 2030-01-02 09:00 Mine");
+        let told = text_to(&frames(&mut rx), 10);
+        assert!(told.iter().any(|l| l.contains("You may not post on everybody's calendar.")), "{told:?}");
+        say(&mut h, 10, "@calendar/add 2030-01-02 09:00 Dentist");
+        let told = text_to(&frames(&mut rx), 10);
+        assert!(told.iter().any(|l| l == "\"Dentist\" is on your calendar for 2030-01-02 09:00 UTC."), "{told:?}");
+        say(&mut h, 10, "@calendar");
+        let week = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(week.contains("Nothing is on the calendar this week"), "{week}");
+        say(&mut h, 10, "@calendar all");
+        let all = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(all.contains("  1  2030-01-01 12:00 UTC  New Year party (60 min) — everybody's, by God"), "{all}");
+        assert!(all.contains("  2  2030-01-02 09:00 UTC  Dentist (60 min) — yours"), "{all}");
+        say(&mut h, 11, "@calendar all");
+        let bobs = text_to(&frames(&mut rx), 11).join("\n");
+        assert!(bobs.contains("New Year party") && !bobs.contains("Dentist"), "{bobs}");
+
+        say(&mut h, 10, "@calendar/rsvp 1=yes");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l == "You are going to \"New Year party\"."));
+        say(&mut h, 10, "@calendar/rsvp 2=yes");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l.contains("nobody to tell")));
+        say(&mut h, 10, "@calendar all");
+        assert!(text_to(&frames(&mut rx), 10).join("\n").contains("by God, 1 going"));
+        say(&mut h, 10, "@calendar/remove 1");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l.contains("not yours to take off")));
+        say(&mut h, 10, "@calendar/remove 2");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l == "\"Dentist\" is off the calendar."));
+        assert!(crate::db::calendar::events(&h.world, ada).is_empty());
+        say(&mut h, 10, "@calendar/add soon 6pm Dentist");
+        assert!(text_to(&frames(&mut rx), 10).iter().any(|l| l.contains("written like 2026-10-07 18:00")));
+    }
+
+    #[test]
+    fn the_window_adds_answers_and_removes_and_every_open_window_is_told() {
+        let (mut h, mut rx, ada, _bob) = three_with_profiles();
+        calendar_ask(&mut h, 10, serde_json::json!({ "type": "calendar", "action": "open" }));
+        let sent = frames(&mut rx);
+        let shown = &calendar_to(&sent, 10)[0];
+        assert_eq!(shown["may_add"], true);
+        assert_eq!(shown["may_post"], false);
+        assert_eq!(shown["may_rsvp"], true);
+        assert_eq!(shown["mine"], serde_json::json!([]));
+        assert!(shown["tool"].is_number());
+
+        // A player cannot post for everybody, but keeps their own — which
+        // nobody else is sent.
+        let at = 1_900_000_000;
+        calendar_ask(&mut h, 10, serde_json::json!({
+            "type": "calendar", "action": "add", "calendar": "global", "title": "Party", "at": at
+        }));
+        let sent = frames(&mut rx);
+        assert_eq!(events_to(&sent, 10, "error")[0]["text"], "You may not post on everybody's calendar.");
+        calendar_ask(&mut h, 10, serde_json::json!({
+            "type": "calendar", "action": "add", "calendar": "mine", "title": " Dentist ",
+            "at": at, "minutes": 30, "remind": 60, "where": "town"
+        }));
+        let sent = frames(&mut rx);
+        let mine = &calendar_to(&sent, 10)[0]["mine"];
+        assert_eq!(mine[0]["title"], "Dentist");
+        assert_eq!(mine[0]["where"], "town");
+        assert_eq!(mine[0]["minutes"], 30);
+        assert_eq!(mine[0]["remind"], 60);
+        assert_eq!(mine[0]["may_remove"], true);
+        assert!(calendar_to(&sent, 11).is_empty(), "Bob was sent Ada's own calendar");
+        calendar_ask(&mut h, 10, serde_json::json!({
+            "type": "calendar", "action": "add", "calendar": "mine", "title": "", "at": at
+        }));
+        assert_eq!(events_to(&frames(&mut rx), 10, "error")[0]["text"], "An event needs a title.");
+
+        // Made an admin, Ada posts for everybody: both pages are told, Bob
+        // answers, and only the poster may take it off.
+        crate::perm::profile::assign(&mut h.world, ada, &["admin".to_string()]).unwrap();
+        calendar_ask(&mut h, 10, serde_json::json!({
+            "type": "calendar", "action": "add", "calendar": "global", "title": "Party", "at": at
+        }));
+        let sent = frames(&mut rx);
+        assert_eq!(calendar_to(&sent, 10)[0]["global"][0]["title"], "Party");
+        assert_eq!(calendar_to(&sent, 11)[0]["global"][0]["by"], "Ada");
+        assert_eq!(
+            dialogs(&sent, 11),
+            [format!("Ada put \"Party\" on the calendar for {} UTC", mailroom::when(at))]
+        );
+        assert!(dialogs(&sent, 10).is_empty(), "the poster was told of her own post");
+        let id = calendar_to(&sent, 11)[0]["global"][0]["id"].as_u64().unwrap();
+        calendar_ask(&mut h, 11, serde_json::json!({
+            "type": "calendar", "action": "rsvp", "calendar": "global", "id": id, "answer": "yes"
+        }));
+        let sent = frames(&mut rx);
+        assert_eq!(calendar_to(&sent, 11)[0]["global"][0]["answer"], "yes");
+        assert_eq!(calendar_to(&sent, 10)[0]["global"][0]["answer"], "");
+        assert_eq!(calendar_to(&sent, 10)[0]["global"][0]["yes"], serde_json::json!(["Bob"]));
+        assert_eq!(calendar_to(&sent, 11)[0]["global"][0]["may_remove"], false);
+        calendar_ask(&mut h, 11, serde_json::json!({
+            "type": "calendar", "action": "remove", "calendar": "global", "id": id
+        }));
+        assert_eq!(events_to(&frames(&mut rx), 11, "error")[0]["text"], "That is not yours to take off.");
+        calendar_ask(&mut h, 10, serde_json::json!({
+            "type": "calendar", "action": "remove", "calendar": "global", "id": id
+        }));
+        let sent = frames(&mut rx);
+        assert_eq!(calendar_to(&sent, 11)[0]["global"], serde_json::json!([]));
+        assert_eq!(calendar_to(&sent, 10)[0]["mine"][0]["title"], "Dentist");
+    }
+
+    #[test]
+    fn a_reminder_goes_out_once_and_waits_on_the_bell_until_the_calendar_is_opened() {
+        use crate::db::calendar as cal;
+        let (mut h, mut rx, ada, bob) = three_with_profiles();
+        let now = crate::mail::now();
+        let tool = cal::find(&h.world).unwrap();
+        let mut flags = h.world.get(bob).unwrap().flags;
+        flags.set("HAVEN").unwrap();
+        h.world.set_flags(bob, flags).unwrap();
+        h.push_views();
+        let _ = frames(&mut rx);
+
+        // Put on inside its own reminder window: nothing to remind of.
+        // Ten minutes, rounded up: however many seconds the test takes.
+        let wanted = |title: &str| cal::Wanted {
+            title: title.into(),
+            at: now + 10 * 60,
+            minutes: 30,
+            remind: 15,
+            place: "the hall".into(),
+        };
+        let standup = cal::add(&mut h.world, cal::GLOBAL, Dbref::GOD, wanted("Standup"), now).unwrap();
+        assert!(standup.fired);
+        // Put on behind the hub's back, so the sweep announces it now rather
+        // than mixed in with the reminder below. Due already, so this is
+        // also the push on which the bell on the bar starts to count it.
+        h.push_views();
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 10).len(), 1, "the arrival was not announced");
+        let bell_on_bar = |sent: &[(u64, Wire)]| {
+            events_to(sent, 10, "shortcuts")
+                .last()
+                .and_then(|e| e["shortcuts"].as_array())
+                .and_then(|icons| icons.iter().find(|i| i["opens"] == "notifications").cloned())
+        };
+        assert_eq!(bell_on_bar(&sent).expect("no bar was sent")["badge"], 1);
+        h.fire_reminders();
+        assert!(dialogs(&frames(&mut rx), 10).is_empty(), "reminded of something put on just now");
+
+        // Its reminder comes due: everybody but the one not to be disturbed.
+        cal::unfire(&mut h.world, cal::GLOBAL, standup.id, now);
+        h.calendar_swept = 0;
+        h.fire_reminders();
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 10), ["Coming up in 10 minutes: Standup, the hall"]);
+        assert!(dialogs(&sent, 11).is_empty(), "Bob asked not to be disturbed");
+        assert_eq!(text_to(&sent, 12), ["Coming up in 10 minutes: Standup, the hall. Type @calendar to see it."]);
+        assert!(bell_on_bar(&sent).is_none(), "the bar was sent again though nothing on it changed");
+        // Once: it is marked, and the mark is kept.
+        assert!(cal::events(&h.world, cal::GLOBAL)[0].fired);
+        h.calendar_swept = 0;
+        h.fire_reminders();
+        assert!(dialogs(&frames(&mut rx), 10).is_empty());
+
+        // On the bell while it is due, counted until the Calendar is opened,
+        // and listed after.
+        let (count, items) = h.notifications(ada);
+        assert_eq!(count, 1);
+        assert_eq!(items[0]["kind"], "event");
+        assert_eq!(items[0]["title"], "Standup");
+        assert_eq!(items[0]["dbref"].as_i64(), Some(tool.as_i64()));
+        assert_eq!(items[0]["calendar"], "global");
+        assert_eq!(items[0]["seen"], false);
+        assert_eq!(h.notifications(bob).0, 1, "a bell counts even for somebody not disturbed");
+        h.double_clicked(ada, tool);
+        let (count, items) = h.notifications(ada);
+        assert_eq!(count, 0);
+        assert_eq!(items[0]["seen"], true);
+        let bell = bell_on_bar(&frames(&mut rx)).expect("the bar was not sent without its count");
+        assert!(bell.get("badge").is_none(), "{bell}");
+        assert_eq!(h.notifications(bob).0, 1);
+        say(&mut h, 10, "@calendar");
+        let week = text_to(&frames(&mut rx), 10).join("\n");
+        assert!(week.contains("Standup (30 min) at the hall — everybody's, by God"), "{week}");
+
+        // A person's own reminder goes to them alone.
+        let dentist = cal::add(&mut h.world, ada, ada, wanted("Dentist"), now).unwrap();
+        cal::unfire(&mut h.world, ada, dentist.id, now);
+        h.calendar_swept = 0;
+        h.fire_reminders();
+        let sent = frames(&mut rx);
+        assert_eq!(dialogs(&sent, 10), ["Coming up in 10 minutes: Dentist, the hall"]);
+        assert!(dialogs(&sent, 11).is_empty());
+        assert!(text_to(&sent, 12).is_empty(), "God was told of Ada's own event");
+        let (count, items) = h.notifications(ada);
+        assert_eq!(count, 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(h.notifications(bob).0, 1, "Ada's own event is not on Bob's bell");
+    }
+
+    fn the_whiteboard(h: &Hub) -> Dbref {
+        h.world.iter().find(|o| o.name == "Whiteboard").expect("no Whiteboard in Limbo").id
+    }
+
+    fn board_ask(h: &mut Hub, session: u64, board: Dbref, action: &str, stroke: serde_json::Value) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Board { dbref: board.as_i64(), action: action.into(), stroke },
+        );
+    }
+
+    fn a_stroke(x: i64) -> serde_json::Value {
+        serde_json::json!({ "c": 1, "w": 5, "p": [x, 10, x + 20, 30] })
+    }
+
+    fn boards_to(frames: &[(u64, Wire)], session: u64) -> Vec<serde_json::Value> {
+        events_to(frames, session, "board")
+    }
+
+    /// The whole drawing a window was given, among whatever else it was told.
+    fn drawing_to(frames: &[(u64, Wire)], session: u64) -> serde_json::Value {
+        boards_to(frames, session)
+            .into_iter()
+            .find(|e| e.get("strokes").is_some())
+            .unwrap_or_else(|| panic!("{session} was given no drawing"))
+    }
+
+    /// The sessions told to open a board, or to close it.
+    fn told_to(frames: &[(u64, Wire)], board: Dbref, what: &str) -> Vec<u64> {
+        let mut told: Vec<u64> = frames
+            .iter()
+            .filter_map(|(session, wire)| match wire {
+                Wire::Event(e) if e["type"] == "board" && e["dbref"] == board.as_i64() && e[what] == true => {
+                    Some(*session)
+                }
+                _ => None,
+            })
+            .collect();
+        told.sort_unstable();
+        told.dedup();
+        told
+    }
+
+    #[test]
+    fn a_stroke_reaches_the_room_and_is_kept_while_a_hand_in_motion_is_only_seen() {
+        let (mut h, mut rx, ada, bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        let shown = &boards_to(&frames(&mut rx), 10)[0];
+        assert_eq!(shown["strokes"], serde_json::json!([]));
+        assert_eq!(shown["may_draw"], true);
+        assert_eq!(shown["may_clear"], true, "Ada may draw, so she may erase");
+        assert_eq!(shown["may_save"], false, "Ada does not own it");
+        assert_eq!(shown["room"].as_i64(), Some(Dbref::LIMBO.as_i64()));
+
+        // A hand in motion: everybody here sees it, nothing keeps it.
+        board_ask(&mut h, 10, board, "partial", a_stroke(100));
+        let sent = frames(&mut rx);
+        for session in [10, 11] {
+            let live = &boards_to(&sent, session)[0];
+            assert_eq!(live["live"], true, "{session}");
+            assert_eq!(live["by"].as_i64(), Some(ada.as_i64()));
+            assert_eq!(live["stroke"]["p"], serde_json::json!([100, 10, 120, 30]));
+        }
+        assert!(h.boards.get(&board).is_none_or(|b| b.strokes.is_empty()), "a live stroke was kept");
+
+        // The finished stroke: kept, told to the room, and given whole to
+        // whoever opens the board afterwards.
+        board_ask(&mut h, 10, board, "stroke", a_stroke(100));
+        let sent = frames(&mut rx);
+        assert_eq!(boards_to(&sent, 11)[0]["stroke"]["c"], 1);
+        assert!(boards_to(&sent, 11)[0].get("live").is_none());
+        assert_eq!(h.boards[&board].strokes.len(), 1);
+        assert_eq!(h.boards[&board].strokes[0].by, Some(ada));
+        let cy = a_player(&mut h, "Cy");
+        h.browser_opened(14, cy, "10.0.0.5", &Config::default());
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 14, board, "open", serde_json::Value::Null);
+        assert_eq!(boards_to(&frames(&mut rx), 14)[0]["strokes"][0]["p"], serde_json::json!([100, 10, 120, 30]));
+
+        // Undo is your own last stroke, and nothing when you have none.
+        board_ask(&mut h, 11, board, "undo", serde_json::Value::Null);
+        assert!(boards_to(&frames(&mut rx), 10).is_empty(), "Bob took back Ada's stroke");
+        board_ask(&mut h, 10, board, "undo", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        assert_eq!(boards_to(&sent, 11)[0]["remove"], 0);
+        assert!(h.boards[&board].strokes.is_empty());
+
+        // From another room, or against the use lock: refused.
+        h.world.move_to(bob, Dbref::MASTER).unwrap();
+        board_ask(&mut h, 11, board, "stroke", a_stroke(1));
+        assert_eq!(events_to(&frames(&mut rx), 11, "error")[0]["text"], "You cannot draw on that from here.");
+        assert!(h.input(12, "@lock/use Whiteboard=me"));
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 10, board, "stroke", a_stroke(1));
+        assert_eq!(events_to(&frames(&mut rx), 10, "error")[0]["text"], "You cannot draw on that from here.");
+        let nonsense = serde_json::json!({ "c": 1, "w": 5, "p": [1] });
+        assert!(h.input(12, "@unlock/use Whiteboard"));
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 10, board, "stroke", nonsense);
+        assert!(events_to(&frames(&mut rx), 10, "error")[0]["text"].as_str().unwrap().contains("pairs"));
+
+        // Erasing the whole drawing is for whoever may draw on it, so not for
+        // Bob, who is in another room...
+        board_ask(&mut h, 10, board, "stroke", a_stroke(5));
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 11, board, "clear", serde_json::Value::Null);
+        assert_eq!(events_to(&frames(&mut rx), 11, "error")[0]["text"], "You cannot erase that from here.");
+        assert_eq!(h.boards[&board].strokes.len(), 1, "erased from another room");
+        board_ask(&mut h, 10, board, "clear", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        assert_eq!(boards_to(&sent, 10)[0]["clear"], true);
+        assert_eq!(boards_to(&sent, 14)[0]["clear"], true, "Cy, standing there, was not told");
+        assert!(h.boards[&board].strokes.is_empty());
+        assert_eq!(h.world.attr_value(board, board::ATTR), Some(""), "a clear is written at once");
+
+        // ...and for whoever may change the board, from wherever they are.
+        board_ask(&mut h, 10, board, "stroke", a_stroke(6));
+        h.world.move_to(Dbref::GOD, Dbref::MASTER).unwrap();
+        h.browser_opened(13, Dbref::GOD, "10.0.0.3", &Config::default());
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 13, board, "open", serde_json::Value::Null);
+        let shown = &boards_to(&frames(&mut rx), 13)[0];
+        assert_eq!((&shown["may_draw"], &shown["may_clear"], &shown["may_save"]), (&false.into(), &true.into(), &true.into()));
+        board_ask(&mut h, 13, board, "clear", serde_json::Value::Null);
+        assert_eq!(boards_to(&frames(&mut rx), 10)[0]["clear"], true);
+        assert!(h.boards[&board].strokes.is_empty());
+        let _ = (ada, cy);
+    }
+
+    #[test]
+    fn a_board_in_the_master_room_is_drawn_on_from_anywhere_by_whoever_has_it_open() {
+        let (mut h, mut rx, ada, bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        h.world.move_to(board, Dbref::MASTER).unwrap();
+        // Three people in three places, none of them the master room.
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let attic = h.world.create(ObjType::Room, "Attic", Dbref::GOD).unwrap();
+        h.world.move_to(bob, hall).unwrap();
+        let cy = a_player(&mut h, "Cy");
+        h.world.move_to(cy, attic).unwrap();
+        h.browser_opened(14, cy, "10.0.0.5", &Config::default());
+        let _ = frames(&mut rx);
+
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        board_ask(&mut h, 11, board, "open", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        for session in [10, 11] {
+            // Bob was also told Ada had put it up; the drawing is what he asked for.
+            let shown = drawing_to(&sent, session);
+            assert_eq!(shown["may_draw"], true, "{session} may not draw on everybody's board");
+            assert_eq!(shown["everywhere"], true, "{session}");
+        }
+
+        // Bob, in the hall, draws; Ada in Limbo sees it, and so does Bob's
+        // own window. Cy, who has not opened it, is sent nothing.
+        board_ask(&mut h, 11, board, "partial", a_stroke(100));
+        board_ask(&mut h, 11, board, "stroke", a_stroke(100));
+        let sent = frames(&mut rx);
+        assert!(events_to(&sent, 11, "error").is_empty(), "{:?}", events_to(&sent, 11, "error"));
+        assert_eq!(boards_to(&sent, 10).len(), 2, "Ada was not shown Bob's hand and stroke");
+        assert_eq!(boards_to(&sent, 11).len(), 2);
+        assert!(boards_to(&sent, 14).is_empty(), "drawn to somebody not looking");
+        assert_eq!(h.boards[&board].strokes.len(), 1);
+
+        // Undo and erase reach the same windows.
+        board_ask(&mut h, 11, board, "undo", serde_json::Value::Null);
+        assert_eq!(boards_to(&frames(&mut rx), 10)[0]["remove"], 0);
+        board_ask(&mut h, 10, board, "stroke", a_stroke(5));
+        board_ask(&mut h, 11, board, "clear", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        assert!(boards_to(&sent, 10).iter().any(|e| e["clear"] == true), "Bob could not erase it from the hall");
+
+        // Closing the window stops it; so does the connection going.
+        board_ask(&mut h, 11, board, "close", serde_json::Value::Null);
+        board_ask(&mut h, 10, board, "stroke", a_stroke(6));
+        let sent = frames(&mut rx);
+        assert!(boards_to(&sent, 11).is_empty(), "drawn to a closed window");
+        assert_eq!(boards_to(&sent, 10).len(), 1);
+        h.closed(10);
+        assert!(!h.boards[&board].open.contains(&10), "a gone connection was kept");
+
+        // The use lock still says who may draw.
+        assert!(h.input(12, "@lock/use Whiteboard=me"));
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 14, board, "stroke", a_stroke(1));
+        assert_eq!(events_to(&frames(&mut rx), 14, "error")[0]["text"], "You cannot draw on that from here.");
+        assert!(h.input(12, "@unlock/use Whiteboard"));
+
+        // And put away in a folder on the bar, it is still everybody's.
+        let folder = h.world.create(ObjType::Thing, "Apps", Dbref::GOD).unwrap();
+        h.world.move_to(folder, Dbref::MASTER).unwrap();
+        h.world.move_to(board, folder).unwrap();
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 14, board, "stroke", a_stroke(2));
+        assert!(events_to(&frames(&mut rx), 14, "error").is_empty(), "a board in a folder on the bar was out of reach");
+        let _ = ada;
+    }
+
+    #[test]
+    fn opening_a_board_opens_it_for_everybody_here_until_its_opener_closes_it() {
+        // Ada and Bob in Limbo with the Whiteboard, God on a terminal there,
+        // and Cy in the attic.
+        let (mut h, mut rx, ada, bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        let attic = h.world.create(ObjType::Room, "Attic", Dbref::GOD).unwrap();
+        let cy = a_player(&mut h, "Cy");
+        h.world.move_to(cy, attic).unwrap();
+        h.browser_opened(14, cy, "10.0.0.5", &Config::default());
+        h.push_views();
+        let _ = frames(&mut rx);
+
+        // Ada opens it, and Bob's page is told to: not Ada's, which has it,
+        // not a terminal, which has no window, and not Cy, who is elsewhere.
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        assert_eq!(told_to(&sent, board, "show"), vec![11]);
+        assert_eq!(drawing_to(&sent, 10)["strokes"], serde_json::json!([]));
+        assert_eq!(h.world.attr_value(board, board::UP_ATTR), Some(ada.as_i64().to_string().as_str()));
+
+        // Bob's page opens it because it was told to, which puts it up for
+        // nobody in turn.
+        board_ask(&mut h, 11, board, "ask", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        assert!(told_to(&sent, board, "show").is_empty(), "following it put it up again");
+        drawing_to(&sent, 11);
+
+        // Somebody walking in while it is up has it opened too.
+        h.world.move_to(cy, Dbref::LIMBO).unwrap();
+        h.push_views();
+        assert_eq!(told_to(&frames(&mut rx), board, "show"), vec![14]);
+        board_ask(&mut h, 14, board, "ask", serde_json::Value::Null);
+
+        // Bob closes his own window: nobody else's closes, and walking out
+        // and back does not push it at him again.
+        board_ask(&mut h, 11, board, "close", serde_json::Value::Null);
+        assert!(told_to(&frames(&mut rx), board, "hide").is_empty(), "Bob closed it for everybody");
+        h.world.move_to(bob, attic).unwrap();
+        h.push_views();
+        h.world.move_to(bob, Dbref::LIMBO).unwrap();
+        h.push_views();
+        assert!(told_to(&frames(&mut rx), board, "show").is_empty(), "Bob was shown what he closed");
+        // Opening it again himself is his to do, and does not make it his.
+        board_ask(&mut h, 11, board, "open", serde_json::Value::Null);
+        assert!(told_to(&frames(&mut rx), board, "show").is_empty());
+        assert_eq!(h.boards[&board].up.as_ref().map(|u| u.by), Some(ada));
+
+        // Ada closes it: it closes for everybody, and is not up any more.
+        board_ask(&mut h, 10, board, "close", serde_json::Value::Null);
+        assert_eq!(told_to(&frames(&mut rx), board, "hide"), vec![11, 14]);
+        assert!(h.boards[&board].up.is_none());
+        assert_eq!(h.world.attr_value(board, board::UP_ATTR), Some(""));
+        // The pages closing their windows in answer changes nothing.
+        board_ask(&mut h, 11, board, "close", serde_json::Value::Null);
+        board_ask(&mut h, 14, board, "close", serde_json::Value::Null);
+        assert!(told_to(&frames(&mut rx), board, "show").is_empty());
+
+        // And the next to open it puts it up afresh, for everybody — Bob's
+        // closing it last time forgotten.
+        board_ask(&mut h, 14, board, "open", serde_json::Value::Null);
+        assert_eq!(told_to(&frames(&mut rx), board, "show"), vec![10, 11]);
+        assert_eq!(h.boards[&board].up.as_ref().map(|u| u.by), Some(cy));
+    }
+
+    #[test]
+    fn a_page_putting_a_board_back_never_puts_it_up() {
+        // A world that starts again, or a walk back into the room: the page
+        // asks for the drawing again, and that is not somebody opening it.
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        board_ask(&mut h, 10, board, "ask", serde_json::Value::Null);
+        let sent = frames(&mut rx);
+        drawing_to(&sent, 10);
+        assert!(told_to(&sent, board, "show").is_empty());
+        assert!(h.boards[&board].up.is_none());
+
+        // Nor does opening it through a window left open in another room:
+        // the people there are not this person's to open it for.
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        let cy = a_player(&mut h, "Cy");
+        h.world.move_to(cy, hall).unwrap();
+        h.browser_opened(14, cy, "10.0.0.5", &Config::default());
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 14, board, "open", serde_json::Value::Null);
+        assert!(told_to(&frames(&mut rx), board, "show").is_empty());
+        assert!(h.boards[&board].up.is_none());
+    }
+
+    #[test]
+    fn whoever_put_a_board_up_leaving_the_world_takes_it_down_and_a_reload_does_not() {
+        let (mut h, mut rx, ada, _) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        board_ask(&mut h, 11, board, "ask", serde_json::Value::Null);
+        let _ = frames(&mut rx);
+
+        // Ada's page is reloaded and drawn again from nothing: it is still
+        // up, and her page is told to open it again.
+        h.refreshed(10, &Config::default());
+        let sent = frames(&mut rx);
+        assert!(told_to(&sent, board, "hide").is_empty(), "a reload took it down");
+        assert_eq!(told_to(&sent, board, "show"), vec![10]);
+        board_ask(&mut h, 10, board, "ask", serde_json::Value::Null);
+        assert_eq!(h.boards[&board].up.as_ref().map(|u| u.by), Some(ada));
+
+        // A second page of Ada's going leaves the first holding it up.
+        h.browser_opened(15, ada, "10.0.0.1", &Config::default());
+        board_ask(&mut h, 15, board, "ask", serde_json::Value::Null);
+        let _ = frames(&mut rx);
+        h.closed(15);
+        assert!(told_to(&frames(&mut rx), board, "hide").is_empty());
+
+        // Her last connection going is her closing it.
+        h.closed(10);
+        assert_eq!(told_to(&frames(&mut rx), board, "hide"), vec![11]);
+        assert!(h.boards[&board].up.is_none());
+    }
+
+    #[test]
+    fn a_board_that_was_up_stays_up_across_a_restart_until_its_opener_is_gone_for_good() {
+        let (mut h, mut rx, ada, _) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        let _ = frames(&mut rx);
+
+        // What a world starting again finds.
+        let again = board::restored(&h.world);
+        assert_eq!(again.get(&board).and_then(|b| b.up.as_ref()).map(|u| u.by), Some(ada));
+        assert!(board::restored(&h.world).len() == 1, "a board that was not up came back up");
+
+        // Ada gone and not back: a sweep notices, and after the grace it is
+        // taken down for whoever still has it open.
+        board_ask(&mut h, 11, board, "ask", serde_json::Value::Null);
+        h.boards.get_mut(&board).unwrap().open.remove(&10);
+        h.log_out(ada, 10);
+        h.sweep_boards();
+        assert!(h.boards[&board].up.is_some(), "taken down with no grace at all");
+        let up = h.boards.get_mut(&board).unwrap().up.as_mut().unwrap();
+        up.orphaned_since = Some(crate::mail::now() - board::ORPHANED_SECS);
+        let _ = frames(&mut rx);
+        h.sweep_boards();
+        assert_eq!(told_to(&frames(&mut rx), board, "hide"), vec![11]);
+        assert!(h.boards[&board].up.is_none());
+        assert!(board::restored(&h.world).is_empty());
+    }
+
+    #[test]
+    fn a_board_on_every_bar_opens_for_everybody_connected() {
+        let (mut h, mut rx, _, bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        h.world.move_to(board, Dbref::MASTER).unwrap();
+        let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+        h.world.move_to(bob, hall).unwrap();
+        let cy = a_player(&mut h, "Cy");
+        h.browser_opened(14, cy, "10.0.0.5", &Config::default());
+        h.push_views();
+        let _ = frames(&mut rx);
+
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        assert_eq!(told_to(&frames(&mut rx), board, "show"), vec![11, 14]);
+        // And to somebody connecting while it is up.
+        let di = a_player(&mut h, "Di");
+        h.browser_opened(16, di, "10.0.0.6", &Config::default());
+        assert_eq!(told_to(&frames(&mut rx), board, "show"), vec![16]);
+    }
+
+    #[test]
+    fn a_drawing_is_written_now_and_then_and_always_before_the_journal() {
+        let (mut h, mut rx, _ada, _bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        board_ask(&mut h, 10, board, "stroke", a_stroke(1));
+        let _ = frames(&mut rx);
+        assert!(h.world.attr_value(board, board::ATTR).is_none_or(str::is_empty), "written per stroke");
+        h.flush_boards(false);
+        assert!(h.world.attr_value(board, board::ATTR).is_none_or(str::is_empty), "written before its time");
+
+        // Ten seconds on, the sweep writes it.
+        h.boards.get_mut(&board).unwrap().saved_at -= board::FLUSH_SECS;
+        h.flush_boards(false);
+        let written = h.world.attr_value(board, board::ATTR).unwrap_or_default().to_string();
+        assert!(written.contains("\"p\":[1,10,21,30]"), "{written}");
+        assert!(!h.boards[&board].dirty);
+
+        // And the journal never goes out with a drawing behind.
+        board_ask(&mut h, 10, board, "stroke", a_stroke(2));
+        let _ = frames(&mut rx);
+        assert!(h.boards[&board].dirty);
+        h.flush_journal();
+        let written = h.world.attr_value(board, board::ATTR).unwrap_or_default().to_string();
+        assert!(written.contains("[2,10,22,30]"), "{written}");
+
+        // What was written is what a world that starts again reads back.
+        h.boards.remove(&board);
+        board_ask(&mut h, 10, board, "open", serde_json::Value::Null);
+        let shown = &boards_to(&frames(&mut rx), 10)[0];
+        assert_eq!(shown["strokes"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn a_board_holds_only_so_much() {
+        let (mut h, mut rx, ada, _bob) = three_in_a_room();
+        let board = the_whiteboard(&h);
+        let long = |n: usize| board::Stroke { c: 0, w: 2, p: vec![1; n * 2], by: Some(ada) };
+        // Enough points, though few strokes.
+        h.boards.insert(
+            board,
+            board::Board { strokes: vec![long(board::MOST_IN_STROKE); board::MOST_POINTS / board::MOST_IN_STROKE], dirty: false, saved_at: 0, ..Default::default() },
+        );
+        board_ask(&mut h, 10, board, "stroke", a_stroke(1));
+        assert!(events_to(&frames(&mut rx), 10, "error")[0]["text"].as_str().unwrap().contains("full"));
+        // Enough strokes, though few points.
+        h.boards.insert(
+            board,
+            board::Board { strokes: vec![long(1); board::MOST_STROKES], dirty: false, saved_at: 0, ..Default::default() },
+        );
+        board_ask(&mut h, 10, board, "stroke", a_stroke(1));
+        assert!(events_to(&frames(&mut rx), 10, "error")[0]["text"].as_str().unwrap().contains("full"));
+        // Taking one back makes room.
+        board_ask(&mut h, 10, board, "undo", serde_json::Value::Null);
+        let _ = frames(&mut rx);
+        board_ask(&mut h, 10, board, "stroke", a_stroke(1));
+        assert!(events_to(&frames(&mut rx), 10, "error").is_empty());
+        assert_eq!(h.boards[&board].strokes.len(), board::MOST_STROKES);
+    }
+
+    #[test]
+    fn somebody_moved_by_another_hand_is_told_what_is_playing_where_they_land() {
+        let (mut h, mut rx, player, ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        h.browser_opened(2, ada, "10.0.0.2", &Config::default());
+        h.opened(3, "10.0.0.3", "GOM");
+        assert!(h.input(3, "connect God opensesame"));
+        control(&mut h, 1, player, "play");
+        let _ = frames(&mut rx);
+        let hushed = |sent: &[(u64, Wire)]| events_to(sent, 2, "sound").iter().any(|e| e["dbref"] == -1);
+        let hears = |sent: &[(u64, Wire)]| {
+            events_to(sent, 2, "sound")
+                .iter()
+                .any(|e| e["dbref"].as_i64() == Some(player.as_i64()) && e["playing"] == true)
+        };
+
+        // Sent away by God's hand, and back: silence, then the music, though
+        // she typed nothing.
+        assert!(h.input(3, "@teleport Ada=#0"));
+        assert!(hushed(&frames(&mut rx)), "sent away, Ada went on hearing the room");
+        assert!(h.input(3, "@teleport Ada=#2"));
+        assert!(hears(&frames(&mut rx)), "brought back, Ada was not told the music");
+
+        // Moved behind the hub's back — a script, a destroyed room — the next
+        // push tells her; and nothing is said again while she stays put.
+        h.world.move_to(ada, Dbref::MASTER).unwrap();
+        h.push_views();
+        assert!(hushed(&frames(&mut rx)));
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        h.push_views();
+        assert!(hears(&frames(&mut rx)));
+        h.push_views();
+        assert!(events_to(&frames(&mut rx), 2, "sound").is_empty(), "told again for standing still");
+    }
+
+    #[test]
+    fn what_is_playing_is_written_down_and_a_world_that_starts_again_carries_on() {
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        let _ = frames(&mut rx);
+        let noted = |h: &Hub| h.world.attr_value(Dbref::LIMBO, music::PLAYING).unwrap_or_default().to_string();
+        assert!(noted(&h).contains("\"track\":0"), "{:?}", noted(&h));
+        control(&mut h, 1, player, "pause");
+        assert!(noted(&h).contains("\"paused\":true"), "{:?}", noted(&h));
+        control(&mut h, 1, player, "play");
+        let _ = frames(&mut rx);
+
+        // A world built over the same store, which is what `@reload` does:
+        // whoever comes in is told the music, as if nothing had happened.
+        let fresh = |h: &mut Hub| {
+            let world = std::mem::replace(&mut h.world, World::new());
+            let mut again = Hub::new(world);
+            let (tx, rx) = mpsc::unbounded_channel();
+            again.attach_gate(tx);
+            (again, rx)
+        };
+        let (mut again, mut rx2) = fresh(&mut h);
+        again.browser_opened(1, god, "10.0.0.1", &Config::default());
+        let told = events_to(&frames(&mut rx2), 1, "sound");
+        assert!(
+            told.iter().any(|e| e["dbref"].as_i64() == Some(player.as_i64()) && e["playing"] == true),
+            "{told:?}"
+        );
+        // Stopped, the note is cleared, and the next world knows nothing.
+        control(&mut again, 1, player, "stop");
+        assert_eq!(noted(&again), "");
+        let (mut third, mut rx3) = fresh(&mut again);
+        third.browser_opened(1, god, "10.0.0.1", &Config::default());
+        assert!(events_to(&frames(&mut rx3), 1, "sound").iter().all(|e| e["dbref"] == -1));
+
+        // A song from an hour ago has ended; a station is live whenever it
+        // is heard.
+        control(&mut third, 1, player, "play");
+        let mut old: music::Sounding = serde_json::from_str(&noted(&third)).unwrap();
+        old.state.since -= 2 * 60 * 60 * 1000;
+        third.world.set_attr_internal(Dbref::LIMBO, music::PLAYING, serde_json::to_string(&old).unwrap()).unwrap();
+        let (fourth, _) = fresh(&mut third);
+        assert!(fourth.playing.is_empty(), "an hour-old song was taken up again");
+        let mut on_air = fourth;
+        on_air.world.set_attr(player, "TEXT", "radio http://127.0.0.1:1/x Test FM", Dbref::GOD).unwrap();
+        on_air.world.set_attr_internal(Dbref::LIMBO, music::PLAYING, serde_json::to_string(&old).unwrap()).unwrap();
+        let (fifth, _) = fresh(&mut on_air);
+        assert_eq!(fifth.playing.get(&Dbref::LIMBO).map(|s| s.player), Some(player), "the station was not taken up again");
+    }
+
+    #[test]
+    fn a_terminal_arriving_is_told_in_words_what_is_playing() {
+        let (mut h, mut rx, player, _ada, god) = a_jukebox();
+        h.world.set_attr(player, "TEXT", "radio http://127.0.0.1:1/x Test FM", Dbref::GOD).unwrap();
+        h.browser_opened(1, god, "10.0.0.1", &Config::default());
+        control(&mut h, 1, player, "play");
+        let _ = frames(&mut rx);
+
+        // God comes in on a terminal too, into the room where it plays.
+        h.opened(5, "10.0.0.5", "GOM");
+        assert!(h.input(5, "connect God opensesame"));
+        let told = text_to(&frames(&mut rx), 5);
+        assert!(told.iter().any(|l| l == "Playing here on Jukebox: Test FM (radio)"), "{told:?}");
+        assert!(h.input(5, "@teleport me=#0"));
+        let _ = frames(&mut rx);
+        assert!(h.input(5, "@teleport me=#2"));
+        let told = text_to(&frames(&mut rx), 5);
+        assert!(told.iter().any(|l| l.starts_with("Playing here on Jukebox")), "{told:?}");
+        control(&mut h, 1, player, "pause");
+        let _ = frames(&mut rx);
+        assert!(h.input(5, "@teleport me=#0"));
+        assert!(h.input(5, "@teleport me=#2"));
+        let told = text_to(&frames(&mut rx), 5);
+        assert!(told.iter().any(|l| l == "Paused here on Jukebox: Test FM (radio)"), "{told:?}");
+    }
+
+    // ---- Chess, played for real ----
+    //
+    // Driven the way Connect Four is: double-click, press, click squares, and
+    // read what comes back. Positions are set straight into BOARD where a
+    // rule needs one that would take a long game to reach.
+
+    /// A world with the seeded game, three people on pages, and a wire.
+    fn a_chess() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, Dbref, Dbref) {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        crate::perm::profile::seed(&mut w);
+        crate::db::bootstrap::seed_admin_tools(&mut w);
+        let game = w
+            .iter()
+            .find(|o| o.attr_value(crate::db::bootstrap::TOOL_ATTR).unwrap_or_default() == "chess")
+            .map(|o| o.id)
+            .expect("no chess was seeded");
+        let mut h = Hub::new(w);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.attach_gate(tx);
+        let ada = h.create_character("Ada", "hunter2000", "10.0.0.1").unwrap();
+        let bob = h.create_character("Bob", "hunter2000", "10.0.0.1").unwrap();
+        let cy = h.create_character("Cy", "hunter2000", "10.0.0.1").unwrap();
+        for who in [ada, bob, cy] {
+            h.world.move_to(who, Dbref::LIMBO).unwrap();
+        }
+        let config = Config::default();
+        h.browser_opened(20, ada, "10.0.0.1", &config);
+        h.browser_opened(21, bob, "10.0.0.2", &config);
+        h.browser_opened(22, cy, "10.0.0.3", &config);
+        while rx.try_recv().is_ok() {}
+        (h, rx, game, ada, bob, cy)
+    }
+
+    /// A square's number, as the script counts them: a8 is 12, h1 is 89.
+    fn sq(name: &str) -> i64 {
+        let b = name.as_bytes();
+        let c = i64::from(b[0] - b'a') + 1;
+        let rank = i64::from(b[1] - b'0');
+        (9 - rank) * 10 + c + 1
+    }
+
+    /// Ada challenges Bob from the window and Bob accepts: white and black.
+    fn chess_playing(
+        h: &mut Hub,
+        rx: &mut mpsc::UnboundedReceiver<ToGate>,
+        game: Dbref,
+        ada: Dbref,
+        bob: Dbref,
+    ) -> Watch {
+        let mut watch = Watch::default();
+        h.double_clicked(ada, game);
+        settle(h);
+        absorb(rx, &mut watch);
+        let chooser = watch.id(20);
+        press(h, 20, &chooser, "challenge", &[&bob.to_string()]);
+        absorb(rx, &mut watch);
+        let asked = watch.id(21);
+        press(h, 21, &asked, "accept", &[]);
+        absorb(rx, &mut watch);
+        assert_eq!(h.world.attr_value(game, "STATE").unwrap_or_default(), "playing");
+        assert!(watch.boards.contains_key(&20) && watch.boards.contains_key(&21), "no boards");
+        watch.said.clear();
+        watch.heard.clear();
+        watch
+    }
+
+    fn click(h: &mut Hub, rx: &mut mpsc::UnboundedReceiver<ToGate>, watch: &mut Watch, session: u64, name: &str) {
+        play(h, rx, watch, session, &sq(name).to_string());
+    }
+
+    fn mv(h: &mut Hub, rx: &mut mpsc::UnboundedReceiver<ToGate>, watch: &mut Watch, session: u64, f: &str, t: &str) {
+        click(h, rx, watch, session, f);
+        click(h, rx, watch, session, t);
+    }
+
+    fn attr(h: &Hub, game: Dbref, name: &str) -> String {
+        h.world.attr_value(game, name).unwrap_or_default().to_string()
+    }
+
+    fn piece(h: &Hub, game: Dbref, name: &str) -> i64 {
+        attr(h, game, "BOARD")
+            .split_whitespace()
+            .nth((sq(name) - 1) as usize)
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(-1)
+    }
+
+    /// A position laid straight into the game: pieces by square, whose turn,
+    /// castling rights and the en passant square. 1-6 white, 7-12 black.
+    fn set_position(h: &mut Hub, game: Dbref, pieces: &[(&str, i64)], turn: i64, castle: &str, ep: i64) {
+        let mut board = vec![0i64; 100];
+        for (i, cell) in board.iter_mut().enumerate() {
+            let r = i / 10;
+            let c = i % 10;
+            if r == 0 || r == 9 || c == 0 || c == 9 {
+                *cell = 99;
+            }
+        }
+        for (name, p) in pieces {
+            board[(sq(name) - 1) as usize] = *p;
+        }
+        let text: Vec<String> = board.iter().map(|p| p.to_string()).collect();
+        for (name, value) in [
+            ("BOARD", text.join(" ")),
+            ("TURN", turn.to_string()),
+            ("CASTLE", castle.to_string()),
+            ("EP", ep.to_string()),
+            ("SEL", "0".into()),
+            ("LEGAL", String::new()),
+            ("PROMO", String::new()),
+            ("HALF", "0".into()),
+            ("CHECK", "0".into()),
+            ("DRAWBY", String::new()),
+            ("CONFIRM", String::new()),
+            ("LAST", String::new()),
+            ("STATE", "playing".into()),
+        ] {
+            h.world.set_attr_internal(game, name, value).unwrap();
+        }
+    }
+
+    fn no_faults(h: &Hub) {
+        assert!(h.script_faults.is_empty(), "a handler died: {:?}", h.script_faults);
+    }
+
+    fn legal_of(h: &Hub, game: Dbref) -> Vec<i64> {
+        attr(h, game, "LEGAL").split_whitespace().filter_map(|w| w.parse().ok()).collect()
+    }
+
+    /// Whether a panel item's key is this square number, without minting a
+    /// string just to compare.
+    fn keyed(item: &serde_json::Value, n: i64) -> bool {
+        item["key"].as_str().and_then(|s| s.parse::<i64>().ok()) == Some(n)
+    }
+
+    fn item_label(board: &serde_json::Value, name: &str) -> String {
+        board["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|i| keyed(i, sq(name)))
+            .map(|i| i["label"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_else(|| panic!("no square {name}"))
+    }
+
+    /// The script's own buttons: the Cancel the server adds is not one.
+    fn button_keys(board: &serde_json::Value) -> Vec<String> {
+        board["buttons"]
+            .as_array()
+            .map(|b| {
+                b.iter()
+                    .filter_map(|x| x["key"].as_str().map(str::to_string))
+                    .filter(|k| k != "cancel")
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_chess_challenge_has_to_be_accepted_and_the_challenger_is_white() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        assert_eq!(attr(&h, game, "PLAYW"), ada.to_string());
+        assert_eq!(attr(&h, game, "PLAYB"), bob.to_string());
+        assert_eq!(attr(&h, game, "TURN"), "1");
+        assert_eq!(attr(&h, game, "CASTLE"), "1 1 1 1");
+        assert_eq!(piece(&h, game, "e1"), 1);
+        assert_eq!(piece(&h, game, "e8"), 7);
+        assert_eq!(piece(&h, game, "a2"), 6);
+        assert_eq!(piece(&h, game, "h7"), 12);
+        // The title is the game's name; whose turn it is is under the board.
+        assert_eq!(watch.boards[&20]["title"], "Chess");
+        let says = status_of(&watch.boards[&20]);
+        assert_eq!(says, "White: Ada  ·  Black: Bob / Your turn.", "{says}");
+        no_faults(&h);
+    }
+
+    #[test]
+    fn opening_a_chess_with_a_board_left_from_a_finished_game_offers_a_fresh_one_not_a_dead_board() {
+        // Reported: loading Chess showed the last game with only a Cancel
+        // button. A game had been played, then the tool was brought up to
+        // date, which reset STATE to idle but left the board behind — and a
+        // board drawn with no game on it has no button but Cancel.
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        // A finished game, then wiped to idle the way `write_chess` does on a
+        // reseed — board and all the rest left behind.
+        set_position(&mut h, game, &[("e1", 1), ("e8", 7)], 1, "0 0 0 0", 0);
+        for (attr, value) in [
+            ("STATE", "idle"),
+            ("MSG", "Bob wins."),
+            ("RESULT", "0-1"),
+            ("PLAYW", &ada.to_string()),
+            ("PLAYB", &bob.to_string()),
+            ("MODEW", "window"),
+            ("MODEB", "window"),
+        ] {
+            h.world.set_attr_internal(game, attr, value).unwrap();
+        }
+        while rx.try_recv().is_ok() {}
+
+        // Ada, alone in the room with Bob, double-clicks: no dead board is
+        // drawn, and the challenge picker comes up instead.
+        h.world.move_to(bob, Dbref::MASTER).unwrap();
+        h.double_clicked(ada, game);
+        settle(&mut h);
+        let sent = frames(&mut rx);
+        let shown: Vec<serde_json::Value> = said_to(&sent, 20).into_iter().filter(|e| e["type"] == "panel").collect();
+        for panel in &shown {
+            assert!(
+                panel["items"].as_array().is_none_or(|i| i.len() != 64),
+                "a dead 64-square board was drawn on opening: {panel}"
+            );
+        }
+        // Alone, Ada is simply told there is nobody to play — and no board.
+        assert!(
+            shown.is_empty() || !watch_has_board(&shown),
+            "a board was drawn with nobody playing: {shown:?}"
+        );
+        no_faults(&h);
+    }
+
+    fn watch_has_board(panels: &[serde_json::Value]) -> bool {
+        panels.iter().any(|p| p["items"].as_array().is_some_and(|i| i.len() == 64))
+    }
+
+    #[test]
+    fn the_board_is_sixty_four_light_and_dark_squares_with_glyphs_and_black_sees_it_flipped() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        let board = &watch.boards[&20];
+        assert_eq!(board["columns"], 8);
+        assert_ne!(board["shape"], "round");
+        let items = board["items"].as_array().unwrap();
+        assert_eq!(items.len(), 64);
+        assert_eq!(items[0]["key"], sq("a8").to_string(), "white sees a8 first");
+        assert_eq!(items[63]["key"], sq("h1").to_string());
+        assert_eq!(item_label(board, "a8"), "♜");
+        assert_eq!(item_label(board, "e1"), "♔");
+        assert_eq!(item_label(board, "d8"), "♛");
+        assert_eq!(item_label(board, "e4"), "");
+        // Light and dark, and only inks a black piece can be read on.
+        let colour = |name: &str| {
+            items.iter().find(|i| keyed(i, sq(name))).unwrap()["colour"].as_str().unwrap_or_default().to_string()
+        };
+        assert_eq!(colour("a1"), "grey");
+        assert_eq!(colour("h1"), "white");
+        assert_eq!(colour("a8"), "white");
+        for item in items {
+            let c = item["colour"].as_str().unwrap_or_default();
+            assert!(["white", "grey", "yellow", "orange"].contains(&c), "{item}");
+        }
+        let flipped = &watch.boards[&21];
+        let his = flipped["items"].as_array().unwrap();
+        assert_eq!(his[0]["key"], sq("h1").to_string(), "black sees h1 first");
+        assert_eq!(his[63]["key"], sq("a8").to_string());
+        no_faults(&h);
+    }
+
+    #[test]
+    fn picking_up_a_piece_rings_where_it_may_go_and_a_second_click_moves_it() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        click(&mut h, &mut rx, &mut watch, 20, "e2");
+        assert_eq!(attr(&h, game, "SEL"), sq("e2").to_string());
+        assert_eq!(legal_of(&h, game), vec![sq("e3"), sq("e4")]);
+        let mut marked: Vec<String> = watch.boards[&20]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["mark"] == true)
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect();
+        marked.sort();
+        assert_eq!(marked, vec![sq("e4").to_string(), sq("e3").to_string()]);
+        click(&mut h, &mut rx, &mut watch, 20, "e4");
+        assert_eq!(piece(&h, game, "e4"), 6);
+        assert_eq!(piece(&h, game, "e2"), 0);
+        assert_eq!(attr(&h, game, "TURN"), "2");
+        assert_eq!(attr(&h, game, "EP"), sq("e3").to_string());
+        assert_eq!(attr(&h, game, "HIST"), "e2e4");
+        assert_eq!(attr(&h, game, "LAST"), format!("{} {}", sq("e2"), sq("e4")));
+        assert_eq!(watch.boards[&21]["title"], "Chess");
+        assert!(status_of(&watch.boards[&21]).ends_with("Your turn."));
+        assert!(status_of(&watch.boards[&20]).ends_with("Bob to move."), "{}", status_of(&watch.boards[&20]));
+        // Not Bob's piece to move, and not Ada's turn now.
+        click(&mut h, &mut rx, &mut watch, 21, "d2");
+        assert_eq!(attr(&h, game, "SEL"), "0");
+        click(&mut h, &mut rx, &mut watch, 20, "d2");
+        assert!(watch.heard.get(&20).is_some_and(|t| t.contains("not your turn")));
+        no_faults(&h);
+    }
+
+    #[test]
+    fn fools_mate_is_checkmate() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        mv(&mut h, &mut rx, &mut watch, 20, "f2", "f3");
+        mv(&mut h, &mut rx, &mut watch, 21, "e7", "e5");
+        mv(&mut h, &mut rx, &mut watch, 20, "g2", "g4");
+        mv(&mut h, &mut rx, &mut watch, 21, "d8", "h4");
+        assert_eq!(attr(&h, game, "STATE"), "over");
+        assert_eq!(attr(&h, game, "RESULT"), "0-1");
+        assert!(attr(&h, game, "MSG").contains("Checkmate"), "{}", attr(&h, game, "MSG"));
+        assert_eq!(attr(&h, game, "HIST"), "f2f3 e7e5 g2g4 d8h4");
+        assert!(watch.heard[&20].contains("Checkmate"), "{}", watch.heard[&20]);
+        assert_eq!(button_keys(&watch.boards[&20]), ["again"]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_mate_is_found_within_a_few_ticks() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        mv(&mut h, &mut rx, &mut watch, 20, "f2", "f3");
+        mv(&mut h, &mut rx, &mut watch, 21, "e7", "e5");
+        mv(&mut h, &mut rx, &mut watch, 20, "g2", "g4");
+        click(&mut h, &mut rx, &mut watch, 21, "d8");
+        let id = watch.id(21);
+        h.act(21, crate::net::ws::ClientMessage::PanelOpen { id, item: sq("h4").to_string() });
+        let mut ticks = 0;
+        while !h.scheduler.is_empty() && ticks < 50 {
+            h.run_scripts();
+            ticks += 1;
+        }
+        assert_eq!(attr(&h, game, "STATE"), "over");
+        // A debug build is held to the same ten milliseconds a tick as a
+        // release build and runs many times slower, so this is a bound on
+        // runaway rather than on feel; the replay against a release build is
+        // where the latency is measured.
+        assert!(ticks <= 15, "the mating move took {ticks} ticks");
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_pinned_piece_may_not_move_and_the_king_may_not_walk_into_check() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("e1", 1), ("e2", 5), ("a8", 7), ("e5", 9)], 1, "0 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e2");
+        assert!(legal_of(&h, game).is_empty(), "{:?}", legal_of(&h, game));
+        assert!(watch.heard[&20].contains("knight on e2 has no legal move"), "{}", watch.heard[&20]);
+        typed(&mut h, ada, 20, "chess move e2c3");
+        assert_eq!(piece(&h, game, "e2"), 5, "the pinned knight moved");
+        // The king: a2 rook holds the whole second rank.
+        set_position(&mut h, game, &[("e1", 1), ("a8", 7), ("a2", 9)], 1, "0 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert_eq!(legal_of(&h, game), vec![sq("d1"), sq("f1")]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_refused_king_or_pinned_move_says_why_rather_than_going_silent() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        // King on c4; a black pawn on e5 controls d4. d4 is not offered.
+        set_position(&mut h, game, &[("c4", 1), ("e5", 12), ("h8", 7)], 1, "0 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "c4");
+        assert!(!legal_of(&h, game).contains(&sq("d4")), "d4 was offered");
+        // Clicking d4 anyway says why, and keeps the king in hand.
+        click(&mut h, &mut rx, &mut watch, 20, "d4");
+        assert!(watch.heard[&20].contains("king cannot move to d4: it would be in check"), "{}", watch.heard[&20]);
+        assert_eq!(attr(&h, game, "SEL"), sq("c4").to_string(), "the king was put down");
+        // Typed, the same.
+        typed(&mut h, ada, 20, "chess move c4d4");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&20].contains("king cannot move to d4"), "{}", watch.heard[&20]);
+        assert_eq!(piece(&h, game, "c4"), 1, "the king moved into check");
+
+        // A pinned knight: no move, and clicking one of its squares says it is pinned.
+        set_position(&mut h, game, &[("e1", 1), ("e2", 5), ("e8", 9), ("h8", 7)], 1, "0 0 0 0", 0);
+        watch.heard.clear();
+        click(&mut h, &mut rx, &mut watch, 20, "e2");
+        assert!(watch.heard[&20].contains("knight on e2 has no legal move"), "{}", watch.heard[&20]);
+        click(&mut h, &mut rx, &mut watch, 20, "c3");
+        assert!(watch.heard[&20].contains("knight is pinned"), "{}", watch.heard[&20]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn castling_is_refused_through_or_into_check_and_allowed_otherwise() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        // A rook on f8 looks down the f-file: through check.
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("h8", 7), ("f8", 9)], 1, "1 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(!legal_of(&h, game).contains(&sq("g1")), "{:?}", legal_of(&h, game));
+        // On g8: into check.
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("h8", 7), ("g8", 9)], 1, "1 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(!legal_of(&h, game).contains(&sq("g1")));
+        // On e8: in check now.
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("h8", 7), ("e8", 9)], 1, "1 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(!legal_of(&h, game).contains(&sq("g1")));
+        // Out of the way: allowed, and the rook comes across.
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("a1", 3), ("h8", 7), ("b8", 9)], 1, "1 1 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(legal_of(&h, game).contains(&sq("g1")));
+        assert!(legal_of(&h, game).contains(&sq("c1")));
+        click(&mut h, &mut rx, &mut watch, 20, "g1");
+        assert_eq!((piece(&h, game, "g1"), piece(&h, game, "f1"), piece(&h, game, "h1"), piece(&h, game, "e1")), (1, 3, 0, 0));
+        assert_eq!(attr(&h, game, "CASTLE"), "0 0 0 0");
+        assert_eq!(attr(&h, game, "HIST"), "e1g1");
+        // Without the right, or with a piece between: not offered.
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("h8", 7)], 1, "0 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(!legal_of(&h, game).contains(&sq("g1")));
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("g1", 5), ("h8", 7)], 1, "1 0 0 0", 0);
+        click(&mut h, &mut rx, &mut watch, 20, "e1");
+        assert!(!legal_of(&h, game).contains(&sq("g1")));
+        no_faults(&h);
+    }
+
+    #[test]
+    fn castling_rights_go_with_the_rook_and_with_a_capture_on_its_square() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("e1", 1), ("h1", 3), ("a1", 3), ("e8", 7), ("b7", 10)], 2, "1 1 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 21, "b7", "h1");
+        assert_eq!(piece(&h, game, "h1"), 10);
+        assert_eq!(attr(&h, game, "CASTLE"), "0 1 0 0");
+        mv(&mut h, &mut rx, &mut watch, 20, "a1", "a2");
+        assert_eq!(attr(&h, game, "CASTLE"), "0 0 0 0");
+        no_faults(&h);
+    }
+
+    #[test]
+    fn en_passant_captures_the_pawn_behind_and_lapses_next_move() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("e1", 1), ("e8", 7), ("e5", 6), ("d7", 12)], 2, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 21, "d7", "d5");
+        assert_eq!(attr(&h, game, "EP"), sq("d6").to_string());
+        click(&mut h, &mut rx, &mut watch, 20, "e5");
+        assert_eq!(legal_of(&h, game), vec![sq("e6"), sq("d6")]);
+        click(&mut h, &mut rx, &mut watch, 20, "d6");
+        assert_eq!(piece(&h, game, "d6"), 6);
+        assert_eq!(piece(&h, game, "d5"), 0, "the pawn passed was not taken");
+        assert_eq!(attr(&h, game, "EP"), "0");
+        // A move later the chance is gone.
+        set_position(&mut h, game, &[("e1", 1), ("e8", 7), ("e5", 6), ("d7", 12)], 2, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 21, "d7", "d5");
+        mv(&mut h, &mut rx, &mut watch, 20, "e1", "d1");
+        mv(&mut h, &mut rx, &mut watch, 21, "e8", "d8");
+        click(&mut h, &mut rx, &mut watch, 20, "e5");
+        assert_eq!(legal_of(&h, game), vec![sq("e6")]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_pawn_reaching_the_far_rank_asks_what_to_become() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("e1", 1), ("h8", 7), ("a7", 6)], 1, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 20, "a7", "a8");
+        assert_eq!(attr(&h, game, "PROMO"), format!("{} {}", sq("a7"), sq("a8")));
+        assert_eq!(piece(&h, game, "a7"), 6, "moved before a piece was chosen");
+        assert_eq!(button_keys(&watch.boards[&20]), ["promote_q", "promote_r", "promote_b", "promote_n"]);
+        assert!(status_of(&watch.boards[&20]).ends_with("Choose a piece for the pawn on a8."), "{}", status_of(&watch.boards[&20]));
+        assert!(watch.boards[&20].get("display").is_none(), "nothing is shown above the board");
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "promote_n", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(piece(&h, game, "a8"), 5);
+        assert_eq!(attr(&h, game, "PROMO"), "");
+        assert_eq!(attr(&h, game, "HIST"), "a7a8n");
+        assert_eq!(attr(&h, game, "TURN"), "2");
+        // In words, with the letter on the end; black's pawn becomes black's piece.
+        set_position(&mut h, game, &[("e1", 1), ("h8", 7), ("b2", 12)], 2, "0 0 0 0", 0);
+        typed(&mut h, bob, 21, "chess move b2b1r");
+        assert_eq!(piece(&h, game, "b1"), 9);
+        typed(&mut h, ada, 20, "chess move e1 e2");
+        set_position(&mut h, game, &[("e1", 1), ("h8", 7), ("b2", 12)], 2, "0 0 0 0", 0);
+        typed(&mut h, bob, 21, "chess move b2b1");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&21].contains("Promote the pawn to what?"), "{}", watch.heard[&21]);
+        assert_eq!(piece(&h, game, "b2"), 12);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn stalemate_fifty_moves_and_bare_kings_are_draws() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("b6", 1), ("c1", 2), ("a8", 7)], 1, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 20, "c1", "c7");
+        assert_eq!(attr(&h, game, "RESULT"), "1/2-1/2");
+        assert!(attr(&h, game, "MSG").contains("Stalemate"));
+
+        set_position(&mut h, game, &[("e1", 1), ("a1", 3), ("e8", 7), ("h8", 9)], 1, "0 0 0 0", 0);
+        h.world.set_attr_internal(game, "HALF", "99").unwrap();
+        mv(&mut h, &mut rx, &mut watch, 20, "a1", "a2");
+        assert_eq!(attr(&h, game, "RESULT"), "1/2-1/2");
+        assert!(attr(&h, game, "MSG").contains("Fifty"));
+
+        set_position(&mut h, game, &[("e1", 1), ("c1", 4), ("e8", 7), ("e2", 9)], 1, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 20, "e1", "e2");
+        assert_eq!(attr(&h, game, "RESULT"), "1/2-1/2");
+        assert!(attr(&h, game, "MSG").contains("Neither"));
+
+        // A rook is still enough to mate with.
+        set_position(&mut h, game, &[("e1", 1), ("c1", 3), ("e8", 7), ("e2", 9)], 1, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 20, "e1", "e2");
+        assert_eq!(attr(&h, game, "STATE"), "playing");
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_check_is_said_and_shown_and_must_be_met() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        set_position(&mut h, game, &[("e1", 1), ("a1", 3), ("e8", 7), ("d7", 12), ("h7", 12)], 1, "0 0 0 0", 0);
+        mv(&mut h, &mut rx, &mut watch, 20, "a1", "a8");
+        assert_eq!(attr(&h, game, "CHECK"), "1");
+        assert!(watch.heard[&21].contains("Check!"), "{}", watch.heard[&21]);
+        assert_eq!(watch.boards[&21]["title"], "Chess");
+        assert!(status_of(&watch.boards[&21]).ends_with("Your turn — check!"), "{}", status_of(&watch.boards[&21]));
+        let king_marked = watch.boards[&21]["items"].as_array().unwrap().iter().any(|i| keyed(i, sq("e8")) && i["mark"] == true);
+        assert!(king_marked, "the checked king is not ringed");
+        // Only moves that meet the check are offered.
+        click(&mut h, &mut rx, &mut watch, 21, "h7");
+        assert!(legal_of(&h, game).is_empty());
+        click(&mut h, &mut rx, &mut watch, 21, "e8");
+        assert_eq!(legal_of(&h, game), vec![sq("e7"), sq("f7")]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn resigning_asks_first_in_the_window_and_in_words() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        assert_eq!(button_keys(&watch.boards[&20]), ["resign", "offer"]);
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "resign", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "CONFIRM"), ada.to_string());
+        assert_eq!(attr(&h, game, "STATE"), "playing");
+        assert_eq!(button_keys(&watch.boards[&20]), ["confirm_resign", "keep"]);
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "keep", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "CONFIRM"), "");
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "resign", &[]);
+        absorb(&mut rx, &mut watch);
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "confirm_resign", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "STATE"), "over");
+        assert_eq!(attr(&h, game, "RESULT"), "0-1");
+        assert!(watch.heard[&21].contains("Ada resigns"), "{}", watch.heard[&21]);
+
+        // In words: asked once, then taken at the word.
+        typed(&mut h, bob, 21, "chess challenge Ada");
+        typed(&mut h, ada, 20, "chess accept");
+        assert_eq!(attr(&h, game, "STATE"), "playing");
+        assert_eq!(attr(&h, game, "PLAYW"), bob.to_string());
+        typed(&mut h, bob, 21, "chess resign");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&21].contains("CHESS RESIGN YES"), "{}", watch.heard[&21]);
+        assert_eq!(attr(&h, game, "STATE"), "playing");
+        typed(&mut h, bob, 21, "chess resign yes");
+        assert_eq!(attr(&h, game, "RESULT"), "0-1");
+        no_faults(&h);
+    }
+
+    /// Othello as it was put on the owner's server: not seeded, so put on a
+    /// thing of God's in Limbo by hand, then challenged and accepted the way
+    /// a chess game is.
+    fn othello_playing() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Watch) {
+        let (mut h, mut rx, _chess, ada, bob, _cy) = a_chess();
+        let game = h.world.create(crate::db::object::ObjType::Thing, "Othello", Dbref::GOD).unwrap();
+        h.world.move_to(game, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr(game, "SCRIPT", include_str!("../db/scripts/othello.gom"), Dbref::GOD)
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+        let watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        (h, rx, game, watch)
+    }
+
+    #[test]
+    fn othello_says_who_is_playing_and_whose_turn_under_the_board_not_in_the_title() {
+        let (mut h, mut rx, _game, mut watch) = othello_playing();
+        for session in [20, 21] {
+            assert_eq!(watch.boards[&session]["title"], "Othello");
+            assert!(watch.boards[&session].get("display").is_none(), "nothing above the board");
+        }
+        // The score is pieces now (below); the words are whose turn it is.
+        assert_eq!(status_of(&watch.boards[&20]), "Your turn.");
+        assert_eq!(status_of(&watch.boards[&21]), "Ada (black) to play.");
+
+        // Black takes d4's white disc from above it, and the turn passes.
+        play(&mut h, &mut rx, &mut watch, 20, "35");
+        no_faults(&h);
+        assert_eq!(watch.boards[&20]["title"], "Othello");
+        assert_eq!(status_of(&watch.boards[&20]), "Bob (white) to play.");
+        assert_eq!(status_of(&watch.boards[&21]), "Your turn.");
+    }
+
+    #[test]
+    fn boards_wear_their_coordinates_and_othello_counts_in_pieces() {
+        // Reported: the games name squares by letter and number — "play d3",
+        // "chess move e2e4", "play 4" — and the boards showed neither. And
+        // Othello's score was a line of words where a player wanted a glance.
+        let (mut h, mut rx, _game, mut watch) = othello_playing();
+        let board = &watch.boards[&20];
+        assert_eq!(board["across"], serde_json::json!(["a", "b", "c", "d", "e", "f", "g", "h"]));
+        assert_eq!(board["down"], serde_json::json!(["1", "2", "3", "4", "5", "6", "7", "8"]));
+        // Each player as the disc they play, with the count on it: black
+        // first, having moved first.
+        assert_eq!(
+            board["tally"],
+            serde_json::json!([
+                {"colour": "black", "count": "2", "label": "Ada"},
+                {"colour": "white", "count": "2", "label": "Bob"},
+            ])
+        );
+        play(&mut h, &mut rx, &mut watch, 20, "35");
+        no_faults(&h);
+        assert_eq!(
+            watch.boards[&21]["tally"],
+            serde_json::json!([
+                {"colour": "black", "count": "4", "label": "Ada"},
+                {"colour": "white", "count": "1", "label": "Bob"},
+            ])
+        );
+        assert!(
+            !status_of(&watch.boards[&21]).contains("Black:"),
+            "the score is still said in words: {}",
+            status_of(&watch.boards[&21])
+        );
+
+        // Chess: white looks up the board from a1, black down it from h8, and
+        // each is given the edges the way they see them.
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        assert_eq!(watch.boards[&20]["across"], serde_json::json!(["a", "b", "c", "d", "e", "f", "g", "h"]));
+        assert_eq!(watch.boards[&20]["down"], serde_json::json!(["8", "7", "6", "5", "4", "3", "2", "1"]));
+        assert_eq!(watch.boards[&21]["across"], serde_json::json!(["h", "g", "f", "e", "d", "c", "b", "a"]));
+        assert_eq!(watch.boards[&21]["down"], serde_json::json!(["1", "2", "3", "4", "5", "6", "7", "8"]));
+        no_faults(&h);
+
+        // Connect Four: the columns are numbered, and the rows never are.
+        let (mut h, mut rx, game, ada, bob) = a_game();
+        let watch = playing(&mut h, &mut rx, game, ada, bob);
+        assert_eq!(watch.boards[&20]["across"], serde_json::json!(["1", "2", "3", "4", "5", "6", "7", "8"]));
+        assert!(watch.boards[&20].get("down").is_none(), "{}", watch.boards[&20]);
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_draw_can_be_offered_declined_accepted_and_lapses_on_a_move() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "offer", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "DRAWBY"), ada.to_string());
+        assert_eq!(button_keys(&watch.boards[&21]), ["resign", "acceptdraw", "declinedraw"]);
+        assert_eq!(button_keys(&watch.boards[&20]), ["resign"]);
+        // Said under each board, in each player's own terms.
+        assert!(status_of(&watch.boards[&21]).contains("Ada offers a draw."), "{}", status_of(&watch.boards[&21]));
+        assert!(status_of(&watch.boards[&20]).contains("You have offered a draw."), "{}", status_of(&watch.boards[&20]));
+        let id = watch.id(21);
+        press(&mut h, 21, &id, "declinedraw", &[]);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "DRAWBY"), "");
+        assert!(watch.heard[&20].contains("declines the draw"));
+        let id = watch.id(20);
+        press(&mut h, 20, &id, "offer", &[]);
+        absorb(&mut rx, &mut watch);
+        mv(&mut h, &mut rx, &mut watch, 20, "e2", "e4");
+        assert_eq!(attr(&h, game, "DRAWBY"), "", "an offer outlived a move");
+        typed(&mut h, bob, 21, "chess draw");
+        assert_eq!(attr(&h, game, "DRAWBY"), bob.to_string());
+        typed(&mut h, ada, 20, "chess draw");
+        assert_eq!(attr(&h, game, "RESULT"), "1/2-1/2");
+        assert!(attr(&h, game, "MSG").contains("agreement"));
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_watcher_gets_a_window_keeps_getting_it_and_is_let_go_when_they_leave() {
+        let (mut h, mut rx, game, ada, bob, cy) = a_chess();
+        let mut watch = chess_playing(&mut h, &mut rx, game, ada, bob);
+        h.double_clicked(cy, game);
+        settle(&mut h);
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "WATCH"), cy.to_string());
+        let theirs = &watch.boards[&22];
+        assert_eq!(theirs["items"].as_array().unwrap().len(), 64);
+        assert_eq!(button_keys(theirs), ["unwatch"]);
+        mv(&mut h, &mut rx, &mut watch, 20, "e2", "e4");
+        assert_eq!(item_label(&watch.boards[&22], "e4"), "♙", "the watcher's board did not follow the move");
+        // A watcher may not move anything.
+        click(&mut h, &mut rx, &mut watch, 22, "e7");
+        assert_eq!(attr(&h, game, "SEL"), "0");
+        assert!(watch.heard[&22].contains("Only the two playing"));
+        // Gone, and no longer kept.
+        h.closed(22);
+        h.log_out_completely(cy);
+        mv(&mut h, &mut rx, &mut watch, 21, "e7", "e5");
+        assert_eq!(attr(&h, game, "WATCH"), "");
+        no_faults(&h);
+    }
+
+    #[test]
+    fn a_game_of_chess_can_be_played_entirely_by_typing() {
+        let (mut h, mut rx, game, ada, bob, _cy) = a_chess();
+        let mut watch = Watch::default();
+        typed(&mut h, ada, 20, "chess Bob");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&21].contains("challenges you to chess"), "{:?}", watch.heard.get(&21));
+        typed(&mut h, bob, 21, "chess accept");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(attr(&h, game, "STATE"), "playing");
+        assert!(watch.heard[&20].contains("a b c d e f g h"), "no board in words:\n{}", watch.heard[&20]);
+        assert!(watch.heard[&21].contains("h g f e d c b a"), "black's board is not turned round");
+        // The challenge itself comes with buttons; the board does not.
+        assert!(
+            watch.boards.values().all(|p| p["items"].as_array().is_none_or(|i| i.len() < 64)),
+            "somebody who typed was given a board in a window"
+        );
+        watch.heard.clear();
+        typed(&mut h, ada, 20, "chess legal e2");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&20].contains("pawn on e2 may go to e3 e4"), "{}", watch.heard[&20]);
+        typed(&mut h, ada, 20, "chess move e2e5");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&20].contains("may go to e3 e4, not e5"), "{}", watch.heard[&20]);
+        typed(&mut h, ada, 20, "chess move e2 e4");
+        absorb(&mut rx, &mut watch);
+        assert_eq!(piece(&h, game, "e4"), 6);
+        assert!(watch.heard[&21].contains("Ada plays e2e4."), "{}", watch.heard[&21]);
+        typed(&mut h, bob, 21, "chess move e7e5");
+        typed(&mut h, ada, 20, "chess moves");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&20].contains("1. e2e4 e7e5"), "{}", watch.heard[&20]);
+        typed(&mut h, ada, 20, "chess help");
+        absorb(&mut rx, &mut watch);
+        assert!(watch.heard[&20].contains("CHESS MOVE e2e4"));
+        no_faults(&h);
+    }
+
     fn say(h: &mut Hub, session: u64, line: &str) {
         h.act(
             session,
-            crate::net::ws::ClientMessage::Cmd { line: line.into(), quiet: false },
+            crate::net::ws::ClientMessage::Cmd { line: line.into(), quiet: false, reply_to: None },
         );
     }
 
@@ -10504,6 +13980,26 @@ mod tests {
             session,
             crate::net::ws::ClientMessage::EditSaid { said, text: text.into() },
         );
+    }
+
+    fn react(h: &mut Hub, session: u64, said: u64, emoji: &str) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::React { said, emoji: emoji.into() },
+        );
+    }
+
+    /// Say something in answer to a line already said.
+    fn reply(h: &mut Hub, session: u64, line: &str, to: u64) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Cmd { line: line.into(), quiet: false, reply_to: Some(to) },
+        );
+    }
+
+    /// The events of one kind sent to a session.
+    fn events_to(frames: &[(u64, Wire)], session: u64, kind: &str) -> Vec<serde_json::Value> {
+        said_to(frames, session).into_iter().filter(|e| e["type"] == kind).collect()
     }
 
     #[test]
@@ -10617,12 +14113,183 @@ mod tests {
         assert_eq!(late[0]["text"], "It is too late to change that.");
     }
 
+    #[test]
+    fn a_line_is_kept_a_day_for_reactions_though_its_words_are_fixed_sooner() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        // An hour on: too late to change, not too late to react to, and a
+        // new line does not sweep it away.
+        h.said.get_mut(&id).unwrap().at -= std::time::Duration::from_secs(60 * 60);
+        edit(&mut h, 10, id, "hi");
+        assert_eq!(said_to(&frames(&mut rx), 10)[0]["type"], "error");
+        say(&mut h, 11, "say still here");
+        let _ = frames(&mut rx);
+        assert!(h.said.contains_key(&id), "an hour-old line was forgotten");
+        react(&mut h, 11, id, "👍");
+        assert_eq!(events_to(&frames(&mut rx), 10, "reacted").len(), 1);
+
+        // A day on, the next line said takes it with it.
+        h.said.get_mut(&id).unwrap().at -= KEEP_SAID;
+        say(&mut h, 11, "say later");
+        let _ = frames(&mut rx);
+        assert!(!h.said.contains_key(&id), "a day-old line was kept");
+    }
+
+    #[test]
+    fn no_more_than_a_long_days_talk_is_remembered() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        for i in 0..MOST_SAID {
+            h.said.insert(
+                i as u64,
+                Said {
+                    speaker: Dbref::GOD,
+                    name: "God".into(),
+                    speech: cmd::comm::Speech::Say,
+                    text: format!("line {i}"),
+                    at: std::time::Instant::now() - std::time::Duration::from_secs(i as u64),
+                    heard: Vec::new(),
+                    reactions: Vec::new(),
+                    reply: None,
+                },
+            );
+        }
+        say(&mut h, 10, "say one more");
+        let _ = frames(&mut rx);
+        assert_eq!(h.said.len(), MOST_SAID);
+        assert!(!h.said.contains_key(&(MOST_SAID as u64 - 1)), "the oldest was not the one to go");
+        assert!(h.said.contains_key(&0), "the newest went");
+    }
+
+    #[test]
+    fn ids_do_not_start_over_with_the_world() {
+        // A page keeps its lines across `@reload`; the world after it must
+        // not hand out an id a line on that page already has.
+        let (h, _rx) = wired();
+        assert!(h.next_said > 1_000_000_000_000, "{}", h.next_said);
+    }
+
+    #[test]
+    fn a_reaction_is_tallied_for_everyone_who_heard_the_line_and_taken_back_quietly() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        react(&mut h, 11, id, "👍");
+        let sent = frames(&mut rx);
+        let ada = &events_to(&sent, 10, "reacted")[0];
+        assert_eq!(ada["said"].as_u64(), Some(id));
+        assert_eq!(ada["reactions"][0]["emoji"], "👍");
+        assert_eq!(ada["reactions"][0]["count"], 1);
+        assert_eq!(ada["reactions"][0]["names"], serde_json::json!(["Bob"]));
+        assert_eq!(ada["reactions"][0]["mine"], false);
+        let bob = &events_to(&sent, 11, "reacted")[0];
+        assert_eq!(bob["reactions"][0]["mine"], true);
+        assert_eq!(text_to(&sent, 12), vec!["Bob reacts 👍 to \"hello\"".to_string()]);
+
+        // Ada joins in with the same one, then Bob thinks better of his.
+        react(&mut h, 10, id, "👍");
+        let sent = frames(&mut rx);
+        assert_eq!(events_to(&sent, 11, "reacted")[0]["reactions"][0]["count"], 2);
+        react(&mut h, 11, id, "👍");
+        let sent = frames(&mut rx);
+        let tally = &events_to(&sent, 10, "reacted")[0]["reactions"];
+        assert_eq!(tally[0]["names"], serde_json::json!(["Ada"]));
+        assert!(text_to(&sent, 12).is_empty(), "a terminal was told of a reaction taken back");
+        // And the last one off leaves nothing behind.
+        react(&mut h, 10, id, "👍");
+        let sent = frames(&mut rx);
+        assert_eq!(events_to(&sent, 10, "reacted")[0]["reactions"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_reaction_is_refused_to_somebody_who_never_heard_the_line_and_for_nonsense() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        // Cy arrives afterwards on a page of his own.
+        let cy = a_player(&mut h, "Cy");
+        h.browser_opened(13, cy, "10.0.0.4", &Config::default());
+        let _ = frames(&mut rx);
+        react(&mut h, 13, id, "👍");
+        let sent = frames(&mut rx);
+        assert_eq!(said_to(&sent, 13)[0]["type"], "error");
+        assert_eq!(said_to(&sent, 13)[0]["text"], "That is not something you can react to.");
+        assert!(events_to(&sent, 10, "reacted").is_empty());
+
+        for bad in ["", "   ", "thumbs up", "👍 👎", &"x".repeat(33)] {
+            react(&mut h, 11, id, bad);
+            let sent = frames(&mut rx);
+            assert_eq!(said_to(&sent, 11)[0]["text"], "That is not something to react with.", "{bad:?}");
+        }
+        // A line that is gone is the same refusal as one never heard.
+        react(&mut h, 11, id + 1000, "👍");
+        assert_eq!(said_to(&frames(&mut rx), 11)[0]["type"], "error");
+    }
+
+    #[test]
+    fn a_reply_carries_a_quote_of_the_line_it_answers() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "say hello there, is anybody about this fine morning or is it just me");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        reply(&mut h, 11, "say yes", id);
+        let sent = frames(&mut rx);
+        let heard = &said_to(&sent, 10)[0];
+        assert_eq!(heard["text"], "Bob says, \"yes\"");
+        assert_eq!(heard["reply"]["said"].as_u64(), Some(id));
+        assert_eq!(heard["reply"]["name"], "Ada");
+        assert_eq!(heard["reply"]["excerpt"], "hello there, is anybody about this fine morning or is it jus…");
+        assert_eq!(said_to(&sent, 11)[0]["reply"]["name"], "Ada", "the replier's own copy");
+        assert_eq!(
+            text_to(&sent, 12),
+            vec!["Bob says, \"yes\" (replying to Ada: \"hello there, is anybody about this fine morning or is it jus…\")".to_string()]
+        );
+
+        // The quote stays on a terminal's corrected line too.
+        let answer = said_to(&sent, 11)[0]["said"].as_u64().unwrap();
+        edit(&mut h, 11, answer, "yes!");
+        let sent = frames(&mut rx);
+        assert!(text_to(&sent, 12)[0].starts_with("Bob says, \"yes!\" (replying to Ada:"), "{:?}", text_to(&sent, 12));
+        assert!(text_to(&sent, 12)[0].ends_with(" (edited)"));
+
+        // A reply to nothing in particular is just a line.
+        reply(&mut h, 11, "say hm", id + 1000);
+        let sent = frames(&mut rx);
+        assert!(said_to(&sent, 10)[0].get("reply").is_none());
+        assert_eq!(text_to(&sent, 12), vec!["Bob says, \"hm\"".to_string()]);
+    }
+
+    #[test]
+    fn a_reply_to_a_whisper_does_not_repeat_the_whisper_to_the_room() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        say(&mut h, 10, "whisper Bob=the key is under the mat");
+        let id = said_to(&frames(&mut rx), 10)[0]["said"].as_u64().unwrap();
+
+        reply(&mut h, 11, "say got it", id);
+        let sent = frames(&mut rx);
+        assert_eq!(said_to(&sent, 10)[0]["reply"]["excerpt"], "the key is under the mat", "Ada whispered it");
+        assert_eq!(said_to(&sent, 11)[0]["reply"]["excerpt"], "the key is under the mat", "Bob is answering it");
+        assert_eq!(text_to(&sent, 12), vec!["Bob says, \"got it\"".to_string()], "God never heard the whisper");
+
+        // Somebody who never heard it cannot quote it either.
+        let cy = a_player(&mut h, "Cy");
+        h.browser_opened(13, cy, "10.0.0.4", &Config::default());
+        let _ = frames(&mut rx);
+        reply(&mut h, 13, "say what key", id);
+        let sent = frames(&mut rx);
+        assert!(said_to(&sent, 10)[0].get("reply").is_none(), "{:?}", said_to(&sent, 10));
+        assert!(said_to(&sent, 13)[0].get("reply").is_none());
+    }
+
     /// A Doom in Limbo, and a server that believes it has the game data.
     fn a_doom(h: &mut Hub) -> Dbref {
         let doom = h.world.create(ObjType::Thing, "Doom", Dbref::GOD).unwrap();
         h.world.move_to(doom, Dbref::LIMBO).unwrap();
         h.world.set_attr(doom, "VIEW", "doom", Dbref::GOD).unwrap();
-        h.plays_doom(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+        h.plays_doom(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"), None);
         doom
     }
 
@@ -10752,12 +14419,68 @@ mod tests {
     fn with_no_game_data_starting_says_so() {
         let (mut h, mut rx, _, _) = three_in_a_room();
         let thing = a_doom(&mut h);
-        h.plays_doom(std::path::PathBuf::from("/nowhere/freedoom2.wad"));
+        h.plays_doom(std::path::PathBuf::from("/nowhere/doom2.wad"), None);
         doom(&mut h, 10, thing, "start", None);
         let sent = drain(&mut rx);
         assert!(doom_tables(&sent).is_empty());
         assert!(said_to(&frames_of(&sent), 10).iter().any(|e| e["type"] == "error"
-            && e["text"].as_str().unwrap().contains("fetch-art --doom")));
+            && e["text"].as_str().unwrap().contains("[doom] wad")));
+    }
+
+    #[test]
+    fn missing_freedoom_is_fetched_once_and_everybody_who_asked_is_told() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        let wanted = std::path::PathBuf::from("/nowhere/doom/freedoom2.wad");
+        h.plays_doom(wanted.clone(), None);
+        let (fetch, mut asked) = mpsc::unbounded_channel();
+        h.attach_doom_fetcher(fetch);
+
+        doom(&mut h, 10, thing, "start", None);
+        doom(&mut h, 11, thing, "start", None);
+        doom(&mut h, 10, thing, "start", None);
+        let sent = drain(&mut rx);
+        assert!(doom_tables(&sent).is_empty(), "a game started with nothing to play");
+        assert!(said_to(&frames_of(&sent), 11).iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("being fetched")));
+        assert_eq!(asked.try_recv().ok(), Some(wanted));
+        assert!(asked.try_recv().is_err(), "fetched twice");
+
+        h.doom_data_arrived(Ok(()));
+        let told = drain(&mut rx);
+        for session in [10, 11] {
+            assert_eq!(
+                text_to(&frames_of(&told), session).iter().filter(|l| l.starts_with("Doom is ready")).count(),
+                1,
+                "session {session}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_game_data_file_somebody_named_is_never_fetched_over() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        h.plays_doom(std::path::PathBuf::from("/nowhere/doom2.wad"), None);
+        let (fetch, mut asked) = mpsc::unbounded_channel();
+        h.attach_doom_fetcher(fetch);
+        doom(&mut h, 10, thing, "start", None);
+        let _ = drain(&mut rx);
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn without_the_doom_program_starting_says_to_copy_it() {
+        let (mut h, mut rx, _, _) = three_in_a_room();
+        let thing = a_doom(&mut h);
+        h.plays_doom(
+            std::path::PathBuf::from("/nowhere/doom/freedoom2.wad"),
+            Some(std::path::PathBuf::from("/nowhere/gom-doom")),
+        );
+        doom(&mut h, 10, thing, "start", None);
+        let sent = drain(&mut rx);
+        assert!(said_to(&frames_of(&sent), 10).iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap().contains("gom-doom has to be")));
     }
 
     /// The three-in-a-room scene, with a mailbox kept in a scratch directory.
@@ -10899,6 +14622,113 @@ mod tests {
         let opened = h.double_clicked(bob, bell_id).unwrap();
         assert_eq!((opened["type"].as_str(), opened["show"].as_bool()), (Some("notifications"), Some(true)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_picture_dropped_on_the_text_window_is_shown_to_the_room_until_they_have_all_gone() {
+        let (h, mut rx, ada, bob) = three_in_a_room();
+        let hub: Shared = Arc::new(Mutex::new(h));
+        let dir = Box::leak(Box::new(crate::db::blob::scratch::Dir::new()));
+        let carl = {
+            let mut h = hub.lock().unwrap();
+            h.world.attach_blobs(dir.blobs());
+            h.world.set_attr_internal(Dbref::MASTER, "HOSTNAME", "mud.example.org").unwrap();
+            // Somebody connected elsewhere, who was not shown it.
+            let carl = a_player(&mut h, "Carl");
+            let hall = h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap();
+            h.world.move_to(carl, hall).unwrap();
+            h.browser_opened(13, carl, "10.0.0.4", &Config::default());
+            for who in [ada, bob, carl] {
+                crate::perm::profile::assign(&mut h.world, who, &["player".to_string()]).unwrap();
+            }
+            carl
+        };
+        let _ = frames(&mut rx);
+
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(8, 6, image::Rgb([200, 30, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let config = Config::default();
+        let reply = crate::net::pictures::answer_upload(&hub, &config, ada, Dbref::LIMBO, "share", "", png);
+        let body = match reply {
+            crate::ipc::protocol::Reply::Uploaded { body } => body,
+            other => panic!("not shared: {other:?}"),
+        };
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((body["shared"].as_bool(), body["state"].as_str()), (Some(true), Some("pending")));
+        let id = Dbref::new(body["dbref"].as_i64().unwrap());
+
+        let sent = frames(&mut rx);
+        let url = format!("http://mud.example.org:4201/shared/{}/", id.as_i64());
+        assert!(text_to(&sent, 10).iter().any(|l| l.starts_with("You share a picture (") && l.contains(&url)));
+        for session in [11, 12] {
+            assert!(
+                text_to(&sent, session).iter().any(|l| l.starts_with("Ada shares a picture (") && l.contains(&url)),
+                "{:?}",
+                text_to(&sent, session)
+            );
+        }
+        assert!(text_to(&sent, 13).is_empty());
+        // The number on the bell, which is what says something is waiting.
+        for session in [10, 11] {
+            let bar = said_to(&sent, session)
+                .into_iter()
+                .rev()
+                .find(|e| e["type"] == "shortcuts")
+                .unwrap_or_else(|| panic!("session {session} was not sent its bar"));
+            let bell = bar["shortcuts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["name"] == "Notifications")
+                .expect("no bell on the bar")
+                .clone();
+            assert_eq!(bell["badge"], 1, "session {session}: {bell}");
+        }
+
+        let mut h = hub.lock().unwrap();
+        let pictures = |h: &Hub, who: Dbref| -> Vec<serde_json::Value> {
+            h.notifications(who).1.into_iter().filter(|i| i["kind"] == "picture").collect()
+        };
+        assert_eq!(pictures(&h, bob).len(), 1);
+        assert_eq!(pictures(&h, bob)[0]["from"], "Ada");
+        assert_eq!(h.notifications(bob).0, 1);
+        // The sharer has it too, and it counts on their bell until they open it.
+        assert_eq!(pictures(&h, ada)[0]["seen"], false);
+        assert_eq!(h.notifications(ada).0, 1);
+        assert!(pictures(&h, carl).is_empty());
+
+        // Carl cannot open it by number; Bob can, and it stops being new.
+        assert_eq!(h.double_clicked(carl, id).unwrap()["type"], "error");
+        let opened = h.double_clicked(bob, id).unwrap();
+        assert_eq!(opened["view"], "picture", "{opened}");
+        assert_eq!(h.notifications(bob).0, 0);
+        assert_eq!(pictures(&h, bob).len(), 1, "opening it took it off the bell");
+
+        // Gone when the last connection it was shown to has gone.
+        h.closed(10);
+        h.closed(11);
+        assert!(h.world.exists(id));
+        h.closed(12);
+        assert!(!h.world.exists(id));
+        assert!(crate::net::shared::all(&h.world).is_empty());
+    }
+
+    #[test]
+    fn a_picture_can_only_be_shared_with_the_room_you_are_in() {
+        let (h, _rx, ada, _bob) = three_in_a_room();
+        let hub: Shared = Arc::new(Mutex::new(h));
+        let hall = {
+            let mut h = hub.lock().unwrap();
+            crate::perm::profile::assign(&mut h.world, ada, &["player".to_string()]).unwrap();
+            h.world.create(ObjType::Room, "Hall", Dbref::GOD).unwrap()
+        };
+        let reply = crate::net::pictures::answer_upload(&hub, &Config::default(), ada, hall, "share", "", vec![0; 16]);
+        assert!(
+            matches!(&reply, crate::ipc::protocol::Reply::Refused { message } if message.contains("room you are in")),
+            "{reply:?}"
+        );
     }
 
     #[test]
@@ -11056,7 +14886,7 @@ mod tests {
         assert_eq!(h.unread_mail(bob), 0, "a letter went anyway");
 
         // And the command, which already refused.
-        h.act(10, crate::net::ws::ClientMessage::Cmd { line: "@mail".into(), quiet: false });
+        h.act(10, crate::net::ws::ClientMessage::Cmd { line: "@mail".into(), quiet: false, reply_to: None });
         let typed = text_to(&frames(&mut rx), 10).join(" ");
         assert!(!typed.contains("Inbox"), "{typed}");
         let _ = std::fs::remove_dir_all(dir);
@@ -11114,6 +14944,7 @@ mod tests {
             crate::net::ws::ClientMessage::Cmd {
                 line: "say hello".into(),
                 quiet: false,
+                reply_to: None,
             },
         );
         assert!(lines(&mut rx).join("\n").contains("hello"));
@@ -12079,6 +15910,699 @@ mod tests {
         assert_eq!(sound.unwrap()["playing"], true, "a non-owner could not start it");
     }
 
+    /// An admin, Ada, connected by browser as session 1; God as session 2.
+    fn settings_hub() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref) {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+        let ada = h
+            .world
+            .create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD)
+            .unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["admin".to_string()]).unwrap();
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(2, Dbref::GOD, "10.0.0.2", &Config::default());
+        let _ = drain_events(&mut rx);
+        (h, rx, ada)
+    }
+
+    fn ask_settings(action: &str, changes: &[(&str, serde_json::Value)]) -> crate::net::ws::ClientMessage {
+        crate::net::ws::ClientMessage::Settings {
+            action: action.to_string(),
+            changes: changes.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        }
+    }
+
+    #[test]
+    fn god_changes_a_setting_and_is_told_exactly_what_changed() {
+        let (mut h, mut rx, _) = settings_hub();
+        h.act(2, ask_settings("open", &[]));
+        let events = drain_events(&mut rx);
+        let shown: Vec<&serde_json::Value> = events.iter().filter(|e| e["type"] == "settings").collect();
+        assert_eq!(shown.len(), 1, "{events:?}");
+        assert!(shown[0]["summary"].is_null(), "opening is not a change");
+
+        h.act(
+            2,
+            ask_settings(
+                "apply",
+                &[
+                    ("web.session_ttl_secs", serde_json::json!(3600)),
+                    ("server.name", serde_json::json!("Elsewhere")),
+                ],
+            ),
+        );
+        let mut gate_told = None;
+        let mut events = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::Settings { config } => gate_told = Some(config),
+                ToGate::Send { wire: Wire::Event(e), .. } => events.push(e),
+                _ => {}
+            }
+        }
+        let shown = events.iter().find(|e| e["type"] == "settings").expect("the window was not redrawn");
+        let summary = shown["summary"].as_array().expect("no summary");
+        assert_eq!(summary.len(), 2, "{summary:?}");
+        let ttl = summary.iter().find(|c| c["key"] == "web.session_ttl_secs").unwrap();
+        assert_eq!(ttl["old"], "86400");
+        assert_eq!(ttl["new"], "3600");
+        assert_eq!(ttl["when"], "now");
+
+        // Kept in the database, run with by the world, and told to the gate.
+        assert_eq!(h.config().web.session_ttl_secs, 3600);
+        let kept = h.world.attr_value(Dbref::MASTER, crate::settings::ATTR).unwrap();
+        assert!(kept.contains("\"server.name\":\"Elsewhere\""), "{kept}");
+        assert_eq!(gate_told.expect("the gate was not told").server.name, "Elsewhere");
+    }
+
+    #[test]
+    fn a_bad_value_changes_nothing_and_says_why() {
+        let (mut h, mut rx, _) = settings_hub();
+        h.act(
+            2,
+            ask_settings(
+                "apply",
+                &[
+                    ("server.name", serde_json::json!("Fine")),
+                    ("db.snapshot_hour", serde_json::json!(31)),
+                ],
+            ),
+        );
+        let events = drain_events(&mut rx);
+        let error = events.iter().find(|e| e["type"] == "error").expect("no refusal");
+        assert!(error["text"].as_str().unwrap().contains("snapshot_hour"), "{error}");
+        assert_eq!(h.config().server.name, Config::default().server.name, "half of it was kept");
+    }
+
+    #[test]
+    fn nobody_but_god_may_see_or_change_the_settings() {
+        let (mut h, mut rx, ada) = settings_hub();
+        h.act(1, ask_settings("open", &[]));
+        h.act(1, ask_settings("apply", &[("server.name", serde_json::json!("Ada's now"))]));
+        let events = drain_events(&mut rx);
+        assert!(events.iter().all(|e| e["type"] != "settings"), "an admin was shown them: {events:?}");
+        assert_eq!(events.iter().filter(|e| e["type"] == "error").count(), 2);
+        assert_eq!(h.config().server.name, Config::default().server.name);
+
+        // @config, the same.
+        h.run_command(ada, "@config server.name=Ada's now");
+        assert_eq!(h.config().server.name, Config::default().server.name);
+
+        // And the icon is not in the Admin folder for them, though it is for God.
+        let admin = h
+            .world
+            .iter()
+            .find(|o| o.attr_value("_TOOL") == Some("admin"))
+            .map(|o| o.id)
+            .expect("no Admin");
+        let theirs = serde_json::to_string(&view::object_view(&h.world, &h.presence, ada, admin).unwrap()).unwrap();
+        let gods = serde_json::to_string(&view::object_view(&h.world, &h.presence, Dbref::GOD, admin).unwrap()).unwrap();
+        assert!(gods.contains("Server Settings"), "God cannot see it");
+        assert!(!theirs.contains("Server Settings"), "an admin can see it");
+        assert!(theirs.contains("Profiles"), "the rest of the folder went too");
+    }
+
+    #[test]
+    fn config_over_telnet_lists_and_changes_with_a_summary() {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+        h.opened(3, "10.0.0.1", "GOM");
+        h.input(3, "connect God opensesame");
+        let _ = lines(&mut rx);
+
+        h.input(3, "@config");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("login") || said.contains("server"), "{said}");
+
+        h.input(3, "@config web");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("web.session_ttl_secs = 86400"), "{said}");
+
+        h.input(3, "@config web.session_ttl_secs=7200");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("86400 → 7200"), "{said}");
+        assert_eq!(h.config().web.session_ttl_secs, 7200);
+
+        h.input(3, "@config db.snapshot_hour=99");
+        let said = lines(&mut rx).join("\n");
+        assert!(said.contains("from 0 to 23"), "{said}");
+    }
+
+    /// God in Limbo with a jukebox holding one radio line; session 2.
+    fn on_air_hub() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref) {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+        let juke = h.world.create(crate::db::object::ObjType::Thing, "Jukebox", Dbref::GOD).unwrap();
+        h.world.move_to(juke, Dbref::LIMBO).unwrap();
+        h.world.set_attr(juke, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(juke, "TEXT", "radio http://station.example/s Test FM", Dbref::GOD)
+            .unwrap();
+        h.browser_opened(2, Dbref::GOD, "10.0.0.1", &Config::default());
+        while rx.try_recv().is_ok() {}
+        (h, rx, juke)
+    }
+
+    fn tune(h: &mut Hub, juke: Dbref, action: &str) {
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: juke.as_i64(),
+                action: action.to_string(),
+                at: 0.0,
+                track: Some(0),
+            },
+        );
+    }
+
+    #[test]
+    fn a_station_is_added_by_whoever_may_write_and_nobody_else() {
+        let (mut h, mut rx, juke) = on_air_hub();
+        let ada = h.world.create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["player".to_string()]).unwrap();
+        h.browser_opened(3, ada, "10.0.0.2", &Config::default());
+        while rx.try_recv().is_ok() {}
+
+        let add = |dbref: i64, url: &str, name: &str| crate::net::ws::ClientMessage::Radio {
+            action: "add".into(),
+            query: String::new(),
+            dbref,
+            url: url.into(),
+            name: name.into(),
+            tracks: Vec::new(),
+        };
+        // God holds Write and may tune; the line lands and the list grows.
+        h.act(2, add(juke.as_i64(), "https://icecast.example/classical", "Calm FM"));
+        let list = music::playlist(&h.world, juke);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert!(list[1].radio);
+        assert_eq!(list[1].name, "Calm FM");
+
+        // Ada holds no Write on God's jukebox: refused, nothing written.
+        h.act(3, add(juke.as_i64(), "https://icecast.example/loud", "Loud FM"));
+        assert_eq!(music::playlist(&h.world, juke).len(), 2);
+        let refused = drain_events(&mut rx);
+        assert!(
+            refused.iter().any(|e| e["type"] == "error"
+                && e["text"].as_str().unwrap_or_default().contains("may not change")),
+            "{refused:?}"
+        );
+
+        // A station address is held to what an address is.
+        h.act(2, add(juke.as_i64(), "javascript:alert(1)", "Nope"));
+        assert_eq!(music::playlist(&h.world, juke).len(), 2);
+
+        // And the rights event says who may tune.
+        tune(&mut h, juke, "ask");
+        let events = drain_events(&mut rx);
+        let rights = events.iter().find(|e| e["type"] == "sound_rights").unwrap();
+        assert_eq!(rights["may_tune"], true);
+    }
+
+    #[test]
+    fn entries_are_taken_out_of_the_list_by_whoever_may_write() {
+        let (mut h, mut rx, juke) = on_air_hub();
+        let ada = h.world.create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["player".to_string()]).unwrap();
+        h.browser_opened(3, ada, "10.0.0.2", &Config::default());
+        h.world
+            .set_attr(
+                juke,
+                "TEXT",
+                "# the usual\nhttps://example.org/one.mp3\nradio https://icecast.example/a Calm FM\n\nradio https://icecast.example/b Loud FM",
+                Dbref::GOD,
+            )
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+        let remove = |dbref: i64, tracks: Vec<usize>| crate::net::ws::ClientMessage::Radio {
+            action: "remove".into(),
+            query: String::new(),
+            dbref,
+            url: String::new(),
+            name: String::new(),
+            tracks,
+        };
+        assert_eq!(music::playlist(&h.world, juke).len(), 3);
+
+        // Ada may not; God may, and the comment and the blank line stay.
+        h.act(3, remove(juke.as_i64(), vec![1]));
+        assert_eq!(music::playlist(&h.world, juke).len(), 3);
+        assert!(drain_events(&mut rx).iter().any(|e| e["type"] == "error"));
+        h.act(2, remove(juke.as_i64(), vec![1]));
+        let list = music::playlist(&h.world, juke);
+        assert_eq!(list.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["one", "Loud FM"]);
+        assert_eq!(
+            h.world.attr_value(juke, "TEXT"),
+            Some("# the usual\nhttps://example.org/one.mp3\n\nradio https://icecast.example/b Loud FM")
+        );
+        let told = lines(&mut rx);
+        assert!(told.iter().any(|l| l == "Calm FM is out of the list."), "{told:?}");
+
+        // Several at once, by the places they had; a place with nothing in
+        // it is said so.
+        h.act(2, remove(juke.as_i64(), vec![0, 1]));
+        assert!(music::playlist(&h.world, juke).is_empty());
+        h.act(2, remove(juke.as_i64(), vec![7]));
+        assert!(drain_events(&mut rx).iter().any(|e| e["text"].as_str().unwrap_or_default().contains("nothing there")));
+    }
+
+    #[test]
+    fn an_entry_is_taken_out_with_the_radio_switched_off() {
+        // Deleting a link somebody wrote is editing the list, not the radio.
+        let (mut h, mut rx, juke) = on_air_hub();
+        let mut config = Config::default();
+        config.radio.enabled = false;
+        h.set_config(Arc::new(config));
+        h.world
+            .set_attr(juke, "TEXT", "https://example.org/one.mp3\nhttps://example.org/two.mp3", Dbref::GOD)
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        // The rights say God may change it, though not tune it.
+        tune(&mut h, juke, "ask");
+        let events = drain_events(&mut rx);
+        let rights = events.iter().find(|e| e["type"] == "sound_rights").unwrap();
+        assert_eq!(rights["may_change"], true);
+        assert_eq!(rights["may_tune"], false);
+
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Radio {
+                action: "remove".into(),
+                query: String::new(),
+                dbref: juke.as_i64(),
+                url: String::new(),
+                name: String::new(),
+                tracks: vec![0],
+            },
+        );
+        assert_eq!(h.world.attr_value(juke, "TEXT"), Some("https://example.org/two.mp3"));
+
+        // A search still needs the radio.
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Radio {
+                action: "search".into(),
+                query: "jazz".into(),
+                dbref: 0,
+                url: String::new(),
+                name: String::new(),
+                tracks: Vec::new(),
+            },
+        );
+        assert!(drain_events(&mut rx).iter().any(|e| e["type"] == "error"
+            && e["text"].as_str().unwrap_or_default().contains("switched off")));
+    }
+
+    #[test]
+    fn a_players_properties_say_whether_they_carry_the_station_search() {
+        let (mut h, mut rx, juke) = on_air_hub();
+        let ada = h.world.create(crate::db::object::ObjType::Player, "Ada", Dbref::GOD).unwrap();
+        h.world.move_to(ada, Dbref::LIMBO).unwrap();
+        crate::perm::profile::assign(&mut h.world, ada, &["player".to_string()]).unwrap();
+        h.browser_opened(3, ada, "10.0.0.2", &Config::default());
+        let rock = h.world.create(crate::db::object::ObjType::Thing, "Rock", Dbref::GOD).unwrap();
+        while rx.try_recv().is_ok() {}
+        let properties = |h: &mut Hub, rx: &mut mpsc::UnboundedReceiver<ToGate>, session: u64, of: Dbref| {
+            h.act(session, crate::net::ws::ClientMessage::Properties { dbref: of.as_i64() });
+            drain_events(rx).into_iter().find(|e| e["dbref"] == of.as_i64()).expect("no properties")
+        };
+        // God may write the jukebox; Ada may look at it but not change it;
+        // a rock is not a player at all.
+        assert_eq!(properties(&mut h, &mut rx, 2, juke)["may_tune"], true);
+        assert_eq!(properties(&mut h, &mut rx, 3, juke)["may_tune"], false);
+        assert_eq!(properties(&mut h, &mut rx, 2, rock)["may_tune"], false);
+        // And not with the radio off.
+        let mut config = Config::default();
+        config.radio.enabled = false;
+        h.set_config(Arc::new(config));
+        assert_eq!(properties(&mut h, &mut rx, 2, juke)["may_tune"], false);
+    }
+
+    #[test]
+    fn an_entry_picked_while_paused_waits_at_its_beginning() {
+        let (mut h, mut rx, juke) = on_air_hub();
+        h.world
+            .set_attr(
+                juke,
+                "TEXT",
+                "https://example.org/one.mp3\nhttps://example.org/two.mp3\nhttps://example.org/three.mp3",
+                Dbref::GOD,
+            )
+            .unwrap();
+        let control = |h: &mut Hub, action: &str, at: f64, track: Option<usize>| {
+            h.act(
+                2,
+                crate::net::ws::ClientMessage::Sound {
+                    dbref: juke.as_i64(),
+                    action: action.to_string(),
+                    at,
+                    track,
+                },
+            );
+        };
+        let held = |h: &Hub| h.playing.get(&Dbref::LIMBO).map(|s| s.state);
+
+        // Picked with nothing going: nothing to change, the highlight is the
+        // page's own.
+        control(&mut h, "pick", 0.0, Some(2));
+        assert!(held(&h).is_none());
+
+        control(&mut h, "play", 0.0, Some(0));
+        control(&mut h, "seek", 30.0, None);
+        control(&mut h, "pause", 0.0, None);
+        assert_eq!(held(&h).map(|s| (s.track, s.paused)), Some((0, true)));
+        while rx.try_recv().is_ok() {}
+
+        // Paused, a pick is cued: still paused, at its own beginning, and the
+        // room is told so.
+        control(&mut h, "pick", 0.0, Some(2));
+        let state = held(&h).expect("the pick stopped the room");
+        assert_eq!((state.track, state.paused, state.offset), (2, true, 0.0));
+        let told = drain_events(&mut rx);
+        let event = told.iter().find(|e| e["type"] == "sound").expect("nobody was told");
+        assert_eq!(event["track"], 2);
+        assert_eq!(event["playing"], false);
+        assert!(event.get("began").is_none(), "a cue is not a beginning: {event}");
+
+        // Play then plays it.
+        control(&mut h, "play", 0.0, Some(2));
+        assert_eq!(held(&h).map(|s| (s.track, s.paused)), Some((2, false)));
+
+        // Playing, a pick is not how the page switches — it asks for play —
+        // so it changes nothing.
+        control(&mut h, "pick", 0.0, Some(1));
+        assert_eq!(held(&h).map(|s| (s.track, s.paused)), Some((2, false)));
+    }
+
+    #[test]
+    fn playing_a_station_tells_the_gate_before_the_room_and_follows_the_moves() {
+        let (mut h, mut rx, juke) = on_air_hub();
+        tune(&mut h, juke, "play");
+
+        // The gate learns of the relay before anybody is told to fetch it.
+        let mut order = Vec::new();
+        let mut table = None;
+        let mut heard_src = None;
+        while let Ok(frame) = rx.try_recv() {
+            match frame {
+                ToGate::Radio { rooms } => {
+                    order.push("radio");
+                    table = Some(rooms);
+                }
+                ToGate::Send { wire: Wire::Event(e), .. } if e["type"] == "sound" => {
+                    order.push("sound");
+                    heard_src = Some(e["tracks"][0]["src"].as_str().unwrap_or_default().to_string());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(order.first().copied(), Some("radio"), "{order:?}");
+        let table = table.expect("the gate was never told");
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[0].room, Dbref::LIMBO);
+        assert_eq!(table[0].url, "http://station.example/s");
+        assert_eq!(table[0].listeners, vec![Dbref::GOD]);
+        let src = heard_src.expect("the room never heard");
+        assert!(src.starts_with("/radio/2?s="), "{src}");
+        assert!(!src.contains("station.example"), "{src}");
+
+        // Walking out shrinks the listeners; nobody left leaves none.
+        h.run_command(Dbref::GOD, "@teleport me=#0");
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Radio { rooms } = frame {
+                last = Some(rooms);
+            }
+        }
+        let rooms = last.expect("the move said nothing to the gate");
+        assert_eq!(rooms.len(), 1, "the stream stopped because somebody left");
+        assert!(rooms[0].listeners.is_empty());
+
+        // Pausing takes the room off the air; stop leaves nothing at all.
+        h.run_command(Dbref::GOD, "@teleport me=#2");
+        while rx.try_recv().is_ok() {}
+        tune(&mut h, juke, "pause");
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Radio { rooms } = frame {
+                last = Some(rooms);
+            }
+        }
+        assert_eq!(last.expect("the pause said nothing").len(), 0);
+        tune(&mut h, juke, "play");
+        tune(&mut h, juke, "stop");
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Radio { rooms } = frame {
+                last = Some(rooms);
+            }
+        }
+        assert_eq!(last.expect("the stop said nothing").len(), 0);
+    }
+
+    #[test]
+    fn the_radio_refuses_when_off_or_full_and_never_seeks() {
+        let (mut h, mut rx, juke) = on_air_hub();
+
+        // Switched off: the play is refused with a sentence.
+        let mut ask = serde_json::Map::new();
+        ask.insert("radio.enabled".into(), serde_json::json!(false));
+        h.change_settings(Dbref::GOD, &ask).unwrap();
+        while rx.try_recv().is_ok() {}
+        tune(&mut h, juke, "play");
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "error"
+                && e["text"].as_str().unwrap_or_default().contains("switched off")),
+            "{events:?}"
+        );
+        assert!(h.playing.is_empty());
+
+        // On, but the room is the cap-th room: refused with the count.
+        let mut ask = serde_json::Map::new();
+        ask.insert("radio.enabled".into(), serde_json::json!(true));
+        ask.insert("radio.max_rooms".into(), serde_json::json!(1));
+        h.change_settings(Dbref::GOD, &ask).unwrap();
+        // Another room already on the air.
+        let elsewhere = h.world.create(crate::db::object::ObjType::Room, "Attic", Dbref::GOD).unwrap();
+        let other = h.world.create(crate::db::object::ObjType::Thing, "Wireless", Dbref::GOD).unwrap();
+        h.world.move_to(other, elsewhere).unwrap();
+        h.world.set_attr(other, "VIEW", "sound", Dbref::GOD).unwrap();
+        h.world
+            .set_attr(other, "TEXT", "radio http://station.example/t Other FM", Dbref::GOD)
+            .unwrap();
+        h.playing.insert(
+            elsewhere,
+            music::Sounding {
+                player: other,
+                started_by: Dbref::GOD,
+                state: music::Playing { track: 0, since: 1, offset: 0.0, paused: false },
+            },
+        );
+        while rx.try_recv().is_ok() {}
+        tune(&mut h, juke, "play");
+        let events = drain_events(&mut rx);
+        assert!(
+            events.iter().any(|e| e["type"] == "error"
+                && e["text"].as_str().unwrap_or_default().contains("every place is taken")),
+            "{events:?}"
+        );
+
+        // Room again, and seeking a live stream moves nothing.
+        h.playing.clear();
+        while rx.try_recv().is_ok() {}
+        tune(&mut h, juke, "play");
+        let before = h.playing.get(&Dbref::LIMBO).unwrap().state;
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: juke.as_i64(),
+                action: "seek".to_string(),
+                at: 99.0,
+                track: None,
+            },
+        );
+        let after = h.playing.get(&Dbref::LIMBO).unwrap().state;
+        assert_eq!(after.offset, before.offset, "a live stream was seeked");
+        // And a stream hiccup does not advance the playlist.
+        tune(&mut h, juke, "ended");
+        assert_eq!(h.playing.get(&Dbref::LIMBO).unwrap().state.track, 0);
+    }
+
+    #[test]
+    fn the_bans_window_lists_and_pardons_and_is_gods_alone() {
+        let (mut h, mut rx, ada) = settings_hub();
+        h.struck("203.0.113.9", "/wp-login.php", Some("wp-login"));
+        h.struck("203.0.113.10", "/.env", Some(".env"));
+        h.struck("203.0.113.44", "/console.jspx", None);
+        let _ = drain_events(&mut rx);
+
+        // God opens it and is shown the table and the watched shapes.
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Bans { action: "open".into(), hosts: vec![] },
+        );
+        let events = drain_events(&mut rx);
+        let shown = events.iter().find(|e| e["type"] == "bans").expect("no window");
+        assert_eq!(shown["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(shown["rows"][0]["host"], "203.0.113.10");
+        assert!(shown["rows"][0]["left"].as_str().unwrap().contains("h"), "{shown}");
+        assert_eq!(shown["watched"][0]["pattern"], ".jspx");
+
+        // Ticked and pardoned, including one that is not banned at all.
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Bans {
+                action: "pardon".into(),
+                hosts: vec!["203.0.113.9".into(), "203.0.113.99".into()],
+            },
+        );
+        let events = drain_events(&mut rx);
+        let shown = events.iter().find(|e| e["type"] == "bans").expect("no answer");
+        assert_eq!(shown["pardoned"], 1);
+        assert_eq!(shown["rows"].as_array().unwrap().len(), 1);
+        let kept = h.world.attr_value(Dbref::MASTER, BANS_ATTR).unwrap_or_default();
+        assert!(!kept.contains("203.0.113.9\""), "the pardon was not kept: {kept}");
+
+        // An admin is refused and shown nothing.
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::Bans { action: "open".into(), hosts: vec![] },
+        );
+        let events = drain_events(&mut rx);
+        assert!(events.iter().all(|e| e["type"] != "bans"), "an admin was shown the table");
+        assert_eq!(events.iter().filter(|e| e["type"] == "error").count(), 1);
+        let _ = ada;
+    }
+
+    #[test]
+    fn a_probe_bans_an_address_and_the_gate_is_told() {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+
+        h.struck("203.0.113.9", "/wp-login.php", Some("wp-login"));
+        // Durable: on the master room, ready for a restart to read back.
+        let kept = h.world.attr_value(Dbref::MASTER, BANS_ATTR).unwrap_or_default();
+        assert!(kept.contains("203.0.113.9"), "{kept}");
+        assert!(kept.contains("wp-login"), "{kept}");
+        // Pushed: the gate got the whole table.
+        let mut pushed = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Bans { bans } = frame {
+                pushed = Some(bans);
+            }
+        }
+        let bans = pushed.expect("the gate was never told");
+        assert_eq!(bans.len(), 1);
+        assert_eq!(bans[0].host, "203.0.113.9");
+        assert!(h.bans_report().join("\n").contains("203.0.113.9"));
+
+        // The whitelist is checked here too, whatever the gate thought.
+        h.struck("127.0.0.1", "/wp-login.php", Some("wp-login"));
+        h.struck("::1", "/.env", Some(".env"));
+        assert_eq!(h.bans.len(), 1, "a whitelisted address was banned");
+
+        // A restart reads the table back, dropping nothing still current.
+        h.bans.clear();
+        h.load_bans();
+        assert_eq!(h.bans.len(), 1, "the ban did not survive a reload of the table");
+
+        // And a pardon empties it everywhere.
+        assert!(h.pardon("203.0.113.9"));
+        assert!(!h.pardon("203.0.113.9"), "pardoned twice");
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Bans { bans } = frame {
+                last = Some(bans);
+            }
+        }
+        assert_eq!(last.expect("the pardon was not pushed").len(), 0);
+        assert!(!h.world.attr_value(Dbref::MASTER, BANS_ATTR).unwrap_or_default().contains("203.0.113.9"));
+    }
+
+    #[test]
+    fn enough_strangers_asking_for_one_shape_teach_it_as_a_pattern() {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+
+        // The same address asking twice counts once.
+        h.struck("203.0.113.1", "/console.jspx", None);
+        h.struck("203.0.113.1", "/console.jspx", None);
+        h.struck("203.0.113.2", "/manager/console.jspx", None);
+        assert!(!h.config().security.ban_patterns.iter().any(|p| p == ".jspx"));
+        assert!(h.bans.is_empty(), "somebody was banned before the shape was learned");
+        assert!(h.bans_report().join("\n").contains(".jspx"), "the tally is invisible");
+
+        // The third distinct address settles it: the shape becomes a stored
+        // pattern, and the ones that taught it are banned by it.
+        h.struck("203.0.113.3", "/x.jspx", None);
+        assert!(h.config().security.ban_patterns.iter().any(|p| p == ".jspx"));
+        assert!(
+            h.world.attr_value(Dbref::MASTER, crate::settings::ATTR).unwrap_or_default().contains(".jspx"),
+            "the learned pattern was not stored"
+        );
+        assert_eq!(h.bans.len(), 3, "the teachers were not banned");
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let ToGate::Bans { bans } = frame {
+                last = Some(bans);
+            }
+        }
+        assert_eq!(last.expect("the gate was not told").len(), 3);
+
+        // Benign shapes never tally, and with learning off nothing does.
+        h.struck("203.0.113.4", "/guide.pdf", None);
+        h.struck("203.0.113.4", "/missing/page", None);
+        assert!(!h.bans_report().join("\n").contains(".pdf"));
+        let mut ask = serde_json::Map::new();
+        ask.insert("security.learn".into(), serde_json::json!(false));
+        h.change_settings(Dbref::GOD, &ask).unwrap();
+        h.struck("203.0.113.5", "/x.cfm", None);
+        assert!(!h.bans_report().join("\n").contains(".cfm"));
+    }
+
+    #[test]
+    fn the_new_settings_change_what_they_say_they_change() {
+        let (mut h, mut rx) = wired();
+        h.set_config(Arc::new(Config::default()));
+        let mut ask = serde_json::Map::new();
+        ask.insert("login.max_attempts".into(), serde_json::json!(2));
+        ask.insert("login.max_name".into(), serde_json::json!(5));
+        ask.insert("login.new_profile".into(), serde_json::json!("builder"));
+        ask.insert("login.min_password".into(), serde_json::json!(10));
+        h.change_settings(Dbref::GOD, &ask).unwrap();
+
+        // A name longer than five is refused; a short password is refused.
+        assert!(matches!(
+            h.create_character("Abcdefg", "long enough password", "10.0.0.9"),
+            Err(LoginError::BadName(_))
+        ));
+        assert!(matches!(
+            h.create_character("Abc", "short", "10.0.0.9"),
+            Err(LoginError::Password(_))
+        ));
+        // And one that passes holds the profile chosen for new characters.
+        let made = h.create_character("Abc", "long enough password", "10.0.0.9").unwrap();
+        assert_eq!(profile::assigned_names(&h.world, made), vec!["builder".to_string()]);
+
+        // Two wrong passwords, and the connection is closed.
+        h.opened(7, "10.0.0.9", "GOM");
+        assert!(h.input(7, "connect God nope"), "closed after one");
+        assert!(!h.input(7, "connect God still-nope"), "given more than two tries");
+        let _ = lines(&mut rx);
+
+        // A profile that does not exist is refused, and nothing changes.
+        let mut ask = serde_json::Map::new();
+        ask.insert("login.new_profile".into(), serde_json::json!("nobody-has-this"));
+        let refused = h.change_settings(Dbref::GOD, &ask).unwrap_err();
+        assert!(refused.contains("no profile"), "{refused}");
+        assert_eq!(h.config().login.new_profile, "builder");
+    }
+
     #[test]
     fn the_profile_editor_answers_the_one_who_asked_and_refuses_the_rest() {
         // A profile is not a room's business, and two administrators looking at
@@ -12262,6 +16786,697 @@ mod tests {
         out
     }
 
+    // ---- Notes ----
+
+    /// A note Ada wrote, in the room with her and Bob.
+    fn a_note() -> (Hub, mpsc::UnboundedReceiver<ToGate>, Dbref, Dbref, Dbref) {
+        let (mut h, rx, ada, bob) = three_with_profiles();
+        let note = h.world.create(ObjType::Thing, "Shopping", ada).unwrap();
+        h.world.move_to(note, Dbref::LIMBO).unwrap();
+        h.world.set_attr(note, "VIEW", "note", ada).unwrap();
+        h.world.set_attr(note, "TEXT", "eggs\nmilk", ada).unwrap();
+        (h, rx, note, ada, bob)
+    }
+
+    fn on_note(h: &mut Hub, session: u64, note: Dbref, action: &str, text: &str, line: Option<usize>, was: &str) {
+        on_note_joining(h, session, note, action, text, line, was, "");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_note_joining(
+        h: &mut Hub,
+        session: u64,
+        note: Dbref,
+        action: &str,
+        text: &str,
+        line: Option<usize>,
+        was: &str,
+        next: &str,
+    ) {
+        h.act(
+            session,
+            crate::net::ws::ClientMessage::Note {
+                dbref: note.as_i64(),
+                action: action.to_string(),
+                text: text.to_string(),
+                line,
+                was: was.to_string(),
+                next: next.to_string(),
+            },
+        );
+    }
+
+    fn notes_to(sent: &[(u64, Wire)], session: u64) -> Vec<serde_json::Value> {
+        said_to(sent, session).into_iter().filter(|e| e["type"] == "note").collect()
+    }
+
+    #[test]
+    fn whoever_controls_a_note_edits_it_and_every_window_on_it_is_told() {
+        let (mut h, mut rx, note, ada, bob) = a_note();
+        let _ = frames(&mut rx);
+        on_note(&mut h, 10, note, "set", "butter", Some(1), "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nbutter"));
+
+        let sent = frames(&mut rx);
+        let hers = notes_to(&sent, 10);
+        let his = notes_to(&sent, 11);
+        assert_eq!((hers.len(), his.len()), (1, 1), "{sent:?}");
+        assert_eq!(hers[0]["by"], ada.as_i64());
+        assert_eq!(hers[0]["note"]["source"], "eggs\nbutter");
+        // Each is told what they themselves may do.
+        assert_eq!(hers[0]["note"]["may_edit"], true);
+        assert_eq!(his[0]["note"]["may_edit"], false);
+        assert_eq!(his[0]["note"]["may_add"], false);
+
+        // Bob may not, and his window is put back as it was.
+        on_note(&mut h, 11, note, "set", "nothing", Some(0), "eggs");
+        on_note(&mut h, 11, note, "delete", "", Some(0), "eggs");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nbutter"));
+        let refused = notes_to(&frames(&mut rx), 11);
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(refused.iter().all(|e| e["refused"] == "You do not control Shopping."));
+        let _ = bob;
+    }
+
+    #[test]
+    fn anybody_may_add_to_a_note_that_says_so_and_change_nothing_on_it() {
+        let (mut h, mut rx, note, ada, _bob) = a_note();
+        let _ = frames(&mut rx);
+        on_note(&mut h, 11, note, "add", "bread", None, "");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk"));
+        assert_eq!(dialogs(&frames(&mut rx), 11), ["You may not add to Shopping."]);
+
+        h.world.set_attr(note, "GUEST_ADD", "yes", ada).unwrap();
+        on_note(&mut h, 11, note, "add", "bread", None, "");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk\nbread"));
+        let sent = frames(&mut rx);
+        assert_eq!(notes_to(&sent, 11)[0]["note"]["may_add"], true);
+        assert_eq!(notes_to(&sent, 11)[0]["note"]["may_edit"], false);
+        assert_eq!(notes_to(&sent, 10).len(), 1, "Ada's window was not told");
+
+        // And nothing more: not a change, not a deletion, not a tick — not
+        // even to the line he added himself.
+        on_note(&mut h, 11, note, "set", "brown bread", Some(2), "bread");
+        on_note(&mut h, 11, note, "delete", "", Some(0), "eggs");
+        h.world.set_attr(note, "CHECKMARKS", "yes", ada).unwrap();
+        on_note(&mut h, 11, note, "tick", "", Some(0), "eggs");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk\nbread"));
+        let refused = notes_to(&frames(&mut rx), 11);
+        let said: Vec<&str> = refused.iter().filter_map(|e| e["refused"].as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "You do not control Shopping.",
+                "You do not control Shopping.",
+                "Only somebody who controls Shopping may tick it."
+            ]
+        );
+
+        // A guest is anybody.
+        let guest = a_player(&mut h, "Hydrogen_Guest");
+        crate::perm::profile::assign(&mut h.world, guest, &["guest".to_string()]).unwrap();
+        h.browser_opened(13, guest, "10.0.0.4", &Config::default());
+        on_note(&mut h, 13, note, "add", "jam", None, "");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk\nbread\njam"));
+    }
+
+    #[test]
+    fn a_tick_is_kept_in_the_writing_and_one_aimed_at_a_moved_line_is_refused() {
+        let (mut h, mut rx, note, ada, _bob) = a_note();
+        on_note(&mut h, 10, note, "tick", "", Some(1), "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk"));
+        assert_eq!(dialogs(&frames(&mut rx), 10), ["Shopping has no boxes to tick."]);
+
+        h.world.set_attr(note, "CHECKMARKS", "yes", ada).unwrap();
+        on_note(&mut h, 10, note, "tick", "", Some(1), "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\n[x] milk"));
+        let told = notes_to(&frames(&mut rx), 11);
+        assert_eq!(told[0]["note"]["lines"][1]["checked"], true);
+        assert_eq!(told[0]["note"]["lines"][1]["text"], "milk");
+
+        // A window drawn before a line was added at the top.
+        h.world.set_attr(note, "TEXT", "bread\neggs\n[x] milk", ada).unwrap();
+        on_note(&mut h, 10, note, "tick", "", Some(0), "eggs");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("bread\neggs\n[x] milk"));
+        let refused = notes_to(&frames(&mut rx), 10);
+        assert!(
+            refused[0]["refused"].as_str().unwrap_or_default().contains("has changed since you opened it"),
+            "{refused:?}"
+        );
+        assert_eq!(refused[0]["note"]["source"], "bread\neggs\n[x] milk");
+
+        // Unticking takes the mark away again.
+        on_note(&mut h, 10, note, "tick", "", Some(2), "[x] milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("bread\neggs\nmilk"));
+    }
+
+    #[test]
+    fn a_line_changed_while_somebody_adds_one_is_no_conflict() {
+        let (mut h, mut rx, note, ada, _bob) = a_note();
+        h.world.set_attr(note, "GUEST_ADD", "yes", ada).unwrap();
+        // Ada's window was drawn on "eggs\nmilk". Bob adds a line, and Ada
+        // changes the one she was on: both happen.
+        on_note(&mut h, 11, note, "add", "bread", None, "");
+        on_note(&mut h, 10, note, "set", "oat milk", Some(1), "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\noat milk\nbread"));
+
+        // Enter in the middle of a line splits it.
+        on_note(&mut h, 10, note, "set", "oat\nmilk", Some(1), "oat milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\noat\nmilk\nbread"));
+
+        // Deleting one, by right-click.
+        on_note(&mut h, 10, note, "delete", "", Some(1), "oat");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk\nbread"));
+
+        // A line somebody else changed meanwhile is not written over unseen.
+        let _ = frames(&mut rx);
+        h.world.set_attr(note, "TEXT", "eggs\nsoy milk\nbread", ada).unwrap();
+        on_note(&mut h, 10, note, "set", "butter", Some(1), "milk");
+        on_note(&mut h, 10, note, "delete", "", Some(1), "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nsoy milk\nbread"));
+        let refused = notes_to(&frames(&mut rx), 10);
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(refused.iter().all(|e| e["note"]["source"] == "eggs\nsoy milk\nbread"));
+    }
+
+    #[test]
+    fn a_new_note_starts_empty_rather_than_with_the_description_everything_is_given() {
+        let (mut h, _rx, note, ada, _bob) = a_note();
+        h.world.set_attr(note, "TEXT", "", ada).unwrap();
+        h.world.set_attr(note, "GUEST_ADD", "yes", ada).unwrap();
+        let view = crate::net::notes::note_of(&h.world, ada, note);
+        assert!(view.lines.is_empty(), "{view:?}");
+        assert_eq!(view.source, "");
+        on_note(&mut h, 11, note, "add", "jam", None, "");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("jam"));
+
+        // A description somebody actually wrote is still what a note shows
+        // until anything is written on it, as it was before notes could be
+        // written in.
+        h.world.set_attr(note, "TEXT", "", ada).unwrap();
+        h.world.set_attr(note, "DESC", "Buy the usual.", ada).unwrap();
+        assert_eq!(crate::net::notes::note_of(&h.world, ada, note).source, "Buy the usual.");
+    }
+
+    #[test]
+    fn lines_are_joined_and_the_boxes_turned_on_from_the_window() {
+        let (mut h, mut rx, note, ada, _bob) = a_note();
+        // Backspace at the start of "milk": it joins "eggs".
+        on_note_joining(&mut h, 10, note, "join", "eggs milk", Some(0), "eggs", "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs milk"));
+
+        // The title bar's toggle: Ada may, Bob may not.
+        let _ = frames(&mut rx);
+        on_note(&mut h, 11, note, "checkmarks", "yes", None, "");
+        assert_eq!(h.world.attr_value(note, "CHECKMARKS"), Some("no"));
+        assert_eq!(dialogs(&frames(&mut rx), 11), ["You do not control Shopping."]);
+        on_note(&mut h, 10, note, "checkmarks", "yes", None, "");
+        assert_eq!(h.world.attr_value(note, "CHECKMARKS"), Some("yes"));
+        // And every window open on it is redrawn with its boxes.
+        let sent = frames(&mut rx);
+        assert_eq!(notes_to(&sent, 11)[0]["note"]["checkmarks"], true);
+        assert_eq!(notes_to(&sent, 10)[0]["note"]["checkmarks"], true);
+
+        // Bob may not join lines either.
+        h.world.set_attr(note, "TEXT", "eggs\nmilk", ada).unwrap();
+        on_note_joining(&mut h, 11, note, "join", "eggsmilk", Some(0), "eggs", "milk");
+        assert_eq!(h.world.attr_value(note, "TEXT"), Some("eggs\nmilk"));
+    }
+
+    #[test]
+    fn a_note_window_says_what_its_viewer_may_do_with_it() {
+        let (mut h, _rx, note, ada, bob) = a_note();
+        h.world.set_attr(note, "CHECKMARKS", "yes", ada).unwrap();
+        let hers = h.double_clicked(ada, note).expect("Ada's window");
+        assert_eq!(hers["view"], "note");
+        assert_eq!(hers["note"]["may_edit"], true);
+        assert_eq!(hers["note"]["checkmarks"], true);
+        assert_eq!(hers["note"]["lines"].as_array().map(Vec::len), Some(2));
+        let his = h.double_clicked(bob, note).expect("Bob's window");
+        assert_eq!((his["note"]["may_edit"].as_bool(), his["note"]["may_add"].as_bool()), (Some(false), Some(false)));
+    }
+
+    // ---- Copies from YouTube ----
+
+    /// A media player Ada owns, Ada and God beside it with browsers open, and
+    /// a downloader whose requests come to the test rather than to yt-dlp.
+    ///
+    /// The scratch directory is handed back to be kept alive: the blob store
+    /// a copy is kept in lives inside it.
+    #[allow(clippy::type_complexity)]
+    fn a_player_to_copy_into(
+        limit: usize,
+    ) -> (
+        Hub,
+        mpsc::UnboundedReceiver<ToGate>,
+        Dbref,
+        Dbref,
+        mpsc::Receiver<crate::download::Request>,
+        mpsc::UnboundedSender<crate::download::Answer>,
+        crate::db::blob::scratch::Dir,
+    ) {
+        let (mut h, rx) = wired();
+        let dir = crate::db::blob::scratch::Dir::new();
+        h.world.attach_blobs(dir.blobs());
+        let ada = a_player(&mut h, "Ada");
+        crate::perm::profile::assign(&mut h.world, ada, &["player".to_string()]).unwrap();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        let player = h.world.create(ObjType::Thing, "Jukebox", ada).unwrap();
+        h.world.move_to(player, Dbref::LIMBO).unwrap();
+        h.world.set_attr(player, "VIEW", "media", ada).unwrap();
+        h.world
+            .set_attr(player, "TEXT", "https://www.youtube.com/watch?v=GWOIDN-akrY", ada)
+            .unwrap();
+        let settings = crate::download::Settings {
+            command: "yt-dlp".into(),
+            ..Default::default()
+        };
+        let (downloader, requests, answers) = crate::download::Downloader::new(&settings);
+        h.attach_downloader(downloads::Downloads::new(
+            downloader,
+            crate::download::Keep::Audio,
+            limit,
+        ));
+        h.browser_opened(1, ada, "10.0.0.1", &Config::default());
+        h.browser_opened(2, Dbref::GOD, "10.0.0.2", &Config::default());
+        (h, rx, player, ada, requests, answers, dir)
+    }
+
+    /// Every line of words a connection was sent, however it was sent.
+    fn words_to(frames: &[(u64, Wire)], want: u64) -> Vec<String> {
+        frames
+            .iter()
+            .filter(|(session, _)| *session == want)
+            .filter_map(|(_, wire)| match wire {
+                Wire::Text(line) => Some(line.clone()),
+                Wire::Event(event) if event["type"] == "text" => {
+                    event["text"].as_str().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn a_copy_of(asked: &crate::download::Request, title: &str) -> crate::download::Answer {
+        crate::download::Answer {
+            who: asked.who,
+            player: asked.player,
+            video: asked.video.clone(),
+            keep: asked.keep,
+            result: Ok(crate::download::Copy {
+                title: title.to_string(),
+                content_type: asked.keep.content_type(),
+                bytes: b"\0\0\0\x18ftypM4A \0\0\0\0a recording".to_vec(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_copy_is_asked_for_and_keeps_what_its_player_says() {
+        let (mut h, mut rx, player, ada, mut requests, _answers, _dir) = a_player_to_copy_into(2);
+        let _ = frames(&mut rx);
+        h.run_command_from(ada, &format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64()), 1);
+
+        let asked = requests.try_recv().expect("nothing was asked for");
+        assert_eq!(
+            (asked.who, asked.player, asked.video.as_str(), asked.keep),
+            (ada, player, "GWOIDN-akrY", crate::download::Keep::Audio)
+        );
+        let sent = frames(&mut rx);
+        let said = words_to(&sent, 1).join("\n");
+        assert!(
+            said.contains("Getting the sound of that video from YouTube for Jukebox."),
+            "{said}"
+        );
+        let told: Vec<serde_json::Value> =
+            said_to(&sent, 1).into_iter().filter(|e| e["type"] == "download").collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0]["state"].as_str(), told[0]["video"].as_str()), (Some("going"), Some("GWOIDN-akrY")));
+        assert_eq!(told[0]["dbref"], player.as_i64());
+        // Somebody else's window is not told about Ada's copy.
+        assert!(said_to(&sent, 2).iter().all(|e| e["type"] != "download"));
+
+        // A player that keeps the picture as well says so, and is obeyed.
+        h.world.set_attr(player, "DOWNLOAD", "video", ada).unwrap();
+        h.run_command_from(
+            ada,
+            &format!("@download #{}=https://www.youtube.com/watch?v=dQw4w9WgXcQ", player.as_i64()),
+            1,
+        );
+        let asked = requests.try_recv().expect("the second was not asked for");
+        assert_eq!(asked.keep, crate::download::Keep::Video);
+        let said = words_to(&frames(&mut rx), 1).join("\n");
+        assert!(said.contains("Getting that video from YouTube for Jukebox."), "{said}");
+    }
+
+    #[test]
+    fn asking_with_no_program_named_is_answered() {
+        let (mut h, mut rx) = wired();
+        h.world.move_to(Dbref::GOD, Dbref::LIMBO).unwrap();
+        let player = h.world.create(ObjType::Thing, "Jukebox", Dbref::GOD).unwrap();
+        h.world.move_to(player, Dbref::LIMBO).unwrap();
+        h.world.set_attr(player, "VIEW", "media", Dbref::GOD).unwrap();
+        h.browser_opened(1, Dbref::GOD, "10.0.0.1", &Config::default());
+        let _ = frames(&mut rx);
+        h.run_command_from(
+            Dbref::GOD,
+            &format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64()),
+            1,
+        );
+        let sent = frames(&mut rx);
+        let said = words_to(&sent, 1).join("\n");
+        assert!(said.contains("Nobody has told this server how to download from YouTube."), "{said}");
+        let told = said_to(&sent, 1).into_iter().find(|e| e["type"] == "download").expect("the window was not told");
+        assert_eq!(told["state"], "refused");
+    }
+
+    #[test]
+    fn the_same_video_is_not_fetched_twice_while_it_is_on_its_way() {
+        let (mut h, mut rx, player, ada, mut requests, _answers, _dir) = a_player_to_copy_into(5);
+        let line = format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64());
+        h.run_command_from(ada, &line, 1);
+        let _ = frames(&mut rx);
+        // God, pressing the same button in another window.
+        h.run_command_from(Dbref::GOD, &line, 2);
+        assert!(requests.try_recv().is_ok());
+        assert!(requests.try_recv().is_err(), "it was asked for twice");
+        let sent = frames(&mut rx);
+        let said = words_to(&sent, 2).join("\n");
+        assert!(said.contains("A copy of that is already on its way into Jukebox."), "{said}");
+        // Which the window shows as still going, not as a refusal to try again.
+        let told = said_to(&sent, 2).into_iter().find(|e| e["type"] == "download").unwrap();
+        assert_eq!(told["state"], "going");
+    }
+
+    #[test]
+    fn copies_on_their_way_count_against_the_limit() {
+        let (mut h, mut rx, player, ada, mut requests, _answers, _dir) = a_player_to_copy_into(1);
+        h.run_command_from(ada, &format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64()), 1);
+        let _ = frames(&mut rx);
+        h.run_command_from(ada, &format!("@download #{}=https://youtu.be/dQw4w9WgXcQ", player.as_i64()), 1);
+        assert!(requests.try_recv().is_ok());
+        assert!(requests.try_recv().is_err(), "the one on its way was not counted");
+        let said = words_to(&frames(&mut rx), 1).join("\n");
+        assert!(
+            said.contains("You already have 1 sound waiting to be approved or on the way, and 1 at a time is the limit."),
+            "{said}"
+        );
+
+        // God may approve sounds, so God's are approved as they arrive and
+        // nothing of God's is ever waiting.
+        h.run_command_from(Dbref::GOD, &format!("@download #{}=https://youtu.be/dQw4w9WgXcQ", player.as_i64()), 2);
+        assert!(requests.try_recv().is_ok(), "a moderator was held to the limit");
+    }
+
+    #[test]
+    fn a_copy_that_comes_back_is_a_track_everybody_by_the_player_sees() {
+        let (mut h, mut rx, player, ada, mut requests, answers, _dir) = a_player_to_copy_into(2);
+        let line = format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64());
+        h.run_command_from(ada, &line, 1);
+        let asked = requests.try_recv().unwrap();
+        let _ = frames(&mut rx);
+
+        answers.send(a_copy_of(&asked, "Volbeat – Lola Montez")).unwrap();
+        h.run_scripts();
+
+        let track = h
+            .world
+            .get(player)
+            .unwrap()
+            .contents
+            .iter()
+            .copied()
+            .find(|t| h.world.attr_value(*t, "_SND_FROM") == Some("GWOIDN-akrY"))
+            .expect("the copy is not in the player");
+        assert_eq!(h.world.attr_value(track, "_SND_STATE"), Some("pending"));
+        assert_eq!(h.world.attr_value(track, "_SND_TYPE"), Some("audio/mp4"));
+        assert_eq!(h.world.attr_value(track, "_SND_NAME"), Some("Volbeat – Lola Montez"));
+        assert_eq!(h.world.get(track).unwrap().owner, ada);
+
+        // Everybody standing by it sees the new track, with what it is a copy
+        // of — Ada, who asked, and God, who did not.
+        let sent = frames(&mut rx);
+        for session in [1, 2] {
+            let list = said_to(&sent, session)
+                .into_iter()
+                .rev()
+                .find(|e| e["type"] == "sound")
+                .unwrap_or_else(|| panic!("session {session} was not shown the new list"));
+            let tracks = list["tracks"].as_array().unwrap();
+            assert!(
+                tracks.iter().any(|t| t["from"] == "GWOIDN-akrY"
+                    && t["waiting"] == true
+                    && t["name"] == "Volbeat – Lola Montez"),
+                "{tracks:?}"
+            );
+        }
+        let said = words_to(&sent, 1).join("\n");
+        assert!(
+            said.contains("The sound of \"Volbeat – Lola Montez\" is in Jukebox, waiting to be approved."),
+            "{said}"
+        );
+        let told = said_to(&sent, 1).into_iter().find(|e| e["type"] == "download").unwrap();
+        assert_eq!(told["state"], "kept");
+
+        // There is a copy now, so asking again is refused before anything is
+        // fetched.
+        h.run_command_from(ada, &line, 1);
+        assert!(requests.try_recv().is_err(), "a second copy was fetched");
+        let said = words_to(&frames(&mut rx), 1).join("\n");
+        assert!(said.contains("There is already a copy of that in Jukebox."), "{said}");
+    }
+
+    #[test]
+    fn a_moderators_copy_is_ready_to_play_at_once() {
+        let (mut h, mut rx, player, _ada, mut requests, answers, _dir) = a_player_to_copy_into(2);
+        h.run_command_from(Dbref::GOD, &format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64()), 2);
+        let asked = requests.try_recv().unwrap();
+        answers.send(a_copy_of(&asked, "Lola Montez")).unwrap();
+        let _ = frames(&mut rx);
+        h.run_scripts();
+        let track = h.world.get(player).unwrap().contents[0];
+        assert_eq!(h.world.attr_value(track, "_SND_STATE"), Some("approved"));
+        let said = words_to(&frames(&mut rx), 2).join("\n");
+        assert!(said.contains("is in Jukebox, ready to play."), "{said}");
+    }
+
+    #[test]
+    fn a_copy_that_did_not_work_says_why_and_may_be_asked_for_again() {
+        let (mut h, mut rx, player, ada, mut requests, answers, _dir) = a_player_to_copy_into(2);
+        let line = format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64());
+        h.run_command_from(ada, &line, 1);
+        let asked = requests.try_recv().unwrap();
+        answers
+            .send(crate::download::Answer {
+                who: asked.who,
+                player: asked.player,
+                video: asked.video.clone(),
+                keep: asked.keep,
+                result: Err("YouTube would not give a copy: Sign in to confirm you're not a bot".into()),
+            })
+            .unwrap();
+        let _ = frames(&mut rx);
+        h.run_scripts();
+        let sent = frames(&mut rx);
+        let said = words_to(&sent, 1).join("\n");
+        assert!(
+            said.contains("The copy for Jukebox did not work. YouTube would not give a copy: Sign in"),
+            "{said}"
+        );
+        let told = said_to(&sent, 1).into_iter().find(|e| e["type"] == "download").unwrap();
+        assert_eq!(told["state"], "failed");
+        assert!(h.world.get(player).unwrap().contents.is_empty());
+        // No longer on its way, so it can be tried again.
+        h.run_command_from(ada, &line, 1);
+        assert!(requests.try_recv().is_ok(), "a failed copy could not be asked for again");
+    }
+
+    #[test]
+    fn a_copy_that_arrives_after_another_is_thrown_away() {
+        // Two people asked for the same video before either copy existed —
+        // one by the button, one at a terminal while the first was refused —
+        // or the player stopped being theirs while it was coming.
+        let (mut h, mut rx, player, ada, mut requests, answers, _dir) = a_player_to_copy_into(5);
+        h.run_command_from(ada, &format!("@download #{}=https://youtu.be/GWOIDN-akrY", player.as_i64()), 1);
+        let asked = requests.try_recv().unwrap();
+        answers.send(a_copy_of(&asked, "First")).unwrap();
+        answers.send(a_copy_of(&asked, "Second")).unwrap();
+        let _ = frames(&mut rx);
+        h.run_scripts();
+        assert_eq!(h.world.get(player).unwrap().contents.len(), 1, "both were kept");
+        let said = words_to(&frames(&mut rx), 1).join("\n");
+        assert!(
+            said.contains("Jukebox already has a copy of it. The copy of \"Second\" was thrown away."),
+            "{said}"
+        );
+
+        // And one for a player Ada no longer controls.
+        h.run_command_from(ada, &format!("@download #{}=https://youtu.be/dQw4w9WgXcQ", player.as_i64()), 1);
+        let asked = requests.try_recv().unwrap();
+        h.world.set_owner(player, Dbref::GOD).unwrap();
+        answers.send(a_copy_of(&asked, "Third")).unwrap();
+        h.run_scripts();
+        assert_eq!(h.world.get(player).unwrap().contents.len(), 1, "it was kept anyway");
+        let said = words_to(&frames(&mut rx), 1).join("\n");
+        assert!(said.contains("You do not control Jukebox any more."), "{said}");
+    }
+
+    #[test]
+    fn opening_a_player_tells_only_the_one_who_opened_it_whether_they_may_add_to_it() {
+        let (mut h, mut rx, player, _ada, _requests, _answers, _dir) = a_player_to_copy_into(2);
+        let bob = a_player(&mut h, "Bob");
+        crate::perm::profile::assign(&mut h.world, bob, &["player".to_string()]).unwrap();
+        h.browser_opened(3, bob, "10.0.0.3", &Config::default());
+        let _ = frames(&mut rx);
+
+        for session in [1, 3] {
+            control(&mut h, session, player, "ask");
+        }
+        let sent = frames(&mut rx);
+        let rights = |session: u64| -> Vec<serde_json::Value> {
+            said_to(&sent, session)
+                .into_iter()
+                .filter(|e| e["type"] == "sound_rights")
+                .collect()
+        };
+        // Ada owns it; Bob is only standing there.
+        assert_eq!(rights(1).len(), 1, "{:?}", rights(1));
+        assert_eq!(rights(1)[0]["may_add"], true);
+        assert_eq!(rights(1)[0]["dbref"], player.as_i64());
+        assert_eq!(rights(3).len(), 1, "{:?}", rights(3));
+        assert_eq!(rights(3)[0]["may_add"], false);
+        // God asked for nothing, and is told nothing about anybody's rights.
+        assert!(rights(2).is_empty());
+    }
+
+    #[test]
+    fn a_link_with_a_copy_plays_the_copy() {
+        // Reported: the copy arrived, and pressing play did nothing. The room
+        // was still on the link, and play carried on with the link, which
+        // YouTube refused again.
+        let (mut h, mut rx, player, ada, _requests, _answers, _dir) = a_player_to_copy_into(5);
+        h.world
+            .set_attr(
+                player,
+                "TEXT",
+                "https://www.youtube.com/watch?v=GWOIDN-akrY\nhttps://example.org/after.mp3",
+                ada,
+            )
+            .unwrap();
+        let copy = h.world.create(ObjType::Thing, "Lola Montez", ada).unwrap();
+        h.world.move_to(copy, player).unwrap();
+        for (attribute, value) in [
+            ("_SND_FULL", "a".repeat(64)),
+            ("_SND_STATE", "pending".to_string()),
+            ("_SND_BY", ada.to_string()),
+            ("_SND_TYPE", "video/mp4".to_string()),
+            ("_SND_FROM", "GWOIDN-akrY".to_string()),
+        ] {
+            h.world.set_attr_internal(copy, attribute, value).unwrap();
+        }
+        let play = |h: &mut Hub, track: Option<usize>, action: &str| {
+            h.act(
+                1,
+                crate::net::ws::ClientMessage::Sound {
+                    dbref: player.as_i64(),
+                    action: action.to_string(),
+                    at: 0.0,
+                    track,
+                },
+            );
+            h.playing.get(&Dbref::LIMBO).map(|s| s.state.track)
+        };
+        // The link, its copy, and the line after: [0, 1, 2].
+        // Waiting, so the link is what plays: there is nothing else to play.
+        assert_eq!(play(&mut h, None, "play"), Some(0));
+
+        h.world.set_attr_internal(copy, "_SND_STATE", "approved").unwrap();
+        // The room is still on the link, from before. Play is the copy.
+        assert_eq!(play(&mut h, None, "play"), Some(1), "play went back to the link");
+        let sent = frames(&mut rx);
+        let told = said_to(&sent, 1)
+            .into_iter()
+            .rev()
+            .find(|e| e["type"] == "sound")
+            .expect("the window was not told");
+        assert_eq!((told["track"].as_u64(), told["playing"].as_bool()), (Some(1), Some(true)));
+        assert_eq!(told["tracks"][0]["copy"], 1, "{told}");
+
+        // When it finishes, the line after the link is next.
+        assert_eq!(play(&mut h, Some(1), "ended"), Some(2));
+        // Picking the link itself picks its copy.
+        assert_eq!(play(&mut h, Some(0), "play"), Some(1));
+        // And stepping back from the line after lands on the copy, not on the
+        // link YouTube refuses.
+        assert_eq!(play(&mut h, Some(2), "play"), Some(2));
+        assert_eq!(play(&mut h, None, "prev"), Some(1));
+    }
+
+    #[test]
+    fn a_track_coming_or_going_keeps_the_room_on_the_song_it_was_playing() {
+        // The room remembers a position in the list, and the list is ordered
+        // by number. A track before the one playing that is rejected moves
+        // every position after it, and the room would carry on from a song
+        // nobody chose.
+        let (mut h, mut rx, player, ada, _requests, _answers, _dir) = a_player_to_copy_into(5);
+        let mut tracks = Vec::new();
+        for (name, state) in [("Early", "pending"), ("Playing", "approved")] {
+            let track = h.world.create(ObjType::Thing, name, ada).unwrap();
+            h.world.move_to(track, player).unwrap();
+            for (attribute, value) in [
+                ("_SND_FULL", "a".repeat(64)),
+                ("_SND_STATE", state.to_string()),
+                ("_SND_BY", ada.to_string()),
+                ("_SND_TYPE", "audio/mpeg".to_string()),
+            ] {
+                h.world.set_attr_internal(track, attribute, value).unwrap();
+            }
+            tracks.push(track);
+        }
+        // The link, Early, Playing.
+        h.act(
+            1,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: player.as_i64(),
+                action: "play".to_string(),
+                at: 0.0,
+                track: Some(2),
+            },
+        );
+        assert_eq!(h.playing.get(&Dbref::LIMBO).map(|s| s.state.track), Some(2));
+        let _ = frames(&mut rx);
+
+        let queue = h
+            .world
+            .iter()
+            .find(|o| o.attr_value("_TOOL").unwrap_or_default() == "sound-approval")
+            .unwrap()
+            .id;
+        h.act(
+            2,
+            crate::net::ws::ClientMessage::Sound {
+                dbref: queue.as_i64(),
+                action: "reject".to_string(),
+                at: 0.0,
+                track: Some(0),
+            },
+        );
+        assert!(!h.world.exists(tracks[0]));
+        let held = h.playing.get(&Dbref::LIMBO).expect("the room stopped").state;
+        assert_eq!(held.track, 1, "the room moved off the song it was playing");
+        assert!(!held.paused);
+        // And the room was shown the shorter list, still on the same song.
+        let sent = frames(&mut rx);
+        let list = said_to(&sent, 1)
+            .into_iter()
+            .rev()
+            .find(|e| e["type"] == "sound" && e["dbref"] == player.as_i64())
+            .expect("the window was not shown the list without it");
+        assert_eq!(list["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(list["track"], 1);
+        assert_eq!(list["playing"], true);
+    }
+
     // ---- Scripts answering events ----
 
     /// Everything sent to one player, by draining the wire to the gate.
@@ -12293,6 +17508,96 @@ mod tests {
         h.attach_gate(tx);
         h.attach(session);
         (h, rx, session)
+    }
+
+    #[test]
+    fn a_typed_word_wakes_the_ticker_and_a_runaway_does_not() {
+        use futures_util::FutureExt;
+        let (mut h, mut rx, _) = listening();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        h.attach_script_waker(Arc::clone(&wake));
+        let puck = h.world.create(ObjType::Thing, "Puck", Dbref::GOD).unwrap();
+        h.world.move_to(puck, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr(
+                puck,
+                "SCRIPT",
+                "on command_frob rest\n repeat\n  put 1 into x\n end repeat\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        // A person acted: the ticker is left a nudge, so the handler runs now
+        // rather than up to a whole interval from now.
+        h.run_command(Dbref::GOD, "frob");
+        assert!(
+            wake.notified().now_or_never().is_some(),
+            "the typed word left no nudge"
+        );
+
+        // Work the scripts make for themselves never nudges: a runaway that
+        // is deferred tick after tick proceeds at the interval's own pace.
+        h.run_scripts();
+        h.run_scripts();
+        assert!(
+            wake.notified().now_or_never().is_none(),
+            "script-made work nudged the ticker"
+        );
+        let _ = heard(&mut h, Dbref::GOD, &mut rx);
+    }
+
+    #[test]
+    fn a_send_chain_finishes_in_one_run() {
+        // Click, move, draw: a game is a chain of handlers starting handlers,
+        // and each link used to cost a whole tick. The chain is followed to
+        // its end now — one typed command, one run, the answer heard.
+        let (mut h, mut rx, _) = listening();
+        // On a thing in the room: a typed word is offered to what is standing
+        // here, not to the room itself.
+        let puck = h.world.create(ObjType::Thing, "Puck", Dbref::GOD).unwrap();
+        h.world.move_to(puck, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr(
+                puck,
+                "SCRIPT",
+                "on command_ping rest\n send \"pong\" to me\nend\n\n\
+                 on pong\n send \"dong\" to me\nend\n\n\
+                 on dong\n say \"heard at the third link\"\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+        h.run_command(Dbref::GOD, "ping");
+        h.run_scripts();
+        let said = heard(&mut h, Dbref::GOD, &mut rx).join("\n");
+        assert!(said.contains("heard at the third link"), "{said}");
+    }
+
+    #[test]
+    fn a_send_ping_pong_cannot_hold_the_world() {
+        // Two handlers sending to each other forever. The chain loop must
+        // hand back the world after one bounded run, with the leftovers still
+        // spawned so the next tick carries on — a runaway, not a hang.
+        let (mut h, mut rx, _) = listening();
+        let puck = h.world.create(ObjType::Thing, "Puck", Dbref::GOD).unwrap();
+        h.world.move_to(puck, Dbref::LIMBO).unwrap();
+        h.world
+            .set_attr(
+                puck,
+                "SCRIPT",
+                "on command_rally rest\n send \"volley\" to me\nend\n\n\
+                 on volley\n send \"volley\" to me\nend",
+                Dbref::GOD,
+            )
+            .unwrap();
+        h.run_command(Dbref::GOD, "rally");
+        h.run_scripts();
+        assert!(!h.scheduler.is_empty(), "the rally ended, which a rally cannot");
+        // And again: still bounded, still alive, still killable.
+        h.run_scripts();
+        assert!(!h.scheduler.is_empty());
+        let stopped = h.scheduler.kill_for(puck);
+        assert!(stopped > 0, "nothing left to kill");
+        let _ = heard(&mut h, Dbref::GOD, &mut rx);
     }
 
     #[test]
@@ -12398,11 +17703,15 @@ mod tests {
         // The case that matters: a script nobody can stop is a script that
         // owns the world.
         let (mut h, mut rx, _) = listening();
+        // A quiet loop on purpose. A noisy one no longer lives long enough
+        // to be caught: since the tick became work-conserving it says its
+        // five hundred allowed lines within the first tick and is stopped for
+        // flooding before anybody needs @kill.
         h.world
             .set_attr(
                 Dbref::LIMBO,
                 "SCRIPT",
-                "on say_heard\n repeat\n  say \"forever\"\n end repeat\nend",
+                "on say_heard\n repeat\n  put 1 into x\n end repeat\nend",
                 Dbref::GOD,
             )
             .unwrap();
@@ -12712,6 +18021,9 @@ mod tests {
             read_available(&mut s).await;
             // Held open, so they stay connected and count as people present.
             holding.push(s);
+            // And the page kept answering, as a browser does by itself: a
+            // socket silent for long enough is taken for a dead one.
+            ws.drain().await;
         }
         ws.drain().await;
 
@@ -12761,6 +18073,7 @@ mod tests {
             names(bars.last().unwrap()),
             [
                 "Admin",
+                "Calendar",
                 "Logout",
                 "Messages",
                 "News",
@@ -12786,6 +18099,7 @@ mod tests {
             names,
             vec![
                 "Admin",
+                "Calendar",
                 "Help",
                 "Logout",
                 "Messages",

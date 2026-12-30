@@ -126,6 +126,28 @@ pub fn dumps_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Delete all but the newest `keep` dumps, with their manifests. `keep` of 0
+/// keeps every one. Returns how many went.
+///
+/// Safe for winding back: a moment older than every dump kept is reached from
+/// the earliest one left, by undoing changes, since every change carries what
+/// it replaced. What goes is speed, not reach.
+pub fn prune(dir: &Path, keep: usize) -> usize {
+    if keep == 0 {
+        return 0;
+    }
+    let dumps = dumps_in(dir);
+    let excess = dumps.len().saturating_sub(keep);
+    let mut removed = 0;
+    for dump in &dumps[..excess] {
+        if std::fs::remove_file(dump).is_ok() {
+            removed += 1;
+            let _ = std::fs::remove_file(manifest_path(dump));
+        }
+    }
+    removed
+}
+
 /// The most recent dump, by the sequence number in its manifest.
 ///
 /// By LSN rather than by name, because the name carries a wall-clock date and
@@ -297,6 +319,26 @@ pub fn read(path: &Path) -> Result<(World, Header)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pruning_keeps_the_newest_and_their_manifests() {
+        let dir = std::env::temp_dir().join(format!("gom-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=5 {
+            let dump = dir.join(format!("snapshot-2026010{day}T000000-lsn{day}.{}", super::EXTENSION));
+            std::fs::write(&dump, b"x").unwrap();
+            std::fs::write(super::manifest_path(&dump), b"{}").unwrap();
+        }
+        assert_eq!(super::prune(&dir, 0), 0, "0 keeps them all");
+        assert_eq!(super::prune(&dir, 2), 3);
+        let left = super::dumps_in(&dir);
+        assert_eq!(left.len(), 2);
+        assert!(left[0].to_string_lossy().contains("20260104"), "{left:?}");
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(files, 4, "a manifest was left behind or taken with the wrong dump");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use crate::db::bootstrap::bootstrap;
     use crate::db::grid::{self, Direction};

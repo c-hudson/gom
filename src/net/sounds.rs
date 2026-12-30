@@ -33,6 +33,7 @@ fn content_type_of(named: &str) -> &'static str {
         "audio/ogg" => "audio/ogg",
         "audio/wav" => "audio/wav",
         "audio/flac" => "audio/flac",
+        "audio/mp4" => "audio/mp4",
         "video/mp4" => "video/mp4",
         "video/webm" => "video/webm",
         "video/ogg" => "video/ogg",
@@ -199,6 +200,8 @@ mod tests {
         // the way pictures do — so the one thing that must not happen is this
         // server naming them something a browser will treat as markup.
         assert_eq!(content_type_of("audio/ogg"), "audio/ogg");
+        // An M4A, which was served as an MP3 and played as nothing.
+        assert_eq!(content_type_of("audio/mp4"), "audio/mp4");
         assert_eq!(content_type_of("text/html"), "audio/mpeg");
         assert_eq!(content_type_of("image/svg+xml"), "audio/mpeg");
         assert_eq!(content_type_of(""), "audio/mpeg");

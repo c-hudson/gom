@@ -110,6 +110,7 @@ pub fn bootstrap(
 
     let generated = match god_password {
         Some(p) => {
+            password::long_enough(p, password::MIN_LENGTH)?;
             password::set_password(world, god, p)?;
             None
         }
@@ -182,6 +183,13 @@ fn refresh(world: &mut World, id: Dbref, write: fn(&mut World, Dbref)) -> bool {
     let stamped = world.attr_value(id, TOOL_STAMP).unwrap_or_default().to_string();
     let ours = stamped.is_empty() || stamped == fingerprint(&script);
     if !ours {
+        // Said, because it looks exactly like the new binary not having been
+        // loaded: everything else changed, and this did not.
+        tracing::warn!(
+            tool = %world.get(id).map(|o| o.name.clone()).unwrap_or_default(),
+            "not brought up to date: its script has been changed on this server, \
+             so this build's version of it was left out"
+        );
         return false;
     }
     write(world, id);
@@ -280,12 +288,6 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         return 0;
     }
 
-    let existing = |world: &World, tool: &str| -> Option<Dbref> {
-        world
-            .iter()
-            .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == tool)
-            .map(|o| o.id)
-    };
 
     let mut added = 0;
     let admin = match existing(world, "admin") {
@@ -358,6 +360,26 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
 
     // Not in the master room: a game is somewhere you go, not something on
     // everybody's desktop. Room 2 is where people arrive.
+    // A whiteboard in Limbo, beside the games: anybody standing there draws
+    // on it, and anybody can make another with `@set thing/VIEW=board`.
+    match existing(world, "whiteboard") {
+        Some(id) => {
+            if refresh(world, id, write_whiteboard) {
+                tracing::info!("the Whiteboard has been brought up to date");
+            }
+        }
+        None => {
+            if world.exists(Dbref::LIMBO)
+                && let Ok(id) = world.create(ObjType::Thing, "Whiteboard", god)
+            {
+                added += 1;
+                world.move_to(id, Dbref::LIMBO).expect("room 2 exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "whiteboard");
+                write_whiteboard(world, id);
+            }
+        }
+    }
+
     match existing(world, "connect-four") {
         Some(id) => {
             if refresh(world, id, write_connect_four) {
@@ -382,6 +404,36 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
     // whatever they made to keep such things in — a folder called Apps, say —
     // and a calculator that appeared in the lobby instead would be a thing they
     // had to put away again. The two belong together, so one follows the other.
+    // Chess, beside Connect Four for the same reason the Calculator is. A copy
+    // somebody installed by hand — uploaded to a server before it shipped
+    // one — is recognised by the marker its script opens with and made the
+    // seeder's own, rather than being given a twin.
+    let chess = match existing(world, "chess") {
+        Some(id) => Some(id),
+        None => adopt(world, "chess", CHESS_MARKER),
+    };
+    match chess {
+        Some(id) => {
+            if refresh(world, id, write_chess) {
+                tracing::info!("Chess has been brought up to date");
+            }
+        }
+        None => {
+            let beside = existing(world, "connect-four")
+                .and_then(|game| world.get(game).map(|o| o.location))
+                .filter(|where_| world.exists(*where_))
+                .unwrap_or(Dbref::LIMBO);
+            if world.exists(beside)
+                && let Ok(id) = world.create(ObjType::Thing, "Chess", god)
+            {
+                added += 1;
+                world.move_to(id, beside).expect("somewhere to put it");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "chess");
+                write_chess(world, id);
+            }
+        }
+    }
+
     match existing(world, "calculator") {
         Some(id) => {
             if refresh(world, id, write_calculator) {
@@ -464,6 +516,25 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    // The Calendar, beside News: everybody's events, and each person's own.
+    // Locked the same way, so that admins may post to everybody's.
+    match existing(world, crate::db::calendar::TOOL) {
+        Some(id) => {
+            if refresh(world, id, write_calendar) {
+                tracing::info!("the Calendar has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Calendar", god) {
+                added += 1;
+                world.move_to(id, master).expect("the master room exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, crate::db::calendar::TOOL);
+                let _ = world.set_lock(id, "RECEIVELOCK", Some("profile^admin".into()), god);
+                write_calendar(world, id);
+            }
+        }
+    }
+
     // The bell, on everybody's bar: what is waiting for each person — letters
     // and news — counted on its icon and listed when it is clicked.
     match existing(world, NOTIFICATIONS) {
@@ -542,6 +613,38 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    match existing(world, "server-settings") {
+        Some(id) => {
+            if refresh(world, id, write_server_settings) {
+                tracing::info!("the Server Settings tool has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Server Settings", god) {
+                added += 1;
+                world.move_to(id, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "server-settings");
+                write_server_settings(world, id);
+            }
+        }
+    }
+
+    match existing(world, "bans") {
+        Some(id) => {
+            if refresh(world, id, write_bans) {
+                tracing::info!("the Bans tool has been brought up to date");
+            }
+        }
+        None => {
+            if let Ok(id) = world.create(ObjType::Thing, "Bans", god) {
+                added += 1;
+                world.move_to(id, admin).expect("the Admin object exists");
+                let _ = world.set_attr_internal(id, TOOL_ATTR, "bans");
+                write_bans(world, id);
+            }
+        }
+    }
+
     match existing(world, "profile-folder") {
         Some(id) => {
             if refresh(world, id, write_profile_folder) {
@@ -578,7 +681,88 @@ pub fn seed_admin_tools(world: &mut World) -> usize {
         }
     }
 
+    dress_tools(world);
     added
+}
+
+/// A tool somebody installed by hand, recognised by the marker its script
+/// opens with, and made the seeder's own: `_TOOL` set, the stamp left empty,
+/// so `refresh` brings it up to date once and stamps it. From then on the
+/// ordinary rule holds — a copy somebody edits is theirs.
+fn adopt(world: &mut World, tool: &str, marker: &str) -> Option<Dbref> {
+    let found = world
+        .iter()
+        .find(|o| {
+            o.otype == ObjType::Thing
+                && o.attr_value(TOOL_ATTR).unwrap_or_default().is_empty()
+                && o.attr_value("SCRIPT").unwrap_or_default().trim_start().starts_with(marker)
+        })
+        .map(|o| o.id)?;
+    let _ = world.set_attr_internal(found, TOOL_ATTR, tool);
+    tracing::info!(%found, tool, "adopted a copy somebody had installed by hand");
+    Some(found)
+}
+
+/// The seeded tool marked this way, if the world has one.
+fn existing(world: &World, tool: &str) -> Option<Dbref> {
+    world
+        .iter()
+        .find(|o| o.attr_value(TOOL_ATTR).unwrap_or_default() == tool)
+        .map(|o| o.id)
+}
+
+/// The picture each seeded tool wears, from `web/assets/icons`. See the
+/// CREDITS file there for where they came from.
+const TOOL_ICONS: &[(&str, &str)] = &[
+    ("admin", "admin.svg"),
+    ("logout", "logout.svg"),
+    ("picture-editor", "picture-editor.svg"),
+    ("script-editor", "script-editor.svg"),
+    ("who", "who.svg"),
+    ("explorer", "explorer.svg"),
+    ("gallery", "gallery.svg"),
+    ("sound-player", "media-player.svg"),
+    ("sound-approval", "media-approval.svg"),
+    ("messages", "messages.svg"),
+    (crate::db::news::TOOL, "news.svg"),
+    (crate::db::calendar::TOOL, "calendar.svg"),
+    ("whiteboard", "whiteboard.svg"),
+    (NOTIFICATIONS, "bell.svg"),
+    ("doom", "doom.svg"),
+    ("profiles", "profiles.svg"),
+    ("profile-folder", "all-profiles.svg"),
+    ("server-settings", "server-settings.svg"),
+    ("bans", "bans.svg"),
+    ("calculator", "calculator.svg"),
+    ("connect-four", "connect-four.svg"),
+    ("chess", "chess.svg"),
+];
+
+/// Where the server keeps the icons it ships.
+pub(crate) const SHIPPED_ICONS: &str = "/assets/icons/";
+
+/// Give every seeded tool its icon, on every start — and never over one
+/// somebody chose.
+///
+/// Apart from the script, because an icon is not the script: a tool whose
+/// owner has rewritten what it does is still worth a picture, and one whose
+/// owner has given it a picture keeps it. An `ICON` that is empty or one of
+/// ours is ours to set; anything else is somebody's, and is left alone. An
+/// uploaded `PICTURE` is somebody's too, and shows instead of ours — `ICON`
+/// would otherwise win over it, since an icon is what a picture is for.
+fn dress_tools(world: &mut World) {
+    for (tool, file) in TOOL_ICONS {
+        let Some(id) = existing(world, tool) else { continue };
+        let icon = world.attr_value(id, "ICON").unwrap_or_default().trim().to_string();
+        if !icon.is_empty() && !icon.starts_with(SHIPPED_ICONS) {
+            continue;
+        }
+        let pictured = !world.attr_value(id, "PICTURE").unwrap_or_default().trim().is_empty();
+        let wanted = if pictured { String::new() } else { format!("{SHIPPED_ICONS}{file}") };
+        if icon != wanted {
+            let _ = world.set_attr_internal(id, "ICON", &wanted);
+        }
+    }
 }
 
 /// The gallery script as first shipped, when it glued a "d" onto the button's
@@ -914,7 +1098,6 @@ fn write_notifications(world: &mut World, id: Dbref) {
          not seen. The number on it is how many. Click it to see them.",
     );
     let _ = world.set_attr_internal(id, "VIEW", "notifications");
-    let _ = world.set_attr_internal(id, "ICON", "/assets/icons/bell.svg");
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "");
     stamp_script(world, id, "");
 }
@@ -932,8 +1115,39 @@ fn write_news(world: &mut World, id: Dbref) {
          terminal, @news does the same. Who may post is its receive lock.",
     );
     let _ = world.set_attr_internal(id, "VIEW", "folder");
-    let _ = world.set_attr_internal(id, "ICON", "/assets/icons/news.svg");
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@news");
+    stamp_script(world, id, "");
+}
+
+/// The Whiteboard: a canvas everybody in the room draws on together.
+fn write_whiteboard(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "A board everybody in the room draws on together, and sees drawn on \
+         as it happens, freehand or in straight lines. Anyone standing here \
+         may draw, or erase the whole board, unless it is locked for use; \
+         whoever may change it may save the drawing as its picture. Any \
+         thing becomes one with VIEW=board.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "board");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "");
+    stamp_script(world, id, "");
+}
+
+/// The Calendar: everybody's events and your own, with reminders.
+fn write_calendar(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Everybody's calendar and your own. An event is announced when it is \
+         put on everybody's, reminded of before it starts, and counted on the \
+         bell while it is due. Say whether you are going to one of everybody's. \
+         From a terminal, @calendar does the same. Who may post to everybody's \
+         is its receive lock.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "calendar");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", "@calendar");
     stamp_script(world, id, "");
 }
 
@@ -973,6 +1187,40 @@ fn write_profiles(world: &mut World, id: Dbref) {
     );
     let _ = world.set_attr_internal(id, "VIEW", "profiles");
     let _ = world.set_attr_internal(id, "VISIBLE_TO", "@profile");
+    stamp_script(world, id, "");
+}
+
+/// Server Settings: everything that controls how the server works, changed
+/// from inside the game. God's alone — hidden from everybody else, admins
+/// included, and refused to them if they find a way to ask. See
+/// [`crate::settings`].
+fn write_server_settings(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "How the server works: logins, limits, timeouts, the programs it runs. \
+         Double-click to open, change what you need, Review to see exactly what \
+         will change, then Save. Only God can see this. @config does the same \
+         from a terminal.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "settings");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", crate::net::view::GOD_ONLY);
+    stamp_script(world, id, "");
+}
+
+/// Bans: the addresses turned away for probing, with a way to let one back
+/// in. God's alone, like Server Settings, and for the same reason: who may
+/// reach the server is nobody else's lever. See [`crate::net::guard`].
+fn write_bans(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "Addresses banned for probing the server, how long each has left, and \
+         what request earned it. Tick the ones banned in error and press \
+         Pardon. Only God can see this. From a terminal, @bans does the same.",
+    );
+    let _ = world.set_attr_internal(id, "VIEW", "bans");
+    let _ = world.set_attr_internal(id, "VISIBLE_TO", crate::net::view::GOD_ONLY);
     stamp_script(world, id, "");
 }
 
@@ -1299,6 +1547,40 @@ end command_calc
 /// One attribute rather than eight rows because GOMTalk has no way to name an
 /// attribute from a variable — `the R4 of me` is fixed when the script is
 /// read, so a loop over rows could not reach them.
+/// Chess, for two, with every rule of the game. See `scripts/chess.gom`.
+pub const CHESS: &str = include_str!("scripts/chess.gom");
+/// What the first line of the chess script says, which is how a copy of it
+/// installed by hand is known for what it is.
+pub const CHESS_MARKER: &str = "-- gom:chess";
+
+fn write_chess(world: &mut World, id: Dbref) {
+    let _ = world.set_attr_internal(
+        id,
+        "DESC",
+        "A game of chess for two, with all the rules. Double-click it, pick \
+         somebody who is here, and they get to accept or decline; whoever \
+         challenges plays white. In the window one click picks up a piece and \
+         shows where it may go, a second puts it down. Double-click while a \
+         game is on to watch it. From a terminal: CHESS <name>, CHESS ACCEPT, \
+         CHESS MOVE e2e4, and CHESS HELP for the rest.",
+    );
+    let _ = world.set_attr_internal(id, "STATE", "idle");
+    // A clean slate, every attribute the game keeps: a tool brought up to date
+    // — or a copy adopted after a game was played on it by hand — must not be
+    // left showing a board from a game that is over. STATE alone was not
+    // enough; the board and the names of who played lingered, and opening it
+    // drew that dead position.
+    for attr in [
+        "OFFERW", "OFFERB", "HOWW", "HOWB", "PLAYW", "PLAYB", "MODEW", "MODEB", "WATCH", "BOARD",
+        "CASTLE", "EP", "HALF", "MOVENO", "SEL", "LEGAL", "LAST", "HIST", "MSG", "RESULT", "CHECK",
+        "PROMO", "DRAWBY", "CONFIRM",
+    ] {
+        let _ = world.set_attr_internal(id, attr, "");
+    }
+    let _ = world.set_attr_internal(id, "ASKED", "0");
+    stamp_script(world, id, CHESS);
+}
+
 fn write_connect_four(world: &mut World, id: Dbref) {
     let _ = world.set_attr_internal(
         id,
@@ -1752,13 +2034,16 @@ on draw
       end if
     end if
     if showit is 1 then
-      put "Connect Four:" && the MSG of me into heading
-      if the STATE of me is "playing" and who is mover then
-        put "Connect Four: your turn" into heading
-      end if
-      new panel heading
+      -- The title says what this is and nothing more. Who is playing and
+      -- whose turn it is go under the board, where there is room for them:
+      -- in the title they were cut short to fit the bar.
+      new panel "Connect Four"
       arrange "thumbnails"
       columns 8
+      -- The columns' numbers along the bottom, so "play 4" can be found on
+      -- the board. Nothing down the side: a piece falls to where it falls,
+      -- and the rows are never named.
+      across "1 2 3 4 5 6 7 8"
       choose "none"
       -- A board rather than a grid of boxes: round pieces on a yellow ground,
       -- with the empty squares showing through as holes. `ground` colours the
@@ -1788,6 +2073,21 @@ on draw
       repeat with i = 1 to words(win)
         highlight number(word(i, win))
       end repeat
+      -- In the window's colours rather than the letters the words use.
+      status "Red:" && name(po) && " ·  Blue:" && name(px)
+      if the STATE of me is "playing" then
+        if who is mover then
+          status "Your turn."
+        else
+          if turn is "O" then
+            status name(mover) && "(red) to play."
+          else
+            status name(mover) && "(blue) to play."
+          end if
+        end if
+      else
+        status the MSG of me
+      end if
       -- There is always a way to start another one. A finished board with no
       -- button on it is a window somebody has to close and come back to.
       if the STATE of me is "playing" then
@@ -1964,6 +2264,46 @@ end panel_open
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn every_seeded_tool_wears_an_icon_the_server_ships() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        for (tool, _) in TOOL_ICONS {
+            let id = existing(&w, tool).unwrap_or_else(|| panic!("no {tool}"));
+            let icon = w.attr_value(id, "ICON").unwrap_or_default();
+            assert!(icon.starts_with(SHIPPED_ICONS), "{tool} has no icon: {icon:?}");
+            let file = web.join(icon.trim_start_matches('/'));
+            assert!(file.is_file(), "{tool}'s icon {icon} is not in web/");
+        }
+        // And every tool there is, apart from Trash, which is a character.
+        let bare: Vec<String> = w
+            .iter()
+            .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|t| !t.is_empty() && t != "trash"))
+            .filter(|o| o.attr_value("ICON").unwrap_or_default().is_empty())
+            .map(|o| o.name.clone())
+            .collect();
+        assert!(bare.is_empty(), "seeded with no icon: {bare:?}");
+    }
+
+    #[test]
+    fn an_icon_or_picture_somebody_chose_is_left_alone() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let doom = existing(&w, "doom").unwrap();
+        let calc = existing(&w, "calculator").unwrap();
+        w.set_attr_internal(doom, "ICON", "https://example.org/mine.png").unwrap();
+        w.set_attr_internal(calc, "PICTURE", "/picture/10").unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(doom, "ICON"), Some("https://example.org/mine.png"));
+        // Ours is taken off, so the uploaded picture is what shows.
+        assert_eq!(w.attr_value(calc, "ICON").unwrap_or_default(), "");
+        // And put back if the picture goes.
+        w.set_attr_internal(calc, "PICTURE", "").unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(calc, "ICON"), Some("/assets/icons/calculator.svg"));
+    }
+
     /// Every script this server ships must compile, and the message must name
     /// the line when one does not.
     ///
@@ -1999,6 +2339,13 @@ mod tests {
             }
         }
         assert!(checked >= 4, "only {checked} scripts were checked");
+
+        // And Othello, which is not seeded — it was written onto the owner's
+        // own server — but is kept here and must compile all the same.
+        let othello = include_str!("scripts/othello.gom");
+        if let Some(fault) = crate::lang::compiler::check(othello) {
+            panic!("othello.gom does not compile at line {}: {}", fault.line, fault.message);
+        }
     }
 
     #[test]
@@ -2099,6 +2446,50 @@ mod tests {
     }
 
     #[test]
+    fn chess_is_seeded_beside_connect_four_and_a_copy_installed_by_hand_is_adopted() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let chess = existing(&w, "chess").expect("no Chess");
+        let four = existing(&w, "connect-four").expect("no Connect Four");
+        assert_eq!(w.get(chess).unwrap().location, w.get(four).unwrap().location);
+        assert!(w.attr_value(chess, "SCRIPT").unwrap_or_default().starts_with(CHESS_MARKER));
+
+        // A world that never had one, but where somebody uploaded the script
+        // to a thing of their own in a folder: that thing becomes the Chess,
+        // where it is, and no second one appears.
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let shipped = existing(&w, "chess").unwrap();
+        w.destroy(shipped).unwrap();
+        let apps = w.create(ObjType::Thing, "Apps", Dbref::GOD).unwrap();
+        w.move_to(apps, Dbref::LIMBO).unwrap();
+        let mine = w.create(ObjType::Thing, "Chess", Dbref::GOD).unwrap();
+        w.move_to(mine, apps).unwrap();
+        let older = format!("{CHESS_MARKER}\non double_click\n  tell the actor \"old\"\nend double_click\n");
+        w.set_attr(mine, "SCRIPT", &older, Dbref::GOD).unwrap();
+        // A game was played on the hand-installed copy before the server
+        // learned to ship one: its board and result must not survive adoption.
+        w.set_attr_internal(mine, "STATE", "over").unwrap();
+        w.set_attr_internal(mine, "BOARD", "a stale board").unwrap();
+        w.set_attr_internal(mine, "MSG", "Someone wins.").unwrap();
+        w.set_attr_internal(mine, "PLAYW", "#1").unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(mine, "STATE"), Some("idle"), "a finished game survived adoption");
+        assert_eq!(w.attr_value(mine, "BOARD"), Some(""), "the old board survived adoption");
+        assert_eq!(w.attr_value(mine, "MSG"), Some(""));
+        assert_eq!(w.attr_value(mine, "PLAYW"), Some(""));
+        assert_eq!(existing(&w, "chess"), Some(mine), "the uploaded copy was not adopted");
+        assert_eq!(w.iter().filter(|o| o.name == "Chess").count(), 1, "a twin was made");
+        assert_eq!(w.get(mine).unwrap().location, apps, "it was moved");
+        assert_eq!(w.attr_value(mine, "SCRIPT"), Some(CHESS), "it was not brought up to date");
+        assert!(!w.attr_value(mine, TOOL_STAMP).unwrap_or_default().is_empty(), "it was not stamped");
+        // And from then on, a copy somebody edits is theirs.
+        w.set_attr(mine, "SCRIPT", &older, Dbref::GOD).unwrap();
+        seed_admin_tools(&mut w);
+        assert_eq!(w.attr_value(mine, "SCRIPT"), Some(older.as_str()));
+    }
+
+    #[test]
     fn seeding_twice_does_not_make_two_games() {
         // `seed_admin_tools` runs on every start, which is what lets an older
         // world catch up — and would make a second board every boot if the
@@ -2129,11 +2520,11 @@ mod tests {
             .filter(|o| o.attr_value(TOOL_ATTR).is_some_and(|v| !v.is_empty()))
             .count();
         assert_eq!(
-            seeded, 18,
+            seeded, 23,
             "Admin, Logout, the two editors, WHO, the Object Explorer, the \
-             Approval Gallery, Media Approval, Profiles, All Profiles, Connect \
-             Four, the Media Player, Doom, Messages, News, Notifications, the \
-             Calculator and Trash"
+             Approval Gallery, Media Approval, Profiles, All Profiles, Server Settings, Connect \
+             Four, Chess, the Media Player, Doom, Messages, News, the Calendar, Notifications, the \
+             Calculator, the Whiteboard and Trash"
         );
         assert_eq!(w.len(), 3 + seeded);
         assert_eq!(w.high_water(), 3 + seeded);
@@ -2724,8 +3115,8 @@ mod tests {
             .collect();
         assert_eq!(
             tools.len(),
-            17,
-            "Admin, Logout, two editors, WHO, the Explorer, the Gallery, \
+            22,
+            "Admin, Logout, two editors, WHO, the Explorer, the Gallery, Server Settings, \
              Media Approval, Profiles, All Profiles, Connect Four, the \
              Sound Player, Doom, Messages, News, Notifications and the Calculator"
         );
@@ -2734,9 +3125,12 @@ mod tests {
         }
         assert!(w.iter().all(|o| o.name != "Admin"));
 
-        assert_eq!(seed_admin_tools(&mut w), 17, "all of them should come back");
+        assert_eq!(seed_admin_tools(&mut w), 22, "all of them should come back");
         for name in [
             "Admin",
+            "Calendar",
+            "Whiteboard",
+            "Chess",
             "Logout",
             "Picture Editor",
             "Script Editor",
@@ -2751,6 +3145,8 @@ mod tests {
             "Media Approval",
             "Profiles",
             "All Profiles",
+            "Server Settings",
+            "Bans",
         ] {
             assert!(w.iter().any(|o| o.name == name), "{name} did not come back");
         }

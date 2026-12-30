@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Top-level configuration, deserialized from `gom.toml`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: Server,
@@ -22,12 +22,234 @@ pub struct Config {
     pub world: World,
     pub caption: Caption,
     pub transfer: Transfer,
+    pub download: Download,
     pub doom: Doom,
     pub mail: Mail,
+    pub login: Login,
+    pub speech: Speech,
+    pub history: History,
+    pub news: News,
+    pub notes: Notes,
+    pub media: Media,
+    pub terminal: Terminal,
+    pub security: Security,
+    pub radio: Radio,
+}
+
+/// Internet radio in the Media Player.
+///
+/// Stations come from a public directory and are relayed by the server, so
+/// the room hears one stream however many are listening, the station sees
+/// one listener however big the room, and an `http://` stream still plays on
+/// an `https://` page. See [`crate::net::radio`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Radio {
+    /// Whether radio works at all.
+    pub enabled: bool,
+    /// The station directory the search asks. Radio Browser is free,
+    /// community-run, and wants no key — only an honest user agent.
+    pub directory: String,
+    /// How many rooms may be relaying stations at once.
+    pub max_rooms: usize,
+    /// Allow stations on private and loopback addresses.
+    ///
+    /// Off, and off is the safe setting: the relay fetches addresses that
+    /// players picked, and a private address would let a playlist probe the
+    /// server's own neighbourhood. On is for an operator running their own
+    /// Icecast on the LAN.
+    pub allow_private: bool,
+}
+
+impl Default for Radio {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            directory: "https://all.api.radio-browser.info".to_string(),
+            max_rooms: 4,
+            allow_private: false,
+        }
+    }
+}
+
+/// Keeping scanners out.
+///
+/// Anything on the open internet is probed for other people's holes —
+/// `/wp-login.php`, `/cgi-bin/...`, `/.env` — and GOM serves none of that,
+/// so a request for one is an attack by definition. The gate bans the
+/// address on sight and quietly learns new probe shapes. See
+/// [`crate::net::guard`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Security {
+    /// Whether probes ban at all. Off keeps the stored table but enforces
+    /// nothing.
+    pub bans: bool,
+    /// How long a ban lasts.
+    pub ban_hours: u32,
+    /// URL text that bans on sight: matched, ignoring case, against the
+    /// decoded path of every request (and the query of one nothing answers).
+    pub ban_patterns: Vec<String>,
+    /// Hosts never banned, whatever they ask for. `*` matches anything, so
+    /// `192.168.2.*` is a neighbourhood. The loopback default is the way
+    /// back in if an admin manages to ban their own address.
+    pub never_ban: Vec<String>,
+    /// Learn new probe shapes and add them to `ban_patterns` by itself.
+    pub learn: bool,
+    /// How many different addresses must ask for one new suspect shape
+    /// before it is believed to be an attack and stored.
+    pub learn_after: usize,
+}
+
+impl Default for Security {
+    fn default() -> Self {
+        Self {
+            bans: true,
+            ban_hours: 24,
+            ban_patterns: [
+                ".php", ".asp", ".aspx", ".jsp", ".cgi", "cgi-bin", "wp-login",
+                "wp-admin", "phpmyadmin", ".env", ".git", "wget", "boaform",
+                "hnap1",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            never_ban: ["127.0.0.1", "::1"].map(str::to_string).to_vec(),
+            learn: true,
+            learn_after: 3,
+        }
+    }
+}
+
+/// Getting in: attempts, passwords, names, guests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Login {
+    /// Wrong passwords on one connection before it is closed.
+    pub max_attempts: u32,
+    /// The shortest password a character may be given.
+    pub min_password: usize,
+    /// The longest name a character may have.
+    pub max_name: usize,
+    /// Guests at once.
+    pub max_guests: usize,
+    /// Logins remembered on each character's own sheet.
+    pub history_lines: usize,
+    /// The profile a new character is given.
+    pub new_profile: String,
+    /// How long a browser remembers the last name typed at the login page.
+    pub remember_name_days: u32,
+}
+
+impl Default for Login {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            min_password: 6,
+            max_name: 32,
+            max_guests: crate::net::MAX_GUESTS,
+            history_lines: 20,
+            new_profile: "player".to_string(),
+            remember_name_days: (crate::net::http::REMEMBER_SECS / (24 * 60 * 60)) as u32,
+        }
+    }
+}
+
+/// Things said aloud.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Speech {
+    /// How long something said can still be changed by whoever said it.
+    pub edit_window_secs: u64,
+}
+
+impl Default for Speech {
+    fn default() -> Self {
+        Self { edit_window_secs: crate::net::EDIT_WINDOW.as_secs() }
+    }
+}
+
+/// The audit log of speech, connections and what admins do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct History {
+    /// Days kept. See `crate::history::KEEP_DAYS`.
+    pub keep_days: u32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { keep_days: crate::history::KEEP_DAYS as u32 }
+    }
+}
+
+/// News and the bell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct News {
+    /// Items the bell's list shows.
+    pub bell_items: usize,
+}
+
+impl Default for News {
+    fn default() -> Self {
+        Self { bell_items: 50 }
+    }
+}
+
+/// What other people may write on a note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Notes {
+    /// The longest line somebody else may add.
+    pub max_line: usize,
+    /// The longest a note may grow by other people adding to it.
+    pub max_note: usize,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Self {
+            max_line: crate::net::notes::MAX_LINE,
+            max_note: crate::net::notes::MAX_NOTE,
+        }
+    }
+}
+
+/// How uploaded pictures are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Media {
+    /// JPEG and WebP quality pictures are stored at, 1 to 100.
+    pub quality: u8,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self { quality: 82 }
+    }
+}
+
+/// The split screen a telnet player can turn on with `VISUAL`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Terminal {
+    /// Lines remembered for the arrow keys.
+    pub history: usize,
+    /// Rows held while output is paused for More.
+    pub max_waiting: usize,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            history: crate::net::screen::MOST_HISTORY,
+            max_waiting: crate::net::screen::MOST_WAITING,
+        }
+    }
 }
 
 /// The single listening socket. Telnet, TLS-telnet, HTTP and HTTPS all arrive here.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
     /// Address to bind. Defaults to all interfaces.
@@ -71,8 +293,22 @@ pub struct Server {
     /// first byte it sends decides what it is. Somebody at a raw telnet prompt
     /// sees nothing until they press a key; pressing Enter greets them at
     /// once. Turn it on for a server that serves no browsers, where there is
-    /// no HTTP to be incompatible with.
+    /// no HTTP to be incompatible with — or leave it off and open
+    /// `telnet_port`, which greets at once without guessing at all.
     pub greet_silent_telnet: bool,
+
+    /// A second port for straight telnet, greeted the moment it connects.
+    ///
+    /// Off unless set. The main port serves browsers too, so it never speaks
+    /// first and somebody at a raw telnet prompt presses Enter to be greeted
+    /// (see `greet_silent_telnet`). Nothing arrives here but telnet — no TLS,
+    /// no HTTP, nothing to tell apart — so every connection is a person and is
+    /// sent the login screen at once. An escape hatch for a client that cannot
+    /// press a key first, not the usual way in: the main port still takes
+    /// telnet exactly as before. 0 asks the machine for any free port.
+    pub telnet_port: Option<u16>,
+    /// The most of the master room's `TEXT` used as the telnet login screen.
+    pub max_banner: usize,
 }
 
 impl Default for Server {
@@ -83,6 +319,8 @@ impl Default for Server {
             name: "GOM".to_string(),
             protocol_detect_ms: 2_000,
             greet_silent_telnet: false,
+            telnet_port: None,
+            max_banner: crate::net::telnet::MOST_BANNER,
         }
     }
 }
@@ -106,7 +344,7 @@ pub fn path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(crate::DEFAULT_CONFIG))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tls {
     pub enabled: bool,
@@ -139,7 +377,7 @@ impl Default for Tls {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Db {
     /// Root directory holding `snapshot/` and `journal/`.
@@ -150,6 +388,9 @@ pub struct Db {
     pub snapshot_hour: u8,
     /// fsync each journal write. Shrinks the crash window at a throughput cost.
     pub sync_writes: bool,
+    /// Daily snapshots kept; older ones are deleted after each new one is
+    /// written. 0 keeps them all.
+    pub keep_snapshots: usize,
 }
 
 impl Default for Db {
@@ -159,6 +400,7 @@ impl Default for Db {
             journal_flush_secs: 600,
             snapshot_hour: 4,
             sync_writes: false,
+            keep_snapshots: 0,
         }
     }
 }
@@ -175,7 +417,7 @@ impl Default for Db {
 /// entirely the operator's business — a llama.cpp build with a vision model,
 /// `ollama run`, a shell script — and an empty `command` means the feature is
 /// switched off, which is how it ships.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Caption {
     /// The program to run. Empty turns the feature off.
@@ -260,7 +502,7 @@ impl Caption {
 }
 
 /// Messages: letters kept for somebody until they come to read them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Mail {
     /// Letters one person may hold, both folders together. Past it, the
@@ -276,6 +518,12 @@ pub struct Mail {
     pub max_letter_bytes: usize,
     /// Letters one person may send in ten minutes.
     pub per_ten_minutes: usize,
+    /// The longest subject a letter may have, in characters.
+    pub max_subject: usize,
+    /// The longest letter, in characters.
+    pub max_body: usize,
+    /// The most people one letter may go to.
+    pub max_recipients: usize,
 }
 
 impl Default for Mail {
@@ -287,6 +535,9 @@ impl Default for Mail {
             max_attachments: 5,
             max_letter_bytes: 50 * 1024 * 1024,
             per_ten_minutes: 20,
+            max_subject: 200,
+            max_body: 20_000,
+            max_recipients: 100,
         }
     }
 }
@@ -295,12 +546,14 @@ impl Default for Mail {
 ///
 /// On as it ships, and quiet about it: with no game data where `wad` says, the
 /// Doom in a room says so when somebody tries it and nothing else happens.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Doom {
-    /// The game data. Freedoom Phase 2 as it ships; `fetch-art --doom` puts it
-    /// here. Any Doom II IWAD works.
-    pub wad: PathBuf,
+    /// The game data. Unset, it is `doom/freedoom2.wad` in the data folder,
+    /// and fetched there the first time somebody starts a game. Any Doom II
+    /// IWAD works; one named here is never fetched over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wad: Option<PathBuf>,
     /// The program that plays it. Empty means `gom-doom` beside the server's
     /// own binary, which is where `cargo build` puts it.
     pub program: PathBuf,
@@ -314,7 +567,7 @@ pub struct Doom {
 impl Default for Doom {
     fn default() -> Self {
         Self {
-            wad: PathBuf::from("data/doom/freedoom2.wad"),
+            wad: None,
             program: PathBuf::new(),
             fps: 35,
             skill: 3,
@@ -340,7 +593,7 @@ impl Doom {
 /// Off as it ships, and off means off: with no `command` nobody can send
 /// anybody a file, rather than files going through unchecked. See
 /// [`crate::scan`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Transfer {
     /// The virus checker. Empty turns sending files off.
@@ -389,7 +642,63 @@ impl Transfer {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Getting a copy of a YouTube video this server may not embed.
+///
+/// Off as it ships: with no `command` the media player never offers it and
+/// `@download` says so. See [`crate::download`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Download {
+    /// yt-dlp. Empty turns downloading off.
+    pub command: String,
+    /// What a copy keeps unless a player says otherwise: `audio` or `video`.
+    pub keep: String,
+    /// The tallest picture a video copy keeps.
+    pub max_height: u32,
+    /// The longest thing worth downloading, in minutes.
+    pub max_minutes: u32,
+    /// How long one download may take before it is given up on.
+    pub timeout_secs: u64,
+    /// Handed to yt-dlp as they are, before the address: a cookies file, a
+    /// JavaScript runtime, whatever YouTube is asking for this month.
+    pub extra_args: Vec<String>,
+}
+
+impl Default for Download {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            keep: "audio".into(),
+            max_height: 720,
+            max_minutes: 20,
+            timeout_secs: 600,
+            extra_args: Vec::new(),
+        }
+    }
+}
+
+impl Download {
+    /// What the downloader needs, with the size limits uploads are held to,
+    /// since a copy becomes exactly what an upload becomes.
+    pub fn settings(&self, web: &Web) -> crate::download::Settings {
+        crate::download::Settings {
+            command: self.command.trim().to_string(),
+            max_height: self.max_height,
+            max_seconds: u64::from(self.max_minutes) * 60,
+            timeout: std::time::Duration::from_secs(self.timeout_secs.max(1)),
+            extra_args: self.extra_args.clone(),
+            max_audio_bytes: web.max_upload_audio_bytes,
+            max_video_bytes: web.max_upload_video_bytes,
+        }
+    }
+
+    /// What a copy keeps when a player has not said.
+    pub fn keep(&self) -> crate::download::Keep {
+        crate::download::Keep::parse(&self.keep).unwrap_or(crate::download::Keep::Audio)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Script {
     pub tick_ms: u64,
@@ -405,6 +714,27 @@ pub struct Script {
     pub net_max_response_bytes: u64,
     /// Queued events per object before further events are dropped.
     pub max_queue_per_object: usize,
+    /// Statements per tick a script of the best priority may run; the others
+    /// get their share of it. See `lang::sched::TOP_SPEED`.
+    pub top_speed: u32,
+    /// Lines one object's scripts may say before being stopped.
+    pub max_output_lines: usize,
+    /// The largest script, or attribute saved from the web editor, in bytes.
+    pub max_size: usize,
+}
+
+impl Script {
+    /// The scheduler's bounds, from these settings.
+    pub fn tick_limits(&self) -> crate::lang::sched::TickLimits {
+        crate::lang::sched::TickLimits {
+            statements_per_tick: self.max_ops_per_tick.min(u64::from(u32::MAX)) as u32,
+            per_object: self.max_queue_per_object,
+            top_speed: self.top_speed,
+            instructions_per_statement: self.max_ops_per_statement,
+            instructions_total: self.max_ops_per_process,
+            depth: self.max_recursion_depth as usize,
+        }
+    }
 }
 
 impl Default for Script {
@@ -418,17 +748,47 @@ impl Default for Script {
             net_timeout_secs: 30,
             net_max_response_bytes: 1_048_576,
             max_queue_per_object: 64,
+            top_speed: crate::lang::sched::TOP_SPEED,
+            max_output_lines: 500,
+            max_size: 256 * 1024,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Web {
-    /// Directory containing `login.html`, `index.html`, `app.js`, `desktop.css`
-    /// and `assets/`.
-    pub root: PathBuf,
+    /// A folder to serve the page from **instead of** the copy built into the
+    /// server, for working on the page without rebuilding. Unset, which is
+    /// what every server that is not being developed on should leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_root: Option<PathBuf>,
+    /// Where the page used to be read from. Still accepted, so an old
+    /// `gom.toml` does not stop a server starting, and deliberately ignored:
+    /// the page is built in, and a folder left behind by an older version
+    /// serving in its place is how a new server ends up with an old page.
+    #[serde(default, skip_serializing)]
+    pub root: Option<PathBuf>,
+    /// How long a login lasts without being used. Using it — opening a page,
+    /// or a page staying open — keeps it going.
     pub session_ttl_secs: u64,
+    /// How long a page whose connection was lost is waited for before its
+    /// owner is taken to have gone, in seconds: a phone locked, a laptop
+    /// asleep, a network changed. Counted from when the page was last heard
+    /// from. A page that comes back in time picks its connection up where it
+    /// left it, with everything it missed, and nobody is told anything
+    /// happened.
+    pub reconnect_grace_secs: u64,
+    /// The same, for a page that closed its own socket — a tab closed, or a
+    /// page reloaded. Long enough for a reload to come back.
+    pub closed_grace_secs: u64,
+    /// How often a page's socket is pinged, in seconds: often enough that a
+    /// router or a mobile carrier never sees the connection go quiet.
+    pub keepalive_secs: u64,
+    /// How long a page may say nothing at all — not even the answer to a ping,
+    /// which its browser sends without asking it — before its socket is taken
+    /// to be dead and the page is waited for instead.
+    pub dead_after_secs: u64,
     /// The most an uploaded picture may weigh.
     pub max_upload_bytes: usize,
     /// The most pixels an uploaded picture may have.
@@ -474,8 +834,13 @@ pub struct Web {
 impl Default for Web {
     fn default() -> Self {
         Self {
-            root: PathBuf::from("web"),
+            dev_root: None,
+            root: None,
             session_ttl_secs: 86_400,
+            reconnect_grace_secs: 120,
+            closed_grace_secs: 15,
+            keepalive_secs: 20,
+            dead_after_secs: 45,
             max_upload_bytes: 2 * 1024 * 1024,
             max_upload_pixels: 24_000_000,
             max_animation_bytes: 8 * 1024 * 1024,
@@ -490,7 +855,7 @@ impl Default for Web {
 
 /// World-shape constants. The dbrefs here are fixed by the bootstrap and are
 /// exposed as configuration only so an operator can point at replacements.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct World {
     /// Holds global shortcut objects, visible from every room.
@@ -564,6 +929,15 @@ impl Config {
 
     /// Directory for daily full dumps. Consumed by the snapshot writer in phase 4.
     #[allow(dead_code)]
+    /// Where Doom's game data is: what `[doom] wad` says, or Freedoom in the
+    /// data folder.
+    pub fn doom_wad(&self) -> PathBuf {
+        self.doom
+            .wad
+            .clone()
+            .unwrap_or_else(|| self.db.dir.join("doom").join("freedoom2.wad"))
+    }
+
     pub fn snapshot_dir(&self) -> PathBuf {
         self.db.dir.join("snapshot")
     }
@@ -611,6 +985,7 @@ impl Config {
             max_animation_bytes: self.web.max_animation_bytes,
             animation_edge: self.web.animation_edge,
             max_frames: self.web.max_animation_frames,
+            quality: self.media.quality,
             ..crate::media::Limits::default()
         }
     }
@@ -621,6 +996,13 @@ impl Config {
         // Port 0 is allowed: it asks the machine for any free port, and the
         // server says which one it got as it starts listening. It used to be
         // refused, from before there was anything to report the answer.
+        if let Some(telnet) = self.server.telnet_port {
+            anyhow::ensure!(
+                telnet == 0 || telnet != self.server.port,
+                "server.telnet_port must differ from server.port ({telnet}); the main \
+                 port already takes telnet, and one port cannot be two listeners"
+            );
+        }
         anyhow::ensure!(
             self.server.protocol_detect_ms > 0,
             "server.protocol_detect_ms must be > 0, or telnet connections would be \
@@ -632,6 +1014,11 @@ impl Config {
             self.db.snapshot_hour
         );
         anyhow::ensure!(self.script.tick_ms > 0, "script.tick_ms must be > 0");
+        anyhow::ensure!(
+            self.web.keepalive_secs > 0 && self.web.dead_after_secs > self.web.keepalive_secs,
+            "web.keepalive_secs must be > 0 and web.dead_after_secs longer than it, or a \
+             socket would be given up on before it had been asked whether it was there"
+        );
         if !self.caption.command.trim().is_empty() {
             anyhow::ensure!(
                 self.caption.timeout_secs > 0,
@@ -683,6 +1070,19 @@ impl Config {
                 "transfer.expire_secs must be at least 60"
             );
         }
+        if !self.download.command.trim().is_empty() {
+            anyhow::ensure!(
+                crate::download::Keep::parse(&self.download.keep).is_some(),
+                "download.keep must be \"audio\" or \"video\", got {:?}",
+                self.download.keep
+            );
+            anyhow::ensure!(
+                self.download.max_height >= 144,
+                "download.max_height must be at least 144"
+            );
+            anyhow::ensure!(self.download.max_minutes > 0, "download.max_minutes must be > 0");
+            anyhow::ensure!(self.download.timeout_secs > 0, "download.timeout_secs must be > 0");
+        }
         let public = self.web.public_url.trim();
         anyhow::ensure!(
             public.is_empty()
@@ -725,8 +1125,24 @@ mod tests {
     fn partial_config_keeps_other_defaults() {
         let c: Config = toml::from_str("[server]\nport = 9999\n").unwrap();
         assert_eq!(c.server.port, 9999);
+        assert_eq!(c.server.telnet_port, None, "the telnet-only port is off unless asked for");
         assert_eq!(c.server.name, "GOM");
         assert_eq!(c.db.journal_flush_secs, 600);
+    }
+
+    #[test]
+    fn a_configuration_from_before_the_page_was_built_in_still_loads() {
+        // `root` is accepted and ignored, and `wad` still says where the game
+        // data is when somebody has said.
+        let c: Config =
+            toml::from_str("[web]\nroot = \"web\"\n[doom]\nwad = \"/games/doom2.wad\"\n").unwrap();
+        assert!(c.web.dev_root.is_none());
+        assert_eq!(c.doom_wad(), PathBuf::from("/games/doom2.wad"));
+
+        // Unsaid, the game data is in the data folder, wherever that is.
+        let mut c = Config::default();
+        c.db.dir = PathBuf::from("/srv/gom");
+        assert_eq!(c.doom_wad(), PathBuf::from("/srv/gom/doom/freedoom2.wad"));
     }
 
     #[test]
@@ -754,6 +1170,33 @@ mod tests {
         let c = Config::default();
         assert!(!c.transfer.settings().configured());
         c.validate().unwrap();
+    }
+
+    #[test]
+    fn downloading_is_off_until_a_program_is_named() {
+        let c = Config::default();
+        assert!(!c.download.settings(&c.web).configured());
+        assert_eq!(c.download.keep(), crate::download::Keep::Audio);
+        c.validate().unwrap();
+
+        let c: Config = toml::from_str(
+            "[download]\ncommand = \"/usr/local/bin/yt-dlp\"\nkeep = \"video\"\nmax_height = 480\n",
+        )
+        .unwrap();
+        c.validate().unwrap();
+        let settings = c.download.settings(&c.web);
+        assert!(settings.configured());
+        assert_eq!(settings.max_height, 480);
+        assert_eq!(settings.max_video_bytes, c.web.max_upload_video_bytes);
+        assert_eq!(c.download.keep(), crate::download::Keep::Video);
+    }
+
+    #[test]
+    fn a_download_that_keeps_neither_sound_nor_picture_is_refused() {
+        let mut c = Config::default();
+        c.download.command = "yt-dlp".into();
+        c.download.keep = "pictures".into();
+        assert!(c.validate().is_err());
     }
 
     #[test]
@@ -792,5 +1235,19 @@ mod tests {
         let c = Config::default();
         assert!(c.snapshot_dir().ends_with("data/snapshot"));
         assert!(c.journal_dir().ends_with("data/journal"));
+    }
+
+    #[test]
+    fn a_telnet_only_port_is_read_and_may_not_be_the_main_port() {
+        let c: Config = toml::from_str("[server]\nport = 4201\ntelnet_port = 4202\n").unwrap();
+        assert_eq!(c.server.telnet_port, Some(4202));
+        assert!(c.validate().is_ok());
+
+        let c: Config = toml::from_str("[server]\nport = 4201\ntelnet_port = 4201\n").unwrap();
+        assert!(c.validate().is_err(), "one port cannot be both");
+
+        // Any free port for each, as the tests ask.
+        let c: Config = toml::from_str("[server]\nport = 0\ntelnet_port = 0\n").unwrap();
+        assert!(c.validate().is_ok());
     }
 }

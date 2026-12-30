@@ -118,7 +118,11 @@ pub struct Handler {
     pub kind: super::ast::HandlerKind,
     pub name: String,
     pub params: Vec<String>,
-    pub chunk: Chunk,
+    /// Shared, because every call of a function builds a frame around its
+    /// chunk. This used to be owned, and each call deep-copied the code and
+    /// every constant in it — a price paid once per call, for nothing, since
+    /// compiled code never changes.
+    pub chunk: std::sync::Arc<Chunk>,
     pub line: u32,
 }
 
@@ -130,6 +134,15 @@ pub struct Program {
 
 impl Program {
     pub fn handler(&self, kind: super::ast::HandlerKind, name: &str) -> Option<&Handler> {
+        // Handler names are stored lowercased, so an ASCII query — which is
+        // every event the server itself makes — compares without allocating.
+        // This runs on every call of every builtin, word() in a loop included.
+        if name.is_ascii() {
+            return self
+                .handlers
+                .iter()
+                .find(|h| h.kind == kind && h.name.eq_ignore_ascii_case(name));
+        }
         let name = name.to_lowercase();
         self.handlers
             .iter()

@@ -1,0 +1,1567 @@
+-- gom:chess
+-- Chess, for two, written the way Connect Four and Othello are.
+--
+-- Double-click it and pick somebody here to play: the board comes back in a
+-- window, where one click picks up a piece and shows where it may go and a
+-- second click puts it down. Or type CHESS <name>, and the board comes back
+-- in words. Whoever challenges plays white. Everybody else in the room may
+-- watch: double-click the board while a game is on.
+--
+-- Typed, everything starts with CHESS, so that nothing here answers a word
+-- meant for Connect Four or Othello sitting beside it:
+--   CHESS <name>          challenge somebody here
+--   CHESS ACCEPT          accept a challenge      CHESS DECLINE   refuse one
+--   CHESS MOVE e2e4       move (e7e8q to promote) CHESS LEGAL e2  where it may go
+--   CHESS BOARD           see the board again     CHESS MOVES     the game so far
+--   CHESS RESIGN          give up (asked twice)   CHESS DRAW      offer or accept a draw
+--   CHESS WATCH           follow a game            CHESS HELP      this list
+--
+-- The rules are the whole of the rules: castling, en passant, promotion,
+-- check, checkmate, stalemate, fifty moves without a capture or a pawn move,
+-- and bare kings or a lone bishop or knight. Threefold repetition is not
+-- counted.
+--
+-- The board is a hundred words in BOARD: the sixty-four squares with a border
+-- of 99 all round, so a line walked off the edge stops on the border instead
+-- of wrapping onto the next row. A square is r * 10 + c + 1 for row r and
+-- column c, each 1 to 8; row 1 is the eighth rank, row 8 the first, and
+-- column 1 is the a-file — so a8 is 12, h8 is 19, a1 is 82, h1 is 89, and
+-- white's pawns move by -10. Pieces are numbers, because every comparison
+-- here ignores case: 0 is empty, 1 to 6 are white's king, queen, rook,
+-- bishop, knight and pawn, 7 to 12 are black's. White is colour 1, black 2.
+
+on double_click
+  if the OFFERB of me is the actor then
+    send "ask" to me
+    exit double_click
+  end if
+  if the STATE of me is "playing" then
+    if the actor is the PLAYW of me or the actor is the PLAYB of me then
+      send "draw" to me
+    else
+      send "watch" to me
+    end if
+    exit double_click
+  end if
+  send "challenge" to me
+end double_click
+
+on challenge
+  put the OFFERW of me into asker
+  put the OFFERB of me into asked
+  if asked is not "" then
+    put 0 into both
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into both
+      end if
+    end if
+    if both is 0 then
+      set the OFFERW of me to ""
+      set the OFFERB of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      send "ask" to me
+      exit challenge
+    end if
+    if the actor is asker then
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge to chess."
+      set the OFFERW of me to ""
+      set the OFFERB of me to ""
+    end if
+  end if
+  if the OFFERB of me is not "" then
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
+    exit challenge
+  end if
+  put around(the actor) into everyone
+  put 0 into found
+  new panel "Chess"
+  choose "one"
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into who
+    if the kind of who is "player" and the connected of who and who is not the actor then
+      add who
+      put found + 1 into found
+    end if
+  end repeat
+  if found is 0 then
+    tell the actor "There is nobody else here to play against."
+    if the BOARD of me is not "" then
+      send "draw" to me
+    end if
+    exit challenge
+  end if
+  button "challenge" "Challenge"
+  show panel to the actor
+end challenge
+
+on panel_action pressed picked
+  if pressed is "challenge" then
+    if words(picked) is 0 then
+      tell the actor "Pick somebody to play against."
+      exit panel_action
+    end if
+    set the OFFERW of me to the actor
+    set the OFFERB of me to word(1, picked)
+    set the HOWW of me to "window"
+    send "ask" to me
+    tell the actor "Challenge sent. Waiting for an answer."
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
+    exit panel_action
+  end if
+  if pressed is "decline" then
+    send "refuse" to me
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
+    exit panel_action
+  end if
+  if pressed is "accept" then
+    set the HOWB of me to "window"
+    send "begin" to me
+    exit panel_action
+  end if
+  if pressed is "again" then
+    send "challenge" to me
+    exit panel_action
+  end if
+  if pressed is "resign" then
+    -- Asked twice. A button under a mouse is pressed by mistake more often
+    -- than a word is typed by mistake, and a game cannot be un-resigned.
+    set the CONFIRM of me to the actor
+    send "draw" to me
+    exit panel_action
+  end if
+  if pressed is "confirm_resign" then
+    send "resign" to me
+    exit panel_action
+  end if
+  if pressed is "keep" then
+    set the CONFIRM of me to ""
+    send "draw" to me
+    exit panel_action
+  end if
+  if pressed is "offer" then
+    send "offer" to me
+    exit panel_action
+  end if
+  if pressed is "acceptdraw" then
+    send "acceptdraw" to me
+    exit panel_action
+  end if
+  if pressed is "declinedraw" then
+    send "declinedraw" to me
+    exit panel_action
+  end if
+  if pressed is "unwatch" then
+    send "unwatch" to me
+    exit panel_action
+  end if
+  if pressed is "promote_q" or pressed is "promote_r" or pressed is "promote_b" or pressed is "promote_n" then
+    put the PROMO of me into pending
+    if pending is "" then
+      tell the actor "There is no pawn waiting to be promoted."
+      send "draw" to me
+      exit panel_action
+    end if
+    put "q" into letter
+    if pressed is "promote_r" then
+      put "r" into letter
+    end if
+    if pressed is "promote_b" then
+      put "b" into letter
+    end if
+    if pressed is "promote_n" then
+      put "n" into letter
+    end if
+    set the ASKED of me to pending && letter
+    send "move" to me
+    exit panel_action
+  end if
+end panel_action
+
+on ask
+  put the OFFERW of me into asker
+  put the OFFERB of me into asked
+  if asked is "" then
+    exit ask
+  end if
+  new panel "Chess"
+  add "who" (name(asker) && "has challenged you to chess. You would play black.")
+  button "accept" "Accept"
+  button "decline" "Decline"
+  show panel to asked
+  tell asked name(asker) && "challenges you to chess. Type CHESS ACCEPT to play, or CHESS DECLINE to refuse."
+end ask
+
+on refuse
+  put the OFFERW of me into asker
+  put the OFFERB of me into asked
+  if asked is "" then
+    tell the actor "There is no chess challenge waiting."
+    exit refuse
+  end if
+  if the actor is asked then
+    tell asker name(the actor) && "declines your game of chess."
+    tell the actor "You decline."
+    set the OFFERW of me to ""
+    set the OFFERB of me to ""
+    exit refuse
+  end if
+  if the actor is asker then
+    tell asked name(the actor) && "has withdrawn the challenge to chess."
+    tell the actor "Challenge withdrawn."
+    set the OFFERW of me to ""
+    set the OFFERB of me to ""
+    exit refuse
+  end if
+  tell the actor "That challenge is not yours to answer."
+end refuse
+
+on begin
+  if the OFFERB of me is "" then
+    tell the actor "That challenge is no longer waiting."
+    exit begin
+  end if
+  if the actor is not the OFFERB of me then
+    tell the actor "That challenge is not yours to accept."
+    exit begin
+  end if
+  set the PLAYW of me to the OFFERW of me
+  set the PLAYB of me to the OFFERB of me
+  set the MODEW of me to the HOWW of me
+  set the MODEB of me to the HOWB of me
+  set the OFFERW of me to ""
+  set the OFFERB of me to ""
+  -- Row by row, border and all, so square r * 10 + c + 1 comes out where it
+  -- should: black along the top two rows, white along the bottom two.
+  put "" into b
+  repeat with r = 0 to 9
+    repeat with c = 0 to 9
+      put 0 into p
+      if r is 0 or r is 9 or c is 0 or c is 9 then
+        put 99 into p
+      else
+        if r is 1 then
+          put number(word(c, "9 11 10 8 7 10 11 9")) into p
+        end if
+        if r is 2 then
+          put 12 into p
+        end if
+        if r is 7 then
+          put 6 into p
+        end if
+        if r is 8 then
+          put number(word(c, "3 5 4 2 1 4 5 3")) into p
+        end if
+      end if
+      put b && p into b
+    end repeat
+  end repeat
+  set the BOARD of me to trim(b)
+  set the TURN of me to 1
+  set the CASTLE of me to "1 1 1 1"
+  set the EP of me to 0
+  set the HALF of me to 0
+  set the MOVENO of me to 1
+  set the SEL of me to 0
+  set the LEGAL of me to ""
+  set the LAST of me to ""
+  set the HIST of me to ""
+  set the PROMO of me to ""
+  set the DRAWBY of me to ""
+  set the CONFIRM of me to ""
+  set the RESULT of me to ""
+  set the CHECK of me to 0
+  set the WATCH of me to ""
+  set the STATE of me to "playing"
+  set the MSG of me to name(the PLAYW of me) && "(white) to move."
+  tell the PLAYW of me "Chess:" && name(the PLAYW of me) && "(white) against" && name(the PLAYB of me) && "(black). White to move."
+  tell the PLAYB of me "Chess:" && name(the PLAYW of me) && "(white) against" && name(the PLAYB of me) && "(black). White to move."
+  send "draw" to me
+end begin
+
+on panel_open place
+  set the ASKED of me to number(place)
+  send "click" to me
+end panel_open
+
+-- A square pressed in the window. Your own piece picks it up and shows where
+-- it may go; one of those squares puts it down; anything else puts it back.
+on click
+  put number(the ASKED of me) into sq
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit click
+  end if
+  put number(the TURN of me) into turn
+  put moverof(turn) into mover
+  if the actor is not mover then
+    if the actor is the PLAYW of me or the actor is the PLAYB of me then
+      tell the actor "It is not your turn."
+    else
+      tell the actor "Only the two playing move the pieces."
+    end if
+    exit click
+  end if
+  if sq < 12 or sq > 89 then
+    exit click
+  end if
+  put the BOARD of me into b
+  put at(b, sq) into p
+  put number(the SEL of me) into sel
+  if colourof(p) is turn then
+    set the SEL of me to sq
+    set the LEGAL of me to legalfrom(b, sq, turn, the CASTLE of me, number(the EP of me))
+    set the PROMO of me to ""
+    if the LEGAL of me is "" then
+      tell the actor "The" && lower(kindname(p)) && "on" && squarename(sq) && "has no legal move."
+    end if
+    send "draw" to me
+    exit click
+  end if
+  if sel > 0 then
+    if padof(the LEGAL of me) contains padof(sq) then
+      set the ASKED of me to sel && sq
+      send "move" to me
+      exit click
+    end if
+    -- Clicked a square the piece in hand cannot go to. If it is one the piece
+    -- could reach but for leaving its own king in check, say so and keep it
+    -- in hand — a highlighted square is never offered for such a move, so this
+    -- answers "why can I not go there?" rather than quietly putting the piece
+    -- back down.
+    put at(b, sel) into selp
+    put targets(b, sel, turn, the CASTLE of me, number(the EP of me)) into reach
+    if padof(reach) contains padof(sq) then
+      if kindof(selp) is 1 then
+        tell the actor "The king cannot move to" && squarename(sq) & ": it would be in check there."
+      else
+        tell the actor "That would leave your own king in check, so the" && lower(kindname(selp)) && "is pinned."
+      end if
+      send "draw" to me
+      exit click
+    end if
+  end if
+  set the SEL of me to 0
+  set the LEGAL of me to ""
+  set the PROMO of me to ""
+  send "draw" to me
+end click
+
+-- The one place a move is made, however it was asked for: ASKED holds the
+-- square it leaves, the square it goes to, and for a pawn reaching the far
+-- rank the letter of the piece it becomes.
+on move
+  put the ASKED of me into asked
+  put number(word(1, asked)) into f
+  put number(word(2, asked)) into t
+  put lower(word(3, asked)) into promo
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit move
+  end if
+  put number(the TURN of me) into turn
+  put moverof(turn) into mover
+  if the actor is not mover then
+    if the actor is the PLAYW of me or the actor is the PLAYB of me then
+      tell the actor "It is not your turn."
+    else
+      tell the actor "Only the two playing move the pieces."
+    end if
+    exit move
+  end if
+  if f < 12 or f > 89 or t < 12 or t > 89 then
+    tell the actor "A move is two squares, like e2e4."
+    exit move
+  end if
+  put the BOARD of me into b
+  put at(b, f) into p
+  if colourof(p) is not turn then
+    tell the actor "There is no piece of yours on" && squarename(f) & "."
+    exit move
+  end if
+  put the CASTLE of me into castle
+  put number(the EP of me) into ep
+  if number(the SEL of me) is f then
+    put the LEGAL of me into legal
+  else
+    put legalfrom(b, f, turn, castle, ep) into legal
+  end if
+  if padof(legal) contains padof(t) then
+    put 1 into allowed
+  else
+    put 0 into allowed
+  end if
+  if allowed is 0 then
+    -- A square the piece could reach but for leaving its own king in check is
+    -- worth naming as such, rather than just "not in the list".
+    put targets(b, f, turn, castle, ep) into reach
+    if padof(reach) contains padof(t) then
+      if kindof(p) is 1 then
+        tell the actor "The king cannot move to" && squarename(t) & ": it would be in check there."
+      else
+        tell the actor "Moving to" && squarename(t) && "would leave your own king in check."
+      end if
+    else
+      if legal is "" then
+        tell the actor "The" && lower(kindname(p)) && "on" && squarename(f) && "has no legal move."
+      else
+        tell the actor "The" && lower(kindname(p)) && "on" && squarename(f) && "may go to" && listsquares(legal) & ", not" && squarename(t) & "."
+      end if
+    end if
+    exit move
+  end if
+  put kindof(p) into k
+  put rankrow(t) into tr
+  if k is 6 and (tr is 1 or tr is 8) then
+    if promo is "" then
+      -- Parked until the piece is chosen: in the window with four buttons,
+      -- in words with a letter on the end of the move.
+      set the PROMO of me to f && t
+      set the SEL of me to f
+      set the LEGAL of me to legal
+      set the MSG of me to "Choose a piece for the pawn."
+      tell the actor "Promote the pawn to what? CHESS MOVE" && squarename(f) & squarename(t) & "q for a queen, or r, b, n."
+      send "draw" to me
+      exit move
+    end if
+    if promo is not "q" and promo is not "r" and promo is not "b" and promo is not "n" then
+      tell the actor "A pawn becomes a queen, rook, bishop or knight: q, r, b or n."
+      exit move
+    end if
+  else
+    put "" into promo
+  end if
+
+  put at(b, t) into captured
+  put applymove(b, f, t, promo, ep) into nb
+  -- Castling rights go with the king, with the rook, and with anything that
+  -- lands on the rook's square.
+  put number(word(1, castle)) into wk
+  put number(word(2, castle)) into wq
+  put number(word(3, castle)) into bk
+  put number(word(4, castle)) into bq
+  if p is 1 then
+    put 0 into wk
+    put 0 into wq
+  end if
+  if p is 7 then
+    put 0 into bk
+    put 0 into bq
+  end if
+  if f is 89 or t is 89 then
+    put 0 into wk
+  end if
+  if f is 82 or t is 82 then
+    put 0 into wq
+  end if
+  if f is 19 or t is 19 then
+    put 0 into bk
+  end if
+  if f is 12 or t is 12 then
+    put 0 into bq
+  end if
+  put wk && wq && bk && bq into newcastle
+  put 0 into newep
+  if k is 6 then
+    if t is f + 20 or t is f - 20 then
+      put (f + t) / 2 into newep
+    end if
+  end if
+  put number(the HALF of me) + 1 into half
+  if k is 6 or captured is not 0 then
+    put 0 into half
+  end if
+  put number(the MOVENO of me) into moveno
+  put squarename(f) & squarename(t) & promo into said
+  set the HIST of me to trim(the HIST of me && said)
+  if turn is 2 then
+    put moveno + 1 into moveno
+  end if
+  set the BOARD of me to nb
+  set the CASTLE of me to newcastle
+  set the EP of me to newep
+  set the HALF of me to half
+  set the MOVENO of me to moveno
+  set the LAST of me to f && t
+  set the SEL of me to 0
+  set the LEGAL of me to ""
+  set the PROMO of me to ""
+  set the DRAWBY of me to ""
+  set the CONFIRM of me to ""
+
+  put foe(turn) into next
+  set the TURN of me to next
+  put incheck(nb, next) into chk
+  set the CHECK of me to chk
+  put moverof(next) into nextmover
+  put "" into tail
+  if chk is 1 then
+    put " Check!" into tail
+  end if
+  if anylegal(nb, next, newcastle, newep) is 0 then
+    set the STATE of me to "over"
+    if chk is 1 then
+      put "1-0" into result
+      if turn is 2 then
+        put "0-1" into result
+      end if
+      set the RESULT of me to result
+      set the MSG of me to "Checkmate." && name(mover) && "wins," && result & "."
+    else
+      set the RESULT of me to "1/2-1/2"
+      set the MSG of me to "Stalemate. A draw."
+    end if
+  else
+    if half >= 100 then
+      set the STATE of me to "over"
+      set the RESULT of me to "1/2-1/2"
+      set the MSG of me to "Fifty moves without a capture or a pawn move. A draw."
+    else
+      if material(nb) is 1 then
+        set the STATE of me to "over"
+        set the RESULT of me to "1/2-1/2"
+        set the MSG of me to "Neither side can give mate. A draw."
+      else
+        set the MSG of me to name(nextmover) && "to move." & tail
+      end if
+    end if
+  end if
+  tell mover "You play" && said & "." & tail
+  tell nextmover name(mover) && "plays" && said & "." & tail
+  if the STATE of me is "over" then
+    tell mover the MSG of me
+    tell nextmover the MSG of me
+  end if
+  send "draw" to me
+end move
+
+on resign
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit resign
+  end if
+  put the PLAYW of me into pw
+  put the PLAYB of me into pb
+  if the actor is not pw and the actor is not pb then
+    tell the actor "Only somebody playing may resign."
+    exit resign
+  end if
+  put pb into winner
+  put "0-1" into result
+  if the actor is pb then
+    put pw into winner
+    put "1-0" into result
+  end if
+  set the STATE of me to "over"
+  set the RESULT of me to result
+  set the SEL of me to 0
+  set the LEGAL of me to ""
+  set the PROMO of me to ""
+  set the CONFIRM of me to ""
+  set the DRAWBY of me to ""
+  set the MSG of me to name(the actor) && "resigns." && name(winner) && "wins," && result & "."
+  tell pw the MSG of me
+  tell pb the MSG of me
+  send "draw" to me
+end resign
+
+on offer
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit offer
+  end if
+  put the PLAYW of me into pw
+  put the PLAYB of me into pb
+  if the actor is not pw and the actor is not pb then
+    tell the actor "Only somebody playing may offer a draw."
+    exit offer
+  end if
+  put pb into opponent
+  if the actor is pb then
+    put pw into opponent
+  end if
+  if the DRAWBY of me is opponent then
+    send "acceptdraw" to me
+    exit offer
+  end if
+  set the DRAWBY of me to the actor
+  tell the actor "You offer a draw. It stands until" && name(opponent) && "answers or moves."
+  tell opponent name(the actor) && "offers a draw. CHESS DRAW accepts it; a move declines it."
+  send "draw" to me
+end offer
+
+on acceptdraw
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit acceptdraw
+  end if
+  put the DRAWBY of me into offered
+  if offered is "" or offered is the actor then
+    tell the actor "There is no draw on offer to you."
+    send "draw" to me
+    exit acceptdraw
+  end if
+  if the actor is not the PLAYW of me and the actor is not the PLAYB of me then
+    tell the actor "Only the two playing may agree a draw."
+    exit acceptdraw
+  end if
+  set the STATE of me to "over"
+  set the RESULT of me to "1/2-1/2"
+  set the SEL of me to 0
+  set the LEGAL of me to ""
+  set the PROMO of me to ""
+  set the DRAWBY of me to ""
+  set the CONFIRM of me to ""
+  set the MSG of me to "Drawn by agreement, 1/2-1/2."
+  tell the PLAYW of me the MSG of me
+  tell the PLAYB of me the MSG of me
+  send "draw" to me
+end acceptdraw
+
+on declinedraw
+  put the DRAWBY of me into offered
+  if offered is "" or offered is the actor then
+    tell the actor "There is no draw on offer to you."
+    send "draw" to me
+    exit declinedraw
+  end if
+  set the DRAWBY of me to ""
+  tell offered name(the actor) && "declines the draw."
+  tell the actor "You decline the draw."
+  send "draw" to me
+end declinedraw
+
+-- Following a game you are not in: a window of your own, kept up to date
+-- with every move, for as long as you stay connected.
+on watch
+  if the STATE of me is not "playing" then
+    tell the actor "No game of chess is going on."
+    exit watch
+  end if
+  if the actor is the PLAYW of me or the actor is the PLAYB of me then
+    send "draw" to me
+    exit watch
+  end if
+  put the WATCH of me into watching
+  if padof(watching) contains padof(the actor) then
+    send "draw" to me
+    exit watch
+  end if
+  if words(watching) >= 12 then
+    tell the actor "A dozen people are already watching, which is as many as the board can show."
+    exit watch
+  end if
+  set the WATCH of me to trim(watching && the actor)
+  tell the actor "You are watching. Press Stop watching, or type CHESS UNWATCH, to stop."
+  send "draw" to me
+end watch
+
+on unwatch
+  put the WATCH of me into watching
+  put "" into kept
+  repeat with i = 1 to words(watching)
+    put word(i, watching) into w
+    if w is not the actor then
+      put kept && w into kept
+    end if
+  end repeat
+  set the WATCH of me to trim(kept)
+  tell the actor "You stop watching."
+end unwatch
+
+-- The board, to everybody who should have it: in words to the players who
+-- answered in words and to a dozen onlookers at a terminal, in a window to
+-- the players who answered with a button, to whoever is watching, and to
+-- whoever set this off if they are none of those.
+on draw
+  put the BOARD of me into b
+  -- Nothing to draw unless a game is actually on or just finished. A board
+  -- left on the object from before — a game played, then the tool brought up
+  -- to date — is not a game, and drawing it would show a dead position with
+  -- no button but Cancel.
+  if b is "" or (the STATE of me is not "playing" and the STATE of me is not "over") then
+    exit draw
+  end if
+  put the PLAYW of me into pw
+  put the PLAYB of me into pb
+  put number(the TURN of me) into turn
+  put the STATE of me into state
+  put the LEGAL of me into legal
+  put number(the SEL of me) into sel
+  put number(word(1, the LAST of me)) into lf
+  put number(word(2, the LAST of me)) into lt
+  put number(the CHECK of me) into chk
+  put the PROMO of me into promo
+  put the DRAWBY of me into drawby
+  put the CONFIRM of me into confirm
+  put the MSG of me into msg
+  put moverof(turn) into mover
+  put 0 into ksq
+  if chk is 1 then
+    put kingsq(b, turn) into ksq
+  end if
+  put padof(legal) into marked
+  -- Under the board in a window: who is playing, and whose turn it is.
+  put "White:" && name(pw) && " ·  Black:" && name(pb) into score
+
+  -- Told rather than shown.
+  put "" into seats
+  if the MODEW of me is not "window" then
+    put seats && pw into seats
+  end if
+  if the MODEB of me is not "window" then
+    put seats && pb into seats
+  end if
+  put around(pw) into nearby
+  repeat with i = 1 to words(nearby)
+    put word(i, nearby) into onlooker
+    if the kind of onlooker is "player" and the connected of onlooker and onlooker is not pw and onlooker is not pb then
+      if words(seats) < 14 then
+        put seats && onlooker into seats
+      end if
+    end if
+  end repeat
+  repeat with s = 1 to words(seats)
+    put word(s, seats) into reader
+    -- Black reads the board from black's side.
+    put 0 into flip
+    if reader is pb then
+      put 1 into flip
+    end if
+    if flip is 1 then
+      tell reader "     h g f e d c b a"
+    else
+      tell reader "     a b c d e f g h"
+    end if
+    tell reader "   +-----------------+"
+    repeat with rr = 1 to 8
+      put rr into r
+      if flip is 1 then
+        put 9 - rr into r
+      end if
+      put (9 - r) & " |" into line
+      repeat with cc = 1 to 8
+        put cc into c
+        if flip is 1 then
+          put 9 - cc into c
+        end if
+        put r * 10 + c + 1 into sq
+        put at(b, sq) into p
+        put "." into ch
+        if p > 0 then
+          put word(p, "K Q R B N P k q r b n p") into ch
+        end if
+        if sq is lf or sq is lt then
+          put "%xi" & ch & "%xn" into ch
+        end if
+        put line && ch into line
+      end repeat
+      put "" into side
+      if rr is 1 then
+        put "Chess" into side
+      end if
+      if rr is 3 then
+        put "White:" && name(pw) into side
+      end if
+      if rr is 4 then
+        put "Black:" && name(pb) into side
+      end if
+      if rr is 6 then
+        put msg into side
+      end if
+      if rr is 7 and drawby is not "" then
+        put name(drawby) && "offers a draw." into side
+      end if
+      tell reader " " & line & " |  " & side
+    end repeat
+    tell reader "   +-----------------+"
+    if reader is mover and state is "playing" then
+      if promo is not "" then
+        tell reader "Promote the pawn: CHESS MOVE" && squarename(number(word(1, promo))) & squarename(number(word(2, promo))) & "q, or r, b, n."
+      else
+        tell reader "Your move: CHESS MOVE <from><to>, e.g. CHESS MOVE e2e4. CHESS LEGAL e2 lists a piece's moves."
+      end if
+    end if
+  end repeat
+
+  -- One window each: the players who want one, whoever is watching, and
+  -- whoever set this off if they are neither.
+  put "" into viewers
+  if the MODEW of me is "window" then
+    put viewers && pw into viewers
+  end if
+  if the MODEB of me is "window" then
+    put viewers && pb into viewers
+  end if
+  put the WATCH of me into watching
+  put "" into stillwatching
+  repeat with i = 1 to words(watching)
+    put word(i, watching) into w
+    if name(w) is not "" then
+      if the connected of w then
+        put stillwatching && w into stillwatching
+        if w is not pw and w is not pb then
+          put viewers && w into viewers
+        end if
+      end if
+    end if
+  end repeat
+  set the WATCH of me to trim(stillwatching)
+  if the kind of the actor is "player" then
+    if the actor is not pw and the actor is not pb then
+      if padof(viewers) contains padof(the actor) then
+        put viewers into viewers
+      else
+        put viewers && the actor into viewers
+      end if
+    end if
+  end if
+
+  repeat with v = 1 to words(viewers)
+    put word(v, viewers) into who
+    put 0 into flip
+    if who is pb then
+      put 1 into flip
+    end if
+    put 0 into seesmoves
+    if state is "playing" and who is mover then
+      put 1 into seesmoves
+    end if
+    -- The title says what this is and nothing more. Whose turn it is, check,
+    -- a draw on offer and how it ended go under the board, where they have
+    -- room: in the title they were cut short to fit the bar.
+    new panel "Chess"
+    arrange "thumbnails"
+    columns 8
+    -- Files along the bottom and ranks down the side, the way round this
+    -- viewer sees the board: white looks up it from a1, black from h8.
+    if flip is 1 then
+      across "h g f e d c b a"
+      down "1 2 3 4 5 6 7 8"
+    else
+      across "a b c d e f g h"
+      down "8 7 6 5 4 3 2 1"
+    end if
+    choose "none"
+    shape "square"
+    status score
+    if drawby is not "" and state is "playing" then
+      if drawby is who then
+        status "You have offered a draw."
+      else
+        status name(drawby) && "offers a draw."
+      end if
+    end if
+    if promo is not "" and who is mover then
+      status "Choose a piece for the pawn on" && squarename(number(word(2, promo))) & "."
+    else
+      if seesmoves is 1 then
+        if chk is 1 then
+          status "Your turn — check!"
+        else
+          status "Your turn."
+        end if
+      else
+        status msg
+      end if
+    end if
+    repeat with rr = 1 to 8
+      put rr into r
+      if flip is 1 then
+        put 9 - rr into r
+      end if
+      repeat with cc = 1 to 8
+        put cc into c
+        if flip is 1 then
+          put 9 - cc into c
+        end if
+        put r * 10 + c + 1 into sq
+        put at(b, sq) into p
+        put "" into lbl
+        if p > 0 then
+          put word(p, "♔ ♕ ♖ ♗ ♘ ♙ ♚ ♛ ♜ ♝ ♞ ♟") into lbl
+        end if
+        add sq lbl
+        -- Light and dark squares, and over them the last move and the piece
+        -- picked up. All four take dark ink, so a black piece is black on
+        -- every square and never drawn in white.
+        put "grey" into shade
+        if round((r + c) / 2) * 2 is r + c then
+          put "white" into shade
+        end if
+        if sq is lf or sq is lt then
+          put "yellow" into shade
+        end if
+        if sq is sel and seesmoves is 1 then
+          put "orange" into shade
+        end if
+        colour shade
+      end repeat
+    end repeat
+    if seesmoves is 1 then
+      repeat with i = 1 to words(legal)
+        highlight (word(i, legal) & "")
+      end repeat
+    end if
+    if ksq > 0 then
+      highlight (ksq & "")
+    end if
+    if promo is not "" and who is mover then
+      button "promote_q" "Queen"
+      button "promote_r" "Rook"
+      button "promote_b" "Bishop"
+      button "promote_n" "Knight"
+    else
+      if confirm is who and state is "playing" then
+        danger "confirm_resign" "Yes, resign"
+        button "keep" "Keep playing"
+      else
+        if state is "playing" and (who is pw or who is pb) then
+          button "resign" "Resign"
+          if drawby is "" then
+            button "offer" "Offer draw"
+          else
+            if drawby is not who then
+              button "acceptdraw" "Accept draw"
+              button "declinedraw" "Decline draw"
+            end if
+          end if
+        else
+          if state is "over" then
+            button "again" "New game"
+          else
+            if padof(the WATCH of me) contains padof(who) then
+              button "unwatch" "Stop watching"
+            end if
+          end if
+        end if
+      end if
+    end if
+    show panel to who
+  end repeat
+end draw
+
+on command_chess rest
+  put trim(rest) into said
+  put lower(word(1, said)) into verb
+  if verb is "" or verb is "help" then
+    tell the actor "Chess: CHESS <name> to challenge somebody here, CHESS ACCEPT or CHESS DECLINE to answer, CHESS MOVE e2e4 to move (e7e8q to promote), CHESS LEGAL e2 to see where a piece may go, CHESS BOARD to see the board, CHESS MOVES for the game so far, CHESS DRAW to offer or accept a draw, CHESS RESIGN to give up, CHESS WATCH to follow a game."
+    exit command_chess
+  end if
+  if verb is "accept" then
+    if the OFFERB of me is "" then
+      tell the actor "Nobody has challenged you to chess."
+      exit command_chess
+    end if
+    if the actor is not the OFFERB of me then
+      tell the actor "That challenge is not yours to accept."
+      exit command_chess
+    end if
+    set the HOWB of me to "text"
+    send "begin" to me
+    exit command_chess
+  end if
+  if verb is "decline" or verb is "withdraw" then
+    send "refuse" to me
+    exit command_chess
+  end if
+  if verb is "resign" then
+    if lower(word(2, said)) is "yes" then
+      send "resign" to me
+    else
+      if the STATE of me is "playing" and (the actor is the PLAYW of me or the actor is the PLAYB of me) then
+        tell the actor "Resign the game? Type CHESS RESIGN YES to be sure."
+      else
+        tell the actor "You are not playing."
+      end if
+    end if
+    exit command_chess
+  end if
+  if verb is "draw" then
+    send "offer" to me
+    exit command_chess
+  end if
+  if verb is "watch" then
+    send "watch" to me
+    exit command_chess
+  end if
+  if verb is "unwatch" then
+    send "unwatch" to me
+    exit command_chess
+  end if
+  if verb is "board" or verb is "look" then
+    if the BOARD of me is "" then
+      tell the actor "Nobody has played chess here yet."
+      exit command_chess
+    end if
+    send "draw" to me
+    exit command_chess
+  end if
+  if verb is "moves" or verb is "history" then
+    put the HIST of me into hist
+    if hist is "" then
+      tell the actor "No moves have been made."
+      exit command_chess
+    end if
+    put "" into line
+    put 0 into n
+    repeat with i = 1 to words(hist)
+      if round(i / 2) * 2 is not i then
+        put n + 1 into n
+        put line && n & "." && word(i, hist) into line
+      else
+        put line && word(i, hist) into line
+      end if
+    end repeat
+    tell the actor "Chess:" && trim(line)
+    if the RESULT of me is not "" then
+      tell the actor the MSG of me
+    end if
+    exit command_chess
+  end if
+  if verb is "legal" then
+    if the STATE of me is not "playing" then
+      tell the actor "No game of chess is going on."
+      exit command_chess
+    end if
+    put squareof(word(2, said)) into sq
+    if sq is 0 then
+      tell the actor "Which square? CHESS LEGAL e2"
+      exit command_chess
+    end if
+    put the BOARD of me into b
+    put at(b, sq) into p
+    if p is 0 then
+      tell the actor "There is nothing on" && squarename(sq) & "."
+      exit command_chess
+    end if
+    put legalfrom(b, sq, colourof(p), the CASTLE of me, number(the EP of me)) into legal
+    if legal is "" then
+      tell the actor "The" && lower(kindname(p)) && "on" && squarename(sq) && "has no legal move."
+    else
+      tell the actor "The" && lower(kindname(p)) && "on" && squarename(sq) && "may go to" && listsquares(legal) & "."
+    end if
+    exit command_chess
+  end if
+  if verb is "move" or verb is "play" then
+    put parsemove(trim(word(2, said) && word(3, said) && word(4, said))) into parsed
+    if parsed is "" then
+      tell the actor "Move how? Two squares, like CHESS MOVE e2e4, or e7e8q to promote to a queen."
+      exit command_chess
+    end if
+    set the ASKED of me to parsed
+    send "move" to me
+    exit command_chess
+  end if
+
+  -- Anything else is somebody to challenge, with or without the word.
+  put said into whom
+  if verb is "challenge" then
+    put trim(word(2, said) && word(3, said)) into whom
+  end if
+  put the OFFERW of me into asker
+  put the OFFERB of me into asked
+  if asked is not "" then
+    put 0 into both
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into both
+      end if
+    end if
+    if both is 0 then
+      set the OFFERW of me to ""
+      set the OFFERB of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      tell the actor name(asker) && "has challenged you. Type CHESS ACCEPT to play, or CHESS DECLINE to refuse."
+      exit command_chess
+    end if
+    if the actor is asker then
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge to chess."
+      set the OFFERW of me to ""
+      set the OFFERB of me to ""
+    end if
+  end if
+  if the OFFERB of me is not "" then
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
+    exit command_chess
+  end if
+  if name(the actor) is whom then
+    tell the actor "You cannot play against yourself."
+    exit command_chess
+  end if
+  put around(the actor) into everyone
+  put "" into found
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into someone
+    if the kind of someone is "player" and name(someone) is whom then
+      put someone into found
+    end if
+  end repeat
+  if found is "" then
+    tell the actor "There is nobody here called" && whom & ". Try CHESS HELP."
+    exit command_chess
+  end if
+  if found is the actor then
+    tell the actor "You cannot play against yourself."
+    exit command_chess
+  end if
+  put 0 into awake
+  if the connected of found then
+    put 1 into awake
+  end if
+  if awake is 0 then
+    tell the actor name(found) && "is asleep."
+    exit command_chess
+  end if
+  set the OFFERW of me to the actor
+  set the OFFERB of me to found
+  set the HOWW of me to "text"
+  send "ask" to me
+  tell the actor "Challenge sent. Waiting for an answer. You would play white."
+end command_chess
+
+-- ---- The rules ----
+
+-- What is on a square: 99 off the board as well as on its border, so that
+-- a knight's jump from the edge lands on nothing rather than on Nothing.
+function at b, i
+  if i < 1 or i > 100 then
+    return 99
+  end if
+  return number(word(i, b))
+end at
+
+-- 1 for white, 2 for black, 0 for an empty square or the border.
+function colourof p
+  if p is 0 or p is 99 then
+    return 0
+  end if
+  if p <= 6 then
+    return 1
+  end if
+  return 2
+end colourof
+
+-- 1 king, 2 queen, 3 rook, 4 bishop, 5 knight, 6 pawn, whichever colour.
+function kindof p
+  if p > 6 then
+    return p - 6
+  end if
+  return p
+end kindof
+
+function kindname p
+  return word(kindof(p), "King Queen Rook Bishop Knight Pawn")
+end kindname
+
+function foe col
+  if col is 1 then
+    return 2
+  end if
+  return 1
+end foe
+
+function moverof col
+  if col is 1 then
+    return the PLAYW of me
+  end if
+  return the PLAYB of me
+end moverof
+
+-- Row 1 to 8 of a square, counting from the top.
+function rankrow sq
+  return round((sq - 1) / 10 - 0.45)
+end rankrow
+
+-- e4 and the like, from a square number.
+function squarename sq
+  put rankrow(sq) into r
+  put sq - 1 - r * 10 into c
+  return word(c, "a b c d e f g h") & (9 - r)
+end squarename
+
+-- And back again: a square number, or 0.
+function squareof where
+  put lower(trim(where)) into w
+  put "a b c d e f g h" into letters
+  repeat with c = 1 to 8
+    repeat with rank = 1 to 8
+      if w is word(c, letters) & rank then
+        return (9 - rank) * 10 + c + 1
+      end if
+    end repeat
+  end repeat
+  return 0
+end squareof
+
+-- "e2e4", "e2 e4", "e7e8q" or "e7 e8 q", as "from to promo", or "".
+function parsemove text
+  put lower(trim(text)) into w
+  if words(w) >= 2 then
+    put squareof(word(1, w)) into f
+    put squareof(word(2, w)) into t
+    if f is 0 or t is 0 then
+      return ""
+    end if
+    return f && t && word(3, w)
+  end if
+  if length(w) < 4 or length(w) > 5 then
+    return ""
+  end if
+  put "a b c d e f g h" into letters
+  repeat with fc = 1 to 8
+    repeat with fr = 1 to 8
+      put word(fc, letters) & fr into nf
+      if w contains nf then
+        repeat with tc = 1 to 8
+          repeat with tr = 1 to 8
+            put nf & word(tc, letters) & tr into whole
+            if w is whole then
+              return squareof(nf) && squareof(word(tc, letters) & tr)
+            end if
+            if w is whole & "q" or w is whole & "r" or w is whole & "b" or w is whole & "n" then
+              repeat with x = 1 to 4
+                if w is whole & word(x, "q r b n") then
+                  return squareof(nf) && squareof(word(tc, letters) & tr) && word(x, "q r b n")
+                end if
+              end repeat
+            end if
+          end repeat
+        end repeat
+      end if
+    end repeat
+  end repeat
+  return ""
+end parsemove
+
+function listsquares spots
+  put "" into out
+  repeat with i = 1 to words(spots)
+    put out && squarename(number(word(i, spots))) into out
+  end repeat
+  return trim(out)
+end listsquares
+
+-- A list with a space at each end, so `contains " 45 "` finds 45 and not 145.
+function padof spots
+  return " " & spots & " "
+end padof
+
+function kingsq b, col
+  put 1 into want
+  if col is 2 then
+    put 7 into want
+  end if
+  repeat with i = 12 to 89
+    if word(i, b) is want then
+      return i
+    end if
+  end repeat
+  return 0
+end kingsq
+
+-- Whether the side bycol attacks square sq on board b.
+function attacked b, sq, bycol
+  put 0 into shift
+  if bycol is 2 then
+    put 6 into shift
+  end if
+  put 1 + shift into king
+  put 2 + shift into queen
+  put 3 + shift into rook
+  put 4 + shift into bishop
+  put 5 + shift into knight
+  put 6 + shift into pawn
+  if bycol is 1 then
+    if at(b, sq + 9) is pawn or at(b, sq + 11) is pawn then
+      return 1
+    end if
+  else
+    if at(b, sq - 9) is pawn or at(b, sq - 11) is pawn then
+      return 1
+    end if
+  end if
+  if at(b, sq - 21) is knight or at(b, sq - 19) is knight or at(b, sq - 12) is knight or at(b, sq - 8) is knight then
+    return 1
+  end if
+  if at(b, sq + 8) is knight or at(b, sq + 12) is knight or at(b, sq + 19) is knight or at(b, sq + 21) is knight then
+    return 1
+  end if
+  if at(b, sq - 11) is king or at(b, sq - 10) is king or at(b, sq - 9) is king or at(b, sq - 1) is king then
+    return 1
+  end if
+  if at(b, sq + 1) is king or at(b, sq + 9) is king or at(b, sq + 10) is king or at(b, sq + 11) is king then
+    return 1
+  end if
+  repeat with d = 1 to 4
+    put number(word(d, "-10 -1 1 10")) into step
+    put sq + step into k
+    repeat while at(b, k) is 0
+      put k + step into k
+    end repeat
+    put at(b, k) into hit
+    if hit is rook or hit is queen then
+      return 1
+    end if
+  end repeat
+  repeat with d = 1 to 4
+    put number(word(d, "-11 -9 9 11")) into step
+    put sq + step into k
+    repeat while at(b, k) is 0
+      put k + step into k
+    end repeat
+    put at(b, k) into hit
+    if hit is bishop or hit is queen then
+      return 1
+    end if
+  end repeat
+  return 0
+end attacked
+
+function incheck b, col
+  return attacked(b, kingsq(b, col), foe(col))
+end incheck
+
+-- The board after a move, with everything a move can drag along: the pawn
+-- taken in passing, the rook that castles, the piece a pawn becomes.
+function applymove b, f, t, promo, ep
+  put at(b, f) into p
+  put p into placed
+  put kindof(p) into k
+  put colourof(p) into col
+  put 0 into gone
+  put 0 into rf
+  put 0 into rt
+  if k is 6 then
+    if ep > 0 and t is ep then
+      if col is 1 then
+        put t + 10 into gone
+      else
+        put t - 10 into gone
+      end if
+    end if
+    put rankrow(t) into tr
+    if tr is 1 or tr is 8 then
+      put 2 into placed
+      if promo is "r" then
+        put 3 into placed
+      end if
+      if promo is "b" then
+        put 4 into placed
+      end if
+      if promo is "n" then
+        put 5 into placed
+      end if
+      if col is 2 then
+        put placed + 6 into placed
+      end if
+    end if
+  end if
+  if k is 1 then
+    if t is f + 2 then
+      put f + 3 into rf
+      put f + 1 into rt
+    end if
+    if t is f - 2 then
+      put f - 4 into rf
+      put f - 1 into rt
+    end if
+  end if
+  put at(b, rf) into rookp
+  put "" into nb
+  repeat with i = 1 to 100
+    if i is t then
+      put nb && placed into nb
+    else
+      if i is f or i is gone or i is rf then
+        put nb && 0 into nb
+      else
+        if i is rt then
+          put nb && rookp into nb
+        else
+          put nb && word(i, b) into nb
+        end if
+      end if
+    end if
+  end repeat
+  return trim(nb)
+end applymove
+
+-- Where the piece on sq may go before its own king is thought about: every
+-- rule of movement, castling and the capture in passing included.
+function targets b, sq, col, castle, ep
+  put at(b, sq) into p
+  put kindof(p) into k
+  put foe(col) into enemy
+  put "" into out
+  if k is 6 then
+    put -10 into step
+    put 7 into home
+    if col is 2 then
+      put 10 into step
+      put 2 into home
+    end if
+    if at(b, sq + step) is 0 then
+      put out && (sq + step) into out
+      if rankrow(sq) is home and at(b, sq + step + step) is 0 then
+        put out && (sq + step + step) into out
+      end if
+    end if
+    repeat with d = 1 to 2
+      put sq + step - 1 into t
+      if d is 2 then
+        put sq + step + 1 into t
+      end if
+      if colourof(at(b, t)) is enemy then
+        put out && t into out
+      else
+        if ep > 0 and t is ep then
+          put out && t into out
+        end if
+      end if
+    end repeat
+    return trim(out)
+  end if
+  if k is 5 then
+    repeat with d = 1 to 8
+      put sq + number(word(d, "-21 -19 -12 -8 8 12 19 21")) into t
+      put at(b, t) into q
+      if q is not 99 and colourof(q) is not col then
+        put out && t into out
+      end if
+    end repeat
+    return trim(out)
+  end if
+  if k is 1 then
+    repeat with d = 1 to 8
+      put sq + number(word(d, "-11 -10 -9 -1 1 9 10 11")) into t
+      put at(b, t) into q
+      if q is not 99 and colourof(q) is not col then
+        put out && t into out
+      end if
+    end repeat
+    -- Castling: the right still held, the rook still there, the squares
+    -- between empty, and the king neither in check nor passing through it.
+    put 86 into kh
+    put 1 into kside
+    put 2 into qside
+    put 3 into rook
+    if col is 2 then
+      put 16 into kh
+      put 3 into kside
+      put 4 into qside
+      put 9 into rook
+    end if
+    if sq is kh then
+      if number(word(kside, castle)) is 1 and at(b, kh + 3) is rook and at(b, kh + 1) is 0 and at(b, kh + 2) is 0 then
+        if attacked(b, kh, enemy) is 0 and attacked(b, kh + 1, enemy) is 0 then
+          put out && (kh + 2) into out
+        end if
+      end if
+      if number(word(qside, castle)) is 1 and at(b, kh - 4) is rook and at(b, kh - 1) is 0 and at(b, kh - 2) is 0 and at(b, kh - 3) is 0 then
+        if attacked(b, kh, enemy) is 0 and attacked(b, kh - 1, enemy) is 0 then
+          put out && (kh - 2) into out
+        end if
+      end if
+    end if
+    return trim(out)
+  end if
+  -- The sliders: rooks along ranks and files, bishops along diagonals, the
+  -- queen both.
+  put "" into dirs
+  if k is 3 or k is 2 then
+    put dirs && "-10 -1 1 10" into dirs
+  end if
+  if k is 4 or k is 2 then
+    put dirs && "-11 -9 9 11" into dirs
+  end if
+  repeat with d = 1 to words(dirs)
+    put number(word(d, dirs)) into step
+    put sq + step into t
+    repeat while at(b, t) is 0
+      put out && t into out
+      put t + step into t
+    end repeat
+    if colourof(at(b, t)) is enemy then
+      put out && t into out
+    end if
+  end repeat
+  return trim(out)
+end targets
+
+-- Where the piece on sq may really go: wherever it may move to without
+-- leaving its own king attacked. The capture in passing is judged on the
+-- board with the taken pawn gone, which is the only way to judge it.
+function legalfrom b, sq, col, castle, ep
+  put targets(b, sq, col, castle, ep) into cand
+  put "" into out
+  put kingsq(b, col) into home
+  put kindof(at(b, sq)) into k
+  put foe(col) into enemy
+  repeat with i = 1 to words(cand)
+    put number(word(i, cand)) into t
+    put applymove(b, sq, t, "", ep) into nb
+    put home into ks
+    if k is 1 then
+      put t into ks
+    end if
+    if attacked(nb, ks, enemy) is 0 then
+      put out && t into out
+    end if
+  end repeat
+  return trim(out)
+end legalfrom
+
+-- Whether col has any legal move at all: the question that tells checkmate
+-- and stalemate apart from a check and a quiet position.
+function anylegal b, col, castle, ep
+  repeat with i = 12 to 89
+    put at(b, i) into p
+    if colourof(p) is col then
+      if legalfrom(b, i, col, castle, ep) is not "" then
+        return 1
+      end if
+    end if
+  end repeat
+  return 0
+end anylegal
+
+-- 1 when nobody can give mate: two bare kings, or one side with a lone
+-- bishop or knight against a bare king.
+function material b
+  put 0 into pieces
+  put 0 into minor
+  repeat with i = 12 to 89
+    put at(b, i) into p
+    if p > 0 and p is not 99 then
+      put kindof(p) into k
+      if k is not 1 then
+        put pieces + 1 into pieces
+        if k is 4 or k is 5 then
+          put 1 into minor
+        end if
+      end if
+    end if
+  end repeat
+  if pieces is 0 then
+    return 1
+  end if
+  if pieces is 1 and minor is 1 then
+    return 1
+  end if
+  return 0
+end material

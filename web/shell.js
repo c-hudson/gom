@@ -27,9 +27,14 @@
 /** Where the desktop is fetched from. */
 const APP = "/app.js";
 
-/** Backoff between reconnection attempts, in milliseconds. */
-let retryIn = 500;
-const RETRY_CEILING = 15000;
+/** Which version of this file is running, filled in by the server as it sent
+    it. A page that kept this file from before is running the old one, whatever
+    the server says it has now. */
+const SHELL_TAG = "__GOM_TAG__";
+
+/** Waits between attempts to get a socket back, in milliseconds, once the
+    first attempt — straight away — has not worked. */
+const BACKOFF = [500, 1000, 2000, 4000, 8000];
 
 let socket = null;
 /** The desktop module currently attached, or null before the first one. */
@@ -104,14 +109,40 @@ const ctx = {
   },
   /** Ask what the server is made of now. Called when a world says hello. */
   checkVersion: checkVersion,
+  /** Reload for an update, bringing the open windows back afterwards. */
+  reloadNow: function () {
+    reloadCarrying(null);
+  },
 };
 
+/** The most one message may be. The gate refuses more, and closes the socket
+    doing it, so it is never sent. */
+const MOST_SENT = 700 * 1024;
+
+/** What was said while there was no socket to say it on, kept in order and
+    sent the moment there is one. Bounded: a page that has been away for a very
+    long time has said all it is going to. */
+const outbox = [];
+const OUTBOX_MOST = 100;
+
 function send(message) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(message));
+  const text = JSON.stringify(message);
+  if (text.length > MOST_SENT) return false;
+  // Behind anything already waiting, never ahead of it.
+  if (socket && socket.readyState === WebSocket.OPEN && !outbox.length) {
+    socket.send(text);
     return true;
   }
-  return false;
+  if (outbox.length >= OUTBOX_MOST) return false;
+  outbox.push(text);
+  return true;
+}
+
+/** Send whatever was kept, now there is a socket to send it on. */
+function flush() {
+  while (outbox.length && socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(outbox.shift());
+  }
 }
 
 /** Bytes rather than words: keys for a game of Doom, and nothing else. */
@@ -124,24 +155,79 @@ function sendBytes(bytes) {
 }
 
 // ---- The socket ----
+//
+// A socket that dies is not, on its own, somebody leaving: a phone is locked, a
+// laptop sleeps, a router forgets a quiet connection. The gate keeps the
+// connection a page was on for a while after its socket is lost, and gives it
+// back — with everything said to it meanwhile — to the next socket that brings
+// this page's token. So this page keeps the token, counts what it has been
+// sent, and comes straight back. Nobody else sees a thing.
+
+/** Where this tab's token is kept. Per tab, so that reloading this tab picks
+    its connection back up, and another tab has a connection of its own. */
+const RESUME_KEY = "gom.resume";
+
+/** Frames about the socket itself, from the gate, rather than from the world.
+    Not counted: the gate does not number them. */
+const OF_THE_SOCKET = { session: true, resumed: true, pong: true, doom_sound: true };
+
+/** The token that gets this page its connection back. */
+let resumeToken = readToken();
+/** How many frames from the world this connection has had. */
+let seen = 0;
+/** A page that has nothing on it yet — a reload — asks for its connection
+    back as one that needs drawing again. */
+let fresh = Boolean(resumeToken);
+/** Sockets in a row that would not open since the connection was lost. */
+let failures = 0;
+let retryTimer = null;
+
+function readToken() {
+  try {
+    return sessionStorage.getItem(RESUME_KEY) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function keepToken(token) {
+  resumeToken = token || "";
+  try {
+    if (resumeToken) sessionStorage.setItem(RESUME_KEY, resumeToken);
+    else sessionStorage.removeItem(RESUME_KEY);
+  } catch (e) {
+    // Storage blocked: a reload starts afresh, and nothing else changes.
+  }
+}
 
 function connect() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  if (socket && socket.readyState <= WebSocket.OPEN) return;
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  progress("Connecting…", 0.2);
-  socket = new WebSocket(scheme + "//" + location.host + "/ws");
+  let address = scheme + "//" + location.host + "/ws";
+  if (resumeToken) {
+    address +=
+      "?resume=" + encodeURIComponent(resumeToken) + "&seen=" + seen + (fresh ? "&fresh=1" : "");
+  }
+  if (!started) progress("Connecting…", 0.2);
+  const mine = new WebSocket(address);
+  socket = mine;
   // Pictures of a game arrive as bytes, and are wanted as bytes.
-  socket.binaryType = "arraybuffer";
+  mine.binaryType = "arraybuffer";
+  let opened = false;
 
-  socket.addEventListener("open", function () {
-    retryIn = 500;
-    // Whatever was wrong is over. Taken down here rather than in the desktop,
-    // because the desktop can be replaced while this is up and the thing on
-    // screen must not go with it.
-    away(false);
-    if (app) app.opened();
+  mine.addEventListener("open", function () {
+    if (socket !== mine) return;
+    opened = true;
+    failures = 0;
+    heartbeat();
   });
 
-  socket.addEventListener("message", function (event) {
+  mine.addEventListener("message", function (event) {
+    if (socket !== mine) return;
+    // Anything at all is the far end answering.
+    answered();
     // A picture. Nothing is kept for a desktop still loading: pictures come
     // thirty-five a second and only the newest was ever worth anything.
     if (typeof event.data !== "string") {
@@ -154,54 +240,80 @@ function connect() {
     } catch (e) {
       return;
     }
+    if (message.type === "session" || message.type === "resumed") {
+      back(message);
+      return;
+    }
+    if (message.type === "pong") return;
+    if (!OF_THE_SOCKET[message.type]) seen += 1;
     // Kept rather than dropped when the desktop is still being imported. The
     // socket is opened first on purpose — a round trip and a fetch are better
     // spent at the same time than one after the other — and the frames that
     // arrive in that gap are the hello and the first room, which are the two
-    // this page most needs.
+    // this page most needs. And, for a reloaded page, the last of its text
+    // window, which can be a good many lines.
     if (!app) {
-      if (waiting.length < 200) waiting.push(message);
+      if (waiting.length < 1000) waiting.push(message);
       return;
     }
     app.receive(message);
   });
 
-  socket.addEventListener("close", function () {
-    // Whatever went wrong, it is not going to be explained from behind a box
-    // saying "connecting". Show the desktop so the message — and anything the
-    // server managed to say on the way out — can be read.
-    ready();
-    // Logged out rather than cut off. The cookie is already gone, so there is
-    // nothing to reconnect to: the login page is where this ends.
-    if (goodbye) {
-      location.href = "/";
-      return;
-    }
-    if (app) app.closed();
-    // Said by dimming the page rather than by a line in the log: the text
-    // window is where the *world* speaks, and a line there is pushed out of
-    // sight by the next thing anybody says — leaving a desktop that looks
-    // live and answers nothing.
-    away(true);
-    askWhetherToBother();
+  mine.addEventListener("close", function () {
+    if (socket !== mine) return;
+    socket = null;
+    lost(opened);
   });
 
   // An error is always followed by a close, which is where reconnection is
   // handled; nothing to do here but stay quiet.
-  socket.addEventListener("error", function () {});
+  mine.addEventListener("error", function () {});
 }
 
-/**
- * Show or hide the "away from the server" screen.
- *
- * Kept in the shell for the same reason the socket is: a desktop can be
- * replaced while this is on screen, and what is telling somebody the server is
- * gone must not itself go with it. The element lives outside `#desktop` for
- * the same reason.
- */
-function away(gone) {
-  if (!reconnecting) return;
-  reconnecting.classList.toggle("showing", gone);
+/** The gate has said which connection this socket is on. */
+function back(message) {
+  if (message.type === "session") {
+    // A connection of its own: a new page, or one away longer than it was
+    // kept for. Counted from the beginning.
+    keepToken(message.resume);
+    seen = 0;
+  } else {
+    // Its own connection back. What it missed follows, and is counted.
+    seen = message.seen || 0;
+  }
+  fresh = false;
+  stillHere();
+  flush();
+  if (app) app.opened({ resumed: message.type === "resumed" });
+}
+
+/** The socket has gone. Get it back — straight away the first time. */
+function lost(opened) {
+  stopHeartbeat();
+  // Logged out rather than cut off. The cookie is already gone, so there is
+  // nothing to reconnect to: the login page is where this ends.
+  if (goodbye) {
+    keepToken("");
+    location.href = "/";
+    return;
+  }
+  // Whatever went wrong, it is not going to be explained from behind a box
+  // saying "connecting". Show the desktop so anything the server managed to
+  // say on the way out can be read.
+  ready();
+  if (app) app.closed();
+  goneQuiet();
+  if (opened) {
+    connectIn(0);
+    return;
+  }
+  failures += 1;
+  askWhetherToBother();
+}
+
+function connectIn(wait) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, wait);
 }
 
 /**
@@ -210,60 +322,182 @@ function away(gone) {
  * A socket that will not open tells you nothing about why. The WebSocket API
  * does not expose the handshake's status code — deliberately, and it is not
  * going to start — so "the server is down" and "the server is up and does not
- * know you" arrive here as exactly the same event. This page used to retry
- * against both for ever, which meant that after a restart every tab anybody
- * had left open sat saying "Reconnecting…" until it was closed by hand.
+ * know you" arrive here as exactly the same event. So it asks. `/whoami` is
+ * answered by the gate, which is the half holding the logins:
  *
- * So it asks. `/whoami` is answered by the gate, which is the half holding the
- * sessions, and it says one of three things:
- *
- *   nothing at all  the server is down. Keep trying — this is the case where
- *                   reconnecting is exactly the right thing to promise.
+ *   nothing at all  the server is down. Keep trying.
  *   401             the server is up and will not have us. Nothing here can
  *                   mend that; the login page can, and it says why.
- *   200             the server is up and we are still known. Something
- *                   transient took the socket. Keep trying.
+ *   200             the server is up and we are still known. Keep trying.
  *
- * A restart is the second of those, because the session table lives in memory
- * and a process that has died has forgotten every cookie it ever issued.
+ * With a time limit, because a request that never answers — a connection the
+ * browser is holding open to a network that has gone — would otherwise mean
+ * never trying again at all.
  */
 function askWhetherToBother() {
-  fetch("/whoami", { cache: "no-store" })
+  const later = BACKOFF[Math.min(failures - 1, BACKOFF.length - 1)];
+  const asking = new AbortController();
+  const limit = setTimeout(function () {
+    asking.abort();
+  }, 5000);
+  fetch("/whoami", { cache: "no-store", signal: asking.signal })
     .then(function (answer) {
+      clearTimeout(limit);
       if (answer.status === 401) {
         // Told, rather than dropped at a login form with no explanation. The
         // flag is a flag: the page picks the sentence, so a link cannot put
         // words in its mouth.
+        keepToken("");
         location.href = "/?lost=1";
         return;
       }
-      soon();
+      connectIn(later);
     })
-    // No answer, or none that arrived. The server is down, which is the one
-    // case where waiting is the whole of the right answer.
-    .catch(soon);
+    .catch(function () {
+      clearTimeout(limit);
+      connectIn(later);
+    });
 }
 
-/** Try again, later each time. */
-function soon() {
-  // Backing off keeps a server that is down from being hammered by every tab
-  // someone left open.
-  setTimeout(connect, retryIn);
-  retryIn = Math.min(retryIn * 2, RETRY_CEILING);
+// ---- Knowing it is still there ----
+//
+// A socket can die without either end being told: a laptop sleeps, a phone
+// changes network, a router forgets a connection that has been quiet. It goes
+// on reporting itself open, and whatever is sent into it vanishes. So the page
+// asks, every so often while somebody is looking, and the moment somebody comes
+// back to look — and a socket that does not answer is given up on and replaced.
+
+const PING_EVERY = 25000;
+const ANSWER_WITHIN = 10000;
+let pingTimer = null;
+let answerTimer = null;
+
+function heartbeat() {
+  stopHeartbeat();
+  pingTimer = setInterval(function () {
+    if (!document.hidden) ping();
+  }, PING_EVERY);
 }
+
+function stopHeartbeat() {
+  clearInterval(pingTimer);
+  pingTimer = null;
+  clearTimeout(answerTimer);
+  answerTimer = null;
+}
+
+function ping() {
+  if (!socket || socket.readyState !== WebSocket.OPEN || answerTimer) return;
+  socket.send('{"type":"ping"}');
+  answerTimer = setTimeout(function () {
+    answerTimer = null;
+    // No answer: this socket is gone, whatever it says. Let go of it and get
+    // another, rather than waiting for the browser to find out by itself,
+    // which can take many minutes.
+    const dead = socket;
+    socket = null;
+    try {
+      dead.close();
+    } catch (e) {
+      // Already closing.
+    }
+    lost(true);
+  }, ANSWER_WITHIN);
+}
+
+function answered() {
+  clearTimeout(answerTimer);
+  answerTimer = null;
+}
+
+/** Somebody has come back to the page, or the network has. Make sure. */
+function attention() {
+  if (goodbye) return;
+  if (!socket || socket.readyState >= WebSocket.CLOSING) {
+    // Not waiting out the rest of a backoff: somebody is here now.
+    connectIn(0);
+    return;
+  }
+  if (socket.readyState === WebSocket.OPEN) ping();
+}
+
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) attention();
+});
+window.addEventListener("focus", attention);
+window.addEventListener("online", attention);
+window.addEventListener("pageshow", attention);
+
+// ---- Saying it is away ----
+//
+// Not at once. Most losses are over before anybody could read about them, and
+// a screen that flashed "Reconnecting" every time a phone changed tower would
+// be a page that looked broken when it was not. Said after a few seconds, in a
+// strip that stays out of the way: nothing on the page is blocked, and what is
+// typed meanwhile is sent once the connection is back.
+
+let quietTimer = null;
+let quietSince = 0;
+
+function goneQuiet() {
+  if (quietTimer || !reconnecting) return;
+  quietSince = Date.now();
+  quietTimer = setTimeout(function say() {
+    reconnecting.classList.add("showing");
+    const long = Date.now() - quietSince > 60000;
+    reconnecting.classList.toggle("long", long);
+    const words = document.getElementById("reconnecting-text");
+    if (words) {
+      words.textContent = long ? "Can't reach the server — still trying" : "Reconnecting…";
+    }
+    quietTimer = setTimeout(say, 5000);
+  }, 3000);
+}
+
+function stillHere() {
+  clearTimeout(quietTimer);
+  quietTimer = null;
+  if (reconnecting) reconnecting.classList.remove("showing", "long");
+}
+
+// ---- Keeping the login ----
+//
+// A login lasts as long as it goes on being used. Asking who this is keeps it
+// going and gives the cookie a fresh lifetime, so a page left open does not
+// find itself logged out a day after somebody logged in.
+
+function stillMe() {
+  fetch("/whoami", { cache: "no-store" }).catch(function () {});
+}
+setInterval(stillMe, 6 * 60 * 60 * 1000);
 
 // ---- Bringing a desktop in ----
 
 function bring(url, saved) {
   return import(url).then(function (module) {
     // Only now, with the new desktop actually in hand: see `swap`.
-    if (app) {
-      const carried = app.detach();
-      saved = saved || carried;
+    const before = app;
+    const carried = before ? before.detach() : null;
+    try {
+      module.attach(ctx, saved || carried);
+    } catch (e) {
+      // The new desktop would not start. The one that was running is put back
+      // as it was, rather than leaving a page that is connected and answers
+      // nothing — which looks exactly like a connection that has gone.
+      if (before) {
+        before.attach(ctx, carried);
+        app = before;
+      }
+      throw e;
     }
     app = module;
-    module.attach(ctx, saved);
+    running.app = bareTag(module.TAG);
     while (waiting.length) module.receive(waiting.shift());
+    // A page that was already connected when this desktop was brought in —
+    // in place of another, which is not somebody arriving.
+    if (socket && socket.readyState === WebSocket.OPEN && resumeToken) {
+      module.opened({ resumed: true, swapped: Boolean(before) });
+    }
     return module;
   });
 }
@@ -278,11 +512,20 @@ function bring(url, saved) {
  * nothing to replace it with.
  */
 function swap(tag) {
-  if (swapping || !app) return;
+  if (!app) return;
+  // One at a time — and a newer one asked for meanwhile is not forgotten, but
+  // brought in once this one is done.
+  if (swapping) {
+    nextTag = tag;
+    return;
+  }
   swapping = true;
   progress("Updating the desktop…", 0.6);
   bring(APP + "?v=" + encodeURIComponent(tag), null)
     .then(function (module) {
+      // Only now: a swap that failed has not brought this version in. And
+      // by what it says it is, which is what it is.
+      booted.app = bareTag(module.TAG) || tag;
       module.note("The desktop was updated.");
     })
     .catch(function () {
@@ -291,8 +534,14 @@ function swap(tag) {
     })
     .then(function () {
       swapping = false;
+      const next = nextTag;
+      nextTag = null;
+      if (next && next !== booted.app) swap(next);
     });
 }
+
+/** A version asked for while another was being brought in. */
+let nextTag = null;
 
 // ---- Keeping up with the server ----
 //
@@ -338,27 +587,41 @@ function checkVersion() {
     .then(function (now) {
       if (!now) return;
       sayIfBehind(now);
+      const current = {
+        page: bareTag(now.page),
+        shell: bareTag(now.shell),
+        app: bareTag(now.app),
+        css: bareTag(now.css),
+      };
       if (!booted) {
-        booted = now;
-        return;
+        // What this page is running, as its own files say — and only where
+        // they say nothing, what the server has now. Taking the server's word
+        // for all four is what let a page the browser had kept from before
+        // run against a newer world for as long as it was left open.
+        booted = {
+          page: running.page || current.page,
+          shell: running.shell || current.shell,
+          app: running.app || current.app,
+          css: cssTag() || current.css,
+        };
       }
       // Taken, not offered: a stylesheet swap keeps every window where it is.
-      if (moved(booted, now, "css")) {
-        booted.css = now.css;
-        restyle(now.css);
+      if (moved(booted, current, "css")) {
+        booted.css = current.css;
+        restyle(current.css);
       }
       // This file and the page around it are what is holding the socket, so a
       // change to either can only be had by reloading. Checked first: when
       // both have changed there is no point swapping a desktop that is about
       // to be thrown away.
-      if (moved(booted, now, "shell") || moved(booted, now, "page")) {
-        if (app) app.offerReload();
+      if (moved(booted, current, "shell") || moved(booted, current, "page")) {
+        reloadFor(current);
         return;
       }
-      if (moved(booted, now, "app")) {
-        booted.app = now.app;
-        swap(now.app);
-      }
+      // Level with the page and the shell: whatever reload was made for them
+      // has done its work.
+      forgetTried();
+      if (moved(booted, current, "app")) swap(current.app);
     })
     .catch(function () {
       // A failed check is not worth saying anything about. The page is still
@@ -436,13 +699,175 @@ function moved(before, now, part) {
   return Boolean(now[part] && before[part] && now[part] !== before[part]);
 }
 
+// ---- What this page actually is ----
+//
+// Every file of the page says which version it is, written into it by the
+// server as it was sent: the page in a meta, this file above, the desktop in
+// what it exports, and the stylesheet in a custom property. That is what this
+// page is running, which is not always what the server says it has: a browser
+// going back through its history, or putting a tab back, may use the copies it
+// kept without asking anybody — Chrome did, in a test, with `no-cache` on every
+// one of them.
+
+/** A version as a page compares it: without an ETag's quotes, and nothing at
+    all for a marker the server never filled in. */
+function bareTag(tag) {
+  const bare = String(tag || "").replace(/^W\//, "").replace(/"/g, "").trim();
+  return bare.indexOf("__GOM_TAG") === -1 ? bare : "";
+}
+
+function metaTag(name) {
+  const found = document.querySelector('meta[name="' + name + '"]');
+  return bareTag(found ? found.content : "");
+}
+
+/** The stylesheet in force, by what it says of itself. */
+function cssTag() {
+  try {
+    return bareTag(getComputedStyle(document.documentElement).getPropertyValue("--gom-tag"));
+  } catch (e) {
+    return "";
+  }
+}
+
+/** What is running now. The desktop's is learned when it is imported. */
+const running = { page: metaTag("gom-page"), shell: bareTag(SHELL_TAG), app: "" };
+
+// ---- Reloading for a new shell or page ----
+//
+// The one change a swap cannot bring in: this file and the page around it are
+// what hold the socket. So the page reloads, by itself and so that it is
+// barely noticed: straight away if nobody is looking at it, and otherwise once
+// whoever is has stopped typing and clicking for a few seconds. What was on
+// screen comes back afterwards — the open windows, what was typed in them, and
+// the line being typed below — through the same `restore` a swapped desktop is
+// given. The connection is the same one, resumed by this tab's token, as any
+// reload of it already is.
+//
+// Once per version. A browser that hands back the old page after a reload
+// would do the same again, so the second time it is put to the person instead,
+// with the forceful reload named.
+
+/** Where a page reloading for an update leaves what was on screen. */
+const CARRY = "gom.carry";
+/** The versions a reload was last made for. */
+const TRIED = "gom.reloaded-for";
+/** How long nobody must have touched the page before it reloads under them. */
+const QUIET_FOR = 3000;
+/** How long what was left is worth picking up: a tab reloaded by hand later on
+    is not carrying on from anything. */
+const CARRY_KEPT = 120000;
+
+let lastTouched = Date.now();
+let pressed = false;
+let reloadWanted = null;
+let reloadTimer = null;
+
+function touched() {
+  lastTouched = Date.now();
+}
+["keydown", "input", "wheel"].forEach(function (kind) {
+  document.addEventListener(kind, touched, true);
+});
+// Held down is busy however long it is held: a drag is not a pause.
+document.addEventListener("pointerdown", function () {
+  pressed = true;
+  touched();
+}, true);
+["pointerup", "pointercancel"].forEach(function (kind) {
+  document.addEventListener(kind, function () {
+    pressed = false;
+    touched();
+  }, true);
+});
+
+function tried() {
+  try {
+    return sessionStorage.getItem(TRIED) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function forgetTried() {
+  try {
+    sessionStorage.removeItem(TRIED);
+  } catch (e) {
+    // Nothing kept, so nothing to forget.
+  }
+}
+
+/** The shell or the page has moved on: reload for it, when nobody minds. */
+function reloadFor(current) {
+  const target = current.page + "/" + current.shell;
+  if (tried() === target) {
+    if (app) app.offerReload(true);
+    return;
+  }
+  reloadWanted = target;
+  if (document.hidden) {
+    reloadCarrying(target);
+    return;
+  }
+  if (reloadTimer) return;
+  reloadTimer = setInterval(function () {
+    if (!pressed && Date.now() - lastTouched >= QUIET_FOR) reloadCarrying(reloadWanted);
+  }, 500);
+}
+
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden && reloadWanted) reloadCarrying(reloadWanted);
+});
+
+/** Leave what is on screen where the next page will find it, and reload. */
+function reloadCarrying(target) {
+  clearInterval(reloadTimer);
+  reloadTimer = null;
+  const input = document.getElementById("input");
+  try {
+    sessionStorage.setItem(
+      CARRY,
+      JSON.stringify({
+        made: Date.now(),
+        state: app && app.snapshot ? app.snapshot() : null,
+        input: input ? input.value : "",
+      })
+    );
+    if (target) sessionStorage.setItem(TRIED, target);
+  } catch (e) {
+    // Nowhere to keep it: a reload now would throw away somebody's windows.
+    reloadWanted = null;
+    if (app) app.offerReload();
+    return;
+  }
+  location.reload();
+}
+
+/** What a page reloaded for an update left for this one. Taken once. */
+function takeCarried() {
+  let kept = null;
+  try {
+    kept = sessionStorage.getItem(CARRY);
+    sessionStorage.removeItem(CARRY);
+  } catch (e) {
+    return null;
+  }
+  if (!kept) return null;
+  try {
+    const carried = JSON.parse(kept);
+    return carried && Date.now() - carried.made < CARRY_KEPT ? carried : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 /** Put the new stylesheet in front of the old one, then drop the old one. */
 function restyle(tag) {
   const old = document.querySelector('link[rel="stylesheet"]');
   if (!old) return;
   const fresh = document.createElement("link");
   fresh.rel = "stylesheet";
-  fresh.href = "/desktop.css?v=" + encodeURIComponent(tag);
+  fresh.href = "/desktop.css?v=" + encodeURIComponent(bareTag(tag));
   // Removed only once the replacement has painted. Dropping it first would
   // leave the desktop unstyled for however long the fetch takes, which on a
   // slow link is a page that appears to have broken.
@@ -460,6 +885,19 @@ function restyle(tag) {
 // that could have been happening anyway.
 
 connect();
-bring(APP, null).catch(function () {
-  progress("The desktop could not be loaded. Reload to try again.", 1);
-});
+stillMe();
+const carried = takeCarried();
+if (carried && carried.input) {
+  const input = document.getElementById("input");
+  if (input && !input.value) input.value = carried.input;
+}
+// The desktop by the version the page names, so one kept from before cannot
+// stand in for it.
+const appTag = metaTag("gom-app");
+bring(appTag ? APP + "?v=" + encodeURIComponent(appTag) : APP, carried ? carried.state : null)
+  .then(function (module) {
+    if (carried) module.note("GOM was updated.");
+  })
+  .catch(function () {
+    progress("The desktop could not be loaded. Reload to try again.", 1);
+  });

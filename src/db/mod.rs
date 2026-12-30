@@ -4,6 +4,7 @@ pub mod attr;
 pub mod background;
 pub mod blob;
 pub mod bootstrap;
+pub mod calendar;
 pub mod change;
 pub mod grid;
 pub mod news;

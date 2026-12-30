@@ -10,6 +10,11 @@
 //! character who bound it to something unreachable would have no way left to
 //! type the command that put it back.
 //!
+//! Nor are Ctrl+P, Ctrl+N and Ctrl+U, which the typing box answers to the way
+//! a shell does. A binding here is one key with no modifier on it, and those
+//! are fixed for the same reason a shell's are: everybody's fingers already
+//! know them.
+//!
 //! A binding is the name the browser gives a key — `ArrowUp`, `End`,
 //! `Escape`, `F2`, `a` — because that is what the page compares against, and
 //! translating between two spellings of a key is a table that would be wrong

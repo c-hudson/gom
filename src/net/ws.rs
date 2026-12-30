@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::db::object::Dbref;
-use crate::ipc::protocol::{Client, SessionEvent};
+use crate::ipc::protocol::SessionEvent;
 use crate::net::http::{AppState, requester_token};
 use crate::net::Wire;
 
@@ -43,7 +43,15 @@ pub enum ClientMessage {
         line: String,
         #[serde(default)]
         quiet: bool,
+        /// The id of a line this is said in answer to, when it is a reply.
+        ///
+        /// Only something said takes notice of it: a reply that turns out to
+        /// be `look` is just a look.
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
+    /// An emoji given to, or taken back from, something said.
+    React { said: u64, emoji: String },
     /// A button pressed on a panel a script opened, with whatever was picked.
     // Read in 11.3, once the hub knows which panels are open.
     #[allow(dead_code)]
@@ -172,8 +180,80 @@ pub enum ClientMessage {
         #[serde(default)]
         change: Option<crate::net::profiles::Change>,
     },
-    /// A control on a sound player: play, pause, stop, seek, or tell me what
-    /// is playing here.
+    /// Server Settings: `open` to be shown them, `apply` to change some, and
+    /// `apply_reload` to change some and then replace the world so that the
+    /// ones read at startup take effect too. God's alone, which is decided
+    /// where this is answered.
+    Settings {
+        #[serde(default)]
+        action: String,
+        /// For `apply`: the settings to change, by key, and their new values.
+        #[serde(default)]
+        changes: serde_json::Map<String, serde_json::Value>,
+    },
+    /// The Bans window: `open` to be shown the table, `pardon` to lift the
+    /// ticked ones. God's alone, decided where it is answered.
+    Bans {
+        #[serde(default)]
+        action: String,
+        /// For `pardon`: the addresses ticked.
+        #[serde(default)]
+        hosts: Vec<String>,
+    },
+    /// A board window: `open`, a finished `stroke`, a `partial` one still
+    /// being drawn, `undo` the last of your own, or `clear`.
+    Board {
+        dbref: i64,
+        #[serde(default)]
+        action: String,
+        /// `{c, w, p: [x, y, …]}`, checked by the world.
+        #[serde(default)]
+        stroke: serde_json::Value,
+    },
+    /// The Calendar window: `open`, `add`, `remove`, `rsvp`. Only what the
+    /// action needs is sent; `calendar` is `mine` or `global`.
+    Calendar {
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        calendar: String,
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        title: String,
+        /// Seconds since the epoch, UTC: the page has already localised.
+        #[serde(default)]
+        at: i64,
+        #[serde(default)]
+        minutes: i64,
+        #[serde(default)]
+        remind: i64,
+        #[serde(default, rename = "where")]
+        place: String,
+        /// For `rsvp`: `yes` or `no`.
+        #[serde(default)]
+        answer: String,
+    },
+    /// The Media Player's radio: `search` asks the station directory,
+    /// `add` writes a station into a player's list. Who may is decided
+    /// where it is answered.
+    Radio {
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        dbref: i64,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        name: String,
+        /// For `remove`: which entries, by their place in the list.
+        #[serde(default)]
+        tracks: Vec<usize>,
+    },
+    /// A control on a sound player: play, pause, stop, seek, pick an entry
+    /// while paused, or tell me what is playing here.
     ///
     /// Every field is a request. Which object, whether that object is a player
     /// at all, and whether this person is standing near enough to touch it are
@@ -186,9 +266,32 @@ pub enum ClientMessage {
         at: f64,
         /// Which entry in the playlist. For `ended`, which one finished — a
         /// report about a track that is no longer the one playing is ignored,
-        /// so two listeners reaching the end together cannot skip two.
+        /// so two listeners reaching the end together cannot skip two. For
+        /// `pick`, the one highlighted.
         #[serde(default)]
         track: Option<usize>,
+    },
+    /// Something done to a note through its window: a line added, changed,
+    /// joined to the next, deleted, or its box ticked; or the boxes turned on
+    /// or off. See [`crate::net::notes`].
+    Note {
+        dbref: i64,
+        /// `add`, `set`, `join`, `delete`, `tick` or `checkmarks`.
+        action: String,
+        /// For `add`, the line. For `set`, what the line is now — with a break
+        /// in it where Enter split it in two.
+        #[serde(default)]
+        text: String,
+        /// For `set`, `delete` and `tick`: which line, counting from nought.
+        #[serde(default)]
+        line: Option<usize>,
+        /// The line as the window saw it. Checked, so a window that has fallen
+        /// behind cannot act on what is no longer there.
+        #[serde(default)]
+        was: String,
+        /// For `join`, the line under it, as the window saw that one.
+        #[serde(default)]
+        next: String,
     },
     /// The object explorer's search box and checkmarks.
     ///
@@ -261,10 +364,26 @@ pub enum ClientMessage {
     Ping,
 }
 
+/// The page's own keep-alive, answered here rather than by the world: it is
+/// sent to find out whether this socket still works, and the answer must not
+/// depend on whether a world happens to be attached at that moment. Compared as
+/// it comes, so this half still reads nothing a page says.
+const PING_FROM_PAGE: &str = r#"{"type":"ping"}"#;
+
+/// The most a page may send in one message. Under what crosses to the world in
+/// one frame, with room for the frame around it — a message that could not
+/// cross used to stop everything anybody sent from crossing.
+const MOST_FROM_PAGE: usize = 768 * 1024;
+
 /// Accept the upgrade, if this browser is logged in.
+///
+/// A page that had a connection and lost its socket says so, in the address:
+/// `?resume=<token>&seen=<frames it has had>`, and `&fresh=1` when it is a page
+/// reloaded in the same tab, with nothing on it yet.
 pub async fn handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(asked): axum::extract::Query<std::collections::HashMap<String, String>>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     // The cookie is checked before the upgrade, so an unauthenticated socket is
@@ -276,10 +395,51 @@ pub async fn handler(
     let Some((who, token)) = requester_token(&state, &headers) else {
         return (StatusCode::UNAUTHORIZED, "Not connected.").into_response();
     };
+    // Being used, so not expiring: a login lasts as long as it goes on being
+    // used, not a fixed day from when it began.
+    state.gate.logins().touch(&token);
     let host = crate::net::http::client_host(&headers, &state.peer);
-    upgrade.on_upgrade(move |socket| {
-        run(socket, state.link, state.gate, state.config, who, host, token)
-    })
+    let again = Again {
+        token: asked.get("resume").cloned().filter(|t| !t.is_empty()),
+        seen: asked.get("seen").and_then(|n| n.parse().ok()).unwrap_or(0),
+        fresh: asked.get("fresh").is_some_and(|f| f == "1"),
+    };
+    upgrade
+        .max_message_size(MOST_FROM_PAGE)
+        .on_upgrade(move |socket| {
+            run(socket, state.link, state.gate, state.config, who, host, token, again)
+        })
+}
+
+/// What a page that had a connection asks for to have it back.
+struct Again {
+    token: Option<String>,
+    seen: u64,
+    fresh: bool,
+}
+
+/// Why a socket's reading ended.
+enum Gone {
+    /// Asked to close: by the world, or by a newer socket taking its place.
+    Asked,
+    /// The page closed it, with this code if it gave one.
+    Closed(Option<u16>),
+    /// Nothing heard for too long.
+    Silent,
+    /// The far end vanished, or broke.
+    Lost(String),
+}
+
+impl Gone {
+    fn reason(&self) -> String {
+        match self {
+            Gone::Asked => "asked".to_string(),
+            Gone::Closed(Some(code)) => format!("closed {code}"),
+            Gone::Closed(None) => "closed".to_string(),
+            Gone::Silent => "silent".to_string(),
+            Gone::Lost(why) => format!("lost: {why}"),
+        }
+    }
 }
 
 /// Serve one browser for as long as it stays connected.
@@ -309,6 +469,7 @@ pub(crate) fn explain_refusal(complaint: &str) -> String {
     format!("bad message: {complaint}")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     socket: WebSocket,
     link: std::sync::Arc<crate::ipc::link::WorldLink>,
@@ -317,8 +478,18 @@ async fn run(
     who: Dbref,
     host: String,
     token: String,
+    again: Again,
 ) {
-    let _ = config;
+    let graces = crate::net::gate::Graces {
+        dropped: std::time::Duration::from_secs(config.web.reconnect_grace_secs),
+        closed: std::time::Duration::from_secs(config.web.closed_grace_secs),
+    };
+    // How often the socket is pinged — often enough that a router or a mobile
+    // carrier never sees the connection go quiet, many of which forget one in a
+    // minute or two — and how long the page may then say nothing at all before
+    // the socket is taken to be dead.
+    let ping_every = std::time::Duration::from_secs(config.web.keepalive_secs.max(1));
+    let silent_for = std::time::Duration::from_secs(config.web.dead_after_secs.max(2));
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Wire>();
     // Pictures of a game, newest only. See `Connection::video`.
@@ -330,8 +501,13 @@ async fn run(
     // Pictures come through a second one that holds only the newest, so a
     // page that cannot keep up misses pictures rather than falling behind —
     // and words are never stuck behind a queue of pictures.
+    //
+    // And a ping, every so often: the browser answers it by itself, which
+    // keeps the connection from going quiet and tells the reading half below
+    // that the far end is still there.
     let pump = tokio::spawn(async move {
         let mut watching = true;
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
         loop {
             tokio::select! {
                 message = rx.recv() => {
@@ -360,49 +536,83 @@ async fn run(
                         break;
                     }
                 }
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
         let _ = sink.close().await;
     });
 
-    // How the world asks this browser to close itself, for `@boot`.
+    // How the world asks this browser to close itself, for `@boot` — and how
+    // a newer socket taking this connection over lets this one go.
     let (closer, mut closed) = tokio::sync::oneshot::channel::<()>();
+    let coming = crate::net::gate::Coming {
+        out: tx.clone(),
+        closer,
+        video,
+    };
 
-    // Named by the gate, like every other connection. Two authorities handing
-    // out session ids meant a browser and a terminal could be given the same
-    // one, and then each was sent the other's room.
-    let session_id = gate.next_session();
-    gate.attach_with_token(
-        session_id,
-        tx.clone(),
-        Some(closer),
-        Client::Browser,
-        &host,
-        Some(who),
-        Some(token),
-    );
-    gate.gives_pictures(session_id, video);
-    link.session(
-        session_id,
-        SessionEvent::Opened {
-            client: Client::Browser,
-            host: host.clone(),
-            who: Some(who),
-        },
-    );
+    // The connection this page already had, if it asked for one and it is still
+    // here; otherwise a new one, named by the gate like every other. Two
+    // authorities handing out session ids meant a browser and a terminal could
+    // be given the same one, and then each was sent the other's room.
+    let resumed = match again.token.as_deref() {
+        Some(asked) => gate.resume(asked, who, again.seen, again.fresh, coming),
+        None => Err(coming),
+    };
+    let (session_id, generation) = match resumed {
+        Ok(back) => {
+            if back.refresh {
+                // A page with nothing on it, or one that missed more than was
+                // kept: the world draws it again. Nobody else hears a thing.
+                link.session(back.session, SessionEvent::Refreshed);
+            }
+            tracing::info!(
+                %host,
+                player = %who,
+                session = back.session,
+                away_ms = back.away.map_or(0, |a| a.as_millis() as u64),
+                replayed = back.replayed,
+                fresh = again.fresh,
+                "browser resumed"
+            );
+            (back.session, back.generation)
+        }
+        Err(coming) => {
+            let session_id = gate.next_session();
+            gate.open_page(session_id, coming, &host, who, token);
+            tracing::info!(%host, player = %who, session = session_id, "browser connected");
+            (session_id, 1)
+        }
+    };
 
-    tracing::info!(%host, player = %who, "browser connected");
-
-    loop {
+    let mut heard = tokio::time::Instant::now();
+    let mut told_gate = heard;
+    let gone = loop {
         let incoming = tokio::select! {
-            frame = stream.next() => match frame {
-                Some(frame) => frame,
-                None => break,
-            },
-            _ = &mut closed => break,
+            frame = stream.next() => frame,
+            _ = &mut closed => break Gone::Asked,
+            _ = tokio::time::sleep_until(heard + silent_for) => break Gone::Silent,
         };
-        let Ok(message) = incoming else { break };
+        let message = match incoming {
+            None => break Gone::Lost("ended".to_string()),
+            Some(Err(e)) => break Gone::Lost(e.to_string()),
+            Some(Ok(message)) => message,
+        };
+        heard = tokio::time::Instant::now();
+        // Not on every frame: a game of Doom sends thirty-five a second, and
+        // how long a page has been away is not measured in milliseconds.
+        if heard - told_gate >= std::time::Duration::from_secs(1) {
+            gate.heard_from(session_id);
+            told_gate = heard;
+        }
         match message {
+            Message::Text(text) if text.as_str() == PING_FROM_PAGE => {
+                let _ = tx.send(Wire::Event(json!({ "type": "pong" })));
+            }
             Message::Text(text) => {
                 // Handed over as it arrived. Reading it here would mean this
                 // half had to know every message the page can send, and this
@@ -424,16 +634,49 @@ async fn run(
             // and handled here rather than in the world: thirty-five a second
             // of them have no business waiting on the world's lock.
             Message::Binary(bytes) => gate.doom_input(session_id, &bytes),
-            Message::Close(_) => break,
-            // Pings and pongs are answered by the library.
+            Message::Close(frame) => break Gone::Closed(frame.map(|f| f.code)),
+            // Pings and pongs are answered by the library; hearing one is
+            // hearing the page.
             _ => {}
         }
-    }
+    };
 
-    link.session(session_id, SessionEvent::Closed);
-    // The world is told the session is over; the gate lets go of the socket.
-    gate.detach(session_id);
-    tracing::info!(%host, player = %who, "browser disconnected");
+    // A socket gone is not, on its own, somebody gone. Their page comes back
+    // for the connection if it can, and the world hears nothing unless it
+    // does not come back in time.
+    let leaving = match gone {
+        Gone::Asked => crate::net::gate::Leaving::Asked,
+        // 1001 is "going away": a tab closed, or a page reloaded or navigated.
+        Gone::Closed(Some(1001)) => crate::net::gate::Leaving::Closed,
+        _ => crate::net::gate::Leaving::Dropped,
+    };
+    let reason = gone.reason();
+    match gate.ended(session_id, generation, leaving, graces) {
+        crate::net::gate::Ended::Replaced => {
+            tracing::debug!(%host, player = %who, session = session_id, "browser socket taken over");
+        }
+        crate::net::gate::Ended::Closed => {
+            tracing::info!(%host, player = %who, session = session_id, reason, "browser disconnected");
+        }
+        crate::net::gate::Ended::Parked { until } => {
+            let wait = until.saturating_duration_since(tokio::time::Instant::now());
+            tracing::info!(
+                %host,
+                player = %who,
+                session = session_id,
+                reason,
+                wait_secs = wait.as_secs(),
+                "browser away; keeping its connection"
+            );
+            let gate = std::sync::Arc::clone(&gate);
+            tokio::spawn(async move {
+                tokio::time::sleep_until(until).await;
+                if gate.expire(session_id, generation) {
+                    tracing::info!(%host, player = %who, session = session_id, "browser gone: it did not come back");
+                }
+            });
+        }
+    }
 
     drop(tx);
     let _ = pump.await;
@@ -520,7 +763,23 @@ mod tests {
     #[test]
     fn a_command_frame_is_understood() {
         let m = parse(r#"{"type":"cmd","line":"say hello"}"#).unwrap();
-        assert!(matches!(m, ClientMessage::Cmd { line, quiet: false } if line == "say hello"));
+        assert!(matches!(m, ClientMessage::Cmd { line, quiet: false, reply_to: None } if line == "say hello"));
+        let m = parse(r#"{"type":"cmd","line":"say yes","reply_to":7}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Cmd { reply_to: Some(7), .. }));
+    }
+
+    #[test]
+    fn a_board_frame_carries_its_stroke_unread() {
+        let m = parse(r#"{"type":"board","dbref":9,"action":"stroke","stroke":{"c":1,"w":5,"p":[1,2,3,4]}}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Board { dbref: 9, ref action, ref stroke } if action == "stroke" && stroke["p"][2] == 3));
+        let m = parse(r#"{"type":"board","dbref":9,"action":"open"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::Board { stroke: serde_json::Value::Null, .. }));
+    }
+
+    #[test]
+    fn a_reaction_frame_is_understood() {
+        let m = parse(r#"{"type":"react","said":7,"emoji":"👍"}"#).unwrap();
+        assert!(matches!(m, ClientMessage::React { said: 7, emoji } if emoji == "👍"));
     }
 
     #[test]

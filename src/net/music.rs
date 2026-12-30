@@ -16,6 +16,7 @@
 //! answer is the network's few tens of milliseconds and not the difference
 //! between two machines' idea of the time.
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::db::object::{Dbref, ObjType};
@@ -41,10 +42,30 @@ pub struct Track {
     /// page works it out: only the page knows what a browser can play, and the
     /// server has nothing to go on but the text of an address.
     pub video: bool,
+    /// The YouTube video a stored copy was downloaded from, if it was. How the
+    /// page knows a refused link already has a copy in the list.
+    pub from: Option<String>,
+    /// For a YouTube link with an approved copy in the same player: where in
+    /// the list the copy is. The link plays as its copy.
+    ///
+    /// A copy is only ever fetched because YouTube would not play the link
+    /// here, so pressing play on the link and getting YouTube's refusal again
+    /// would be the one useless answer. The link stays in the list, because
+    /// it is a line somebody wrote.
+    pub copy: Option<usize>,
+    /// A live radio station rather than a recording.
+    ///
+    /// A flag and not a kind the text could reveal, because a station's
+    /// address is an ordinary http URL. Set by the `radio` keyword on the
+    /// playlist line, and the one thing the page is never sent: a radio
+    /// track's address goes out as this server's own relay, so the station
+    /// sees one listener — the server — however many are in the room, and an
+    /// `http://` stream still plays on an `https://` page.
+    pub radio: bool,
 }
 
 /// What is playing on one object, and since when.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Playing {
     /// Which entry in the playlist.
     pub track: usize,
@@ -65,7 +86,7 @@ pub struct Playing {
 /// Keyed by object, two jukeboxes in one room both played, both broadcast, and
 /// `tell_sound_here` sent one event per player in whatever order the map
 /// happened to be in. There was no rule to enforce loosely; there was no rule.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Sounding {
     /// The object whose playlist this is.
     pub player: Dbref,
@@ -96,6 +117,56 @@ impl Playing {
 /// Epoch milliseconds, which is the one thing both ends can agree to count in.
 pub fn now_ms() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// Where a room's playing state is written down, so a world that starts
+/// again — `@reload` keeps everybody connected — carries on where it was.
+/// See `Hub::note_playing`.
+pub const PLAYING: &str = "_PLAYING";
+
+/// How long a song is believed to still be on after the world that was
+/// playing it went away. A station is live whenever it is heard; a song an
+/// hour on has long ended, and a room should not start up again on its own
+/// days after a restart.
+const STALE_MS: i64 = 60 * 60 * 1000;
+
+/// What every room was playing when the world last ran, as far as it still
+/// makes sense: the player is still where it was, the track is still in the
+/// list, and a song has not been over for an hour.
+pub fn restored(world: &World) -> std::collections::HashMap<Dbref, Sounding> {
+    let now = now_ms();
+    let mut playing = std::collections::HashMap::new();
+    for room in world.iter().filter(|o| o.otype == ObjType::Room) {
+        let Some(text) = room.attr_value(PLAYING).map(str::trim).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let Ok(sounding) = serde_json::from_str::<Sounding>(text) else { continue };
+        if room_of(world, sounding.player) != Some(room.id) {
+            continue;
+        }
+        let list = playlist(world, sounding.player);
+        let Some(track) = list.get(sounding.state.track) else { continue };
+        if !track.radio && !sounding.state.paused && now - sounding.state.since > STALE_MS {
+            continue;
+        }
+        playing.insert(room.id, sounding);
+    }
+    playing
+}
+
+/// What a terminal is told about what is playing, from the event a page gets:
+/// a terminal cannot play it, but it can be told.
+pub fn playing_line(event: &serde_json::Value) -> Option<String> {
+    let name = event["name"].as_str().filter(|n| !n.is_empty())?;
+    let at = event["track"].as_u64()? as usize;
+    let track = event["tracks"].get(at)?;
+    let title = track["name"].as_str().filter(|t| !t.is_empty()).unwrap_or("something");
+    let what = if track["kind"] == "radio" { format!("{title} (radio)") } else { title.to_string() };
+    Some(if event["playing"] == true {
+        format!("Playing here on {name}: {what}")
+    } else {
+        format!("Paused here on {name}: {what}")
+    })
 }
 
 /// The room something is ultimately standing in.
@@ -149,41 +220,96 @@ pub fn is_player(world: &World, id: Dbref) -> bool {
 /// Written URLs first, then whatever has been dropped in. Both in an order
 /// that does not wander: the lines as they were typed, and the tracks by
 /// dbref, so two people looking at the same player are looking at the same
-/// list and a position in it means the same thing to both.
+/// list and a position in it means the same thing to both. The one exception
+/// is a copy fetched from YouTube, which sits straight after its link.
+/// The track one line of a player's text stands for, if any: a blank or a
+/// comment is nothing, a `radio` line is a station, anything else that is an
+/// address is a link.
+fn line_track(line: &str) -> Option<Track> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    if let Some(rest) = strip_keyword(line, "radio") {
+        let (url, name) = match rest.split_once(char::is_whitespace) {
+            Some((url, name)) => (as_meant(url), name.trim().to_string()),
+            None => (as_meant(rest), String::new()),
+        };
+        if !playable_url(&url) {
+            return None;
+        }
+        let name = if name.is_empty() { pretty_url(&url) } else { name };
+        return Some(Track {
+            name,
+            src: url,
+            dbref: None,
+            waiting: false,
+            video: false,
+            from: None,
+            copy: None,
+            radio: true,
+        });
+    }
+    let line = as_meant(line);
+    if !playable_url(&line) {
+        return None;
+    }
+    Some(Track {
+        name: pretty_url(&line),
+        src: line,
+        dbref: None,
+        waiting: false,
+        video: false,
+        from: None,
+        copy: None,
+        radio: false,
+    })
+}
+
+/// The text with some of its entries taken out, by their place in the list:
+/// the nth entry is the nth line that stands for a track, so a blank, a
+/// comment or an address that would not play is kept where it was and
+/// counts for nothing.
+pub fn without_lines(text: &str, remove: &[usize]) -> String {
+    let mut kept = Vec::new();
+    let mut at = 0usize;
+    for line in text.lines() {
+        if line_track(line).is_some() {
+            let this = at;
+            at += 1;
+            if remove.contains(&this) {
+                continue;
+            }
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
 pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
     let mut list = Vec::new();
     let Some(object) = world.get(player) else {
         return list;
     };
 
-    for line in object.attr_value("TEXT").unwrap_or_default().lines() {
-        let line = line.trim();
-        // A blank line is spacing, and a `#` line is somebody's note to
-        // themselves. Neither is a song.
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if !playable_url(line) {
-            continue;
-        }
-        list.push(Track {
-            name: pretty_url(line),
-            src: line.to_string(),
-            dbref: None,
-            waiting: false,
-            video: false,
-        });
-    }
+    list.extend(
+        object
+            .attr_value("TEXT")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(line_track),
+    );
 
     let mut inside: Vec<Dbref> = object.contents.clone();
     inside.sort();
+    let mut dropped = Vec::new();
     for id in inside {
         let Some(thing) = world.get(id) else { continue };
         let state = thing.attr_value("_SND_STATE").unwrap_or_default();
         if state.is_empty() {
             continue;
         }
-        list.push(Track {
+        dropped.push(Track {
             src: format!("/sound/{}", id.as_i64()),
             name: {
                 let named = thing.attr_value("_SND_NAME").unwrap_or_default();
@@ -198,9 +324,103 @@ pub fn playlist(world: &World, player: Dbref) -> Vec<Track> {
             video: crate::net::sounds::is_video(
                 thing.attr_value("_SND_TYPE").unwrap_or_default(),
             ),
+            from: Some(thing.attr_value("_SND_FROM").unwrap_or_default().to_string())
+                .filter(|video| !video.is_empty()),
+            copy: None,
+            radio: false,
         });
     }
+
+    // A copy goes straight after the link it is a copy of, rather than to the
+    // end with everything else dropped in. It plays in the link's place, and
+    // what comes after it should be what came after the link — at the end,
+    // the next thing after the copy would be nothing, and a playlist that
+    // played one song and stopped would have skipped every line below it.
+    let mut list: Vec<Track> = list
+        .into_iter()
+        .flat_map(|link| {
+            let video = youtube_id(&link.src);
+            let copies: Vec<Track> = match &video {
+                Some(video) => dropped
+                    .iter()
+                    .filter(|t| t.from.as_deref() == Some(video.as_str()))
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            };
+            // Only after the first line naming it: the same link written twice
+            // is two lines, and one copy.
+            if let Some(video) = video {
+                dropped.retain(|t| t.from.as_deref() != Some(video.as_str()));
+            }
+            std::iter::once(link).chain(copies)
+        })
+        .collect();
+    list.append(&mut dropped);
+
+    // And each link is told where its copy is, once there is one that may play.
+    let approved: Vec<(usize, String)> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.dbref.is_some() && !t.waiting)
+        .filter_map(|(at, t)| t.from.clone().map(|video| (at, video)))
+        .collect();
+    for track in list.iter_mut().filter(|t| t.dbref.is_none()) {
+        if let Some(video) = youtube_id(&track.src) {
+            track.copy = approved
+                .iter()
+                .find(|(_, from)| *from == video)
+                .map(|(at, _)| *at);
+        }
+    }
     list
+}
+
+/// Whether a player already holds a copy of this YouTube video, approved or
+/// waiting. A second download of the same thing into the same box is a second
+/// copy of the same bytes and a second line in somebody's queue.
+pub fn holds_copy_of(world: &World, player: Dbref, video: &str) -> bool {
+    world.get(player).is_some_and(|object| {
+        object.contents.iter().any(|id| {
+            world.attr_value(*id, "_SND_FROM").unwrap_or_default() == video
+                && !world.attr_value(*id, "_SND_STATE").unwrap_or_default().is_empty()
+        })
+    })
+}
+
+/// What a copy downloaded into this player keeps: what its owner set, or the
+/// server's choice.
+pub fn keeps(world: &World, player: Dbref, server: crate::download::Keep) -> crate::download::Keep {
+    crate::download::Keep::parse(world.attr_value(player, "DOWNLOAD").unwrap_or_default())
+        .unwrap_or(server)
+}
+
+/// The YouTube video a link names, if it names one. The page's link and
+/// `@download`'s argument are both read by this.
+pub fn youtube_video(url: &str) -> Option<String> {
+    youtube_id(&as_meant(url))
+}
+
+/// A web address as it was meant, from the way it was pasted.
+///
+/// A link copied out of a terminal comes with the shell's escapes in it —
+/// `watch\?v=…\&list=…` — because a shell escapes `?` and `&` as they are
+/// pasted, and copying the line back out keeps them. A backslash has no place
+/// in a web address: a browser reads one as a `/`. So such a link was not
+/// YouTube to this server, and its page was handed to the audio element as
+/// though it were a song. Taking every backslash out turns each `\?` back
+/// into the `?` that was meant.
+///
+/// Read this way and never written back: the playlist is somebody's text, and
+/// it is left as they wrote it.
+/// The rest of a line that begins with this keyword, case ignored.
+fn strip_keyword<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let (first, rest) = line.split_once(char::is_whitespace)?;
+    first.eq_ignore_ascii_case(keyword).then(|| rest.trim())
+}
+
+pub fn as_meant(url: &str) -> String {
+    url.trim().replace('\\', "")
 }
 
 /// Whether this object is the approval queue rather than an ordinary jukebox.
@@ -239,6 +459,9 @@ pub fn pending_list(world: &World) -> Vec<Track> {
                 video: crate::net::sounds::is_video(
                     thing.attr_value("_SND_TYPE").unwrap_or_default(),
                 ),
+                from: None,
+                copy: None,
+                radio: false,
             })
         })
         .collect()
@@ -395,7 +618,14 @@ fn pretty_url(url: &str) -> String {
 }
 
 /// What the page is told about a player, whether or not anything is playing.
+///
+/// A radio track's address is replaced by this server's own relay for the
+/// room, `/radio/<room>?s=<since>` — the page never sees the station. The
+/// `s` is the moment playing began, so resuming or changing station changes
+/// the address and the page reloads its element at the live edge.
 pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) -> serde_json::Value {
+    let room = room_of(world, player).unwrap_or(Dbref::NOTHING);
+    let since = state.map_or(0, |s| s.since);
     let queue = is_queue(world, player);
     let list = if queue {
         pending_list(world)
@@ -408,15 +638,26 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
             // What kind of thing it is, worked out from the same text the page
             // was working it out from — and the id inside it, so the page can
             // build the embed without parsing the address again.
-            let (kind, id) = kind_of(&track.src, track.video);
+            let (kind, id) = if track.radio {
+                ("radio", String::new())
+            } else {
+                kind_of(&track.src, track.video)
+            };
+            let src = if track.radio {
+                format!("/radio/{}?s={since}", room.as_i64())
+            } else {
+                track.src.clone()
+            };
             json!({
-                "src": track.src,
+                "src": src,
                 "name": track.name,
                 "dbref": track.dbref.map(|d| d.as_i64()),
                 "waiting": track.waiting,
                 "video": track.video,
                 "kind": kind,
                 "id": id,
+                "from": track.from,
+                "copy": track.copy,
             })
         })
         .collect();
@@ -440,6 +681,15 @@ pub fn event(world: &World, player: Dbref, state: Option<&Playing>, now: i64) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn taking_entries_out_counts_only_the_lines_that_are_entries() {
+        let text = "# mine\nhttps://a.example/x.mp3\n\nnot an address\nradio https://b.example/live B\nhttps://c.example/y.mp3";
+        assert_eq!(without_lines(text, &[0]), "# mine\n\nnot an address\nradio https://b.example/live B\nhttps://c.example/y.mp3");
+        assert_eq!(without_lines(text, &[1, 2]), "# mine\nhttps://a.example/x.mp3\n\nnot an address");
+        assert_eq!(without_lines(text, &[9]), text, "a place past the end takes nothing");
+        assert_eq!(without_lines("", &[0]), "");
+    }
 
     #[test]
     fn a_youtube_link_is_read_the_three_ways_people_paste_one() {
@@ -535,6 +785,120 @@ mod tests {
         // A blank line is spacing and a `#` line is somebody's note. Neither is
         // a song.
         assert!(list.iter().all(|t| !t.name.contains("note")));
+    }
+
+    #[test]
+    fn a_copy_sits_after_its_link_and_plays_for_it_once_approved() {
+        // A copy plays in its link's place, so it is listed there: at the end,
+        // the copy finishing would be the end of the playlist, and every line
+        // after the link would be skipped.
+        let (mut world, player) = scene();
+        world
+            .set_attr(
+                player,
+                "TEXT",
+                "https://youtu.be/GWOIDN-akrY\nhttps://example.org/after.mp3",
+                Dbref::GOD,
+            )
+            .unwrap();
+        let dropped = track_of(&mut world, player, "Etude", "approved");
+        let copy = track_of(&mut world, player, "Lola Montez", "pending");
+        world.set_attr_internal(copy, "_SND_FROM", "GWOIDN-akrY").unwrap();
+
+        let list = playlist(&world, player);
+        let order: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(order, ["GWOIDN-akrY", "Lola Montez", "after", "Etude"], "{list:?}");
+        // Waiting, so the link is still the link.
+        assert_eq!(list[0].copy, None);
+
+        world.set_attr_internal(copy, "_SND_STATE", "approved").unwrap();
+        let list = playlist(&world, player);
+        assert_eq!(list[0].copy, Some(1), "{list:?}");
+        assert_eq!(list[1].dbref, Some(copy));
+        // Nothing else stands in for anything.
+        assert!(list[1..].iter().all(|t| t.copy.is_none()), "{list:?}");
+        assert_eq!(list[3].dbref, Some(dropped));
+
+        // With the line gone the copy is an ordinary track again, at the end.
+        world
+            .set_attr(player, "TEXT", "https://example.org/after.mp3", Dbref::GOD)
+            .unwrap();
+        let list = playlist(&world, player);
+        let order: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(order, ["after", "Etude", "Lola Montez"], "{list:?}");
+    }
+
+    #[test]
+    fn a_radio_line_is_a_live_station_and_the_page_never_sees_its_address() {
+        let (mut world, player) = scene();
+        world
+            .set_attr(
+                player,
+                "TEXT",
+                "radio https://icecast.example.org:8443/jazz Adroit Jazz Underground\n\
+                 RADIO http://stream.example.net/classical\n\
+                 radio javascript:alert(1) Nope\n\
+                 radio\n\
+                 https://example.org/song.mp3",
+                Dbref::GOD,
+            )
+            .unwrap();
+        let list = playlist(&world, player);
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert!(list[0].radio);
+        assert_eq!(list[0].name, "Adroit Jazz Underground");
+        assert_eq!(list[0].src, "https://icecast.example.org:8443/jazz");
+        // The keyword in any case, and a station with no name wears its host.
+        assert!(list[1].radio);
+        assert_eq!(list[1].name, "classical");
+        // An ordinary line is exactly what it always was.
+        assert!(!list[2].radio);
+        assert_eq!(list[2].name, "song");
+
+        // The page is told the relay, the kind, and never the station.
+        let state = Playing { track: 0, since: 1234, offset: 0.0, paused: false };
+        let event = event(&world, player, Some(&state), 5678);
+        assert_eq!(event["tracks"][0]["kind"], "radio");
+        assert_eq!(
+            event["tracks"][0]["src"],
+            format!("/radio/{}?s=1234", Dbref::LIMBO.as_i64())
+        );
+        assert!(
+            !event.to_string().contains("icecast.example.org"),
+            "the station's address reached the page"
+        );
+        // And the real address is still what the world compares by.
+        assert_eq!(playlist(&world, player)[0].src, "https://icecast.example.org:8443/jazz");
+    }
+
+    #[test]
+    fn a_link_pasted_out_of_a_terminal_is_read_as_it_was_meant() {
+        // Reported: this exact line, copied from a terminal that had escaped
+        // the `?` and the `&`s, was not a YouTube link to the server, and the
+        // page tried to play YouTube's web page as a sound file.
+        let pasted = r"https://www.youtube.com/watch\?v=GWOIDN-akrY\&list=RDGWOIDN-akrY\&start_radio=1";
+        let (mut world, player) = scene();
+        world
+            .set_attr(
+                player,
+                "TEXT",
+                format!("{pasted}\n https://example.org/song.mp3\\?download=1 "),
+                Dbref::GOD,
+            )
+            .unwrap();
+
+        let list = playlist(&world, player);
+        assert_eq!(
+            list[0].src,
+            "https://www.youtube.com/watch?v=GWOIDN-akrY&list=RDGWOIDN-akrY&start_radio=1"
+        );
+        assert_eq!(kind_of(&list[0].src, false), ("youtube", "GWOIDN-akrY".to_string()));
+        // Any link, not only YouTube's: the page loads this one itself.
+        assert_eq!(list[1].src, "https://example.org/song.mp3?download=1");
+        assert_eq!(youtube_video(pasted).as_deref(), Some("GWOIDN-akrY"));
+
+        // Read as meant, and left as written.
+        assert!(world.attr_value(player, "TEXT").unwrap().starts_with(pasted));
     }
 
     #[test]

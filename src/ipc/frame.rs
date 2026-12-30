@@ -32,6 +32,18 @@ pub const MAX_FRAME: u32 = 80 * 1024 * 1024;
 /// The most a header may be. Headers describe; they do not carry.
 pub const MAX_HEAD: u32 = 1024 * 1024;
 
+/// Whether a message is small enough to be written at all.
+///
+/// Asked before writing by the two ends, so that one message too large to
+/// cross is dropped on its own. It used to be written, refused, and taken for
+/// a broken connection — which stopped everything after it crossing, for
+/// everybody, until the server was restarted.
+pub fn fits(parts: &Parts) -> bool {
+    let head = parts.head.len() as u64;
+    let body = parts.body.len() as u64;
+    head <= u64::from(MAX_HEAD) && head + body <= u64::from(MAX_FRAME)
+}
+
 /// Write one message.
 pub async fn write<W: AsyncWrite + Unpin>(stream: &mut W, parts: &Parts) -> io::Result<()> {
     let head = u32::try_from(parts.head.len()).map_err(|_| too_big("header"))?;

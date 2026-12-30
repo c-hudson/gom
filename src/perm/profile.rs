@@ -211,10 +211,14 @@ pub fn builtin() -> Vec<Profile> {
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
                 "@password", "@newpassword", "@find", "@chown",
                 "@global", "@unglobal", "@teleport", "@tel",
-                "@upload", "@theme", "@caption",
+                "@upload", "@download", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
                 "@news", "@news/post",
+                "@calendar", "@calendar/add", "@calendar/post", "@calendar/remove", "@calendar/rsvp",
+                // Where people connected from, which is also what gives a
+                // wizard the wider `who`.
+                "@hosts",
             ]),
             read: Scope::Everything,
             write: Scope::NotGods,
@@ -232,10 +236,11 @@ pub fn builtin() -> Vec<Profile> {
                 "who", "wh", "inventory", "i", "inv", "take", "get", "pick", "drop", "put", "give", "examine", "ex", "@dig", "@open", "@create", "@name",
                 "@describe", "@desc", "@destroy", "@link", "@set", "@setattr", "@picture", "@pic", "@iconsize", "@picture", "@pic", "@iconsize",
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
-                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
+                "@password", "@newpassword", "@find", "@chown", "@upload", "@download", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
                 "@news", "@news/post",
+                "@calendar", "@calendar/add", "@calendar/post", "@calendar/remove", "@calendar/rsvp",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -254,10 +259,11 @@ pub fn builtin() -> Vec<Profile> {
                 // A player may already make things; refusing to let them give
                 // one a script would be an odd place to draw a line.
                 "@program", "@prog", "@unprogram", "@check", "@ps", "@scripts", "@kill",
-                "@password", "@newpassword", "@find", "@chown", "@upload", "@theme", "@caption",
+                "@password", "@newpassword", "@find", "@chown", "@upload", "@download", "@theme", "@caption",
                 "@mail", "@mail/sent", "@mail/reply", "@mail/delete",
                 "@lock", "@unlock",
                 "@news", "@news/post",
+                "@calendar", "@calendar/add", "@calendar/post", "@calendar/remove", "@calendar/rsvp",
             ]),
             read: Scope::Everything,
             write: Scope::Own,
@@ -276,8 +282,10 @@ pub fn builtin() -> Vec<Profile> {
                 // How your own desktop looks is nobody else's business.
                 "@theme",
                 // Everybody may read the news, a guest included; posting is
-                // for those with characters of their own.
+                // for those with characters of their own. The calendar the
+                // same: a guest's own would be handed to the next visitor.
                 "@news",
+                "@calendar",
             ]),
             read: Scope::Everything,
             // Own, like everyone: the rule that a person may change what they
@@ -629,6 +637,10 @@ mod tests {
         for profile in builtin() {
             assert!(profile.commands.allows("@news"), "{}", profile.name);
             assert_eq!(profile.commands.allows("@news/post"), profile.name != "guest", "{}", profile.name);
+            assert!(profile.commands.allows("@calendar"), "{}", profile.name);
+            for own in ["@calendar/add", "@calendar/post", "@calendar/remove", "@calendar/rsvp"] {
+                assert_eq!(profile.commands.allows(own), profile.name != "guest", "{} {own}", profile.name);
+            }
         }
     }
 

@@ -101,7 +101,7 @@ fn compile_handler(handler: &ast::Handler) -> Result<Handler, CompileError> {
         kind: handler.kind,
         name: handler.name.clone(),
         params: handler.params.clone(),
-        chunk: compiler.chunk,
+        chunk: std::sync::Arc::new(compiler.chunk),
         line: handler.line,
     })
 }

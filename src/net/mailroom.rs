@@ -390,7 +390,10 @@ impl Hub {
     }
 
     /// Said on arrival: how many letters are waiting, if any.
-    pub(super) fn remind_of_mail(&mut self, who: Dbref) {
+    /// Said on arrival, to the connection that arrived: how many letters are
+    /// waiting. Not to every window — the ones already open were told when
+    /// they opened, and keep the bell's count.
+    pub(super) fn remind_of_mail(&mut self, who: Dbref, session: u64) {
         let Some(count) = self.mail.as_ref().map(|m| m.unread(who)) else { return };
         if count == 0 {
             return;
@@ -400,7 +403,7 @@ impl Hub {
         } else {
             format!("You have {count} unread messages.")
         };
-        self.send_text(who, &format!("{said} Type @mail to read, or open Messages."));
+        self.send_text_to_session(session, &format!("{said} Type @mail to read, or open Messages."));
     }
 
     /// How many unread letters each person has, for the badge on Messages.

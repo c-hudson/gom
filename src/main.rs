@@ -7,6 +7,9 @@
 mod caption;
 mod cmd;
 mod colour;
+mod web_assets;
+mod freedoom;
+mod download;
 mod config;
 mod db;
 mod exe;
@@ -20,6 +23,7 @@ mod net;
 mod perm;
 mod scan;
 mod session;
+mod settings;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -425,8 +429,16 @@ fn init_tracing() {
     fmt().with_env_filter(filter).with_target(false).init();
 }
 
+fn main() -> ExitCode {
+    // Asked before the runtime starts any threads, because the system will
+    // only say what time zone it is in to a process that has one. The split
+    // telnet screen's clock is the only thing that wants it.
+    net::screen::remember_local_offset();
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -714,15 +726,31 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Relative paths resolve against the working directory, so starting the
-    // server from the wrong place would otherwise show up only as mysterious
-    // 404s once someone opened a browser.
-    if !config.web.root.is_dir() {
+    // The page is built in. An old `root` is said out loud rather than obeyed,
+    // because obeying it is how a new server came to serve an old page.
+    if let Some(root) = &config.web.root {
         tracing::warn!(
-            root = %config.web.root.display(),
-            cwd = %std::env::current_dir().unwrap_or_default().display(),
-            "web root does not exist; the browser interface will serve nothing"
+            root = %root.display(),
+            "the page is built into the server, so [web] root is ignored; \
+             set dev_root to serve from a folder while working on the page"
         );
+    }
+    // Two places the world was once going to be told where its rooms are.
+    // The rooms are found by their numbers, which the bootstrap fixes, and
+    // nothing ever read these; said rather than silently ignored.
+    let shipped = config::World::default();
+    if config.world.master_room != shipped.master_room || config.world.start_room != shipped.start_room {
+        tracing::warn!(
+            "[world] master_room and start_room are ignored: the master room is #0, and \
+             new characters start at world.default_home"
+        );
+    }
+    if let Some(dev) = &config.web.dev_root {
+        if dev.is_dir() {
+            tracing::info!(dev_root = %dev.display(), "serving the page from a folder, not the built-in copy");
+        } else {
+            tracing::warn!(dev_root = %dev.display(), "dev_root is not a folder; the built-in page is served");
+        }
     }
 
     let config = Arc::new(config);
@@ -731,13 +759,30 @@ async fn run() -> Result<()> {
     // the cookies, and starts a world to talk to — which it will start again
     // when `@reload` replaces the one it has.
     let (gate, link) = net::gate::Gate::start();
+    // The file's settings until the world says what the database holds.
+    gate.starts_with(Arc::clone(&config));
 
     let certificates = net::tls::Certificates::load(Arc::clone(&config));
-    let reloader = tokio::spawn(reload_certificates_on_hup(Arc::clone(&certificates)));
+    let reloader = tokio::spawn(on_signals(Arc::clone(&certificates), Arc::clone(&link)));
     // So that `@reload`, which is a command and therefore runs in the world,
     // can reach the half that actually holds the certificate.
     gate.holds_certificates(Arc::clone(&certificates));
     gate.plays_doom(net::doom::Settings::from_config(&config));
+    // Logins nobody has used for longer than they last, forgotten once an
+    // hour. A login being used is kept going by using it.
+    let sweeper = {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move {
+            let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                hourly.tick().await;
+                // Asked each time, since God may have changed it since.
+                let ttl = time::Duration::seconds(gate.config().web.session_ttl_secs as i64);
+                gate.logins().sweep(ttl);
+                gate.sweep_bans();
+            }
+        })
+    };
 
     let supervisor = tokio::spawn(net::supervise::run(
         Arc::clone(&link),
@@ -757,6 +802,7 @@ async fn run() -> Result<()> {
     }
 
     reloader.abort();
+    sweeper.abort();
     // The world is asked to stop rather than killed, so it gets to write its
     // journal and take its snapshot. A gate that exited first would leave a
     // world serving nobody.
@@ -784,6 +830,10 @@ async fn run_world(args: WorldArgs) -> Result<()> {
 
     let mut world = World::new();
     boot_world(&mut world, &config)?;
+    // The file says where the database is; the database says everything else.
+    // Read before anything below is built, so every part of the world starts
+    // with the settings God chose rather than the file's.
+    let config = settings::effective(&config, &mut world);
     // After booting, not inside it: a world loaded from disk gets a store from
     // the loader, but a world created fresh has never been near one, and
     // attaching here covers both rather than only the path that was tested.
@@ -791,6 +841,13 @@ async fn run_world(args: WorldArgs) -> Result<()> {
 
     let hub: net::Shared = Arc::new(Mutex::new(Hub::with_settings(world, &config.world)));
     let config = Arc::new(config);
+    {
+        let mut hub = hub.lock().expect("hub lock");
+        hub.set_config(Arc::clone(&config));
+        // The ban table lives in the database; read it back so bans survive
+        // a restart, ready to hand the gate when it says hello.
+        hub.load_bans();
+    }
 
     {
         let journal = Journal::open(config.journal_dir(), config.db.sync_writes)
@@ -809,7 +866,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
             .context("opening the history log")?;
         tracing::info!(
             dir = %config.history_dir().display(),
-            keep_days = crate::history::KEEP_DAYS,
+            keep_days = config.history.keep_days,
             "history ready"
         );
         let mut hub = hub.lock().expect("hub lock");
@@ -851,9 +908,33 @@ async fn run_world(args: WorldArgs) -> Result<()> {
         ));
         hub.lock()
             .expect("hub lock")
-            .attach_captioner(captioner, config.web.root.clone());
+            .attach_captioner(captioner, config.db.dir.join("scratch"));
     }
-    hub.lock().expect("hub lock").plays_doom(config.doom.wad.clone());
+    hub.lock()
+        .expect("hub lock")
+        .plays_doom(config.doom_wad(), Some(config.doom.program()));
+    // Freedoom, fetched the first time somebody wants to play and it is not
+    // here. One at a time: the Hub asks only once however many people try.
+    {
+        let (fetch, mut wanted) = tokio::sync::mpsc::unbounded_channel::<std::path::PathBuf>();
+        hub.lock().expect("hub lock").attach_doom_fetcher(fetch);
+        let hub = Arc::clone(&hub);
+        tokio::spawn(async move {
+            while let Some(out) = wanted.recv().await {
+                tracing::info!(to = %out.display(), "fetching Freedoom");
+                let outcome = crate::freedoom::fetch(&out).await.map(|_| ());
+                if let Ok(mut hub) = hub.lock() {
+                    hub.doom_data_arrived(outcome);
+                }
+            }
+        });
+    }
+    // The radio's station search, which must never block the world.
+    {
+        let (searcher, requests, answers) = crate::net::radio::Searcher::new();
+        tokio::spawn(crate::net::radio::search(requests, answers));
+        hub.lock().expect("hub lock").attach_radio(searcher);
+    }
     // Letters, kept beside the world like transfers are.
     {
         let mail = crate::mail::Mail::open(&config.mail_dir(), crate::mail::Limits::from_config(&config))
@@ -880,7 +961,37 @@ async fn run_world(args: WorldArgs) -> Result<()> {
             .expect("hub lock")
             .attach_transfers(transfers, scanner);
     }
-    let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms));
+    // Copies of YouTube videos, for the ones YouTube will only play on its own
+    // site. Off unless the operator has named a program, and attached either
+    // way so that asking is refused with a sentence.
+    {
+        let settings = config.download.settings(&config.web);
+        let keep = config.download.keep();
+        let (downloader, requests, answers) = crate::download::Downloader::new(&settings);
+        if settings.configured() {
+            // In the background: Python takes a moment to say its version,
+            // and nobody should wait for the world while it does.
+            tokio::spawn(crate::download::report(settings.clone(), keep));
+        } else {
+            tracing::info!("copies from YouTube are off: no download.command");
+        }
+        tokio::spawn(crate::download::run(
+            requests,
+            answers,
+            settings,
+            config.db.dir.join("scratch"),
+        ));
+        hub.lock().expect("hub lock").attach_downloader(crate::net::downloads::Downloads::new(
+            downloader,
+            keep,
+            config.world.pending_sounds_per_player,
+        ));
+    }
+    // Scripts wake on their interval, and sooner when somebody acts: the hub
+    // nudges this whenever a click or a typed word starts a handler.
+    let script_wake = Arc::new(tokio::sync::Notify::new());
+    hub.lock().expect("hub lock").attach_script_waker(Arc::clone(&script_wake));
+    let ticker = tokio::spawn(run_scripts(Arc::clone(&hub), config.script.tick_ms, script_wake));
     // Its own task rather than a turn inside the script ticker: a hundred
     // milliseconds between slices would make a walk of a large world take
     // minutes, and searching is something somebody is sitting and waiting for.
@@ -889,6 +1000,8 @@ async fn run_world(args: WorldArgs) -> Result<()> {
     // want opposite things when the server is busy: a search has somebody
     // sitting waiting for it, and the tidying has nobody at all.
     let tidier = tokio::spawn(run_upkeep(Arc::clone(&hub)));
+    // The operator's SIGHUP, to this process rather than the gate.
+    let hangups = tokio::spawn(reload_on_hup(Arc::clone(&hub)));
 
     // Two ways this ends, and both are orderly. The socket closing is the
     // ordinary one — the gate has gone, or is replacing this world. SIGTERM is
@@ -911,6 +1024,7 @@ async fn run_world(args: WorldArgs) -> Result<()> {
     ticker.abort();
     searcher.abort();
     tidier.abort();
+    hangups.abort();
 
     // A clean shutdown has no excuse for losing anything. The journal goes
     // first, so that even if the dump fails there is a complete change log.
@@ -1128,6 +1242,8 @@ async fn flush_periodically(hub: net::Shared, every_secs: u64) {
         // far less often than this and asking here costs a `read_dir` on a
         // directory with seven files in it.
         hub.prune_history();
+        // Bans that have served their time, likewise.
+        hub.prune_bans();
     }
 }
 
@@ -1138,13 +1254,32 @@ async fn flush_periodically(hub: net::Shared, every_secs: u64) {
 /// hold up a person connecting or speaking, and the surest way to promise that
 /// is to give them their own turn rather than letting them run inside anyone
 /// else's.
-async fn run_scripts(hub: net::Shared, tick_ms: u64) {
-    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms.max(1)));
+async fn run_scripts(hub: net::Shared, tick_ms: u64, wake: Arc<tokio::sync::Notify>) {
+    use std::time::{Duration, Instant};
+    let mut ticker = tokio::time::interval(Duration::from_millis(tick_ms.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // How soon after one run a nudge may start another. A click should not
+    // wait out the interval — that is the whole point of the nudge — but a
+    // burst of clicks must not become a burst of ticks either, so a nudge can
+    // bring a tick forward to at most ten times the interval's pace. Nudges
+    // that arrive while this sleeps fold into the one permit.
+    let floor = Duration::from_millis((tick_ms / 10).max(1));
+    let mut last = Instant::now();
     loop {
-        ticker.tick().await;
-        let Ok(mut hub) = hub.lock() else { break };
-        hub.run_scripts();
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = wake.notified() => {
+                let since = last.elapsed();
+                if since < floor {
+                    tokio::time::sleep(floor - since).await;
+                }
+            }
+        }
+        {
+            let Ok(mut hub) = hub.lock() else { break };
+            hub.run_scripts();
+        }
+        last = Instant::now();
     }
 }
 
@@ -1162,6 +1297,7 @@ async fn run_upkeep(hub: net::Shared) {
     loop {
         let working = {
             let Ok(mut hub) = hub.lock() else { break };
+            hub.prune_shares_once();
             hub.carry_on_tidying()
         };
         if working {
@@ -1203,38 +1339,64 @@ async fn run_searches(hub: net::Shared) {
     }
 }
 
-/// Read the certificate again whenever asked.
+/// What the operator's signals to the gate mean.
 ///
-/// SIGHUP is how every other service on the machine is told to re-read what is
-/// on disk, so it is how this one is told too — a renewal hook that already
-/// knows to send it needs no special case for GOM. `@reload` goes through the
-/// same call, which is the point of the certificate being held behind a lock
-/// rather than baked into the accept loop.
+/// `SIGHUP` is `@reload` from outside: the certificate is re-read, and the
+/// world is asked to replace itself with the binary on disk — it makes the
+/// same checks `@reload` makes and goes down the same way, and the gate
+/// starts the next one without dropping a connection. `kill -HUP` after a
+/// deploy is the whole procedure.
 ///
-/// It is also the only way left to take a certificate and nothing else.
-/// `@reload` replaces the world on its way past, which a person who has just
-/// built something wants and an automated renewal at four in the morning does
-/// not.
+/// `SIGUSR1` takes the certificate and nothing else, which is what a renewal
+/// hook at four in the morning wants: a new certificate is not a reason to
+/// replace a world full of people.
 ///
-/// A failed reload is reported and changed nothing: whatever was serving keeps
-/// serving.
+/// A failed certificate reload is reported and changed nothing: whatever was
+/// serving keeps serving. A reload asked for while no world is up — during a
+/// restart — is dropped, since the world being started is already the binary
+/// on disk.
 #[cfg(unix)]
-async fn reload_certificates_on_hup(certificates: std::sync::Arc<net::tls::Certificates>) {
+async fn on_signals(
+    certificates: std::sync::Arc<net::tls::Certificates>,
+    link: std::sync::Arc<ipc::link::WorldLink>,
+) {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hangup = match signal(SignalKind::hangup()) {
         Ok(stream) => stream,
         Err(e) => {
-            tracing::warn!(error = %e, "cannot listen for SIGHUP; certificates will not reload");
+            tracing::warn!(error = %e, "cannot listen for SIGHUP; reloads must be typed");
             return;
         }
     };
-    while hangup.recv().await.is_some() {
-        match certificates.reload() {
-            Ok(()) => tracing::info!("re-read the certificate on SIGHUP"),
-            Err(e) => tracing::error!(
-                error = %e,
-                "could not re-read the certificate; the one already loaded is still serving"
-            ),
+    let mut usr1 = match signal(SignalKind::user_defined1()) {
+        Ok(stream) => stream,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot listen for SIGUSR1; certificates reload with SIGHUP");
+            return;
+        }
+    };
+    let reread = |why: &str| match certificates.reload() {
+        Ok(()) => tracing::info!("re-read the certificate on {why}"),
+        Err(e) => tracing::error!(
+            error = %e,
+            "could not re-read the certificate; the one already loaded is still serving"
+        ),
+    };
+    loop {
+        tokio::select! {
+            got = hangup.recv() => {
+                if got.is_none() { return; }
+                reread("SIGHUP");
+                if link.reload() {
+                    tracing::info!("SIGHUP: asked the world to replace itself with the binary on disk");
+                } else {
+                    tracing::warn!("SIGHUP: no world to replace just now; the one being started is the binary on disk");
+                }
+            }
+            got = usr1.recv() => {
+                if got.is_none() { return; }
+                reread("SIGUSR1");
+            }
         }
     }
 }
@@ -1242,7 +1404,43 @@ async fn reload_certificates_on_hup(certificates: std::sync::Arc<net::tls::Certi
 /// Nothing to listen for. Windows has no SIGHUP, and inventing another trigger
 /// for it here would be a second mechanism to keep working.
 #[cfg(not(unix))]
-async fn reload_certificates_on_hup(_certificates: std::sync::Arc<net::tls::Certificates>) {
+async fn on_signals(
+    _certificates: std::sync::Arc<net::tls::Certificates>,
+    _link: std::sync::Arc<ipc::link::WorldLink>,
+) {
+    std::future::pending::<()>().await
+}
+
+/// `kill -HUP` to the world itself: replace it with the binary on disk, as
+/// `@reload` does. The gate's SIGHUP arrives here as a frame; this is for an
+/// operator who signalled this process by its own pid, or every `gom` at
+/// once — without it the default action would end the world here, between a
+/// change and the journal it belongs in.
+#[cfg(unix)]
+async fn reload_on_hup(hub: net::Shared) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hangup = match signal(SignalKind::hangup()) {
+        Ok(stream) => stream,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot listen for SIGHUP; reloads must be typed");
+            return;
+        }
+    };
+    while hangup.recv().await.is_some() {
+        // The binary is checked by running it, which is not for a runtime
+        // thread. `@reload` does the same, inside a command.
+        let hub = Arc::clone(&hub);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut hub) = hub.lock() {
+                hub.reload_asked("SIGHUP");
+            }
+        })
+        .await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn reload_on_hup(_hub: net::Shared) {
     std::future::pending::<()>().await
 }
 
@@ -1265,6 +1463,17 @@ async fn dump_daily(hub: net::Shared, config: Arc<Config>) {
                 "daily snapshot written"
             ),
             Err(e) => tracing::error!(error = %e, "could not write the daily snapshot"),
+        }
+        // And the oldest let go, if the server keeps only so many. Asked of
+        // the hub rather than of the settings this task started with, so God
+        // changing it takes effect at the next dump.
+        let keep = match hub.lock() {
+            Ok(hub) => hub.config().db.keep_snapshots,
+            Err(_) => break,
+        };
+        let pruned = snapshot::prune(&config.snapshot_dir(), keep);
+        if pruned > 0 {
+            tracing::info!(removed = pruned, keep, "older daily snapshots deleted");
         }
 
         // And the bytes nothing points at any more. Here rather than on the
@@ -1363,6 +1572,11 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         if capitalised > 0 {
             tracing::info!(exits = capitalised, "gave the exits their capitals");
         }
+        // And every icon's place, once, onto the grid as it now is.
+        let moved = net::view::move_to_current_grid(world);
+        if moved > 0 {
+            tracing::info!(icons = moved, "moved icons onto the desktop's grid");
+        }
         return Ok(());
     }
 
@@ -1373,6 +1587,9 @@ fn boot_world(world: &mut World, config: &Config) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("creating the world: {e}"))?;
 
     profile::seed(world);
+    // Recorded now, so the first restart does not take this world's places
+    // for ones written on the old grid and move them.
+    net::view::move_to_current_grid(world);
     tracing::info!(
         objects = world.len(),
         profiles = profile::names(world).len(),

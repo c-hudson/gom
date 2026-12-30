@@ -93,6 +93,8 @@ pub struct Limits {
     /// what stops the two together from meaning three hundred full-screen
     /// frames. The default is about 300 frames of 700 × 700.
     pub animation_work: u64,
+    /// JPEG quality pictures are stored at: the server's `media.quality`.
+    pub quality: u8,
 }
 
 impl Default for Limits {
@@ -104,6 +106,7 @@ impl Default for Limits {
             animation_edge: 480,
             max_frames: 300,
             animation_work: 150_000_000,
+            quality: QUALITY,
         }
     }
 }
@@ -295,8 +298,8 @@ pub fn derive(bytes: &[u8], purpose: Purpose, limits: &Limits) -> Result<Derived
     let transparent = uses_alpha(&image);
 
     let full = fit(&image, purpose.edge());
-    let (full_bytes, content_type) = encode(&full, transparent)?;
-    let (thumb_bytes, _) = encode(&fit(&image, THUMB_EDGE), transparent)?;
+    let (full_bytes, content_type) = encode(&full, transparent, limits.quality)?;
+    let (thumb_bytes, _) = encode(&fit(&image, THUMB_EDGE), transparent, limits.quality)?;
 
     // Shrink first, blur second, smooth back up third.
     let blurred = fit(&image, BLUR_SOURCE_EDGE)
@@ -304,7 +307,7 @@ pub fn derive(bytes: &[u8], purpose: Purpose, limits: &Limits) -> Result<Derived
         .resize(BLUR_EDGE, BLUR_EDGE, image::imageops::FilterType::Triangle);
     // Always opaque: a blur is a stand-in, and leaking the shape of a cut-out
     // through its transparency would be a hole in the point of blurring it.
-    let (blur_bytes, _) = encode(&blurred, false)?;
+    let (blur_bytes, _) = encode(&blurred, false, limits.quality)?;
 
     Ok(Derived {
         full: full_bytes,
@@ -526,10 +529,10 @@ fn derive_animation(
     let blurred = fit(&first, BLUR_SOURCE_EDGE)
         .blur(BLUR_SIGMA)
         .resize(BLUR_EDGE, BLUR_EDGE, image::imageops::FilterType::Triangle);
-    let (blur, _) = encode(&blurred, false)?;
+    let (blur, _) = encode(&blurred, false, limits.quality)?;
     // Always a PNG, so whatever reads it is told one thing: a frame of a GIF
     // has at most 256 colours, which PNG keeps exactly and cheaply.
-    let (poster, _) = encode(&fit(&first, PICTURE_EDGE), true)?;
+    let (poster, _) = encode(&fit(&first, PICTURE_EDGE), true, limits.quality)?;
 
     Ok(Derived {
         full,
@@ -579,7 +582,11 @@ fn uses_alpha(image: &DynamicImage) -> bool {
     image.to_rgba8().pixels().any(|p| p.0[3] != u8::MAX)
 }
 
-fn encode(image: &DynamicImage, transparent: bool) -> Result<(Vec<u8>, &'static str), MediaError> {
+fn encode(
+    image: &DynamicImage,
+    transparent: bool,
+    quality: u8,
+) -> Result<(Vec<u8>, &'static str), MediaError> {
     let mut out = Vec::new();
     if transparent {
         image
@@ -587,7 +594,7 @@ fn encode(image: &DynamicImage, transparent: bool) -> Result<(Vec<u8>, &'static 
             .map_err(|e| MediaError::Failed(e.to_string()))?;
         Ok((out, "image/png"))
     } else {
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, QUALITY);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
         encoder
             .encode_image(&image.to_rgb8())
             .map_err(|e| MediaError::Failed(e.to_string()))?;

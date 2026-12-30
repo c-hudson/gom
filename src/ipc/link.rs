@@ -124,6 +124,22 @@ impl WorldLink {
         self.send(ToWorld::Session { session, event });
     }
 
+    /// Tell the world an address sent an attack probe. Nothing comes back.
+    ///
+    /// Dropped when there is no world, like [`WorldLink::session`] — the gate
+    /// has already banned the address itself, and the next probe after the
+    /// world returns makes the record.
+    pub fn struck(&self, host: String, url: String, matched: Option<String>) {
+        self.send(ToWorld::Struck { host, url, matched });
+    }
+
+    /// Ask the world to replace itself with the binary on disk — SIGHUP's
+    /// half of `@reload`. `false` when there is no world to ask: during a
+    /// restart, when the one being started is already the binary on disk.
+    pub fn reload(&self) -> bool {
+        self.send(ToWorld::Reload)
+    }
+
     /// Ask the world a question and wait for the answer.
     ///
     /// Answers [`Reply::Away`] rather than waiting when there is no world —
@@ -218,6 +234,13 @@ where
     let writing = tokio::spawn(async move {
         while let Some(message) = outbound.recv().await {
             let Ok(parts) = message.encode() else { continue };
+            // One message too large to cross is dropped on its own, rather
+            // than taken for a broken connection and everything after it
+            // dropped with it.
+            if !frame::fits(&parts) {
+                tracing::warn!(bytes = parts.head.len() + parts.body.len(), "a message to the world was too large to send, and was dropped");
+                continue;
+            }
             if frame::write(&mut writer, &parts).await.is_err() {
                 break;
             }
@@ -281,6 +304,11 @@ where
 /// a `Hub` and so that `ipc` does not have to know what a `Hub` is.
 pub trait WorldEars: Send + Sync + 'static {
     fn heard(&self, session: u64, event: SessionEvent);
+    /// An address sent an attack probe; `matched` names the pattern that
+    /// earned it an instant ban, `None` is a shape reported for the tally.
+    fn struck(&self, host: String, url: String, matched: Option<String>);
+    /// The operator sent SIGHUP: go down to be replaced, as `@reload` would.
+    fn reload(&self) {}
     /// Answer a question. Runs on the world's task, so it may take the lock.
     fn asked(&self, call: Call) -> Reply;
 }
@@ -301,6 +329,12 @@ where
     let writing = tokio::spawn(async move {
         while let Some(message) = to_write.recv().await {
             let Ok(parts) = message.encode() else { continue };
+            // As on the other end: too large is one message lost, not the
+            // connection.
+            if !frame::fits(&parts) {
+                tracing::warn!(bytes = parts.head.len() + parts.body.len(), "a message to the gate was too large to send, and was dropped");
+                continue;
+            }
             if frame::write(&mut writer, &parts).await.is_err() {
                 break;
             }
@@ -332,6 +366,8 @@ where
                 tracing::info!(build = %hello.build, "the gate is here");
             }
             ToWorld::Session { session, event } => ears.heard(session, event),
+            ToWorld::Struck { host, url, matched } => ears.struck(host, url, matched),
+            ToWorld::Reload => ears.reload(),
             ToWorld::Ask { id, call } => {
                 // Off the reading task. Two of these calls are deliberately
                 // slow — argon2, and decoding a photograph — and doing them
@@ -551,6 +587,41 @@ mod tests {
         drop(reader);
 
         assert!(!gate.await.unwrap().unwrap(), "a crash looked like a restart");
+    }
+
+    #[tokio::test]
+    async fn a_message_too_large_to_cross_is_dropped_on_its_own() {
+        // It used to be written, refused, and taken for a broken connection:
+        // everything after it, from everybody, stopped crossing until the
+        // server was restarted.
+        let (mine, theirs) = tokio::io::duplex(64 * 1024);
+        let (link, outbound) = WorldLink::new();
+        let ears: Arc<dyn GateEars> = Arc::new(Deaf::default());
+        let _gate = tokio::spawn(run_gate_side(Arc::clone(&link), ears, mine, outbound));
+        link.session(
+            1,
+            SessionEvent::Message {
+                body: "x".repeat(frame::MAX_HEAD as usize + 10),
+            },
+        );
+        link.session(
+            1,
+            SessionEvent::Message {
+                body: "look".into(),
+            },
+        );
+
+        let (mut reader, _writer) = tokio::io::split(theirs);
+        let _hello = frame::read(&mut reader).await.unwrap().unwrap();
+        let next = frame::read(&mut reader).await.unwrap().unwrap();
+        let Ok(ToWorld::Session {
+            event: SessionEvent::Message { body },
+            ..
+        }) = ToWorld::decode(next)
+        else {
+            panic!("the next message did not arrive");
+        };
+        assert_eq!(body, "look");
     }
 
     #[tokio::test]

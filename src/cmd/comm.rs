@@ -231,7 +231,7 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // showed them once could not say that the browser has been idle for an
     // hour while the terminal is being typed at. TinyMUSH walks its descriptor
     // list for the same reason.
-    let mut rows: Vec<String> = Vec::new();
+    let mut rows: Vec<(time::OffsetDateTime, String)> = Vec::new();
     let mut count = 0usize;
     for who in connected {
         let Some(obj) = ctx.world.get(who) else {
@@ -259,7 +259,7 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
             }
             let (online, idle) = ctx.presence.session_times(session);
             let (online, idle) = (on_for(online), idle_for(idle));
-            rows.push(if wizard {
+            rows.push((session.connected_at, if wizard {
                 // `D` for somebody hidden. TinyMUSH puts three more letters in
                 // this column — auto-dark, unfindable, suspect — and GOM has
                 // no such flags, so the column is one letter wide in practice
@@ -281,9 +281,14 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
                 // spaces stay, because the row is the format rather than what
                 // happens to be in it today.
                 format!("{name:<NAME_WIDTH$}{online:>9} {idle:>4}  ")
-            });
+            }));
         }
     }
+
+    // Newest connection at the top and the longest-connected at the bottom,
+    // the order TinyMUSH's descriptor list comes out in. Stable, so two who
+    // arrived in the same instant keep their dbref order.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
 
     // The header is one literal string in TinyMUSH with the tail chosen from
     // who is asking. The space before `Doing` is the narrower of two: a
@@ -293,7 +298,7 @@ fn cmd_who(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     } else {
         "Player Name        On For Idle  Doing".to_string()
     });
-    for row in rows {
+    for (_, row) in rows {
         ctx.reply(row);
     }
 
@@ -704,8 +709,9 @@ mod tests {
             .filter(|l| l.starts_with("Alice"))
             .map(|l| l.split_whitespace().last().unwrap())
             .collect();
-        // Two windows, and the typing happened in one of them.
-        assert_eq!(counts, vec!["10.0.0.1", "second-window"], "{lines:?}");
+        // Two windows, and the typing happened in one of them. The newer
+        // window is listed first.
+        assert_eq!(counts, vec!["second-window", "10.0.0.1"], "{lines:?}");
         // `contains`, not `ends_with`: the host column is padded to its
         // twenty-five characters like TinyMUSH's, so the row ends in spaces.
         let busy = lines.iter().find(|l| l.contains("second-window")).unwrap();
@@ -751,6 +757,25 @@ mod tests {
             lines.contains("4 Players logged in, 4 record, no maximum."),
             "{lines}"
         );
+    }
+
+    #[test]
+    fn who_puts_the_longest_connected_at_the_bottom() {
+        let (mut w, _, alice, bob, _) = scene();
+        let now = time::OffsetDateTime::now_utc();
+        let mut p = Presence::new();
+        p.connect_at(bob, "10.0.0.2", now - time::Duration::hours(3));
+        p.connect_at(Dbref::GOD, "console", now - time::Duration::minutes(5));
+        p.connect_at(alice, "10.0.0.1", now - time::Duration::hours(1));
+        for asker in [alice, Dbref::GOD] {
+            let out = run(&mut w, &p, asker, "who");
+            let lines = out.lines_for(asker);
+            let names: Vec<&str> = lines[1..lines.len() - 1]
+                .iter()
+                .map(|l| l.split_whitespace().next().unwrap())
+                .collect();
+            assert_eq!(names, vec!["God", "Alice", "Bob"], "{lines:?}");
+        }
     }
 
     // ---- listeners ----

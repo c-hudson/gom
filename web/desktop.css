@@ -15,6 +15,12 @@
  * checks none of them has forgotten one.
  *
  * The values here are Aqua, which is the default. */
+
+/* Which version of this sheet is in force, filled in by the server as it
+   sends it. The shell reads it back to know what it is actually running,
+   which is not always what the server last said it has. */
+:root { --gom-tag: "__GOM_TAG__"; }
+
 :root,
 [data-theme="aqua"] {
   --scheme: dark;
@@ -1818,6 +1824,162 @@ html, body {
  * as a note on it rather than as part of what was said. */
 .line-edited { color: var(--ink-dim); font-size: 0.85em; }
 
+/* ---- What is done to a line after it is said ----
+ *
+ * The words of something said sit in `.line-text`; around them go the thread
+ * marker above, the tally of reactions below, and two small controls that a
+ * hover shows at the end of the words. */
+.line-tools {
+  display: none;
+  margin-left: 0.4rem;
+  vertical-align: baseline;
+  gap: 2px;
+}
+
+#output > [data-said]:hover .line-tools,
+#output > [data-said]:focus-within .line-tools { display: inline-flex; }
+
+.line-tool {
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1;
+  padding: 1px 0.25rem;
+  background: none;
+  border: 1px solid var(--window-border);
+  border-radius: 3px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+.line-tool:hover { color: var(--ink); background: var(--surface); }
+.line-tool-react::before { content: "☺"; }
+.line-tool-reply::before { content: "↩"; }
+
+/* On the line, after the words, not under it: a reaction is a remark on
+ * what was said, and reads best beside it. */
+.line-reactions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-left: 0.4rem;
+  vertical-align: baseline;
+}
+
+.line-chip {
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1.4;
+  padding: 0 0.45rem;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 999px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.line-chip:hover { background: var(--surface-hover); }
+/* One of yours, so pressing it takes it back. */
+.line-chip-mine { border-color: var(--accent); color: var(--accent); }
+
+/* The thread marker: a quiet quote of what is being answered. Pressing it
+ * finds the original, when it is still on the screen. */
+.line-reply {
+  display: block;
+  max-width: 100%;
+  font: inherit;
+  font-size: 0.8em;
+  text-align: left;
+  margin: 0.15rem 0 0;
+  padding: 0 0 0 0.5rem;
+  border: 0;
+  border-left: 2px solid var(--accent);
+  background: none;
+  color: var(--ink-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.line-reply::before { content: "↩ "; }
+.line-reply-who { color: var(--ink); }
+.line-reply:hover { color: var(--ink); }
+
+/* Lit for a moment when found from a reply. Lit and then unlit by the page
+ * for everybody; it fades for those who have not asked for less motion. */
+.line-flash { background: var(--surface-hover); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .line-flash { background: transparent; animation: line-flash 1.2s ease-out; }
+  @keyframes line-flash {
+    from { background: var(--surface-hover); }
+    to { background: transparent; }
+  }
+}
+
+/* What the next line answers, shown above the box while a reply is chosen. */
+#replying {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 2px;
+  padding: 0.1rem 0.4rem;
+  border-left: 2px solid var(--accent);
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+}
+
+#replying[hidden] { display: none; }
+
+#replying-to {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#replying-to::before { content: "↩ "; }
+
+#replying-drop {
+  font: inherit;
+  padding: 0 0.3rem;
+  background: none;
+  border: 0;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+#replying-drop:hover { color: var(--ink); }
+
+/* The quick row of reactions: a `.menu` laid out as a row of glyphs. Both
+ * classes, because `.menu` is a column and is written after this. */
+.menu.quick-react {
+  flex-direction: row;
+  min-width: 0;
+  gap: 2px;
+  padding: 0.2rem;
+}
+
+.quick-cell,
+.quick-more {
+  width: 30px;
+  height: 30px;
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.quick-cell:hover,
+.quick-more:hover,
+.quick-cell:focus-visible,
+.quick-more:focus-visible { background: var(--surface-hover); }
+
 /* A web address somebody typed into the room.
  *
  * It keeps whatever colour the line already had rather than taking the accent,
@@ -2343,6 +2505,13 @@ html, body {
   border-radius: var(--radius);
 }
 
+/* The text window is a whole window, so its outline sits just inside its
+   own edge rather than drawing a second, squarer border around it. */
+#textwindow.drop-target {
+  outline-offset: -4px;
+  border-radius: var(--window-radius);
+}
+
 .icon.drop-target .icon-art {
   filter: brightness(1.15);
 }
@@ -2442,9 +2611,33 @@ html, body {
    with a shape rather than listing things. The column count itself comes from
    the panel, as an inline style: it is data, not design. */
 .panel-grid {
+  --panel-gap: 0.25rem;
+  /* The strip a coordinate sits in: a letter or two wide, and no wider. */
+  --panel-edge: 1.1rem;
   display: grid;
-  gap: 0.25rem;
+  gap: var(--panel-gap);
   justify-items: stretch;
+  /* A board is as wide as its window and no wider, by construction. What can
+     come out a pixel over is the rounding of eight fractional columns, and a
+     scrollbar under a board for the sake of one pixel is worse than the pixel. */
+  overflow-x: hidden;
+}
+
+/* A board sized to fit the height it is given rather than to the window width,
+ * so an eight-by-eight board does not come out taller than the screen and ask
+ * to be scrolled. The grid wears its columns-to-rows ratio (set by the page),
+ * so filling the height settles the width and the cells stay square — and a
+ * tall shape like the calculator comes out narrower rather than scrolling. On
+ * a window too narrow for it, `max-width` takes over and the height follows. */
+.panel-thumbnails.panel-grid {
+  height: 46vh;
+  width: auto;
+  max-width: 100%;
+  /* Its own aspect-driven width, not the column's full width: in a flex
+     column the default is to stretch across, which would pull the board wide
+     again and leave the cells no longer square. */
+  align-self: center;
+  overflow: visible;
 }
 
 .panel-grid .panel-item {
@@ -2452,7 +2645,11 @@ html, body {
   display: grid;
   place-items: center;
   padding: 0;
-  font-size: 1.15rem;
+  /* Sized to the cell rather than fixed, so a glyph fills a small square the
+     way a chess piece should — a thin outline king is nearly invisible at a
+     fixed small size — while a number on a calculator key still has room. */
+  font-size: clamp(1rem, 4.4vh, 2.2rem);
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2514,18 +2711,20 @@ html, body {
 
 /* The colour a script named. After `.marked` and at the same weight, so a
    piece that is one of the winning four keeps its own colour and takes the
-   ring instead. */
-.panel-item.panel-colour-red { background: #c62828; }
-.panel-item.panel-colour-orange { background: #ef6c00; }
-.panel-item.panel-colour-yellow { background: #f9c216; }
-.panel-item.panel-colour-green { background: #2e7d32; }
-.panel-item.panel-colour-blue { background: #1565c0; }
-.panel-item.panel-colour-purple { background: #6a1b9a; }
-.panel-item.panel-colour-pink { background: #d81b8a; }
-.panel-item.panel-colour-brown { background: #6d4c41; }
-.panel-item.panel-colour-grey { background: #78909c; }
-.panel-item.panel-colour-black { background: #1c1c1c; }
-.panel-item.panel-colour-white { background: #f4f4f4; }
+   ring instead. On `.panel-coloured` rather than `.panel-item`, because the
+   pieces in the tally under a board are the same colours as the ones on it
+   and are not squares of it. */
+.panel-coloured.panel-colour-red { background: #c62828; }
+.panel-coloured.panel-colour-orange { background: #ef6c00; }
+.panel-coloured.panel-colour-yellow { background: #f9c216; }
+.panel-coloured.panel-colour-green { background: #2e7d32; }
+.panel-coloured.panel-colour-blue { background: #1565c0; }
+.panel-coloured.panel-colour-purple { background: #6a1b9a; }
+.panel-coloured.panel-colour-pink { background: #d81b8a; }
+.panel-coloured.panel-colour-brown { background: #6d4c41; }
+.panel-coloured.panel-colour-grey { background: #78909c; }
+.panel-coloured.panel-colour-black { background: #1c1c1c; }
+.panel-coloured.panel-colour-white { background: #f4f4f4; }
 
 /* What colour the writing on a coloured thing is.
  *
@@ -2540,20 +2739,20 @@ html, body {
  * against that exact background. The ratio each one gets is in the comment
  * beside it; the three that take dark writing are the three pale enough that
  * white would be worse. */
-.panel-item.panel-colour-red,        /* 5.6:1 */
-.panel-item.panel-colour-green,      /* 5.1:1 */
-.panel-item.panel-colour-blue,       /* 5.7:1 */
-.panel-item.panel-colour-purple,     /* 9.4:1 */
-.panel-item.panel-colour-pink,       /* 4.7:1 */
-.panel-item.panel-colour-brown,      /* 7.6:1 */
-.panel-item.panel-colour-black {     /* 17:1  */
+.panel-coloured.panel-colour-red,        /* 5.6:1 */
+.panel-coloured.panel-colour-green,      /* 5.1:1 */
+.panel-coloured.panel-colour-blue,       /* 5.7:1 */
+.panel-coloured.panel-colour-purple,     /* 9.4:1 */
+.panel-coloured.panel-colour-pink,       /* 4.7:1 */
+.panel-coloured.panel-colour-brown,      /* 7.6:1 */
+.panel-coloured.panel-colour-black {     /* 17:1  */
   color: #ffffff;
 }
 
-.panel-item.panel-colour-orange,     /* 6.1:1 */
-.panel-item.panel-colour-yellow,     /* 11.4:1 */
-.panel-item.panel-colour-grey,       /* 5.6:1 */
-.panel-item.panel-colour-white {     /* 17:1  */
+.panel-coloured.panel-colour-orange,     /* 6.1:1 */
+.panel-coloured.panel-colour-yellow,     /* 11.4:1 */
+.panel-coloured.panel-colour-grey,       /* 5.6:1 */
+.panel-coloured.panel-colour-white {     /* 17:1  */
   color: #10121a;
 }
 
@@ -2601,7 +2800,8 @@ html, body {
    buttons sit under. Padded and rounded, so it reads as a board laid on the
    window rather than as the window having changed colour. */
 [class*="panel-ground-"] {
-  padding: 0.5rem;
+  --panel-pad: 0.5rem;
+  padding: var(--panel-pad);
   border-radius: var(--radius);
   box-shadow: inset 0 0 0 1px rgb(0 0 0 / 18%);
 }
@@ -2623,6 +2823,67 @@ html, body {
    asks for the squares that have none. */
 .panel-round[class*="panel-ground-"] .panel-item:not(.panel-coloured) {
   background: rgb(0 0 0 / 30%);
+}
+
+/* And a hole the script marked — where a piece may go — is ringed, as a marked
+   piece is. Without this the darkening above, being more particular, won over
+   `.marked` and an empty square could not be marked at all. */
+.panel-round[class*="panel-ground-"] .panel-item.marked:not(.panel-coloured) {
+  box-shadow:
+    inset 0 2px 3px rgb(0 0 0 / 35%),
+    0 0 0 3px var(--accent);
+}
+
+/* ---- The coordinates of a board ----
+ *
+ * Letters along the bottom and numbers down the side, in tracks of their own
+ * (`--panel-edge` wide, set by the page in the grid template) so the cells
+ * keep their size and the labels keep theirs. Small enough not to be taken
+ * for pieces, large enough to be read from where a player sits: a game that
+ * says "play d3" is no use if d and 3 cannot be found on the board. */
+.panel-edge {
+  display: grid;
+  place-items: center;
+  font-size: clamp(0.62rem, 1.55vh, 0.8rem);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-dim);
+  user-select: none;
+  pointer-events: none;
+}
+
+/* On a coloured ground, ink that reads on it — the same choice the pieces
+   make, white on the dark seven and near-black on the pale four. */
+.panel-ground-red .panel-edge,
+.panel-ground-green .panel-edge,
+.panel-ground-blue .panel-edge,
+.panel-ground-purple .panel-edge,
+.panel-ground-pink .panel-edge,
+.panel-ground-brown .panel-edge,
+.panel-ground-black .panel-edge {
+  color: rgb(255 255 255 / 82%);
+}
+
+.panel-ground-orange .panel-edge,
+.panel-ground-yellow .panel-edge,
+.panel-ground-grey .panel-edge,
+.panel-ground-white .panel-edge {
+  color: rgb(16 18 26 / 72%);
+}
+
+/* A board labelled on one axis only. The grid is sized square by its ratio,
+   so a strip along the bottom alone would take its height out of the cells
+   and leave them wider than they are tall. The same room, split between the
+   two sides of the other axis, gives it back — and centres the board. */
+.panel-edged-across {
+  padding-left: calc(var(--panel-pad, 0px) + (var(--panel-edge) + var(--panel-gap)) / 2);
+  padding-right: calc(var(--panel-pad, 0px) + (var(--panel-edge) + var(--panel-gap)) / 2);
+}
+
+.panel-edged-down {
+  padding-top: calc(var(--panel-pad, 0px) + (var(--panel-edge) + var(--panel-gap)) / 2);
+  padding-bottom: calc(var(--panel-pad, 0px) + (var(--panel-edge) + var(--panel-gap)) / 2);
 }
 
 .panel-art {
@@ -2660,6 +2921,79 @@ html, body {
      scroll it. */
   white-space: nowrap;
   overflow-x: auto;
+}
+
+/* What is going on, under the board and over the buttons: whose turn, who
+   is playing, the score. `contain: inline-size` keeps these lines from asking
+   for any width of their own, so the window stays as wide as its board and
+   they wrap inside it — a long name or a long message goes onto a second line
+   instead of off the edge of the window. */
+.panel-status {
+  contain: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  text-align: center;
+  font-size: 0.82rem;
+  line-height: 1.3;
+  color: var(--ink-dim);
+}
+.panel-status p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The last line is the one that changes — whose turn it is, who won — and
+   is the one worth reading first. */
+.panel-status p:last-child { color: var(--ink); font-weight: 600; }
+
+/* Who is playing, under the board: each as the piece they play with, the
+   count on it and the name beside it. `contain: inline-size` for the same
+   reason the status lines have it — these wrap inside the board's width and
+   never widen the window. The players sit well apart, so two of them read as
+   two things and not as one sentence. */
+.panel-tally {
+  contain: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.4rem 2.5rem;
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
+.panel-tally-seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* The piece: the same colour, rim and highlight as the ones on the board,
+   and round when they are. Not something to press, so no hover ring. */
+.panel-tally-piece {
+  flex: 0 0 auto;
+  width: 1.9rem;
+  height: 1.9rem;
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.panel-tally-round .panel-tally-piece { border-radius: 50%; }
+
+.panel-tally-piece.panel-coloured { border-color: transparent; }
+
+.panel-tally-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .panel-label {
@@ -3369,10 +3703,23 @@ html, body {
  *
  * Fixed rather than absolute, so an icon can be put anywhere on the desktop
  * instead of only inside the column it started in. */
+/* Exactly as wide as the square it takes on the grid, so its picture sits in
+   its own slot whatever it is called. Sized to its name, a long one widened
+   it and pushed the picture off centre into the next slot, which is why a
+   name used to count as part of the space an icon took. A long name wraps
+   instead, and stops at two lines; the whole of it is in the tooltip. */
 .icon.placed {
   position: fixed;
-  width: auto;
+  width: var(--slot, 96px);
   z-index: 2;
+}
+
+.icon.placed .icon-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .icon.dragging {
@@ -3618,6 +3965,77 @@ html, body {
 }
 
 .detail-note .detail-body { padding: 0.9rem 1.1rem 1.1rem; }
+
+/* A note window is as big as what is written on it, and no bigger than three
+   quarters of the screen either way; past that, the writing scrolls. */
+.detail-note { max-width: 75vw; max-height: 75vh; }
+
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* A line: its box, if the note has them, and its words. */
+.note-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-height: 1.45em;
+  padding: 0.05rem 0;
+  line-height: 1.45;
+}
+
+.note-line input {
+  flex: 0 0 auto;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  transform: translateY(0.15em);
+  cursor: pointer;
+}
+.note-line input:disabled { cursor: default; }
+.note-tick-room { flex: 0 0 auto; width: 1.05rem; }
+
+.note-words {
+  flex: 1 1 auto;
+  min-width: 2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-done .note-words { color: var(--ink-dim); text-decoration: line-through; }
+
+/* Written where it is shown: a line somebody may change looks like text until
+   it is pointed at, and like a field once it is being typed in. */
+.note-words[contenteditable] {
+  outline: none;
+  border-radius: 3px;
+  padding: 0 3px;
+  margin: 0 -3px;
+  cursor: text;
+}
+.note-words[contenteditable]:hover { background: var(--surface-hover); }
+.note-words[contenteditable]:focus {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* The blank line at the foot, where a line is added: just a line, with room
+   under the writing to click into it. */
+.note { padding-bottom: 0.6rem; cursor: text; }
+.note-blank .note-words { min-height: 1.45em; }
+
+/* The checkmark toggle on a note's title bar, lit while the boxes are on —
+   over every theme's own colour for the controls it shares a look with. */
+.detail .detail-props.detail-ticks[aria-pressed="true"] { color: var(--accent); }
+
+/* Something the world said about what was just tried, in the window it was
+   tried in. */
+.note-told {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+}
 
 /* The properties control: a way back to what a thing actually is, from a
    window that is showing something else. Drawn like the other controls, and
@@ -3923,41 +4341,77 @@ html, body {
  *
  * The card is inside the overlay, so it is not blurred: a backdrop filter
  * reaches what is behind an element, never its own contents. */
+/* The connection is being got back. Said in a strip at the top rather than a
+   screen over everything: nothing behind it is blocked — what is typed
+   meanwhile is kept and sent once the connection is back — and it only
+   appears once a loss has lasted long enough to be worth reading about. */
 #reconnecting {
   display: none;
   position: fixed;
-  inset: 0;
-  place-content: center;
-  justify-items: center;
-  /* Above every window, below nothing. Windows count up from 20. */
+  top: 0.5rem;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 2147482000;
-  /* The tint is the fallback as much as the effect: where a backdrop filter is
-     not honoured this is still a dimmed screen with a legible card on it,
-     rather than a card floating over a desktop that looks live. */
-  background: rgba(10, 12, 16, 0.42);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  /* Nothing behind this can be reached, and nothing typed at it would arrive.
-     Saying so with the pointer is honest; the blur says it to the eye. */
-  cursor: progress;
+  pointer-events: none;
 }
-#reconnecting.showing { display: grid; }
+#reconnecting.showing { display: block; }
 
 #reconnecting-card {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.85rem 1.25rem;
+  gap: 0.6rem;
+  padding: 0.4rem 0.9rem;
   border: 1px solid var(--window-border);
-  border-radius: var(--window-radius);
+  border-radius: 999px;
   background: var(--window-bg);
-  box-shadow: var(--shadow-active);
+  box-shadow: var(--shadow);
   color: var(--ink);
 }
 
+/* Gone a long while: said a little more firmly. */
+#reconnecting.long #reconnecting-card { border-color: var(--accent); }
+
+/* The page has moved on and could not reload by itself. Where the reconnecting
+   strip is and shaped like it, because it is the same kind of news — about the
+   connection to the server rather than about anything in the world — and
+   across the top, so it is seen on a phone whichever section is showing. */
+#updated {
+  position: fixed;
+  top: 0.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147482000;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.3rem 0.7rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.4rem 0.5rem 0.4rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--window-bg);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+#updated .updated-reload {
+  font: inherit;
+  padding: 0.2rem 0.8rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+/* Only once a reload has been tried and the old page came back anyway. */
+#updated .updated-hint { display: none; color: var(--ink-dim); }
+#updated.stubborn { border-radius: var(--radius); }
+#updated.stubborn .updated-hint { display: inline; }
+
 #reconnecting-text {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.82rem;
 }
 
 /* A ring with one quarter in the accent. Drawn rather than fetched: the one
@@ -4305,34 +4759,44 @@ html, body {
 .sound-key:hover { background: var(--surface-hover); color: var(--ink); }
 .sound-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* The playlist, as a box of its own: scrolled when there are more entries
+   than it has room for, and only then. Positioned, so a row's offsetTop is
+   measured from the top of the box when the highlight is scrolled into view. */
 .sound-list {
-  max-height: 40vh;
+  position: relative;
+  max-height: min(40vh, 12rem);
   overflow: auto;
-  border-top: 1px solid var(--titlebar-edge);
-  padding-top: 0.35rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 2px;
   display: flex;
   flex-direction: column;
 }
+/* One entry is the whole list, and the window does not show a box for it.
+   Said here, because `display: flex` above outranks the browser's own rule. */
+.sound-list[hidden] { display: none; }
 
 .sound-track {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
-  padding: 3px 6px;
+  padding: 3px 4px 3px 6px;
   border-left: 2px solid transparent;
   border-radius: 3px;
   font-size: 0.82rem;
+  color: var(--ink-dim);
   cursor: pointer;
 }
 
-.sound-track:hover { background: var(--surface); }
-.sound-track:focus-visible { outline: none; background: var(--surface-hover); }
+.sound-track:hover { background: var(--surface-hover); }
+.sound-track:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* The one thing worth picking out. */
-.sound-playing {
+/* The highlighted entry: what play, pause, the handle and the rest work. */
+.sound-picked {
   border-left-color: var(--accent);
-  background: var(--surface);
+  background: var(--surface-hover);
   color: var(--ink);
 }
 
@@ -4341,10 +4805,33 @@ html, body {
 .sound-waiting { opacity: 0.55; cursor: default; }
 
 .sound-name {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* A link nobody named, shown as its address. */
+.sound-address { font-size: 0.76rem; }
+
+/* Taking one entry out of the list, asked about first. */
+.sound-remove {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  color: var(--ink-dim);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.sound-remove:hover { color: var(--ink); background: var(--surface-strong); }
+.sound-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .sound-note {
   flex: 0 0 auto;
@@ -4360,6 +4847,22 @@ html, body {
   color: var(--ink-dim);
   font-size: 0.8rem;
 }
+
+/* A copy of what YouTube would not play here: the offer of one, how it is
+   going, or that there is one. Wraps rather than cutting off, because what it
+   says is often the reason something did not work. */
+.sound-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.5rem;
+  font-size: 0.76rem;
+  color: var(--ink-dim);
+}
+.sound-copy[hidden],
+.sound-copy-ask[hidden] { display: none; }
+.sound-copy-said { min-width: 0; overflow-wrap: anywhere; }
+.sound-copy-said:empty { display: none; }
 
 /* The three things a queue is for, against each row. */
 .sound-judge { display: flex; gap: 0.25rem; flex: 0 0 auto; }
@@ -4517,6 +5020,327 @@ html, body {
  * safe to tick twenty boxes — so the window's job is to show, clearly, both
  * what is true and what is about to be. */
 .detail-profiles { width: min(720px, 94vw); }
+
+/* ---- The live board ---- */
+
+.detail-board { width: min(760px, 94vw); }
+
+.board {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.board-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 1.6rem;
+}
+
+.board-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid var(--window-border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.board-swatch.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+
+/* The eraser is paper-coloured, with a corner cut so it reads as one. */
+.board-eraser {
+  background: #fff;
+  border-radius: 4px;
+  clip-path: polygon(30% 0, 100% 0, 100% 70%, 70% 100%, 0 100%, 0 30%);
+}
+
+/* Pen or line: what the hand does, drawn in ink on the button. */
+.board-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.board-tool.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+.board-tool svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.board-width {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.board-width.on { border-color: var(--accent); }
+
+.board-width::before {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.board-width-1::before { width: 8px; height: 8px; }
+.board-width-2::before { width: 12px; height: 12px; }
+
+.board-key {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.board-key:hover { background: var(--surface-hover); }
+
+.board-note {
+  font-size: 0.78rem;
+  color: var(--ink-dim);
+}
+
+/* Paper, whatever the theme: the eraser paints paper, so the two must agree.
+   No touch action, or a finger would scroll the window instead of drawing. */
+.board-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1000 / 700;
+  background: #fff;
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.board-gone {
+  display: none;
+  position: absolute;
+  inset: 2rem 0 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-weight: 600;
+}
+
+.board.board-away .board-gone { display: flex; }
+.board.board-away .board-canvas { cursor: default; }
+
+/* ---- The Calendar ---- */
+
+.detail-calendar { width: min(560px, 94vw); }
+
+.cal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.2rem 0;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.cal-month {
+  flex: 1;
+  font-weight: 600;
+  text-align: center;
+}
+
+.cal-nav {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.15rem 0.55rem;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.cal-nav:hover { background: var(--surface-hover); }
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.cal-weekday {
+  padding: 0.1rem 0;
+  font-size: 0.7rem;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-dim);
+}
+
+.cal-day {
+  position: relative;
+  min-height: 2.6rem;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  padding: 0.2rem 0.3rem;
+  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.cal-day:hover { background: var(--surface-hover); }
+.cal-day.cal-other { color: var(--ink-dim); opacity: 0.6; }
+.cal-day.cal-today { border-color: var(--accent); }
+.cal-day.cal-picked {
+  background: var(--surface-hover);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.cal-dots {
+  position: absolute;
+  left: 0.3rem;
+  bottom: 0.25rem;
+  display: flex;
+  gap: 3px;
+}
+
+.cal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.cal-dot-global { background: var(--accent); }
+.cal-dot-mine { background: var(--ink-dim); }
+
+.cal-section {
+  margin: 0.2rem 0 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-dim);
+}
+
+.cal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.cal-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+  padding: 0.3rem 0.45rem;
+  border-left: 3px solid var(--ink-dim);
+  border-radius: 0 4px 4px 0;
+  background: var(--surface);
+}
+
+.cal-event.cal-global { border-left-color: var(--accent); }
+.cal-brief { cursor: pointer; }
+.cal-brief:hover { background: var(--surface-hover); }
+
+.cal-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-dim);
+}
+
+.cal-title { font-weight: 600; }
+
+.cal-meta {
+  flex-basis: 100%;
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+}
+
+.cal-keys {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.cal-go,
+.cal-drop {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.1rem 0.5rem;
+  background: none;
+  border: 1px solid var(--window-border);
+  border-radius: 999px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.cal-go:hover,
+.cal-drop:hover { background: var(--surface-hover); }
+.cal-go.on { border-color: var(--accent); color: var(--accent); }
+.cal-drop:hover { color: var(--error); border-color: var(--error); }
+
+.cal-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.cal-form input,
+.cal-form select {
+  min-width: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.25rem 0.35rem;
+  background: var(--surface);
+  border: 1px solid var(--window-border);
+  border-radius: 4px;
+  color: var(--ink);
+}
+
+.cal-form .cal-wide { grid-column: 1 / -1; }
+.cal-form .cal-add { grid-column: 1 / -1; justify-self: end; }
+
+.cal-empty {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+}
 
 .profiles { display: flex; min-height: 300px; cursor: default; }
 
@@ -4705,6 +5529,75 @@ html, body {
 .profiles-go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .profiles-go:hover { background: var(--accent-soft); }
 .profiles-key:disabled { opacity: 0.45; cursor: default; }
+
+/* Server Settings: the Profiles window's frame, with a few of its own. */
+.settings-rows { max-height: 52vh; }
+.settings-unit { display: flex; align-items: center; gap: 6px; }
+.settings-unit input { flex: 1 1 auto; min-width: 0; }
+.settings-unit span { font-size: 0.73rem; color: var(--ink-dim); }
+.settings-summary { padding: 9px 10px; display: grid; gap: 6px; }
+.settings-lead { margin: 0 0 3px; font-size: 0.82rem; }
+.settings-change {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  padding: 5px 7px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 0.79rem;
+}
+.settings-name { color: var(--ink); }
+.settings-change code { justify-self: end; font-size: 0.7rem; color: var(--ink-dim); }
+.settings-values { grid-column: 1 / -1; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.settings-when { grid-column: 1 / -1; font-size: 0.7rem; color: var(--ink-dim); }
+
+/* A radio station's little tag in the track list. */
+.sound-live {
+  margin-left: 0.4rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--accent);
+  color: var(--on-accent);
+  vertical-align: middle;
+}
+
+/* A media player's station search, in its properties. */
+.sound-tuner { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 2px; }
+.sound-tune-ask {
+  flex: 1 1 10rem;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  color: var(--ink);
+}
+.sound-stations { flex-basis: 100%; display: grid; gap: 4px; max-height: 11rem; overflow: auto; }
+.sound-station {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 0.8rem;
+}
+.sound-station-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sound-station-about { font-size: 0.7rem; color: var(--ink-dim); white-space: nowrap; }
+.sound-station-note { margin: 2px 0; font-size: 0.76rem; color: var(--ink-dim); }
+
+/* The Bans window: checkbox rows on the summary-card style. */
+.bans-rows { max-height: 52vh; }
+.bans-row { grid-template-columns: auto auto 1fr; align-items: center; }
+.bans-row .settings-name { font-variant-numeric: tabular-nums; }
+.bans-row code { justify-self: end; font-size: 0.73rem; color: var(--ink-dim); }
+.bans-tick { grid-row: 1 / span 2; }
 
 @media (max-width: 620px) {
   .profiles { flex-direction: column; }
@@ -4989,12 +5882,31 @@ html, body {
 .notify-below .notify-nub { top: -7px; border-right: 0; border-bottom: 0; }
 .notify-above .notify-nub { bottom: -7px; border-left: 0; border-top: 0; }
 .notify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
   padding: 0.55rem 0.8rem 0.45rem;
   font-weight: 700;
   font-size: 0.85rem;
   color: var(--ink);
   border-bottom: 1px solid var(--window-border);
 }
+/* A plain ×, in every theme: the list is not a window, and a theme's window
+   button can be a coloured dot with nothing on it. */
+.notify-close {
+  background: none;
+  border: 0;
+  padding: 0 0.15rem;
+  font: inherit;
+  font-size: 1.15rem;
+  font-weight: 400;
+  line-height: 1;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.notify-close:hover,
+.notify-close:focus-visible { color: var(--ink); }
 .notify-list {
   display: flex;
   flex-direction: column;
@@ -5045,6 +5957,18 @@ html, body {
   white-space: nowrap;
 }
 .notify-title { font-size: 0.86rem; }
+/* A shared picture nobody here has opened yet. It stays on the list once
+   opened, so this dot is the only difference. */
+.notify-picture.unseen .notify-title::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
 .notify-meta { font-size: 0.75rem; color: var(--ink-dim); }
 .notify-empty {
   margin: 0;
@@ -5052,4 +5976,617 @@ html, body {
   font-size: 0.82rem;
   color: var(--ink-dim);
   text-align: center;
+}
+
+/* ---- On a phone ----
+ *
+ * Four sections, one at a time, under a row of tabs: the text, the room's
+ * things, the things on every desktop, and the map. `html.phone` is set by
+ * the page from one media query (`PHONE` in app.js), so the query is written
+ * down once and every rule here is scoped under the class rather than
+ * repeating it. The page also takes off the desktop's own arrangement classes
+ * (`text-pinned` and the rest) while it is a phone, so none of the rules for
+ * a pinned or a floating window has to be fought here.
+ *
+ * The colours are the desktop's own: a phone is dark in the default theme and
+ * light in paper, and those two themes already say how every window, menu
+ * and control looks. */
+
+#phone-tabs,
+#phone-menu,
+#phone-news,
+#phone-look { display: none; }
+
+html.phone {
+  /* Slim: every pixel of the row is a pixel the log does not get, and each
+     tab is a quarter of the screen wide, so it is still easy to hit.
+     `--tabs-row` is how tall the row is; `--tabs-height` is how much of the
+     screen it takes, which is nothing while it is folded away. */
+  --tabs-row: 36px;
+  --tabs-height: var(--tabs-row);
+}
+
+/* Paper's quiet ink is a little too quiet for small text on a small screen. */
+html.phone[data-theme="paper"] { --ink-dim: #635e56; }
+
+html.phone,
+html.phone body {
+  overflow: hidden;
+  /* No pulling the page down to reload it, and no stretching it past its
+     ends: either one drags the line you type into away from the keyboard. */
+  overscroll-behavior: none;
+}
+
+/* Sideways is for changing section; up and down scroll, and a pinch still
+   zooms. This also means a double-tap is never taken for zooming in.
+ *
+ * On everything rather than on the body: a browser asks only as far up as the
+ * nearest thing that scrolls, so the icon grid, the log and every window's
+ * body would each have handed a sideways finger back to the browser. The map
+ * keeps whatever it had, since it is dragged about to look around. */
+/* With no weight of its own, so anything that turns touch off to be dragged
+ * about — the picture framer, a window's bar — still does. */
+:where(html.phone *) { touch-action: pan-y pinch-zoom; }
+:where(html.phone #map, html.phone #map *) { touch-action: auto; }
+
+html.phone #desktop {
+  display: block;
+  height: 100%;
+  padding: 0;
+}
+
+/* The tabs. Each as wide as its name needs and a share of what is left, so
+   "Applications" and its count fit beside the ☰ at the end of the row. */
+html.phone #phone-tabs {
+  display: flex;
+  position: fixed;
+  top: var(--vv-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--tabs-row);
+  /* The ☰ sits over the end of the row. */
+  padding-right: 40px;
+  z-index: 3000;
+  background: var(--panel-solid);
+  border-bottom: 1px solid var(--edge);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+html.phone #phone-tabs button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--tabs-row);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 4px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Folded — by the ☰, or by the keyboard coming up — the row is gone and gives
+   its height back: every section hangs off the variable, so all of them move
+   up with it. Only the ☰ is left, in the corner. */
+html.phone.phone-folded { --tabs-height: 0px; }
+html.phone.phone-folded #phone-tabs { display: none; }
+
+/* The ☰, on a phone all the time: at the end of the row, or on its own in the
+   corner once the row has been folded. */
+html.phone #phone-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  position: fixed;
+  top: var(--vv-top, 0px);
+  right: 0;
+  width: 40px;
+  height: var(--tabs-row);
+  z-index: 3002;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+/* On its own, it needs a ground of its own to sit on. */
+html.phone.phone-folded #phone-menu {
+  border-left: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge);
+  border-bottom-left-radius: 10px;
+  background: var(--panel-solid);
+  color: var(--ink);
+}
+
+/* What would otherwise be under the ☰ in that corner moves along for it: a
+   window's close button, the list's, and the Dark / Light switch. */
+html.phone.phone-folded .detail-bar,
+html.phone.phone-folded .phone-sheet .notify-head { padding-right: 44px; }
+html.phone.phone-folded[data-tab="applications"] #phone-look { padding-right: 52px; }
+
+/* Three bars. */
+#phone-menu span {
+  display: block;
+  width: 18px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+html.phone #phone-menu:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+html.phone #phone-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+
+html.phone #phone-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+/* Text has arrived while it was out of sight. */
+.phone-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* The bell's number, carried on the Applications tab. */
+.phone-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.phone-dot[hidden],
+.phone-count[hidden] { display: none; }
+
+/* Every section is out of sight unless its tab is the one showing. */
+html.phone #textwindow,
+html.phone #inputbar,
+html.phone #icons,
+html.phone #shortcuts,
+html.phone #map,
+html.phone #phone-look { display: none; }
+
+/* -- Text: the log, and the box to type into along the bottom. --
+ *
+ * Both hung from the part of the page you can actually see — `--vv-top` and
+ * `--vv-height`, the visual viewport, set by the page — so that when the
+ * keyboard takes the bottom of the screen they end where it begins. */
+html.phone[data-tab="text"] #textwindow {
+  display: flex;
+  position: fixed;
+  top: calc(var(--vv-top, 0px) + var(--tabs-height));
+  left: 0;
+  right: 0;
+  bottom: auto;
+  width: auto;
+  height: calc(var(--vv-height, 100dvh) - var(--tabs-height) - var(--input-height, 3.4rem));
+  margin: 0;
+  z-index: 5;
+  background: var(--panel-solid);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html.phone #textwindow-bar {
+  min-height: 48px;
+  padding: 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink);
+  cursor: default;
+}
+
+/* The room's name and who is here: not shown on a phone for now, so that the
+   log has the height. Everything below still styles it, so bringing it back
+   is taking this one rule away. */
+html.phone #textwindow-bar { display: none; }
+
+/* Nothing to pin, shrink or pull about: the section is the window. */
+html.phone #textwindow-pin,
+html.phone #textwindow-minimize,
+html.phone #textwindow-grip,
+html.phone #textwindow > .grip { display: none; }
+
+/* Small and close together, because the trouble on a phone is how little of
+   the log it can show. Two fingers make the text bigger or smaller again
+   (`--phone-text`, set by the page), and the page itself is kept from zooming
+   while they do. */
+html.phone #output {
+  padding: 4px 8px;
+  font-size: var(--phone-text, 10px);
+  line-height: 1.3;
+}
+
+html.phone #output,
+html.phone #output * { touch-action: pan-y; }
+
+/* Scrolling the log to its end stops there, rather than going on to drag the
+   page — and with it the line you type into — about underneath. */
+html.phone #output { overscroll-behavior: contain; }
+
+/* The faces sit inside the header on a phone rather than hanging off it: there
+   is no room below the bar for half a face to overhang. */
+html.phone #textwindow {
+  --face-big: 36px;
+  --face-small: 30px;
+}
+
+/* One line, under a line. No box: the rule between the log and the input is
+   the only edge, and it takes the accent while you are typing, which is what
+   the box's outline used to say. */
+html.phone[data-tab="text"] #inputbar {
+  display: flex;
+  position: fixed;
+  left: 0;
+  right: 0;
+  /* Its top at the bottom of what you can see, then lifted by its own height:
+     so its bottom edge is the keyboard's top edge, whatever height the line
+     turns out to be. */
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh));
+  bottom: auto;
+  transform: translateY(-100%);
+  width: auto;
+  margin: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  padding: 0 0 env(safe-area-inset-bottom);
+  background: var(--panel-solid);
+  border-top: 1px solid var(--edge);
+}
+
+html.phone[data-tab="text"] #inputbar:focus-within { border-top-color: var(--accent); }
+
+/* A finger moving up or down on the line moves nothing: on a phone that was
+   dragging the page about under the keyboard. Sideways still scrolls what has
+   been typed. */
+html.phone #inputbar,
+html.phone #inputbar * { touch-action: pan-x; }
+
+/* Sixteen pixels, though the log is smaller: a phone zooms the whole page when
+   somebody taps into a box whose text is any smaller than that. */
+html.phone #input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  min-height: 0;
+  padding: 9px 12px;
+  font-size: 16px;
+  line-height: 1.4;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  /* Sideways, rather than onto a second line. */
+  white-space: pre;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+html.phone #input::-webkit-scrollbar { display: none; }
+html.phone #input:focus { outline: none; }
+
+/* A phone's keyboard has its own emoji. */
+html.phone #emoji { display: none; }
+
+/* -- Desktop: the room's things, as a grid over the room. -- */
+html.phone[data-tab="desktop"] #icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 18px 8px;
+  position: fixed;
+  top: var(--tabs-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  overflow-y: auto;
+  padding: 16px 12px calc(16px + env(safe-area-inset-bottom));
+}
+
+/* Where you are, above the grid. */
+html.phone #icons::before {
+  content: attr(data-where);
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+/* Where a thing was put on a big screen means nothing on a small one. */
+html.phone .icon.placed { position: static; }
+
+html.phone .icon { width: auto; }
+html.phone .icon-label,
+html.phone .shortcut-label { font-size: 12.5px; }
+
+/* Over the room's picture, a name needs a ground of its own to be read on,
+   whatever the picture and whichever look. */
+html.phone .icon-label,
+html.phone .shortcut-label,
+html.phone #icons::before,
+html.phone #phone-look > span {
+  padding: 1px 7px;
+  border-radius: 7px;
+  background: var(--panel-solid);
+  color: var(--ink);
+  text-shadow: none;
+}
+
+html.phone #icons::before { justify-self: start; }
+
+/* Between words only: a column a quarter of a phone wide is narrower than
+   "Notifications" in a label, and half a word on each line reads worse than
+   a label a pixel or two wider than its column. */
+html.phone .icon-label,
+html.phone .shortcut-label {
+  max-width: none;
+  overflow-wrap: normal;
+}
+
+
+
+/* -- Applications: the things on every desktop, and dark or light. -- */
+html.phone[data-tab="applications"] #phone-look {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: fixed;
+  top: var(--tabs-height);
+  left: 0;
+  right: 0;
+  height: 58px;
+  z-index: 1;
+  box-sizing: border-box;
+  padding: 0 14px;
+}
+
+#phone-look > span {
+  margin-right: auto;
+  font-size: 13px;
+}
+
+/* A ground of its own, since it sits on the room's picture. */
+.phone-look-group {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--panel-solid);
+}
+
+.phone-look-group button {
+  min-width: 58px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.phone-look-group button[aria-checked="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+html.phone[data-tab="applications"] #shortcuts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 18px 6px;
+  position: fixed;
+  top: calc(var(--tabs-height) + 58px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px 12px calc(16px + env(safe-area-inset-bottom));
+}
+
+html.phone #shortcuts > .shortcut:first-child { margin-left: 0; }
+html.phone .shortcut { max-width: none; }
+
+/* -- Modules: the map, as wide as the screen, and more below it in time. -- */
+/* The map the size it is on a computer — `--map-width`, said once for both —
+   at the top of the section, in the middle. */
+html.phone[data-tab="modules"] #map {
+  display: grid;
+  position: fixed;
+  top: calc(var(--tabs-height) + 12px);
+  left: 50%;
+  right: auto;
+  width: var(--map-width);
+  transform: translateX(-50%);
+  z-index: 1;
+  cursor: default;
+}
+
+html.phone .map-pin { display: none; }
+
+/* The zoom buttons stay the size they are drawn, so the map does too, and
+   take a finger over more than they show: up and to the sides, and not down,
+   where the rooms are. */
+html.phone .map-zoom { position: relative; }
+html.phone .map-zoom::after {
+  content: "";
+  position: absolute;
+  inset: -14px -10px -3px -10px;
+}
+
+/* -- Windows: the whole section under the tabs, in the section they were
+      opened from. Positions and sizes a window was given on a big screen are
+      set on the element, so these have to outrank them. -- */
+html.phone .detail {
+  left: 0 !important;
+  top: calc(var(--vv-top, 0px) + var(--tabs-height)) !important;
+  right: 0;
+  bottom: auto;
+  width: auto !important;
+  height: calc(var(--vv-height, 100dvh) - var(--tabs-height)) !important;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+}
+
+html.phone .detail > .grip { display: none; }
+
+html.phone[data-tab="text"] .detail,
+html.phone[data-tab="modules"] .detail,
+html.phone[data-tab="desktop"] .detail[data-tab="applications"],
+html.phone[data-tab="applications"] .detail[data-tab="desktop"] { display: none; }
+
+/* The controls at the end of the bar, in either look. A theme on a computer
+   may pin them to one corner or the other; on a phone they are where a thumb
+   expects them, and where the ☰ can make room for them. */
+html.phone .detail .detail-controls {
+  position: static;
+  transform: none;
+  order: 2;
+  margin-left: auto;
+}
+
+/* A plain ×, big enough for a finger, whatever the theme draws there. */
+html.phone .detail .detail-close,
+html.phone .detail.window-active .detail-close {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 24px;
+  line-height: 1;
+}
+
+/* The notifications list, as a sheet over the Applications section. */
+html.phone .notify-bubble.phone-sheet {
+  position: fixed;
+  top: var(--tabs-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  max-height: none;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+}
+
+html.phone .phone-sheet .notify-item { min-height: 60px; }
+html.phone .phone-sheet .notify-close { font-size: 24px; min-width: 44px; min-height: 44px; }
+
+/* "New text", said for a moment over whatever is showing. */
+html.phone #phone-news:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: fixed;
+  top: calc(var(--tabs-height) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 40px);
+  z-index: 3001;
+  box-sizing: border-box;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+#phone-news strong { flex-shrink: 0; }
+#phone-news span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.phone #phone-news.shown { animation: phone-drop 0.2s ease-out; }
+
+  /* Opened out from the ☰, leftwards across the screen. */
+  html.phone:not(.phone-folded) #phone-tabs { animation: phone-unfold 0.18s ease-out; }
+
+  html.phone[data-slide="left"] #textwindow,
+  html.phone[data-slide="left"] #inputbar,
+  html.phone[data-slide="left"] #icons,
+  html.phone[data-slide="left"] #shortcuts,
+  html.phone[data-slide="left"] #map,
+  html.phone[data-slide="left"] #phone-look,
+  html.phone[data-slide="left"] .detail { animation: phone-from-right 0.2s ease-out; }
+
+  html.phone[data-slide="right"] #textwindow,
+  html.phone[data-slide="right"] #inputbar,
+  html.phone[data-slide="right"] #icons,
+  html.phone[data-slide="right"] #shortcuts,
+  html.phone[data-slide="right"] #map,
+  html.phone[data-slide="right"] #phone-look,
+  html.phone[data-slide="right"] .detail { animation: phone-from-left 0.2s ease-out; }
+}
+
+@keyframes phone-unfold {
+  from { clip-path: inset(0 0 0 100%); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes phone-drop {
+  from { opacity: 0; margin-top: -12px; }
+  to { opacity: 1; margin-top: 0; }
+}
+
+@keyframes phone-from-right {
+  from { opacity: 0.4; translate: 28px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes phone-from-left {
+  from { opacity: 0.4; translate: -28px 0; }
+  to { opacity: 1; translate: 0 0; }
 }

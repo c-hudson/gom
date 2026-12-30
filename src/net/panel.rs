@@ -142,6 +142,25 @@ pub struct Item {
     pub colour: String,
 }
 
+/// One piece in the row under a board: who is playing, and how they stand.
+///
+/// A piece the colour of the ones on the board, the count written on it, and
+/// the name beside it. Said that way round because it is read that way round:
+/// the disc is the thing a player recognises, the number is what it is worth,
+/// and the name is whose it is. "Black: Ada 2" as a line of text put the one
+/// thing nobody was looking for — the word — first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    /// One of [`COLOURS`], checked where it is set.
+    pub colour: String,
+    /// What is written on the piece. Empty for a bare piece, which is what a
+    /// game with nothing to count wants: red is Ada, blue is Bob.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub count: String,
+    /// Whose it is.
+    pub label: String,
+}
+
 /// One button along the bottom.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Button {
@@ -197,6 +216,30 @@ pub struct Panel {
     /// same thing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub display: String,
+    /// Lines under the items, above the buttons: what is going on — whose
+    /// turn it is, who is playing, the score.
+    ///
+    /// Not the title. A title is one line, cut short to fit the bar, and is
+    /// the part of a window that is hidden when another is in front of it;
+    /// a game's "Ada (black) to play" lost its end there. These wrap to the
+    /// width of what is above them and never widen the window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+    /// Labels along the bottom edge, one to a column: the letters of a board.
+    ///
+    /// A game that says "play d3" and shows a board with no d and no 3 on it
+    /// is asking the player to count. The script says what the labels are,
+    /// because only it knows: a chess board turned round for black runs h to
+    /// a, and Connect Four's columns are numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub across: Vec<String>,
+    /// Labels down the left edge, one to a row: the numbers of a board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub down: Vec<String>,
+    /// A row of pieces under the items: who is playing, as the piece they
+    /// play with, the count on it and the name beside it. See [`Tally`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tally: Vec<Tally>,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
 }
@@ -231,6 +274,10 @@ pub struct Draft {
     pub shape: Shape,
     pub ground: String,
     pub display: String,
+    pub status: Vec<String>,
+    pub across: Vec<String>,
+    pub down: Vec<String>,
+    pub tally: Vec<Tally>,
     pub items: Vec<Item>,
     pub buttons: Vec<Button>,
 }
@@ -242,6 +289,17 @@ pub struct Draft {
 /// be serialised and pushed, so there is a limit.
 pub const MAX_ITEMS: usize = 500;
 pub const MAX_BUTTONS: usize = 8;
+/// Status lines under the items. Enough for who is playing, whose turn it
+/// is and one thing more; a window that needed more would be a page.
+pub const MAX_STATUS: usize = 4;
+/// Pieces in the tally row. Two is a game; eight is a table.
+pub const MAX_TALLY: usize = 8;
+/// Labels along an edge: one to a column or a row, and a panel is at most
+/// twenty-four columns wide.
+pub const MAX_EDGE: usize = 24;
+/// The most characters an edge label may be. The edge is a narrow strip the
+/// width of a letter or two; "10" fits, a word does not.
+pub const MAX_EDGE_LABEL: usize = 3;
 
 impl Draft {
     pub fn new(title: impl Into<String>) -> Self {
@@ -267,6 +325,48 @@ impl Draft {
         Ok(())
     }
 
+    /// Add a line under the items. An empty one is nothing, so a script can
+    /// pass along a message that may not be there without testing it first.
+    pub fn add_status(&mut self, line: &str) -> Result<(), String> {
+        let line = line.trim();
+        if line.is_empty() {
+            return Ok(());
+        }
+        if self.status.len() >= MAX_STATUS {
+            return Err(format!("a panel may have {MAX_STATUS} status lines at most"));
+        }
+        self.status.push(line.to_string());
+        Ok(())
+    }
+
+    /// Read the labels for one edge of a board: the words of the text, each
+    /// no longer than the edge is wide.
+    ///
+    /// Words rather than characters, so "10 11 12" is three labels and not
+    /// six — and so an author writes `across "a b c d e f g h"` the way the
+    /// text board already prints it.
+    pub fn edge_labels(text: &str) -> Result<Vec<String>, String> {
+        let labels: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        if labels.len() > MAX_EDGE {
+            return Err(format!("an edge may carry {MAX_EDGE} labels at most"));
+        }
+        if let Some(long) = labels.iter().find(|l| l.chars().count() > MAX_EDGE_LABEL) {
+            return Err(format!(
+                "an edge label is a letter or a number, {MAX_EDGE_LABEL} characters at most: \"{long}\" is too long"
+            ));
+        }
+        Ok(labels)
+    }
+
+    /// Add a piece to the row under the items.
+    pub fn add_tally(&mut self, tally: Tally) -> Result<(), String> {
+        if self.tally.len() >= MAX_TALLY {
+            return Err(format!("a panel may tally {MAX_TALLY} players at most"));
+        }
+        self.tally.push(tally);
+        Ok(())
+    }
+
     /// Finish, and give it a name to be answered by.
     pub fn finish(mut self, id: impl Into<String>) -> Panel {
         // Nobody has to remember to offer a way out, so nobody can forget.
@@ -288,6 +388,10 @@ impl Draft {
             shape: self.shape,
             ground: self.ground,
             display: self.display,
+            status: self.status,
+            across: self.across,
+            down: self.down,
+            tally: self.tally,
             items: self.items,
             buttons: self.buttons,
         }
@@ -348,6 +452,88 @@ mod tests {
             "12 + 3",
             "the read-out did not reach the page"
         );
+    }
+
+    #[test]
+    fn status_lines_go_under_the_items_and_are_absent_when_there_are_none() {
+        let plain = Draft::new("Gallery").finish("g1");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("status").is_none(), "{json}");
+
+        let mut draft = Draft::new("Othello");
+        draft.add_status("Black: Ada 2  ·  White: Bob 2").unwrap();
+        // Nothing to say is nothing added.
+        draft.add_status("   ").unwrap();
+        draft.add_status("Your turn.").unwrap();
+        let json = serde_json::to_value(draft.clone().finish("o1")).unwrap();
+        assert_eq!(json["status"], serde_json::json!(["Black: Ada 2  ·  White: Bob 2", "Your turn."]));
+
+        draft.add_status("three").unwrap();
+        draft.add_status("four").unwrap();
+        assert!(draft.add_status("five").is_err(), "a window is not a page");
+    }
+
+    #[test]
+    fn a_board_can_carry_its_coordinates_and_a_panel_without_them_says_nothing() {
+        // A game that says "play d3" and shows a board with no d and no 3 on
+        // it is asking the player to count squares. The script says what the
+        // labels are, because only it knows which way round the board is.
+        let plain = Draft::new("Gallery").finish("g1");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("across").is_none(), "{json}");
+        assert!(json.get("down").is_none(), "{json}");
+
+        let mut draft = Draft::new("Chess");
+        draft.across = Draft::edge_labels(" h g f e d c b a ").unwrap();
+        draft.down = Draft::edge_labels("1 2 3 4 5 6 7 8").unwrap();
+        let sent = draft.finish("c1");
+        let json = serde_json::to_value(&sent).unwrap();
+        assert_eq!(json["across"], serde_json::json!(["h", "g", "f", "e", "d", "c", "b", "a"]));
+        assert_eq!(json["down"], serde_json::json!(["1", "2", "3", "4", "5", "6", "7", "8"]));
+        let back: Panel = serde_json::from_value(json).unwrap();
+        assert_eq!(back, sent);
+
+        // Words, not characters: "10 11 12" is three labels.
+        assert_eq!(Draft::edge_labels("9 10 11").unwrap(), ["9", "10", "11"]);
+        // The edge is a strip the width of a letter or two. A word is refused
+        // by name, so the author knows which one.
+        let long = Draft::edge_labels("a b column").unwrap_err();
+        assert!(long.contains("\"column\""), "{long}");
+        let many = Draft::edge_labels(&"x ".repeat(MAX_EDGE + 1)).unwrap_err();
+        assert!(many.contains("at most"), "{many}");
+    }
+
+    #[test]
+    fn a_tally_is_a_row_of_pieces_and_is_absent_when_there_is_none() {
+        let plain = Draft::new("Gallery").finish("g1");
+        assert!(serde_json::to_value(&plain).unwrap().get("tally").is_none());
+
+        let mut draft = Draft::new("Othello");
+        draft
+            .add_tally(Tally { colour: "black".into(), count: "2".into(), label: "Ada".into() })
+            .unwrap();
+        // A game with nothing to count: the piece is bare.
+        draft
+            .add_tally(Tally { colour: "white".into(), count: String::new(), label: "Bob".into() })
+            .unwrap();
+        let sent = draft.clone().finish("o1");
+        let json = serde_json::to_value(&sent).unwrap();
+        assert_eq!(
+            json["tally"],
+            serde_json::json!([
+                {"colour": "black", "count": "2", "label": "Ada"},
+                {"colour": "white", "label": "Bob"},
+            ])
+        );
+        let back: Panel = serde_json::from_value(json).unwrap();
+        assert_eq!(back, sent);
+
+        for i in 2..MAX_TALLY {
+            draft
+                .add_tally(Tally { colour: "red".into(), count: String::new(), label: i.to_string() })
+                .unwrap();
+        }
+        assert!(draft.add_tally(Tally { colour: "red".into(), count: String::new(), label: "x".into() }).is_err());
     }
 
     #[test]

@@ -17,6 +17,7 @@
 
 pub mod admin;
 pub mod build;
+pub mod calendar;
 pub mod comm;
 pub mod mail;
 pub mod news;
@@ -291,6 +292,14 @@ pub struct Ctx<'a> {
     /// checked against what is there then — a minute is long enough for
     /// somebody to have changed the picture.
     pub caption_wanted: Option<(Dbref, crate::caption::Subject, String)>,
+    /// A YouTube video the actor has asked to have copied into a media
+    /// player: the player, and the video's id.
+    ///
+    /// Recorded rather than done, the way `caption_wanted` is and for the same
+    /// reasons: the queue belongs to the hub, and a download takes minutes.
+    /// The hub checks what only it can see — whether downloading is turned on,
+    /// whether the same video is already on its way — and gives the answer.
+    pub download_wanted: Option<(Dbref, String)>,
     /// What the actor did that belongs in the audit log.
     ///
     /// Recorded rather than done, like `boot` and the rest: the log is a file
@@ -310,6 +319,16 @@ pub struct Ctx<'a> {
     /// Recorded rather than done: the letters are the hub's, kept beside the
     /// world rather than in it.
     pub mail_wanted: Option<MailAsk>,
+    /// What `@config` asked of the server's settings.
+    ///
+    /// Recorded rather than done: the settings are the hub's, held beside the
+    /// world, and a change to them has to reach the gate as well.
+    pub config_wanted: Option<ConfigAsk>,
+    /// What `@bans` asked. Recorded like `@config`, and for the same reason:
+    /// the ban table is the hub's.
+    pub bans_wanted: Option<BansAsk>,
+    /// The shortest password this server accepts: `login.min_password`.
+    pub password_min: usize,
     /// What came after the `/` in `@lock/enter`, for the commands that take
     /// one ([`TAKES_SWITCHES`]). `None` when nothing did.
     pub switch: Option<String>,
@@ -357,9 +376,13 @@ impl<'a> Ctx<'a> {
             show_profiles: None,
             notice: None,
             caption_wanted: None,
+            download_wanted: None,
             remembered: Vec::new(),
             spoken: None,
             mail_wanted: None,
+            config_wanted: None,
+            bans_wanted: None,
+            password_min: crate::db::password::MIN_LENGTH,
             switch: None,
         }
     }
@@ -416,6 +439,24 @@ impl<'a> Ctx<'a> {
             text: text.into(),
         });
     }
+}
+
+/// What `@config` asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigAsk {
+    /// The sections, or one section's settings (or one setting).
+    List(Option<String>),
+    /// Change one setting to this, written as typed.
+    Set(String, String),
+}
+
+/// What `@bans` asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BansAsk {
+    /// Who is banned and what is being watched.
+    List,
+    /// Lift one address's ban.
+    Pardon(String),
 }
 
 /// What `@mail` asked for. Numbers count from the newest letter, as the
@@ -573,6 +614,7 @@ pub fn commands() -> &'static [Command] {
         let mut table: Vec<Command> = Vec::new();
         table.extend_from_slice(admin::COMMANDS);
         table.extend_from_slice(build::COMMANDS);
+        table.extend_from_slice(calendar::COMMANDS);
         table.extend_from_slice(comm::COMMANDS);
         table.extend_from_slice(mail::COMMANDS);
         table.extend_from_slice(news::COMMANDS);

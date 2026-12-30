@@ -1,6 +1,6 @@
 # GOM build progress
 
-**NEXT:** 47.5 — whatever is asked for next. A restart or `@reload` brings in News and the bell; no protocol change. The live server needs a full restart (not @reload) for 41.3, and `web.public_url` set for terminal links.
+**NEXT:** 66.1 — whatever is asked for next. Phase 65 (coordinates and the tally) is page-side and world-side: the new binary brings the page, and Chess and Connect Four are brought up to date on load; Othello is not seeded, so `src/db/scripts/othello.gom` has to be put on the owner's Othello by hand (`@program`), or its board shows no letters and the old score line. Phase 60 (the Logout fix) is world-side only, as is Phase 59 (Chess); both come in with `@reload` or `kill -HUP`. Phase 59 is world-side only (`@reload`, or `kill -HUP`). Phase 58 is world-side and page-side only (`@reload`, or `kill -HUP`). Phase 57 bumps the gate–world protocol (v10) and teaches the gate SIGHUP: one last full stop and start, and from then on `kill -HUP` is the deploy. Phase 56 is world-side and page-side only (`@reload` brings it in — and from then on `@reload` keeps the music). Phases 53 and 55 change the gate's resend ring (no protocol bump): the live server needs a full stop and start, not `@reload`, for reactions, replies and the board. Phase 54 is world-side only: a binary copy and `@reload` bring in the Calendar. Phase 53 changes the gate's resend ring (no protocol bump): the live server needs a full stop and start, not `@reload`, for reactions and replies to survive a page reload. Phase 52 bumps the gate–world protocol (v9): the live server needs a full stop and start, not `@reload`. Phase 51 bumps the gate–world protocol (v8): the live server needs a full stop and start, not `@reload`. Phase 50 is world-side only: a binary copy and `@reload` bring it in. 49.2 changes the gate–world protocol (v7): the live server needs a full restart (not @reload) to get Server Settings, and then the world copies gom.toml into the database once. A restart or `@reload` brings in News and the bell. `web.public_url` set for terminal links.
 
 > **Phases 0–15 complete.** 1091 tests green, no clippy warnings on any target.
 
@@ -337,6 +337,133 @@ the chore may outlive the reload that rebuilds it.
 - [x] 47.3 The Notifications bell counts letters and news for each person
 - [x] 47.4 A click on the bell opens a bubble of what is new
 
+## Phase 48 — A split screen for telnet players without a client
+- [x] 48.1 `VISUAL` on splits a telnet window like clay's visual mode: wrap, More, the bar, an input line
+- [x] 48.2 `server.telnet_port` opens a second port for straight telnet, greeted without a keypress
+
+## Phase 49 — Server Settings, kept in the database and changed by God in the game
+- [x] 49.1 A settings registry over `Config`; `#0/_SETTINGS` seeded once from gom.toml; the world runs on the overlay; dead settings obeyed or retired
+- [x] 49.2 `ToGate::Settings` (protocol v7): the gate runs with the world's settings, read per connection; Doom and TLS reconfigured
+- [x] 49.3 Admin → Server Settings, God's alone: review, save, a summary of what changed; `@config`; changes in the history log
+- [x] 49.4 New settings: logins and accounts, speech, mail limits, history, news, notes
+- [x] 49.5 Script limits obeyed, plus top speed, output lines and size
+- [x] 49.6 Picture quality, banner cap, terminal limits, and snapshot retention
+- [x] 49.7 Every seeded tool wears an icon: Fluent Emoji (MIT), with the bell and news drawn for GOM
+
+## Phase 50 — Scripts at the speed of the machine
+- [x] 50.1 The tick is work-conserving: slices go round in passes until the budget is spent
+- [x] 50.2 `MAX_SENT` counts each script's own sends, not everybody's together
+- [x] 50.3 A chain of `send`s is followed to its end within one run
+- [x] 50.4 A click or typed word wakes the ticker instead of waiting out the interval
+- [x] 50.5 Calls stop deep-copying chunks; handler lookup and the compile cache stop allocating
+
+## Phase 51 — Banning the scanners
+- [x] 51.1 `security.*` settings: ban length, patterns, whitelist with wildcards, learning
+- [x] 51.2 `net::guard`: what reads as an attack, what reads as a probe worth learning, and what never does
+- [x] 51.3 Protocol v8: the gate reports strikes, the world pushes the ban table
+- [x] 51.4 Enforcement: banned addresses dropped at accept on every port; probes answered 404-and-close
+- [x] 51.5 The durable table on #0, history entries, and learning that stores new patterns itself
+- [x] 51.6 `@bans` list and pardon
+- [x] 51.7 The whole story over real sockets in tests/bans.rs
+- [x] 51.8 A Bans window in Admin: the table with checkmarks, Pardon for the ticked, the watched shapes
+
+## Phase 52 — Internet radio in the Media Player
+- [x] 52.1 A `radio <url> [name]` playlist line; the page is told a relay, never the station
+- [x] 52.2 `ToGate::Radio` (protocol v9) and `keep_radio`: the gate learns which rooms are on air before anyone fetches
+- [x] 52.3 A `[radio]` settings section; the world refuses when off or over the room cap
+- [x] 52.4 The gate relay: vetting, one upstream per room fanned out, `/radio/<room>`
+- [x] 52.5 Station search against Radio Browser, world-side; Add writes a line
+- [x] 52.6 The window: a Find-a-station box, LIVE status, no seeking, reconnect on a drop
+- [x] 52.7 tests/radio.rs: a real local station streamed to a page, cut off on leaving, stopped on stop
+
+## Phase 53 — Reactions and replies on what is said
+- [x] 53.1 Said lines kept a day (and no more than 2,000); ids seeded from the clock so `@reload` never repeats one
+- [x] 53.2 The gate's reload replay gives back `said_edited` and `reacted` with their lines, in order
+- [x] 53.3 `Cmd.reply_to` threaded into `deliver_said`; the quote goes to the replier and whoever heard the original
+- [x] 53.4 `ClientMessage::React`: a toggle, tallied for every page that heard the line, announced to terminals on give only
+- [x] 53.5 The page: `.line-text` so marks survive a repaint, hover tools, quick row + picker seam, chips, reply chip, thread marker
+- [x] 53.6 README "Reacting and replying"; checked in two headless browsers and a terminal
+
+## Phase 54 — A calendar: everybody's and your own
+- [x] 54.1 `db::calendar`: one JSON attribute per holder, checked, capped, swept of last month; seen by event and time
+- [x] 54.2 `@calendar`, `/add`, `/post`, `/remove`, `/rsvp`; in every profile but guest's own; posting is the tool's receive lock
+- [x] 54.3 The Calendar seeded beside News with its icon; `VIEW=calendar`
+- [x] 54.4 `ClientMessage::Calendar` → the window's view, sent afresh to every window the change concerns
+- [x] 54.5 Reminders from the tick, once each; the bell counts what is due until the Calendar is opened; posts announced by a sweep
+- [x] 54.6 The window: month grid, dots, the day picked, an add form, the week ahead; the bell row
+- [x] 54.7 README "The Calendar"; checked in two headless browsers and a terminal, reminder and all
+
+## Phase 55 — The live board
+- [x] 55.1 The gate counts a `live` frame and lets it go: the resend ring never fills with a moving hand
+- [x] 55.2 `net::board`: strokes in memory, checked and capped, written ten seconds after a change and before every journal flush
+- [x] 55.3 `ClientMessage::Board`: open, stroke, partial, undo (your own), clear; in reach and past the use lock to draw, Write to clear
+- [x] 55.4 `VIEW=board`; a Whiteboard seeded in Limbo beside the games, with its icon
+- [x] 55.5 The window: a canvas with pointer capture, swatches, widths, eraser, undo, clear, save as picture; greyed when you leave the room
+- [x] 55.6 README "The live board"; checked in two headless browsers, mouse and all
+
+## Phase 56 — Arriving where something is playing
+- [x] 56.1 A browser that refuses to start sound raises the media window and takes the next press or key anywhere as the gesture
+- [x] 56.2 `follow_room_changes`: a teleport by somebody else, a script's `move`, a destroyed room — every arrival is told what is playing
+- [x] 56.3 `_PLAYING` on the room, written when it changes and read back when a world starts: `@reload` keeps the music
+- [x] 56.4 Terminals are told in words on logging in and arriving; README "Arriving where something is playing"
+
+## Phase 57 — `kill -HUP` is `@reload`
+- [x] 57.1 `ToWorld::Reload` (protocol v10); the gate's SIGHUP re-reads the certificate and passes the reload on; SIGUSR1 is the certificate alone
+- [x] 57.2 The world listens for SIGHUP itself — the same checks and the same way down as `@reload`, never a death mid-journal
+- [x] 57.3 Both copies of a `pkill -HUP gom` land on the world being replaced; asking twice sets one flag
+- [x] 57.4 tests/restart.rs: HUP to the gate and HUP to the world each replace the world on the same socket; README updated
+
+## Phase 58 — Taking entries out of a player's list
+- [x] 58.1 `Radio { action: "remove", tracks }`: the ticked places, taken out of the player's text by whoever may tune; comments and blanks stay
+- [x] 58.2 The window: a tick box on every entry written in the text, a Delete key beside the station search that counts the ticks and survives the redraw
+
+## Phase 59 — Chess, in GOMTalk
+- [x] 59.1 `Hub.script_faults`: a handler that dies is recorded, so a test of a script can fail on it
+- [x] 59.2 `src/db/scripts/chess.gom` seeded beside Connect Four with its icon; a copy installed by hand is adopted by its marker
+- [x] 59.3 The rules as functions over a hundred-word board: attacked, applymove, targets, legalfrom, anylegal; castling, en passant, promotion, check, mate, stalemate, fifty moves, material
+- [x] 59.4 The window: pick up and put down, rings, last move, check, promotion buttons, resign asked twice, draw offers, watchers, black's board turned round; the same in words
+- [x] 59.5 Twenty-five hub tests from set positions; the Opera Game typed in full; 425 random plies against an independent generator; three browsers
+- [x] 59.6 A panel board sizes to the height it is given, so an 8×8 board fits on screen without scrolling (the glyphs sized to the cell); chess's status line shortened to match
+- [x] 59.7 A refused move says why — the king into check, or a pinned piece — rather than quietly putting the piece back; `write_chess` wipes all game state so an adopted copy never opens on a dead board
+
+## Phase 60 — Logout finishes one window, not all of them
+- [x] 60.1 A script's `quit` carries the connection it was set off from (on the `Process`, beside `actor`), so the Logout icon ends the one window — like typing `quit` there — not every session
+
+## Phase 61 — Erasing the board, and drawing straight lines
+- [x] 61.1 *Erase* wipes the whole board for whoever may draw on it (and, as before, for whoever may change it, from anywhere); `may_save` now says who gets *Save as picture*
+- [x] 61.2 A pen and a line on the board's tools: a line is a two-point stroke, its far end following the hand, redrawn once a frame and sent live like any stroke
+
+## Phase 62 — Choosing from the Media Player's list
+- [x] 62.1 The station search moves to the player's properties under *Music search*; Properties carries `may_tune`, and Add redraws them in place, scrolled where they were, with the results kept
+- [x] 62.2 The playlist is a bordered box that scrolls when it must, shown for two entries or more; links are listed by their address, never by its tail
+- [x] 62.3 A highlight per player: a click picks, the room's track is the highlight, Play plays it, Previous and Next walk it while stopped; kept in the browser so a reopened or reloaded window opens on it
+- [x] 62.4 `sound` action `pick`: an entry picked while paused waits at its beginning, so the handle is about the highlighted entry
+- [x] 62.5 An × box on each written entry for whoever may change the player, asked about first; the tick boxes and the Delete key are gone; `sound_rights.may_change`, and removal no longer needs the radio switched on
+- [x] 62.6 The list is redrawn only when it changes, so a click is not lost to the four-a-second redraw while playing; checked in headless Chrome against real audio
+
+## Phase 63 — Games say what is going on under the board, not in the title
+- [x] 63.1 A `status` panel verb: up to four lines under the items and over the buttons, wrapped to the board's width (`contain: inline-size`) so they never widen the window
+- [x] 63.2 Connect Four, Chess and Othello are titled with their names alone; who is playing, whose turn it is, check, a draw on offer and the result are status lines, and Chess's and Othello's read-outs above the board are gone
+- [x] 63.3 Othello's source, rebuilt from the session that wrote it onto the owner's server, kept in `src/db/scripts/othello.gom` (not seeded) and compiled by the shipped-scripts test; a hub test plays it
+- [x] 63.4 Checked in two headless browsers, and at 1400×950 down to 1366×420 with long names: every window fits, nothing scrolls, and the same lines unwrapped widen the window to 610px
+
+## Phase 64 — A new binary's page reaches every browser
+- [x] 64.1 Measured first, in headless Chrome against binaries A, B and C deployed the owner's way: a full restart then a login revalidates correctly; going back through history loads the page, shell and desktop from disk without asking, and the page then believed it was current and ran A against B indefinitely; a new shell or page left an open tab on the old desktop with only a line in the log
+- [x] 64.2 Asset tags computed from the bytes at start-up, not written by `build.rs`
+- [x] 64.3 The four page files say which version they are, stamped as they are served; the page is `no-store` and asks for the shell, desktop and stylesheet by version; the login page's stylesheet too
+- [x] 64.4 The shell compares what it is running with `/version`, and acts on the first answer as well as later ones
+- [x] 64.5 A new shell or page reloads the tab by itself — at once in the background, after three quiet seconds otherwise — carrying open windows, typed fields and the input line through `sessionStorage` to the existing `restore`; once per version, then a bar across the top
+- [x] 64.6 A seeded tool skipped because its script was changed on the server says so in the log
+- [x] 64.7 The same deploys again, 16 of 16: full restart, app-only swap, waits while typing then reloads, immediate in the background, windows and typing come back, loop guard and bar, history back runs the new version
+
+## Phase 65 — Coordinates on the boards, and a score read at a glance
+- [x] 65.1 `across` and `down` panel verbs: a board's edge labels, one to a column along the bottom and one to a row down the left, each a letter or a number (three characters at most, twenty-four to an edge)
+- [x] 65.2 The page draws them in a narrow track of their own (`--panel-edge`), placed by hand so the squares stay the first children; a strip on one axis alone is balanced with padding so the cells stay square; ink chosen per ground colour
+- [x] 65.3 Chess labels files and ranks the way each player sees them (h–a and 1–8 for black); Othello a–h and 1–8 with row 1 at the top; Connect Four numbers its columns and leaves the rows unnamed
+- [x] 65.4 A `tally` panel verb: a piece in the board's colour with the count on it and the name beside it, up to eight; the page draws it under the board, round when the pieces are, the players well apart
+- [x] 65.5 Othello's "Black: Ada 2 · White: Bob 2" status line is a tally of two discs; the turn stays a status line
+- [x] 65.6 Checked in headless Chrome at desktop and phone sizes: labels legible and smaller than a piece, cells square, nothing scrolls
+
 ## Phase 39 — A calculator, written the way anybody could have written one
 - [x] 39.1 Calculator, in GOMTalk, beside Connect Four
 - [x] 39.2 Every picture in a window can be described, including the server's own
@@ -345,6 +472,30 @@ the chore may outlive the reload that rebuilds it.
 - [x] 39.5 A square says what it is, and a panel has a read-out
 - [x] 39.6 A pinned window shows no mark saying it can be sized
 - [x] 39.7 Web addresses in the log can be clicked
+
+## Phase 66 — Streams that do not skip
+- [x] 66.1 Keeping in step never seeks a player that is buffering or seeking, nor within 8 s of its own last seek; the hard seek is at 3 s apart, not 0.5, and smaller gaps are closed at 3 % speed; a room whose own clock jumped is followed at once
+- [x] 66.2 A ranged answer for something a media element plays (a sound, a transfer's view) carries at most 4 MiB (`MAX_SPAN`); downloads stay whole
+- [x] 66.3 The radio relay hands a newcomer the last 256 KB the station played before the live feed, under one lock so the two meet exactly; 1024 chunks kept for a listener who falls behind, not 64
+- [x] 66.4 A station that drops is no longer refused to every newcomer afterwards (`down` was never cleared), and one silent for 15 s is reconnected
+- [x] 66.5 Checked in headless Chrome against the old build
+
+## Phase 67 — Opening the Whiteboard opens it for everybody
+- [x] 67.1 `open` on a board puts it up for everybody it reaches (its room, or everybody connected for one on every bar); their pages are told `show` and open it as a double-click would
+- [x] 67.2 A page that opens a board because it was told to, or puts one back (a restart, a walk back in, a swapped-in desktop), says `ask`, which never puts it up
+- [x] 67.3 Closing your own window is your answer for this showing: arriving, reconnecting and reloading do not push it at you again; opening it yourself takes the answer back
+- [x] 67.4 Whoever put it up closing it, from any of their windows, or leaving the world, closes it for everybody (`hide`); a reload of theirs does not
+- [x] 67.5 Arrivals while it is up have it opened: walking in, connecting, and a page drawn again from nothing
+- [x] 67.6 `_BOARD_UP` keeps who put it up across a restart; a sweep takes it down 30 s after its opener has gone from the world
+- [x] 67.7 Checked in two headless Chromes, 11 of 11, with a control page that never follows failing 5
+
+## Phase 68 — Pages that refuse to be framed
+- [x] 68.1 Every page the gate serves refuses to be framed (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) and frames only https (`frame-src https:`, `object-src 'none'`); pictures, sounds and files are left alone
+
+## Phase 69 — A shell's control keys in the typing box
+- [x] 69.1 Ctrl+P and Ctrl+N walk the command history from anywhere in the box; Ctrl+U takes away everything before the cursor through the browser's editing, so Ctrl+Z undoes it; fixed rather than `@bind`able, and only with Ctrl alone (not Shift, Alt or Meta)
+- [x] 69.2 Walking back keeps the line being written and walking forward past the newest command hands it back; ArrowDown at the bottom of the history no longer empties the box
+- [x] 69.3 Checked in headless Chrome, 22 of 22 in a tab and 18 of 18 in an `--app` window, with control pages: Ctrl+P and Ctrl+U reach the page and preventDefault stops view-source; Ctrl+N and Ctrl+T never reach a tab's page and open a window whatever it does; in an app window Ctrl+N reaches the page and opens nothing
 
 ## Notes
 
@@ -5418,3 +5569,347 @@ the chore may outlive the reload that rebuilds it.
   `margin-left: auto` on its first icon: the same look at full width, and a
   bar that scrolls when it overflows. The bubble also blurs what is behind it,
   as glass windows do; over the icon column it was unreadable.
+- 48.1: Looks like clay's visual mode (`~/claude/src/rendering.rs`) and does
+  as little as it can: wrap, More/Tab, the bar, and an edited input line. No
+  /commands, no scrollback, nothing that runs. The world says on or off with a
+  `visual` event pushed to terminals only, hashed like every other view, so it
+  needed no new IPC frame; the screen lives in `serve_telnet`, in the gate.
+- 48.1: Telnet input is now decoded a byte at a time (`telnet::Decoder`) rather
+  than line by line, which is what lets NAWS be read. It also fixed a bug
+  nobody had hit: a subnegotiation containing byte 10 was split as a line.
+- 48.1: Output uses a scrolling region instead of clay's full repaint per frame,
+  since every repaint would cross the network. Rows wrap a column short of the
+  edge, so no terminal is ever left at the last column waiting to wrap.
+- 48.1: Escapes other than colour are dropped from output on this screen; a
+  cursor move in somebody's text would land on the bar.
+- 48.1: Waiting rows are capped at 10,000, the oldest let go, so a client that
+  stops reading cannot make the gate hold everything said to it.
+- 48.1: The clock needs the local UTC offset, which the `time` crate gives only
+  to a single-threaded process, so `main` asks before starting the runtime.
+- 48.1: Not committed as a step: the tree held other uncommitted work.
+- 48.2: Off unless set, and not the usual way in: the main port still takes
+  telnet and still waits for Enter. Connections on the second port skip
+  `mux::detect` and go straight to `serve_telnet`, whose `open_terminal` is
+  what has the world send the banner.
+- 48.2: Measured first, in headless Chrome 154 and Firefox 156, whether the main
+  port could simply greet after a wait. Real logins with a 2 s and a 250 ms
+  greeting all succeeded — Chrome closed its spare connection unused after
+  about a second, Firefox discarded the one that had a banner on it — but the
+  250 ms run did not reproduce the original failure either, so it proved
+  nothing about safety. A banner ahead of a reply is fatal regardless of what
+  it says: Chrome allows four stray bytes before `HTTP/`, Firefox none, and an
+  HTML comment does not help because no HTML parser sees bytes in front of the
+  status line.
+- 49.1: A setting is a path into `Config`, moved by serde: the config becomes a
+  JSON tree, the stored values are laid over it, and the result is read back and
+  passed through `Config::validate`. No per-field code, and an in-game value is
+  checked exactly as a line in the file is. A test fails if a field is added to
+  `Config` without being made a setting, kept in the file, or retired.
+- 49.1: Stays in gom.toml: server.bind, server.port, server.telnet_port, db.dir —
+  needed before there is a database. Everything else, including the programs the
+  server runs, moved, at the owner's choice: God's password now reaches the
+  host's programs, which the README says plainly.
+- 49.1: Found dead: the five script limits in [script] beyond tick_ms and the
+  network two were never read (the scheduler used its own copies), nor were the
+  three crowd settings (the view used `World::default()`), nor
+  world.master_room/start_room. The first eight are obeyed now; the last two are
+  retired with a warning.
+- 49.2: The gate's settings are swapped whole and read when a connection opens,
+  which made most of the gate live without touching the code that reads them.
+  The session sweeper, Doom and the certificate are told separately.
+- 49.3: `VISIBLE_TO=god` is new: a command cannot say "God only", because the
+  admin profile may run every command. Hidden in the Admin folder too, which
+  until now showed whatever was in it.
+- 49.3: Checked in headless Chrome as God and as an admin: open, edit two
+  sections, Review, Save, the summary; a refused value keeps the edit and says
+  why. The admin's Admin folder has no Server Settings. A refusal's dialog was
+  hidden behind the redrawn window at first: the window is now raised only
+  when it is asked for.
+- 49.4: The password length moved out of `password::hash` to where a person
+  chooses one, since the setting cannot reach inside the hasher; `hash` refuses
+  only an empty password.
+- 49.6: Fixed on the way: cutting the login banner could land inside a
+  multi-byte character and panic.
+- 49: Not committed as steps: the tree held other uncommitted work.
+- 49.7: Sixteen seeded tools showed a letter. Their icons are Microsoft's Fluent
+  Emoji, Flat style, MIT — picked because the bell and the newspaper drawn for
+  47.2 were already in that style; credits and licence in
+  `web/assets/icons/CREDITS.md`. WHO was going to be two busts in silhouette,
+  which vanished on a dark tile, so it waves instead.
+- 49.7: Set apart from the scripts, on every start (`dress_tools`), so a tool
+  whose owner rewrote it still gets one. Only an `ICON` that is empty or one of
+  ours is touched, and a tool with an uploaded `PICTURE` shows that instead.
+  The approval queue's test, which said it wore no icon at all, now says it
+  wears its own rather than a video's.
+- 50.1: The numbers that drove it: the VM does ~13M statements a second, and a
+  player's script was allowed 60 per 100 ms tick — one slice per tick flat,
+  with 99% of the tick's 20,000-statement budget unspent. An Othello move was
+  1.75 s of waiting around 5 ms of work. Now slices go round in passes until
+  the budget is gone: shares stay priority-proportional under load, and a lone
+  script may use the whole budget. `top_speed` is granularity now, not speed.
+- 50.1: A wall-clock guard (`MOST_HELD`, 10 ms) backs the statement budget,
+  because statements are not a fixed cost and the world is locked while a tick
+  runs. And a consequence named out loud: a hot loop now reaches the limits
+  that used to be unreachable — it says its 500 allowed lines in its first
+  tick, or runs out its million-instruction lifetime in seconds — which is the
+  runaway being caught, not a regression.
+- 50.2: `MAX_SENT` was checked against the host's whole list, and the host is
+  shared by every script in a tick: sixteen sends server-wide, charged to
+  whoever spoke seventeenth. Each `Sent` now carries who asked.
+- 50.3: `send` used to cost a full tick per hop — click, move, draw was three
+  boundaries. One run now ticks, fires what was sent, and ticks again under
+  one budget and one deadline. A pair of scripts sending to each other forever
+  is cut off by the budget like any runaway, stays visible to @ps, and dies to
+  @kill. A script that wants real time between steps must `wait`; `send` was
+  never promised as a delay and nothing shipped used it as one.
+- 50.4: A `Notify` wakes the ticker when a person's click or typed word starts
+  a handler — never for work scripts make for themselves, so a runaway still
+  proceeds at the interval's pace. Nudges are floored at a tenth of the
+  interval.
+- 50.5: Every call of a user function deep-copied the function's compiled
+  chunk, constants and all; handlers now share them. Handler lookup and the
+  compile-cache check stopped allocating per call — the cache check ran once
+  per object in earshot of every unrecognised typed word.
+- 50: Measured end to end with the Othello object over telnet: a full board
+  redraw went from ~1.1 s to 2 ms, a move from ~1.75 s to under the test
+  harness's 100 ms polling grain, and a 60-move game replayed against a
+  reference Othello move for move, unchanged. `what_a_tick_costs` now spends
+  the whole 20k budget in ~1.5-1.6 ms whatever the script count.
+- 51: The address is always the socket peer, never `X-Forwarded-For`: that
+  header is attacker-writable, and a ban keyed on it could be dodged or aimed.
+  Patterns match the decoded path everywhere, and the query only on a request
+  nothing answered — a matched route's query can carry honest typed text.
+- 51: Learning is deliberately narrow: only dotfile segments and extensions
+  outside a benign set are candidates, because the web root will serve any
+  extension an operator drops in it — three users on one dead `.pdf` link must
+  not teach a ban. `learn_after` distinct addresses promote a candidate via
+  the ordinary settings path, and the teachers are banned retroactively.
+- 51: The world's `ToGate::Bans` push *replaces* the gate's table rather than
+  merging, which is what makes a pardon stick; a provisional gate ban lost in
+  a `@reload` handoff is re-made by the scanner's next probe. Bans live in
+  `#0/_BANS`, so they survive full restarts.
+- 51: Banned telnet reads as a reset, not a close, when the client has already
+  written — the integration test reads raw sockets for that reason.
+- 51: Learning promotion needs three distinct source addresses, which a
+  loopback integration test cannot fake; it is proven at the Hub level.
+- 51.8: The window follows Server Settings exactly — God-only icon in Admin,
+  one WS message type, the hub answers the asker — and reuses its styles. A
+  pardon answers with the fresh table, and the window re-asks every ten
+  seconds while open, so bans running out show themselves. Checked in
+  headless Chrome: probing from curl banned the loopback while the logged-in
+  page stayed up (its *new* image fetches were refused — the ban working),
+  the row appeared, ticking it enabled Pardon, and pardoning emptied the
+  table and let curl back in.
+- 52: The server relays, it does not point the page at the station. Three
+  reasons, each a real constraint: an `http://` station is mixed content on
+  the `https://` desktop and would be blocked; a direct `<audio>` leaks every
+  listener's address to the station (the same leak class view.rs already
+  guards for thumbnails); and one relay is one upstream connection per room
+  however big the room. The relay is the gate's first outbound HTTP, so it
+  carries its own SSRF vetting — nothing existing to reuse.
+- 52: Vetting is a pure fn over resolved IpAddrs (loopback, RFC1918,
+  link-local, ULA, multicast, CGNAT, v4-mapped-v6), the address is pinned via
+  reqwest resolve so DNS cannot rebind between check and fetch, and the ≤3
+  redirects are followed by hand and re-vetted. `radio.allow_private` lifts
+  the range check for a LAN Icecast and is the integration-test seam.
+- 52: The room-state push is the Doom table's shape exactly — whole state,
+  memoized, recomputed in push_views — so authorization rides the one to_gate
+  channel ahead of the sound event that tells a page to fetch. `keep_radio`
+  is also the first line of tell_sound_here, because the walk path reaches
+  there before push_views; paused rooms are omitted so a paused radio drops
+  its upstream.
+- 52: broadcast, not the Doom watch channel: watch keeps only the latest value
+  and would drop audio chunks; broadcast lets a lagging listener skip to the
+  live edge, which for radio is exactly right.
+- 53: `reply_to` is a parameter from `Cmd` through `run_command_maybe_quietly`
+  into `deliver_said` (its one caller), not hub state: nothing to clear when
+  the command turns out not to speak, nothing to leak into the next one.
+- 53: Privacy is per route, not per line. `Said.heard` is sessions, so the
+  quote is attached to a session's copy only if that session heard the
+  original (or belongs to the replier); a `say` answering a whisper carries no
+  quote to the room, and a stranger naming the id gets nothing.
+- 53: The gate numbers every frame it sends and `resume` counts from that, so
+  `recent_lines` could only be taught new line-class types — `said_edited`,
+  `reacted` — not to skip frames. Order is safe because a modifier is only
+  ever sent to a session after that session got the text.
+- 53: The picker was hard-wired to the caret; `pickWith` is the one seam
+  (`openPicker(onPick, at)`), cleared by the same `menuClosed` that gives the
+  caret back. The quick row wears `.menu` so Escape, the press outside and
+  `detach` all already close it — and needs `.menu.quick-react` to beat the
+  column layout written after it.
+- 53: Checked in two headless Chromes and a telnet bystander: hover shows the
+  tools, the quick row gives 👍 1 to both pages (mine only on the giver's),
+  the terminal hears gives and not take-backs, Reply from the menu arms the
+  chip and only the first pasted line answers, an edit keeps the marker and
+  the terminal's quote, and a page reload brings chips and markers back.
+- 54: The calendar is read and written whole on purpose: five hundred events
+  of a hundred bytes is a write the journal can afford, and one attribute is
+  one thing to snapshot, restore and `@reload`. Ids are per holder and reused
+  after a sweep, so seen-state is `holder:id:at` — the time makes a moved
+  event new again, as a re-used dbref does for News.
+- 54: Rights are the command list, not a setting: the window asks
+  `may_run("@calendar/add")` and friends, so a profile that loses the command
+  loses the button, and the terminal and the window can never disagree.
+  Posting for everybody is the tool's receive lock, as News.
+- 54: A new event on everybody's calendar is announced by a sweep in
+  `push_views` (known ids+times vs. current), so the window and
+  `@calendar/post` are told the same way without either knowing how. The
+  first look after a start announces nothing.
+- 54: Reminders come from `run_scripts` housekeeping beside `expire_mail`,
+  throttled to 15 s; `fired` is persisted so a reminder goes out once across
+  `@reload`. An event put on inside its own window is born fired. The
+  minutes said are rounded up, or a quarter-hour reminder read "14".
+- 54: Checked in two headless Chromes and a telnet bystander: God posts from
+  the window, Ada is toasted and Bob told at the terminal, Ada answers Going
+  and God's window shows it, her own event shows her dot and nobody else's
+  list, a real reminder fires on the clock to both pages and the terminal,
+  the bell counts it until she opens the Calendar from the bell row, and the
+  grid fits a phone. The form sends whole minutes, so when a reminder window
+  opens within seconds of somebody opening the Calendar the event is already
+  seen — by design, and the reason one run showed no badge.
+- 55: The ring question came first. The gate numbers every frame and a
+  page's `seen` counts every frame, so a frame the gate declines to keep
+  must still take a number — exactly what an evicted frame already looks
+  like to `since(seen)`. Numbered-not-kept is one early return in `keep`.
+- 55: No window adds its own stroke to its copy until the server echoes it:
+  every copy holds the strokes in the server's order, so `remove: index`
+  means the same stroke everywhere. The in-progress stroke, and the finished
+  one awaiting its echo, sit in a `live` overlay with a three-second life.
+- 55: Written whole, ten seconds after the last change — a per-stroke write
+  journals the whole value before and after, O(n²) over a drawing. The
+  flush also runs first thing in `flush_journal`, so shutdown, the periodic
+  flush and a snapshot never leave a drawing behind.
+- 55: Checked in two headless Chromes driving the mouse: Ada's hand is seen
+  on God's board before she lets go (four live frames, one kept), a tap is a
+  dot (drawn as a circle — a zero-length line with a round cap is not
+  something to rely on), undo reaches the other window, a reload gives the
+  drawing back, walking out greys the window and refuses the stroke, saving
+  puts the drawing on the board's icon, and a clear reaches everybody.
+- 55: Saving a seeded board as its picture showed nothing until the next
+  start, because `icon_for` let `ICON` win and `dress_tools` only clears a
+  shipped icon at seeding time. A shipped icon now gives way to a picture at
+  once; an icon somebody chose still wins.
+- 56: The report was "no sound on a second machine, though it works if I
+  press play after it is connected". Reproduced in headless Chrome: the
+  server side was right all along (a decodable stream reaches a newcomer at
+  once); the browser refused to autoplay on an untouched page, and the page
+  only raised the media window when something *began*. A WAV station was a
+  red herring — a late joiner never sees its header; MP3 frames re-sync.
+- 56: One sweep in `push_views` (`last_rooms`) catches every move nobody
+  announced; `tell_sound_here` records what it told so the walk path is not
+  told twice. `playing` is written as JSON on the room from `keep_radio`,
+  which every change already passes through, and restored in
+  `with_settings`; a song an hour old is not taken up again, a station is.
+- 57: The gate already took SIGHUP, for the certificate alone — a renewal
+  hook's signal. Making HUP the deploy meant giving the renewal hook another
+  signal (USR1) rather than restarting a world full of people at four in the
+  morning. The binary check moved to `exe.rs` so a signal and a command share
+  it; the world's own HUP handler matters because `pkill -HUP gom` reaches
+  the child too, and the default action would have ended it between a change
+  and its journal.
+- 58: Entries are removed by their place in the list, never by address — the
+  page is shown a relay address for a station, not the station. One parser
+  (`line_track`) now serves both the list and the removal, so what counts as
+  an entry cannot drift between them. The Delete key is built once with the
+  tuner row because the list is redrawn four times a second while something
+  plays; the ticks live in a map keyed by player and are forgotten when the
+  list changes shape, so a tick can never land on the wrong row.
+- 59: Pieces are numbers (1-6 white, 7-12 black, 99 border) because every
+  GOMTalk comparison ignores case and nothing can cut a string; `at(b, i)`
+  answers 99 off the board so a knight's jump from the edge lands on
+  nothing rather than on Nothing. A move is one hundred-word rebuild;
+  checkmate is every move of the side to move tried against `attacked`.
+  Sixty milliseconds a move on a release build, 1.75 s worst in the debug
+  tests (the 10 ms slice, not the statement budget).
+- 59: Things learned the hard way: `highlight` wants the key as text;
+  `add sq (expr)` is a call; a Nothing argument vanishes; `to`/`from` must
+  not be variable names; the server adds Cancel to every panel; `shape`
+  square is omitted from the panel JSON; a Unix socket path under the
+  scratchpad is longer than SUN_LEN, so dev servers for drivers live under
+  /tmp/gom-*.
+- 59: The adoption rule is deliberately one-directional: a hand-installed
+  copy with the marker and no stamp is rewritten once with the shipped
+  script and stamped; from then on an edit makes it theirs, as with every
+  other tool.
+- 60: Reported: the Logout icon logged the person out of every window. Typed
+  `quit` already closed just the one (`leave_one`, by origin); a script's
+  `quit` went through the `booted` list to `log_out_completely` — every
+  session — because a script, run later off the scheduler, had no connection
+  to name. Fix: the `Process` carries `origin: Option<u64>` (set at the
+  double-click / button / typed-word edge, inherited across `send` chains),
+  the host records it when `quit` runs, and `deliver_parts` routes a
+  script-booted person through `leave_one` when there is one. Only a script
+  nobody set off from a window — a timer — still turns somebody out
+  everywhere. The desktop integration test that asserted the old all-windows
+  behaviour was flipped to the new one.
+- 59.6: The chess board needed scrollbars — cells are square and sized to the
+  window width, and the window was wide only because the 1.6rem status line
+  ("White … · Black … · … to move") did not wrap. Fix is page-side: the grid
+  now wears its columns-to-rows ratio (set by `openPanel`) and
+  `.panel-thumbnails.panel-grid` fills the height it is given
+  (`height: 46vh; align-self: center`), so the board is as large as fits and
+  the cells stay square; `minmax(0, 1fr)` tracks let the aspect-ratio settle
+  the width to the pixel. Glyphs sized to the cell (`clamp(1rem, 4.4vh,
+  2.2rem)`) so a thin outline king is legible at 43px. Connect Four and the
+  Calculator are tidier for the same change. The status line is names only
+  now (turn and check are in the title). Being page code, it reaches the live
+  server with the next binary; the uploaded script already carries the
+  shorter line, and the seeder adopts #52 on deploy.
+- 59.7: Two reports. (a) Opening Chess showed the last game with only a Cancel
+  button — adoption ran `write_chess`, which reset STATE but left the board
+  and names behind; `write_chess` now clears every game attribute, and `draw`
+  refuses to render a board when no game is on. (b) Trying to move the king
+  into a pawn-controlled square did nothing with no reason given. The
+  highlights were right all along (legalfrom is validated against an
+  independent generator over hundreds of plies, and a test confirms every
+  highlighted king square moves and no other), so the square was correctly
+  never offered — what was missing was feedback. Clicking or typing a move
+  the piece could reach but for leaving its own king in check now says so
+  ("The king cannot move to d4: it would be in check there" / "the knight is
+  pinned"), and the piece stays in hand. Both fixes are live on #52.
+
+- 66: Reported as "some skipping on some of the streaming". Three causes, one
+  per kind of stream. (a) The page hard-seeked any player more than half a
+  second off the room's clock, on every report and every four seconds; the
+  clock runs on while a player buffers, so a stall became a gap, the seek
+  asked for data and stalled again. In headless Chrome on a connection 10 %
+  short of a WAV's rate, the old page seeked every four seconds (10 seeks, 20
+  stalls in 40 s); the new one seeked twice with 9 stalls. On one 10 % over
+  the rate, the old page started 1.6 s late and jumped; the new one plays on
+  at 3 % fast. (b) Browsers ask `bytes=N-` first and on every seek, and the
+  world answered with the rest of the file as one IPC message — 5.3 MB in
+  one 206 before, 4 MiB then the remainder after, played through the seam to
+  `ended`. Downloads are left whole: a resumed download also asks `bytes=N-`
+  and a download manager handed less is not worth finding out about. (c) A
+  radio listener subscribed at the live edge, so the browser's buffer never
+  grew past what it waited for at the start. Measured as bytes received less
+  seconds played at 128 kbps: about 2 s and three stalls in 30 s before,
+  about 16 s and none after. Chrome's own `buffered` reads about 2 s either
+  way — it reports the demuxer's read-ahead, not the cache — so it is not
+  the measure to use. The seam test was checked against both ways of
+  breaking the shared lock; a first version that let the station finish
+  before the join passed against both, which is why it now plays flat out.
+
+- 67: Asked for: opening the whiteboard opens it for everyone, anyone may
+  close their own, and the opener closing it closes it for all. "Everyone"
+  is whoever the board reaches — its room, or everybody connected for one in
+  the master room — because a board in another room is not something people
+  there can draw on. Arrivals get it too, by the rule that a room's shared
+  state reaches every new connection. The opener is a player, not a window:
+  closing it in any of their windows ends it, or a second tab left open
+  would keep it up after they had plainly closed it. Leaving the world is
+  closing it, but a page reload resumes its session rather than closing it,
+  so a reload does not; the 30 s sweep grace is for a restart, when the
+  connections come back one by one and the opener may simply not be back
+  yet. The page used to say `open` for every way of getting a drawing, so
+  the re-asks after a hello and on walking back in now say `ask` — otherwise
+  the first page to reconnect after a restart would have put every open
+  board up for everybody.
+- 68: A shared Browser was built here — God and admins showing a web page to
+  the room in a sealed frame, opening and closing like the Whiteboard — and
+  backed out at the owner's request: most large sites (Google, GitHub, BBC,
+  Reddit, MDN) forbid being framed, so in practice nearly every page
+  "refused to connect", and neither a Chromium run on the server nor a
+  reader view was wanted. What stayed is the headers it brought: before
+  them nothing stopped another site framing the desktop to clickjack it, and
+  now every page refuses.

@@ -1,0 +1,758 @@
+-- Othello, for two, written the way Connect Four is.
+--
+-- Double-click it and pick somebody to play: the game comes back in a window.
+-- Or type OTHELLO <name>, and it comes back in words. Each player gets the
+-- board the way they answered the challenge, and everybody else in the room is
+-- told the board as it goes.
+--
+-- Typed, everything starts with OTHELLO, so that nothing here answers a word
+-- meant for Connect Four sitting beside it:
+--   OTHELLO <name>       challenge somebody here
+--   OTHELLO ACCEPT       accept a challenge      OTHELLO DECLINE   refuse one
+--   OTHELLO PLAY d3      put a disc on d3        OTHELLO RESIGN    give up
+--   OTHELLO BOARD        see the board again     OTHELLO HELP      this list
+--
+-- The board is a hundred words in BOARD: the sixty-four squares with a border
+-- of # all round, so a line walked off the edge stops on the border instead of
+-- wrapping onto the next row. A square is r * 10 + c + 1 for row r and column
+-- c, each 1 to 8; row 1 is the top and column 1 is a. "." is empty, B black,
+-- W white. Black, the one who challenged, moves first.
+
+on double_click
+  if the OFFERW of me is the actor then
+    send "ask" to me
+    exit double_click
+  end if
+  if the STATE of me is "playing" then
+    send "draw" to me
+    exit double_click
+  end if
+  send "challenge" to me
+end double_click
+
+on challenge
+  put the OFFERB of me into asker
+  put the OFFERW of me into asked
+  if asked is not "" then
+    put 0 into here
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into here
+      end if
+    end if
+    if here is 0 then
+      set the OFFERB of me to ""
+      set the OFFERW of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      send "ask" to me
+      exit challenge
+    end if
+    if the actor is asker then
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge to Othello."
+      set the OFFERB of me to ""
+      set the OFFERW of me to ""
+    end if
+  end if
+  if the OFFERW of me is not "" then
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
+    exit challenge
+  end if
+  put around(the actor) into everyone
+  put 0 into found
+  new panel "Othello"
+  choose "one"
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into who
+    if the kind of who is "player" and the connected of who and who is not the actor then
+      add who
+      put found + 1 into found
+    end if
+  end repeat
+  if found is 0 then
+    tell the actor "There is nobody else here to play against."
+    if the BOARD of me is not "" then
+      send "draw" to me
+    end if
+    exit challenge
+  end if
+  button "challenge" "Challenge"
+  show panel to the actor
+end challenge
+
+on panel_action pressed picked
+  if pressed is "challenge" then
+    if words(picked) is 0 then
+      tell the actor "Pick somebody to play against."
+      exit panel_action
+    end if
+    set the OFFERB of me to the actor
+    set the OFFERW of me to word(1, picked)
+    set the HOWB of me to "window"
+    send "ask" to me
+    tell the actor "Challenge sent. Waiting for an answer."
+    emit name(the actor) && "challenges" && name(word(1, picked)) && "to Othello."
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
+    exit panel_action
+  end if
+  if pressed is "decline" then
+    send "refuse" to me
+    if the STATE of me is "playing" then
+      send "draw" to me
+    end if
+    exit panel_action
+  end if
+  if pressed is "accept" then
+    set the HOWW of me to "window"
+    send "begin" to me
+    exit panel_action
+  end if
+  if pressed is "resign" then
+    send "resign" to me
+    exit panel_action
+  end if
+  if pressed is "again" then
+    send "challenge" to me
+    exit panel_action
+  end if
+end panel_action
+
+on ask
+  put the OFFERB of me into asker
+  put the OFFERW of me into asked
+  if asked is "" then
+    exit ask
+  end if
+  new panel "Othello"
+  add "who" (name(asker) && "has challenged you to Othello.")
+  button "accept" "Accept"
+  button "decline" "Decline"
+  show panel to asked
+  tell asked name(asker) && "challenges you to Othello. Type OTHELLO ACCEPT to play, or OTHELLO DECLINE to refuse."
+end ask
+
+on refuse
+  put the OFFERB of me into asker
+  put the OFFERW of me into asked
+  if asked is "" then
+    tell the actor "There is no Othello challenge waiting."
+    exit refuse
+  end if
+  if the actor is asked then
+    -- Told to the one who asked as well as said aloud: the game may be put
+    -- away in a folder, where saying it aloud reaches nobody.
+    tell asker name(the actor) && "declines your game of Othello."
+    tell the actor "You decline."
+    emit name(the actor) && "declines the game of Othello."
+    set the OFFERB of me to ""
+    set the OFFERW of me to ""
+    exit refuse
+  end if
+  if the actor is asker then
+    tell asked name(the actor) && "has withdrawn the challenge to Othello."
+    tell the actor "Challenge withdrawn."
+    set the OFFERB of me to ""
+    set the OFFERW of me to ""
+    exit refuse
+  end if
+  tell the actor "That challenge is not yours to answer."
+end refuse
+
+on begin
+  if the OFFERW of me is "" then
+    tell the actor "That challenge is no longer waiting."
+    exit begin
+  end if
+  if the actor is not the OFFERW of me then
+    tell the actor "That challenge is not yours to accept."
+    exit begin
+  end if
+  set the PLAYB of me to the OFFERB of me
+  set the PLAYW of me to the OFFERW of me
+  set the MODEB of me to the HOWB of me
+  set the MODEW of me to the HOWW of me
+  set the OFFERB of me to ""
+  set the OFFERW of me to ""
+  -- Row by row, border and all, so square r * 10 + c + 1 comes out where it
+  -- should; then the four in the middle.
+  put "" into b
+  repeat with r = 0 to 9
+    repeat with c = 0 to 9
+      put r * 10 + c + 1 into i
+      put "." into ch
+      if r is 0 or r is 9 or c is 0 or c is 9 then
+        put "#" into ch
+      end if
+      if i is 45 or i is 56 then
+        put "W" into ch
+      end if
+      if i is 46 or i is 55 then
+        put "B" into ch
+      end if
+      put b && ch into b
+    end repeat
+  end repeat
+  set the BOARD of me to b
+  set the TURN of me to "B"
+  set the SCOREB of me to 2
+  set the SCOREW of me to 2
+  set the LAST of me to 0
+  set the LEGAL of me to movesfor(b, "B")
+  set the STATE of me to "playing"
+  set the MSG of me to name(the PLAYB of me) && "(black) to play."
+  emit "Othello:" && name(the PLAYB of me) && "(black) against" && name(the PLAYW of me) && "(white)."
+  send "draw" to me
+end begin
+
+on panel_open place
+  set the ASKED of me to number(place)
+  send "move" to me
+end panel_open
+
+on move
+  put the ASKED of me into spot
+  if the STATE of me is not "playing" then
+    tell the actor "No game of Othello is going on."
+    exit move
+  end if
+  put the TURN of me into turn
+  put the PLAYB of me into pb
+  put the PLAYW of me into pw
+  if turn is "B" and the actor is not pb then
+    tell the actor "It is not your turn."
+    exit move
+  end if
+  if turn is "W" and the actor is not pw then
+    tell the actor "It is not your turn."
+    exit move
+  end if
+  put the BOARD of me into b
+  if spot < 12 or spot > 89 then
+    tell the actor "That is not a square. Squares are a1 to h8."
+    exit move
+  end if
+  if word(spot, b) is not "." then
+    tell the actor "There is already a disc on" && squarename(spot) & "."
+    exit move
+  end if
+  put flipsat(b, turn, spot) into flips
+  if flips is "" then
+    tell the actor squarename(spot) && "turns nothing over, so it is not a move. You may play:" && listsquares(the LEGAL of me)
+    exit move
+  end if
+
+  put " " & flips & " " into padded
+  put "" into nb
+  repeat with i = 1 to 100
+    if i is spot or (padded contains (" " & i & " ")) then
+      put nb && turn into nb
+    else
+      put nb && word(i, b) into nb
+    end if
+  end repeat
+  set the BOARD of me to nb
+  set the LAST of me to spot
+  put words(flips) into turned
+  if turn is "B" then
+    set the SCOREB of me to the SCOREB of me + turned + 1
+    set the SCOREW of me to the SCOREW of me - turned
+    put "W" into other
+    put pw into next
+    put pb into mover
+  else
+    set the SCOREW of me to the SCOREW of me + turned + 1
+    set the SCOREB of me to the SCOREB of me - turned
+    put "B" into other
+    put pb into next
+    put pw into mover
+  end if
+
+  put movesfor(nb, other) into legal
+  if legal is not "" then
+    set the TURN of me to other
+    set the LEGAL of me to legal
+    set the MSG of me to name(next) && "(" & colourof(other) & ") to play."
+  else
+    put movesfor(nb, turn) into legal
+    if legal is not "" then
+      set the LEGAL of me to legal
+      set the MSG of me to name(next) && "has no move and passes." && name(mover) && "to play again."
+      emit "Othello:" && name(next) && "has no move and passes."
+    else
+      set the LEGAL of me to ""
+      set the STATE of me to "over"
+      put the SCOREB of me into sb
+      put the SCOREW of me into sw
+      if sb > sw then
+        set the MSG of me to "*** " & name(pb) & " wins," && sb && "to" && sw & "! ***"
+      end if
+      if sw > sb then
+        set the MSG of me to "*** " & name(pw) & " wins," && sw && "to" && sb & "! ***"
+      end if
+      if sb is sw then
+        set the MSG of me to "A draw," && sb && "each."
+      end if
+      emit "Othello:" && the MSG of me
+    end if
+  end if
+  send "draw" to me
+end move
+
+on resign
+  if the STATE of me is not "playing" then
+    tell the actor "No game of Othello is going on."
+    exit resign
+  end if
+  put the PLAYB of me into pb
+  put the PLAYW of me into pw
+  if the actor is not pb and the actor is not pw then
+    tell the actor "Only somebody playing may resign."
+    exit resign
+  end if
+  put pb into winner
+  if the actor is pb then
+    put pw into winner
+  end if
+  set the STATE of me to "over"
+  set the LEGAL of me to ""
+  set the MSG of me to name(the actor) && "resigns." && name(winner) && "wins."
+  emit "Othello:" && the MSG of me
+  send "draw" to me
+end resign
+
+on draw
+  put the BOARD of me into b
+  put the PLAYB of me into pb
+  put the PLAYW of me into pw
+  put the LEGAL of me into legal
+  put the LAST of me into last
+  put pb into mover
+  if the TURN of me is "W" then
+    put pw into mover
+  end if
+  put padof(legal) into marked
+
+  -- Told rather than shown: a player who answered in words, and everybody
+  -- else nearby, a dozen deep at most.
+  put "" into seats
+  if the MODEB of me is not "window" then
+    put seats && pb into seats
+  end if
+  if the MODEW of me is not "window" then
+    put seats && pw into seats
+  end if
+  put around(pb) into nearby
+  repeat with i = 1 to words(nearby)
+    put word(i, nearby) into onlooker
+    if the kind of onlooker is "player" and the connected of onlooker and onlooker is not pb and onlooker is not pw then
+      if words(seats) < 12 then
+        put seats && onlooker into seats
+      end if
+    end if
+  end repeat
+  if words(seats) > 0 then
+    -- Built once and told to each reader. Eight variables, because there is
+    -- no list of lines to keep them in.
+    repeat with r = 1 to 8
+      put r & " |" into line
+      repeat with c = 1 to 8
+        put r * 10 + c + 1 into spot
+        put word(spot, b) into ch
+        if spot is last then
+          -- The last disc put down, in inverse video: it takes no room, so
+          -- the board still lines up under its letters.
+          if ch is "B" then
+            put line && "%xiX%xn" into line
+          else
+            put line && "%xiO%xn" into line
+          end if
+        else
+          if ch is "B" then
+            put line && "X" into line
+          else
+            if ch is "W" then
+              put line && "O" into line
+            else
+              if marked contains (" " & spot & " ") then
+                put line && "+" into line
+              else
+                put line && "." into line
+              end if
+            end if
+          end if
+        end if
+      end repeat
+      put "" into side
+      if r is 1 then
+        put "Othello" into side
+      end if
+      if r is 3 then
+        put "X black:" && name(pb) && "(" & the SCOREB of me & ")" into side
+      end if
+      if r is 4 then
+        put "O white:" && name(pw) && "(" & the SCOREW of me & ")" into side
+      end if
+      if r is 6 then
+        put the MSG of me into side
+      end if
+      if r is 8 and the STATE of me is "playing" then
+        put "+ where the next disc may go" into side
+      end if
+      put line & " |  " & side into line
+      if r is 1 then
+        put line into row1
+      end if
+      if r is 2 then
+        put line into row2
+      end if
+      if r is 3 then
+        put line into row3
+      end if
+      if r is 4 then
+        put line into row4
+      end if
+      if r is 5 then
+        put line into row5
+      end if
+      if r is 6 then
+        put line into row6
+      end if
+      if r is 7 then
+        put line into row7
+      end if
+      if r is 8 then
+        put line into row8
+      end if
+    end repeat
+    repeat with s = 1 to words(seats)
+      put word(s, seats) into reader
+      tell reader "     a b c d e f g h"
+      tell reader "   +-----------------+"
+      tell reader " " & row1
+      tell reader " " & row2
+      tell reader " " & row3
+      tell reader " " & row4
+      tell reader " " & row5
+      tell reader " " & row6
+      tell reader " " & row7
+      tell reader " " & row8
+      tell reader "   +-----------------+"
+      if reader is mover and the STATE of me is "playing" then
+        tell reader "Your move: OTHELLO PLAY <square>, e.g. OTHELLO PLAY" && squarename(number(word(1, legal)))
+      end if
+    end repeat
+  end if
+
+  -- One window each for whoever is playing in one, and for whoever set this
+  -- off if they are neither.
+  repeat with v = 1 to 3
+    put pb into who
+    if v is 2 then
+      put pw into who
+    end if
+    if v is 3 then
+      put the actor into who
+    end if
+    put 0 into showit
+    if v is 1 and the MODEB of me is "window" then
+      put 1 into showit
+    end if
+    if v is 2 and the MODEW of me is "window" and who is not pb then
+      put 1 into showit
+    end if
+    if v is 3 and who is not pb and who is not pw then
+      put 1 into showit
+    end if
+    if showit is 1 then
+      put 0 into seesmoves
+      if the STATE of me is "playing" and who is mover then
+        put 1 into seesmoves
+      end if
+      -- The title says what this is and nothing more. Who is playing, the
+      -- count and whose turn it is go under the board, where they have room:
+      -- in the title they were cut short to fit the bar.
+      new panel "Othello"
+      arrange "thumbnails"
+      columns 8
+      -- The squares' names, so "play d3" can be found on the board: letters
+      -- along the bottom, numbers down the side, row 1 at the top as the
+      -- text board has it.
+      across "a b c d e f g h"
+      down "1 2 3 4 5 6 7 8"
+      choose "none"
+      shape "round"
+      ground "green"
+      -- Under the board: each player as the disc they play, with their count
+      -- on it and their name beside it. Black first, as black moved first.
+      tally "black" (the SCOREB of me) (name(pb))
+      tally "white" (the SCOREW of me) (name(pw))
+      -- After a pass the one to move is told so, since it is why it is their
+      -- turn again; otherwise "Your turn." says it in two words.
+      put the MSG of me into said
+      if seesmoves is 1 and not (said contains "passes") then
+        status "Your turn."
+      else
+        status said
+      end if
+      repeat with r = 1 to 8
+        repeat with c = 1 to 8
+          put r * 10 + c + 1 into spot
+          put word(spot, b) into ch
+          if ch is "B" then
+            add spot "Black"
+            colour "black"
+          else
+            if ch is "W" then
+              add spot "White"
+              colour "white"
+            else
+              add spot ""
+              -- A square the one to move may play on is filled in with the
+              -- board's own green, and ringed below. An empty hole on a
+              -- coloured board does not show a ring; a coloured one does.
+              if seesmoves is 1 and (marked contains (" " & spot & " ")) then
+                colour "green"
+              end if
+            end if
+          end if
+        end repeat
+      end repeat
+      -- Where the one whose turn it is may play, ringed for them; everybody
+      -- else sees the last disc put down.
+      if the STATE of me is "playing" and who is mover then
+        repeat with i = 1 to words(legal)
+          highlight (word(i, legal) & "")
+        end repeat
+      else
+        if last > 0 then
+          highlight (last & "")
+        end if
+      end if
+      if the STATE of me is "playing" and (who is pb or who is pw) then
+        button "resign" "Resign"
+      else
+        button "again" "New game"
+      end if
+      show panel to who
+    end if
+  end repeat
+end draw
+
+on command_othello rest
+  put trim(rest) into said
+  put lower(word(1, said)) into verb
+  if verb is "" or verb is "help" then
+    tell the actor "Othello: OTHELLO <name> to challenge somebody here, OTHELLO ACCEPT or OTHELLO DECLINE to answer, OTHELLO PLAY <square> (a1 to h8) to move, OTHELLO RESIGN to give up, and OTHELLO BOARD to see the board."
+    exit command_othello
+  end if
+  if verb is "accept" then
+    if the OFFERW of me is "" then
+      tell the actor "Nobody has challenged you to Othello."
+      exit command_othello
+    end if
+    if the actor is not the OFFERW of me then
+      tell the actor "That challenge is not yours to accept."
+      exit command_othello
+    end if
+    set the HOWW of me to "text"
+    send "begin" to me
+    exit command_othello
+  end if
+  if verb is "decline" or verb is "withdraw" then
+    send "refuse" to me
+    exit command_othello
+  end if
+  if verb is "resign" then
+    send "resign" to me
+    exit command_othello
+  end if
+  if verb is "board" or verb is "look" then
+    if the BOARD of me is "" then
+      tell the actor "Nobody has played Othello here yet."
+      exit command_othello
+    end if
+    send "draw" to me
+    exit command_othello
+  end if
+  if verb is "play" or verb is "move" then
+    put squareof(word(2, said) & word(3, said)) into spot
+    if spot is 0 then
+      tell the actor "Play where? A square is a letter and a number, a1 to h8: OTHELLO PLAY d3"
+      exit command_othello
+    end if
+    set the ASKED of me to spot
+    send "move" to me
+    exit command_othello
+  end if
+
+  -- Anything else is somebody to challenge, with or without the word.
+  put said into whom
+  if verb is "challenge" then
+    put trim(word(2, said) && word(3, said)) into whom
+  end if
+  put the OFFERB of me into asker
+  put the OFFERW of me into asked
+  if asked is not "" then
+    put 0 into here
+    if the connected of asker then
+      if the connected of asked then
+        put 1 into here
+      end if
+    end if
+    if here is 0 then
+      set the OFFERB of me to ""
+      set the OFFERW of me to ""
+      put "" into asked
+    end if
+  end if
+  if asked is not "" then
+    if the actor is asked then
+      tell the actor name(asker) && "has challenged you. Type OTHELLO ACCEPT to play, or OTHELLO DECLINE to refuse."
+      exit command_othello
+    end if
+    if the actor is asker then
+      tell the actor "Your challenge to" && name(asked) && "is withdrawn."
+      tell asked name(the actor) && "has withdrawn the challenge to Othello."
+      set the OFFERB of me to ""
+      set the OFFERW of me to ""
+    end if
+  end if
+  if the OFFERW of me is not "" then
+    tell the actor name(asker) && "has challenged" && name(asked) & ", and that is still waiting to be answered."
+    exit command_othello
+  end if
+  if name(the actor) is whom then
+    tell the actor "You cannot play against yourself."
+    exit command_othello
+  end if
+  put around(the actor) into everyone
+  put "" into found
+  repeat with i = 1 to words(everyone)
+    put word(i, everyone) into someone
+    if the kind of someone is "player" and name(someone) is whom then
+      put someone into found
+    end if
+  end repeat
+  if found is "" then
+    tell the actor "There is nobody here called" && whom & ". Try OTHELLO HELP."
+    exit command_othello
+  end if
+  if found is the actor then
+    tell the actor "You cannot play against yourself."
+    exit command_othello
+  end if
+  put 0 into awake
+  if the connected of found then
+    put 1 into awake
+  end if
+  if awake is 0 then
+    tell the actor name(found) && "is asleep."
+    exit command_othello
+  end if
+  set the OFFERB of me to the actor
+  set the OFFERW of me to found
+  set the HOWB of me to "text"
+  send "ask" to me
+  tell the actor "Challenge sent. Waiting for an answer."
+  emit name(the actor) && "challenges" && name(found) && "to Othello."
+end command_othello
+
+-- ---- The rules ----
+
+function opposite p
+  if p is "B" then
+    return "W"
+  end if
+  return "B"
+end opposite
+
+function colourof p
+  if p is "B" then
+    return "black"
+  end if
+  return "white"
+end colourof
+
+-- The discs a disc of p's at square i would turn over, as square numbers, or
+-- "" if it would turn none over and so is not a move at all.
+function flipsat b, p, i
+  put opposite(p) into o
+  put "-11 -10 -9 -1 1 9 10 11" into dirs
+  put "" into all
+  repeat with d = 1 to 8
+    put number(word(d, dirs)) into step
+    -- Only a line that starts with the other colour can turn anything.
+    if word(i + step, b) is o then
+      put i + step into k
+      put "" into run
+      repeat while word(k, b) is o
+        put run && k into run
+        put k + step into k
+      end repeat
+      if word(k, b) is p then
+        put all && run into all
+      end if
+    end if
+  end repeat
+  return trim(all)
+end flipsat
+
+-- Every square p may play on. An empty square with none of the other colour
+-- beside it is passed over in one test, which is most of them.
+function movesfor b, p
+  put opposite(p) into o
+  put "" into found
+  repeat with r = 1 to 8
+    repeat with c = 1 to 8
+      put r * 10 + c + 1 into i
+      if word(i, b) is "." then
+        if word(i - 11, b) is o or word(i - 10, b) is o or word(i - 9, b) is o or word(i - 1, b) is o or word(i + 1, b) is o or word(i + 9, b) is o or word(i + 10, b) is o or word(i + 11, b) is o then
+          if flipsat(b, p, i) is not "" then
+            put found && i into found
+          end if
+        end if
+      end if
+    end repeat
+  end repeat
+  return trim(found)
+end movesfor
+
+-- d3 and the like, as a square number, or 0.
+function squareof where
+  put lower(trim(where)) into w
+  put "a b c d e f g h" into letters
+  repeat with c = 1 to 8
+    repeat with r = 1 to 8
+      if w is word(c, letters) & r then
+        return r * 10 + c + 1
+      end if
+    end repeat
+  end repeat
+  return 0
+end squareof
+
+-- And back again.
+function squarename spot
+  put round((spot - 1) / 10 - 0.45) into r
+  put spot - 1 - r * 10 into c
+  return word(c, "a b c d e f g h") & r
+end squarename
+
+function listsquares spots
+  put "" into out
+  repeat with i = 1 to words(spots)
+    put out && squarename(number(word(i, spots))) into out
+  end repeat
+  return trim(out)
+end listsquares
+
+-- A list with a space at each end, so `contains " 45 "` finds 45 and not 145.
+function padof spots
+  return " " & spots & " "
+end padof

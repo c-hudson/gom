@@ -63,6 +63,22 @@ pub struct IconView {
     /// not moved since the world was made.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub arrived: String,
+    /// Whether this viewer may destroy it from its icon. See [`deletable`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deletable: bool,
+}
+
+/// Whether somebody may destroy a thing from its icon.
+///
+/// The same two questions `@destroy` asks — may they run it, and may they
+/// destroy this — because that is what the menu runs, and offering something
+/// the command would then refuse is a menu that lies. A thing only: a
+/// character is never offered, however much somebody controls it. Destroying a
+/// person is a decision for the command line, where it has to be typed out.
+fn deletable(world: &World, viewer: Dbref, object: &crate::db::object::Object) -> bool {
+    object.otype == ObjType::Thing
+        && perm::may_run(world, viewer, "@destroy")
+        && crate::cmd::may_destroy(world, viewer, object.id)
 }
 
 /// One way out.
@@ -87,7 +103,12 @@ pub struct CrowdRules {
 
 impl Default for CrowdRules {
     fn default() -> Self {
-        let world = crate::config::World::default();
+        CrowdRules::from(&crate::config::World::default())
+    }
+}
+
+impl From<&crate::config::World> for CrowdRules {
+    fn from(world: &crate::config::World) -> Self {
         CrowdRules {
             before_crowd: world.icons_before_crowd,
             individual: world.crowd_individual,
@@ -264,6 +285,10 @@ pub struct ObjectView {
     /// sign written before there was anywhere else to put the words still reads.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// For a note: what is written a line at a time, whether each line has a
+    /// box, and what this viewer may do with it. See [`crate::net::notes`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<crate::net::notes::NoteView>,
     pub desc: String,
     /// A description written from the picture, waiting to be accepted.
     ///
@@ -337,12 +362,17 @@ impl Spot {
 /// The lattice a desktop lays its icons out on.
 ///
 /// The numbers are what the page draws with: a step of 96 pixels, the first
-/// column 20 in from the left, the first row 90 down — under the world
-/// window's title bar — and 140 kept clear at the bottom for the input. They
-/// lived in the page, which is where they are used; where a *newly arrived*
-/// icon goes is the room's business, and answering that needs them here.
+/// column 20 in from the left, the first row 15 down — level with the top of
+/// the icon column, which starts at the very top of the desktop — and 140 kept
+/// clear at the bottom for the input. They lived in the page, which is where
+/// they are used; where a *newly arrived* icon goes is the room's business,
+/// and answering that needs them here.
+///
+/// The first row was 90 down, under a title bar the desktop no longer has.
+/// Nothing could be put in the top row, and the first thing placed in a room
+/// moved every icon in its column down a row to meet the grid.
 pub const GRID_STEP: i64 = 96;
-pub const GRID_TOP: i64 = 90;
+pub const GRID_TOP: i64 = 15;
 pub const GRID_LEFT: i64 = 20;
 pub const GRID_BOTTOM: i64 = 140;
 
@@ -408,6 +438,133 @@ fn icon_box(at: Spot, size: u32) -> (i64, i64, i64) {
 
 fn boxes_overlap(a: (i64, i64, i64), b: (i64, i64, i64)) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.2 && b.1 < a.1 + a.2
+}
+
+/// The point on the lattice nearest a position: whole steps from where the
+/// grid begins, and never before it.
+pub fn snapped(x: i64, y: i64) -> Spot {
+    let step = |value: i64, origin: i64| {
+        let steps = ((value - origin) as f64 / GRID_STEP as f64).round().max(0.0) as i64;
+        origin + steps * GRID_STEP
+    };
+    Spot {
+        x: step(x, GRID_LEFT),
+        y: step(y, GRID_TOP),
+    }
+}
+
+/// Where the first row was before it moved to the top of the desktop.
+const OLD_GRID_TOP: i64 = 90;
+
+/// Move every icon's place onto the grid as it is now, once, after the grid
+/// itself has moved.
+///
+/// Places are written down in pixels, so moving the grid leaves every room
+/// arranged on the old one a fixed distance off the new one. Moved by that
+/// distance rather than snapped to the nearest new row: the old first row
+/// snapped to the nearest would land on the second, which is the very thing
+/// the move was for.
+///
+/// The master room remembers which grid the places were written for, so this
+/// happens once and never again — moving them a second time would move every
+/// arrangement off the grid it has just been put on.
+pub fn move_to_current_grid(world: &mut World) -> usize {
+    let written_for = world
+        .attr_value(Dbref::MASTER, "_GRID_TOP")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(OLD_GRID_TOP);
+    if written_for == GRID_TOP {
+        return 0;
+    }
+    let shift = GRID_TOP - written_for;
+    let placed: Vec<(Dbref, Spot)> = world
+        .iter()
+        .filter_map(|o| Spot::of(o).map(|at| (o.id, at)))
+        .collect();
+    let mut moved = 0;
+    for (id, was) in placed {
+        let at = snapped(was.x, was.y + shift);
+        if at != was {
+            let _ = world.set_attr_internal(id, "_DX", at.x.to_string());
+            let _ = world.set_attr_internal(id, "_DY", at.y.to_string());
+            moved += 1;
+        }
+    }
+    if world.exists(Dbref::MASTER) {
+        let _ = world.set_attr_internal(Dbref::MASTER, "_GRID_TOP", GRID_TOP.to_string());
+    }
+    moved
+}
+
+/// How far out to look for a free slot before settling for a shared one.
+const FARTHEST_RING: i64 = 64;
+
+/// Where something being put down at `wanted` actually goes: there, if
+/// nothing else placed in the room covers it, or the nearest slot nothing
+/// does.
+///
+/// Nearest by distance, looked for in rings around the place asked for, so a
+/// thing dropped on another lands beside it rather than somewhere in the first
+/// column. `ignore` is things whose own places do not count — the rest of a
+/// batch being placed in one gesture, whose old places are about to be given
+/// up. If every slot within reach is taken, it goes where it was asked to.
+pub fn free_spot_near(
+    world: &World,
+    room: Dbref,
+    moving: Dbref,
+    wanted: Spot,
+    ignore: &[Dbref],
+) -> Spot {
+    let size = icon_size(world, moving);
+    let taken: Vec<(i64, i64, i64)> = world
+        .get(room)
+        .map(|r| {
+            r.contents
+                .iter()
+                .copied()
+                .filter(|id| *id != moving && !ignore.contains(id))
+                .filter(|id| world.is_type(*id, ObjType::Thing))
+                .filter_map(|id| {
+                    world
+                        .get(id)
+                        .and_then(Spot::of)
+                        .map(|at| icon_box(at, icon_size(world, id)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let free = |at: Spot| !taken.iter().any(|other| boxes_overlap(icon_box(at, size), *other));
+    if free(wanted) {
+        return wanted;
+    }
+    let column = (wanted.x - GRID_LEFT) / GRID_STEP;
+    let row = (wanted.y - GRID_TOP) / GRID_STEP;
+    for ring in 1..=FARTHEST_RING {
+        let mut best: Option<(i64, Spot)> = None;
+        for across in -ring..=ring {
+            for down in -ring..=ring {
+                if across.abs().max(down.abs()) != ring {
+                    continue;
+                }
+                let (c, r) = (column + across, row + down);
+                if c < 0 || r < 0 {
+                    continue;
+                }
+                let at = Spot {
+                    x: GRID_LEFT + c * GRID_STEP,
+                    y: GRID_TOP + r * GRID_STEP,
+                };
+                let distance = across * across + down * down;
+                if best.is_none_or(|(nearest, _)| distance < nearest) && free(at) {
+                    best = Some((distance, at));
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            return at;
+        }
+    }
+    wanted
 }
 
 /// Where a newcomer goes: the first slot with nothing already in it.
@@ -535,6 +692,7 @@ fn icon_size(world: &World, id: Dbref) -> u32 {
 ///
 /// Returns `None` when the viewer is nowhere — which happens between being
 /// turned out of a destroyed room and being sent home.
+#[cfg(test)]
 pub fn room_view(world: &World, presence: &Presence, viewer: Dbref) -> Option<RoomView> {
     room_view_with(world, presence, viewer, CrowdRules::default())
 }
@@ -614,6 +772,7 @@ pub fn room_view_with(
             folder: holds_things(world, o.id),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
             arrived: arrived_at(world, o.id),
+            deletable: deletable(world, viewer, o),
         })
         .collect();
 
@@ -763,8 +922,19 @@ fn newest_first(a: &IconView, b: &IconView) -> std::cmp::Ordering {
 }
 
 /// The room view as a message ready to send.
+#[cfg(test)]
 pub fn room_event(world: &World, presence: &Presence, viewer: Dbref) -> Option<Value> {
-    serde_json::to_value(room_view(world, presence, viewer)?).ok()
+    room_event_with(world, presence, viewer, CrowdRules::default())
+}
+
+/// The same, with this server's rules for when people become a crowd.
+pub fn room_event_with(
+    world: &World,
+    presence: &Presence,
+    viewer: Dbref,
+    rules: CrowdRules,
+) -> Option<Value> {
+    serde_json::to_value(room_view_with(world, presence, viewer, rules)?).ok()
 }
 
 /// Build what a viewer should see when they open an object.
@@ -835,6 +1005,7 @@ pub fn object_view(
         .filter_map(|id| world.get(*id))
         .filter(|o| !o.has_flag("DARK"))
         .filter(|o| matches!(o.otype, ObjType::Player | ObjType::Thing))
+        .filter(|o| !gods_only(viewer, o))
         .map(|o| IconView {
             dbref: o.id.as_i64(),
             name: o.name.clone(),
@@ -848,6 +1019,7 @@ pub fn object_view(
             folder: holds_things(world, o.id),
             connected: o.otype != ObjType::Player || presence.is_connected(o.id),
             arrived: arrived_at(world, o.id),
+            deletable: deletable(world, viewer, o),
         })
         .collect();
 
@@ -891,6 +1063,8 @@ pub fn object_view(
                 crate::colour::strip(written)
             }
         },
+        note: (view_of(world, target) == "note")
+            .then(|| crate::net::notes::note_of(world, viewer, target)),
         // Shown, so stripped — see the room's own description above.
         desc: crate::colour::strip(object.attr_value("DESC").unwrap_or_default()),
         caption: if mine {
@@ -963,6 +1137,7 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
             folder: holds_things(world, o.id),
             connected: true,
             arrived: arrived_at(world, o.id),
+            deletable: deletable(world, viewer, o),
         })
         .collect();
     // By name. Creation order is the order they happened to be added in, which
@@ -986,7 +1161,32 @@ pub fn shortcuts_view(world: &World, viewer: Dbref) -> Vec<IconView> {
 /// `@approve`, which is exactly what moderating a picture needs.
 fn visible_to(world: &World, viewer: Dbref, object: &crate::db::object::Object) -> bool {
     let needs = object.attr_value("VISIBLE_TO").unwrap_or_default().trim();
+    if needs.eq_ignore_ascii_case(GOD_ONLY) {
+        return viewer == Dbref::GOD;
+    }
     needs.is_empty() || crate::perm::may_run(world, viewer, needs)
+}
+
+/// `VISIBLE_TO` for something nobody but God may see.
+///
+/// A command cannot say it: the admin profile may run every command there is,
+/// so naming one — even `@reload`, which only God may use — would still show
+/// the thing to every admin. Server Settings is the one that needs this.
+pub const GOD_ONLY: &str = "god";
+
+/// Whether this is hidden from this viewer for being God's alone.
+///
+/// Checked in a folder's contents as well as on the shortcut bar, because the
+/// Server Settings icon lives inside Admin, which admins can open. Narrower
+/// than [`visible_to`] on purpose: a folder has always shown what is in it
+/// whatever its `VISIBLE_TO` says, and that is left as it was.
+pub fn gods_only(viewer: Dbref, object: &crate::db::object::Object) -> bool {
+    viewer != Dbref::GOD
+        && object
+            .attr_value("VISIBLE_TO")
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case(GOD_ONLY)
 }
 
 pub fn shortcuts_event(world: &World, viewer: Dbref) -> Value {
@@ -1022,6 +1222,14 @@ pub fn arrange_of(world: &World, who: Dbref) -> &'static str {
         .find(|name| **name == saved)
         .copied()
         .unwrap_or(attr::ARRANGEMENTS[0])
+}
+
+/// Whether a character's telnet connections draw the split screen.
+///
+/// Anything but `on` is off, so a hand-set value nobody recognises leaves a
+/// terminal as it always was rather than drawing on it.
+pub fn visual_of(world: &World, who: Dbref) -> bool {
+    world.attr_value(who, "VISUAL").unwrap_or_default().trim() == "on"
 }
 
 /// The most a saved desktop layout may take up.
@@ -1473,12 +1681,17 @@ fn picture_attr(object: &crate::db::object::Object) -> &'static str {
 }
 
 pub(crate) fn icon_for(world: &World, object: &crate::db::object::Object) -> String {
-    let icon = object.attr_value("ICON").unwrap_or_default();
-    if !icon.trim().is_empty() {
+    let icon = object.attr_value("ICON").unwrap_or_default().trim();
+    let picture = object.attr_value("PICTURE").unwrap_or_default().trim();
+    // An icon the server shipped with a seeded tool gives way to a picture
+    // of your own at once — a board saved as its own picture should look
+    // like the drawing now, not after the next start, when the seeding
+    // would clear the icon anyway.
+    let shipped = icon.starts_with(crate::db::bootstrap::SHIPPED_ICONS);
+    if !icon.is_empty() && (!shipped || picture.is_empty()) {
         return versioned(object, &small_enough(object, icon));
     }
-    let picture = object.attr_value("PICTURE").unwrap_or_default();
-    if !picture.trim().is_empty() {
+    if !picture.is_empty() {
         return versioned(object, &small_enough(object, picture));
     }
     media_still(world, object)
@@ -1601,6 +1814,19 @@ pub fn versioned(object: &crate::db::object::Object, url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_shipped_icon_gives_way_to_a_picture_of_your_own_but_a_chosen_one_does_not() {
+        let mut w = World::new();
+        crate::db::bootstrap::bootstrap(&mut w, Some("opensesame")).unwrap();
+        let board = w.create(ObjType::Thing, "Board", Dbref::GOD).unwrap();
+        w.set_attr_internal(board, "ICON", "/assets/icons/whiteboard.svg").unwrap();
+        assert_eq!(icon_for(&w, w.get(board).unwrap()), "/assets/icons/whiteboard.svg");
+        w.set_attr_internal(board, "PICTURE", "/picture/9").unwrap();
+        assert!(icon_for(&w, w.get(board).unwrap()).starts_with("/picture/9"), "the drawing is not worn");
+        w.set_attr_internal(board, "ICON", "/picture/4").unwrap();
+        assert!(icon_for(&w, w.get(board).unwrap()).starts_with("/picture/4"), "an icon somebody chose still wins");
+    }
 
     /// An object with an uploaded picture, thumbnail and all.
     fn pictured(world: &mut World, name: &str) -> Dbref {
@@ -1764,6 +1990,36 @@ mod tests {
         assert!(me.is_self);
         let other = v.people.iter().find(|c| c.name == "God").unwrap();
         assert!(!other.is_self);
+    }
+
+    #[test]
+    fn a_thing_says_whether_this_viewer_may_delete_it() {
+        let (mut w, p, alice) = scene();
+        crate::perm::profile::assign(&mut w, alice, &["player".to_string()]).unwrap();
+        let hers = w.create(ObjType::Thing, "Teapot", alice).unwrap();
+        let gods = w.create(ObjType::Thing, "Sceptre", Dbref::GOD).unwrap();
+        for id in [hers, gods] {
+            w.move_to(id, Dbref::LIMBO).unwrap();
+        }
+
+        let v = room_view(&w, &p, alice).unwrap();
+        let may = |name: &str| v.things.iter().find(|c| c.name == name).unwrap().deletable;
+        assert!(may("Teapot"), "her own thing cannot be deleted from its icon");
+        assert!(!may("Sceptre"), "she was offered God's sceptre to delete");
+        // Nobody is offered a person, themselves included.
+        assert!(v.people.iter().all(|c| !c.deletable), "{:?}", v.people);
+
+        // God may destroy anything, so is offered both.
+        let god = room_view(&w, &p, Dbref::GOD).unwrap();
+        for name in ["Teapot", "Sceptre"] {
+            assert!(god.things.iter().find(|c| c.name == name).unwrap().deletable, "{name}");
+        }
+
+        // Said only when it is true, so a room of things nobody may delete
+        // costs nothing to send.
+        let sceptre = v.things.iter().find(|c| c.name == "Sceptre").unwrap();
+        let json = serde_json::to_value(sceptre).unwrap();
+        assert!(json.get("deletable").is_none(), "{json}");
     }
 
     #[test]
@@ -2515,7 +2771,10 @@ mod tests {
             .expect("no approval queue was seeded");
         w.set_attr_internal(queue, "TEXT", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
             .unwrap();
-        assert_eq!(icon_for(&w, w.get(queue).unwrap()), "");
+        // Its own icon, the one it is seeded with, and not the video's.
+        let icon = icon_for(&w, w.get(queue).unwrap());
+        assert!(icon.starts_with("/assets/icons/media-approval.svg"), "{icon}");
+        assert!(!icon.contains("youtube"), "{icon}");
     }
 
     #[test]
@@ -2620,6 +2879,7 @@ mod tests {
             names,
             [
                 "Admin",
+                "Calendar",
                 "Logout",
                 "Messages",
                 "News",
@@ -2919,6 +3179,41 @@ mod tests {
         assert!(tiny.slots() >= 1);
         assert_eq!(tiny.slot_at(0), Spot { x: GRID_LEFT, y: GRID_TOP });
         assert_ne!(tiny.slot_at(1), tiny.slot_at(0), "two slots in one place");
+    }
+
+    #[test]
+    fn the_first_row_is_the_top_of_the_desktop() {
+        // Reported: nothing could be put in the top row. Dropped at the top of
+        // the screen, an icon went to a row 90 pixels down — under where the
+        // icon column begins — which read as the second row.
+        assert_eq!(snapped(30, 20), Spot { x: GRID_LEFT, y: GRID_TOP });
+        assert_eq!(snapped(500, 0), Spot { x: GRID_LEFT + 5 * GRID_STEP, y: GRID_TOP });
+        // And the top is the top: a drop twenty pixels down is on it.
+        assert_eq!(snapped(GRID_LEFT, 20).y, GRID_TOP);
+    }
+
+    #[test]
+    fn places_written_on_the_old_grid_move_with_it_once() {
+        let mut w = World::new();
+        bootstrap(&mut w, Some("opensesame")).unwrap();
+        let first = w.create(ObjType::Thing, "First", Dbref::GOD).unwrap();
+        let second = w.create(ObjType::Thing, "Second", Dbref::GOD).unwrap();
+        let loose = w.create(ObjType::Thing, "Never placed", Dbref::GOD).unwrap();
+        for (id, x, y) in [(first, 20, 90), (second, 116, 186)] {
+            w.set_attr_internal(id, "_DX", x.to_string()).unwrap();
+            w.set_attr_internal(id, "_DY", y.to_string()).unwrap();
+        }
+        let at = |w: &World, id| Spot::of(w.get(id).unwrap());
+
+        assert_eq!(move_to_current_grid(&mut w), 2);
+        // The old first row is the new first row, not the second.
+        assert_eq!(at(&w, first), Some(Spot { x: 20, y: GRID_TOP }));
+        assert_eq!(at(&w, second), Some(Spot { x: 116, y: GRID_TOP + GRID_STEP }));
+        assert_eq!(at(&w, loose), None, "something nobody placed was given a place");
+
+        // Once. A second start must not move them up again.
+        assert_eq!(move_to_current_grid(&mut w), 0);
+        assert_eq!(at(&w, first), Some(Spot { x: 20, y: GRID_TOP }));
     }
 
     #[test]

@@ -55,14 +55,27 @@ impl From<WorldError> for PasswordError {
     }
 }
 
-/// Shortest password accepted.
+/// Shortest password accepted, unless the server's `login.min_password`
+/// setting says otherwise.
 pub const MIN_LENGTH: usize = 6;
 
-/// Hash a password into a PHC string.
-pub fn hash(password: &str) -> Result<String, PasswordError> {
-    if password.chars().count() < MIN_LENGTH {
-        return Err(PasswordError::TooShort { min: MIN_LENGTH });
+/// Refuse a password shorter than `min`.
+///
+/// The length rule is the server's to set, so it is checked where a person
+/// chooses a password — making a character, `@password`, the web form — with
+/// the server's setting, rather than inside [`hash`] where no setting reaches.
+pub fn long_enough(password: &str, min: usize) -> Result<(), PasswordError> {
+    let min = min.max(1);
+    if password.chars().count() < min {
+        return Err(PasswordError::TooShort { min });
     }
+    Ok(())
+}
+
+/// Hash a password into a PHC string. Only an empty one is refused here; how
+/// long is long enough is [`long_enough`]'s question.
+pub fn hash(password: &str) -> Result<String, PasswordError> {
+    long_enough(password, 1)?;
     let hash: PasswordHash = Argon2::default()
         .hash_password(password.as_bytes())
         .map_err(|_| PasswordError::Corrupt)?;
@@ -140,7 +153,12 @@ mod tests {
 
     #[test]
     fn short_passwords_are_refused_before_hashing() {
-        assert_eq!(hash("abc"), Err(PasswordError::TooShort { min: MIN_LENGTH }));
+        assert_eq!(long_enough("abc", MIN_LENGTH), Err(PasswordError::TooShort { min: MIN_LENGTH }));
+        assert!(long_enough("abcdef", MIN_LENGTH).is_ok());
+        // The server may ask for less, or more.
+        assert!(long_enough("abc", 3).is_ok());
+        assert!(long_enough("abcdef", 10).is_err());
+        assert!(hash("").is_err());
         assert!(hash("abcdef").is_ok());
     }
 

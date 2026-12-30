@@ -4,8 +4,6 @@
 //! Those sequences start with IAC (0xFF) and are not valid UTF-8, so the bytes
 //! have to be filtered before anything tries to read them as a string.
 
-use tokio::io::{AsyncRead, AsyncReadExt};
-
 /// Telnet's "interpret as command" marker.
 const IAC: u8 = 255;
 /// Start and end of a subnegotiation block.
@@ -59,72 +57,221 @@ pub fn strip_telnet(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Reads whole lines from a byte stream, tolerating telnet negotiation.
-pub struct LineReader<R> {
-    inner: R,
+/// Echo, suppress-go-ahead and window size: the three options a visual
+/// terminal asks for, and the only three GOM ever names.
+pub const ECHO: u8 = 1;
+pub const SGA: u8 = 3;
+pub const NAWS: u8 = 31;
+
+/// `IAC <verb> <option>`, for saying something to the client.
+pub fn negotiate(verb: Verb, option: u8) -> [u8; 3] {
+    let verb = match verb {
+        Verb::Will => WILL,
+        Verb::Wont => WONT,
+        Verb::Do => DO,
+    };
+    [IAC, verb, option]
+}
+
+/// The four ways of talking about an option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Will,
+    Wont,
+    Do,
+}
+
+/// What a client sent, once the negotiation has been taken out of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// Bytes somebody typed.
+    Data(Vec<u8>),
+    /// The client's window, in columns and rows.
+    Size { width: u16, height: u16 },
+}
+
+/// Where the decoder is in a telnet command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Text,
+    Iac,
+    /// Read a verb; the option byte comes next.
+    Option,
+    /// Inside `IAC SB`, collecting until `IAC SE`.
+    Sub,
+    /// An IAC inside a subnegotiation: either a doubled byte or the end.
+    SubIac,
+}
+
+/// The most of one subnegotiation that is kept. A window size is four bytes
+/// and an option; nothing GOM reads is longer, and a client that never sends
+/// `IAC SE` should not be able to grow this.
+const MOST_SUB: usize = 64;
+
+/// Telnet negotiation taken out of a byte stream, a read at a time.
+///
+/// [`strip_telnet`] works on a whole buffer, which is right for a line that has
+/// already arrived and wrong for a stream: a command split across two reads
+/// would be half-stripped. This keeps its place between reads, and it is the
+/// only thing that reads the inside of a subnegotiation — which is where the
+/// client says how big its window is.
+#[derive(Debug)]
+pub struct Decoder {
+    state: State,
+    sub: Vec<u8>,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Decoder {
+            state: State::Text,
+            sub: Vec::new(),
+        }
+    }
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Everything one read contained, in order.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Heard> {
+        let mut out = Vec::new();
+        let mut data = Vec::new();
+        for &b in bytes {
+            match self.state {
+                State::Text => {
+                    if b == IAC {
+                        self.state = State::Iac;
+                    } else {
+                        data.push(b);
+                    }
+                }
+                State::Iac => {
+                    self.state = match b {
+                        IAC => {
+                            data.push(IAC);
+                            State::Text
+                        }
+                        WILL | WONT | DO | DONT => State::Option,
+                        SB => {
+                            self.sub.clear();
+                            State::Sub
+                        }
+                        _ => State::Text,
+                    };
+                }
+                State::Option => self.state = State::Text,
+                State::Sub => {
+                    if b == IAC {
+                        self.state = State::SubIac;
+                    } else if self.sub.len() < MOST_SUB {
+                        self.sub.push(b);
+                    }
+                }
+                State::SubIac => {
+                    if b == SE {
+                        self.state = State::Text;
+                        if let Some(size) = self.size() {
+                            if !data.is_empty() {
+                                out.push(Heard::Data(std::mem::take(&mut data)));
+                            }
+                            out.push(size);
+                        }
+                    } else {
+                        // A doubled IAC is a literal 0xFF in the payload; a
+                        // window 255 wide is sent that way.
+                        if b == IAC && self.sub.len() < MOST_SUB {
+                            self.sub.push(IAC);
+                        }
+                        self.state = State::Sub;
+                    }
+                }
+            }
+        }
+        if !data.is_empty() {
+            out.push(Heard::Data(data));
+        }
+        out
+    }
+
+    /// The window size, if the subnegotiation just closed was one.
+    fn size(&self) -> Option<Heard> {
+        match self.sub.as_slice() {
+            [NAWS, w1, w0, h1, h0] => Some(Heard::Size {
+                width: u16::from_be_bytes([*w1, *w0]),
+                height: u16::from_be_bytes([*h1, *h0]),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Whole lines out of typed bytes.
+///
+/// Split from the reading so that a terminal which is sometimes a line at a
+/// time and sometimes a key at a time can hand its bytes here only when it is
+/// the first.
+#[derive(Debug, Default)]
+pub struct Lines {
     buf: Vec<u8>,
     /// Set once the current line has outgrown [`MAX_LINE`], so the rest of it
     /// is discarded rather than accumulated.
     overflowed: bool,
 }
 
-impl<R: AsyncRead + Unpin> LineReader<R> {
-    pub fn new(inner: R) -> Self {
-        LineReader {
-            inner,
-            buf: Vec::with_capacity(256),
-            overflowed: false,
-        }
+impl Lines {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// The next line, or `None` at end of stream.
+    /// Every line these bytes finish.
     ///
     /// Trailing carriage returns are removed, so a client sending CRLF and one
     /// sending LF produce the same line.
-    pub async fn next_line(&mut self) -> std::io::Result<Option<String>> {
-        loop {
-            if let Some(newline) = self.buf.iter().position(|b| *b == b'\n') {
-                let mut line: Vec<u8> = self.buf.drain(..=newline).collect();
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if b != b'\n' {
                 if self.overflowed {
-                    // The head of this line was already thrown away, so the
-                    // tail would be a fragment. Drop it and start clean.
-                    self.overflowed = false;
                     continue;
                 }
-                let cleaned = strip_telnet(&line);
-                return Ok(Some(String::from_utf8_lossy(&cleaned).into_owned()));
-            }
-
-            let mut chunk = [0u8; 1024];
-            let n = self.inner.read(&mut chunk).await?;
-            if n == 0 {
-                if self.buf.is_empty() || self.overflowed {
-                    return Ok(None);
+                self.buf.push(b);
+                if self.buf.len() > MAX_LINE {
+                    self.buf.clear();
+                    self.overflowed = true;
                 }
-                // A final line with no newline after it.
-                let cleaned = strip_telnet(&std::mem::take(&mut self.buf));
-                let line = String::from_utf8_lossy(&cleaned).into_owned();
-                return Ok(Some(line));
+                continue;
             }
-            self.buf.extend_from_slice(&chunk[..n]);
-
-            if self.buf.len() > MAX_LINE {
-                // Keep only what follows the most recent newline, if any.
-                match self.buf.iter().rposition(|b| *b == b'\n') {
-                    Some(last) => {
-                        self.buf.drain(..=last);
-                    }
-                    None => {
-                        self.buf.clear();
-                        self.overflowed = true;
-                    }
-                }
+            let mut line = std::mem::take(&mut self.buf);
+            if self.overflowed {
+                // The head of this line was already thrown away, so the tail
+                // would be a fragment. Drop it and start clean.
+                self.overflowed = false;
+                continue;
             }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            out.push(String::from_utf8_lossy(&line).into_owned());
         }
+        out
+    }
+
+    /// A final line with no newline after it, at the end of the stream.
+    pub fn finish(&mut self) -> Option<String> {
+        let line = std::mem::take(&mut self.buf);
+        if line.is_empty() || std::mem::take(&mut self.overflowed) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    /// Whatever has been typed of a line not yet finished, taken away.
+    pub fn take_partial(&mut self) -> String {
+        self.overflowed = false;
+        String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned()
     }
 }
 
@@ -151,17 +298,27 @@ pub const MOST_BANNER: usize = 8 * 1024;
 /// to it. A banner somebody sets and a banner they see should be the same
 /// thing, and a server that quietly rewrote it would be a thing to work
 /// around rather than a feature.
+#[cfg(test)]
 pub fn login_screen(custom: &str, server_name: &str) -> String {
+    login_screen_within(custom, server_name, MOST_BANNER)
+}
+
+/// The same, cut at `most` bytes: the server's `server.max_banner`.
+pub fn login_screen_within(custom: &str, server_name: &str, most: usize) -> String {
     let custom = custom.trim_end();
     if custom.trim().is_empty() {
         return login_banner(server_name);
     }
-    if custom.len() <= MOST_BANNER {
+    if custom.len() <= most {
         return custom.to_string();
     }
-    let cut = custom[..MOST_BANNER]
-        .rfind('\n')
-        .unwrap_or(MOST_BANNER);
+    // Never in the middle of a character: a banner is somebody's text, and
+    // an accented letter straddling the limit must not take the server down.
+    let mut end = most.min(custom.len());
+    while !custom.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = custom[..end].rfind('\n').unwrap_or(end);
     custom[..cut].to_string()
 }
 
@@ -227,21 +384,89 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_never_lands_inside_a_character() {
+        let accented = "é".repeat(100);
+        let shown = login_screen_within(&accented, "X", 51);
+        assert!(shown.len() <= 51);
+        assert!(shown.chars().all(|c| c == 'é'));
+        // And the server's own limit is the one used.
+        assert_eq!(login_screen_within(&"a\n".repeat(100), "X", 20).len(), 19);
+    }
+
+    #[test]
     fn a_screen_with_no_line_breaks_at_all_is_still_cut() {
         // Nowhere tidy to cut is not a reason to send the whole thing.
         let huge = "x".repeat(MOST_BANNER * 2);
         assert_eq!(login_screen(&huge, "X").len(), MOST_BANNER);
     }
     use super::*;
-    use std::io::Cursor;
 
-    async fn lines(input: &[u8]) -> Vec<String> {
-        let mut r = LineReader::new(Cursor::new(input.to_vec()));
+    /// Every line in a stream, read in reads of `size` bytes.
+    fn lines_in_reads(input: &[u8], size: usize) -> Vec<String> {
+        let mut decoder = Decoder::new();
+        let mut assembler = Lines::new();
         let mut out = Vec::new();
-        while let Some(line) = r.next_line().await.unwrap() {
-            out.push(line);
+        for read in input.chunks(size.max(1)) {
+            for heard in decoder.feed(read) {
+                if let Heard::Data(bytes) = heard {
+                    out.extend(assembler.push(&bytes));
+                }
+            }
         }
+        out.extend(assembler.finish());
         out
+    }
+
+    fn lines(input: &[u8]) -> Vec<String> {
+        lines_in_reads(input, 1024)
+    }
+
+    fn sizes(input: &[u8], size: usize) -> Vec<(u16, u16)> {
+        let mut decoder = Decoder::new();
+        input
+            .chunks(size)
+            .flat_map(|read| decoder.feed(read))
+            .filter_map(|h| match h {
+                Heard::Size { width, height } => Some((width, height)),
+                Heard::Data(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_window_size_is_read_out_of_its_subnegotiation() {
+        let input = [b"a".as_slice(), &[IAC, SB, NAWS, 0, 132, 0, 43, IAC, SE], b"b\n"].concat();
+        assert_eq!(sizes(&input, 1024), [(132, 43)]);
+        assert_eq!(lines(&input), ["ab"]);
+    }
+
+    #[test]
+    fn a_window_size_survives_arriving_a_byte_at_a_time() {
+        let input = [IAC, SB, NAWS, 0, 80, 0, 24, IAC, SE];
+        assert_eq!(sizes(&input, 1), [(80, 24)]);
+    }
+
+    #[test]
+    fn a_window_ten_rows_high_is_not_a_newline() {
+        // 10 is a line feed. Splitting lines before reading negotiation would
+        // cut this in half and type the other half.
+        let input = [&[IAC, SB, NAWS, 0, 80, 0, 10, IAC, SE][..], b"look\n"].concat();
+        assert_eq!(sizes(&input, 1024), [(80, 10)]);
+        assert_eq!(lines(&input), ["look"]);
+    }
+
+    #[test]
+    fn a_doubled_iac_in_a_window_size_is_one_byte() {
+        let input = [IAC, SB, NAWS, 0, IAC, IAC, 0, 50, IAC, SE];
+        assert_eq!(sizes(&input, 1024), [(255, 50)]);
+    }
+
+    #[test]
+    fn half_typed_text_can_be_taken_away() {
+        let mut assembler = Lines::new();
+        assert!(assembler.push(b"say hel").is_empty());
+        assert_eq!(assembler.take_partial(), "say hel");
+        assert_eq!(assembler.push(b"lo\n"), ["lo"]);
     }
 
     #[test]
@@ -292,53 +517,55 @@ mod tests {
         assert_eq!(strip_telnet(&[b'a', IAC, WILL]), b"a");
     }
 
-    #[tokio::test]
-    async fn lines_are_split_on_newlines() {
-        assert_eq!(lines(b"one\ntwo\nthree\n").await, ["one", "two", "three"]);
+    #[test]
+    fn lines_are_split_on_newlines() {
+        assert_eq!(lines(b"one\ntwo\nthree\n"), ["one", "two", "three"]);
     }
 
-    #[tokio::test]
-    async fn carriage_returns_are_stripped_so_crlf_and_lf_agree() {
-        assert_eq!(lines(b"one\r\ntwo\r\n").await, ["one", "two"]);
-        assert_eq!(lines(b"one\r\n").await, lines(b"one\n").await);
+    #[test]
+    fn carriage_returns_are_stripped_so_crlf_and_lf_agree() {
+        assert_eq!(lines(b"one\r\ntwo\r\n"), ["one", "two"]);
+        assert_eq!(lines(b"one\r\n"), lines(b"one\n"));
     }
 
-    #[tokio::test]
-    async fn a_final_line_without_a_newline_is_still_delivered() {
-        assert_eq!(lines(b"one\ntwo").await, ["one", "two"]);
+    #[test]
+    fn a_final_line_without_a_newline_is_still_delivered() {
+        assert_eq!(lines(b"one\ntwo"), ["one", "two"]);
     }
 
-    #[tokio::test]
-    async fn an_empty_stream_yields_nothing() {
-        assert!(lines(b"").await.is_empty());
+    #[test]
+    fn an_empty_stream_yields_nothing() {
+        assert!(lines(b"").is_empty());
     }
 
-    #[tokio::test]
-    async fn blank_lines_are_preserved() {
+    #[test]
+    fn blank_lines_are_preserved() {
         // Someone pressing return is a real event; the dispatcher decides what
         // it means, not the reader.
-        assert_eq!(lines(b"one\n\ntwo\n").await, ["one", "", "two"]);
+        assert_eq!(lines(b"one\n\ntwo\n"), ["one", "", "two"]);
     }
 
-    #[tokio::test]
-    async fn negotiation_split_across_reads_is_still_removed() {
+    #[test]
+    fn negotiation_split_across_reads_is_still_removed() {
         let input = [b"say ".as_slice(), &[IAC, DO, 3], b"hello\n"].concat();
-        assert_eq!(lines(&input).await, ["say hello"]);
+        for size in 1..input.len() {
+            assert_eq!(lines_in_reads(&input, size), ["say hello"], "reads of {size}");
+        }
     }
 
-    #[tokio::test]
-    async fn an_overlong_line_is_discarded_rather_than_eating_memory() {
+    #[test]
+    fn an_overlong_line_is_discarded_rather_than_eating_memory() {
         let mut input = vec![b'x'; MAX_LINE * 2];
         input.push(b'\n');
         input.extend_from_slice(b"after\n");
         // The runaway line is dropped; the next real line still arrives.
-        assert_eq!(lines(&input).await, ["after"]);
+        assert_eq!(lines(&input), ["after"]);
     }
 
-    #[tokio::test]
-    async fn invalid_utf8_does_not_kill_the_connection() {
+    #[test]
+    fn invalid_utf8_does_not_kill_the_connection() {
         let input = [b"caf".as_slice(), &[0xC3, 0x28], b" au lait\n"].concat();
-        let got = lines(&input).await;
+        let got = lines(&input);
         assert_eq!(got.len(), 1);
         assert!(got[0].ends_with(" au lait"), "{got:?}");
     }

@@ -179,6 +179,51 @@ fn clean(path: &Path) -> PathBuf {
     }
 }
 
+/// Run the binary that would replace this world, and see whether it starts.
+pub fn check_replacement() -> Result<(), String> {
+    // The path taken at startup, not `current_exe`. Rebuilding is the whole
+    // reason anybody types `@reload`, and a rebuild unlinks the running
+    // binary — after which `current_exe` names a file that no longer exists
+    // and this check refuses every restart, which is the one moment it must
+    // not.
+    let binary = path();
+    let output = std::process::Command::new(&binary)
+        .arg("--check")
+        .arg("--config")
+        .arg(crate::config::path())
+        .output()
+        .map_err(|e| format!("{} would not run ({e}).", binary.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // The reason, not merely the fact. An operator who has just deployed
+    // something broken wants to know what is wrong with it.
+    let said = String::from_utf8_lossy(&output.stderr);
+    // All of it to the log. A parse error is five lines with a caret under the
+    // offending column, which is exactly what somebody fixing it wants and is
+    // not what a line of MUD output can carry.
+    tracing::error!(binary = %binary.display(), "{}", said.trim());
+    Err(format!("{} says: {}.", binary.display(), why_it_failed(&said)))
+}
+
+/// The one line of a failed `--check` worth putting in front of a person.
+///
+/// The *first* line that says anything, not the last. A configuration error
+/// leads with the file and the position and then draws a caret under the
+/// column, so the last line is the fragment without the context — and, because
+/// the output ends with a blank line, `lines().last()` was the blank one.
+/// Somebody whose deploy was broken was told `says: .` and nothing else.
+pub fn why_it_failed(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("it would not start");
+    // The binary is already named by the caller, and it names itself again at
+    // the front of everything it prints.
+    line.strip_prefix("gom: ").unwrap_or(line).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -144,7 +144,9 @@ impl Limits {
         Limits {
             mailbox_cap: config.mail.mailbox_cap.max(10),
             attachment_days: config.mail.attachment_days.max(1) as i64,
-            ..Limits::default()
+            max_subject: config.mail.max_subject.max(1),
+            max_body: config.mail.max_body.max(1),
+            max_recipients: config.mail.max_recipients.max(1),
         }
     }
 }

@@ -38,7 +38,11 @@ impl WorldEars for Service {
     fn heard(&self, session: u64, event: SessionEvent) {
         let Ok(mut hub) = self.hub.lock() else { return };
         match event {
-            SessionEvent::Opened { client, host, who } => match (client, who) {
+            SessionEvent::Opened { client, host, who } => {
+                // A new connection has been shown nothing, whatever its number
+                // was last time the gate was started.
+                hub.lose_shares(session);
+                match (client, who) {
                 // A browser has already proved who it is with a cookie the
                 // gate checked; a terminal has not, and is put through the
                 // login prompt.
@@ -49,7 +53,8 @@ impl WorldEars for Service {
                     tracing::warn!(session, "a browser arrived without a character");
                 }
                 (Client::Telnet, _) => hub.opened(session, &host, &self.config.server.name),
-            },
+                }
+            }
             SessionEvent::Rejoined { client, host, who } => {
                 hub.rejoined(session, who, &host, client, &self.config)
             }
@@ -63,7 +68,18 @@ impl WorldEars for Service {
             }
             SessionEvent::Message { body } => hub.message(session, &body),
             SessionEvent::Closed => hub.closed(session),
+            SessionEvent::Refreshed => hub.refreshed(session, &self.config),
         }
+    }
+
+    fn struck(&self, host: String, url: String, matched: Option<String>) {
+        let Ok(mut hub) = self.hub.lock() else { return };
+        hub.struck(&host, &url, matched.as_deref());
+    }
+
+    fn reload(&self) {
+        let Ok(mut hub) = self.hub.lock() else { return };
+        hub.reload_asked("SIGHUP to the gate");
     }
 
     fn asked(&self, call: Call) -> Reply {
@@ -127,11 +143,40 @@ impl WorldEars for Service {
                 viewer,
                 body,
             } => {
+                // A shared picture's address is a file, so it is fetched the
+                // way a picture is: decided under the lock, read after it.
+                if method == "GET" && path.starts_with("/shared/") {
+                    let errand = {
+                        let Ok(hub) = self.hub.lock() else {
+                            return Reply::Away;
+                        };
+                        crate::net::shared::answer_link(&hub.world, &path)
+                    };
+                    return match crate::net::pictures::run_errand(errand, None) {
+                        Reply::Bytes { content_type, bytes, .. } => Reply::Served {
+                            status: 200,
+                            content_type,
+                            body: bytes,
+                        },
+                        other => other,
+                    };
+                }
                 let Ok(hub) = self.hub.lock() else {
                     return Reply::Away;
                 };
                 crate::net::routes::answer(&hub, &method, &path, &query, viewer, &body)
             }
+            // No lock: the page is part of the program, not of the world.
+            Call::Asset { path, tag_only } => match crate::web_assets::get(&path) {
+                Some(asset) => Reply::Bytes {
+                    content_type: asset.content_type.to_string(),
+                    etag: format!("\"{}\"", asset.tag),
+                    from: 0,
+                    total: asset.bytes.len() as u64,
+                    bytes: if tag_only { Vec::new() } else { asset.bytes.to_vec() },
+                },
+                None => Reply::NotFound,
+            },
             Call::Splash => {
                 let Ok(hub) = self.hub.lock() else {
                     return Reply::Away;
@@ -173,7 +218,7 @@ impl WorldEars for Service {
                     };
                     crate::net::sounds::answer_sound(&hub, viewer, target, review)
                 };
-                crate::net::pictures::run_errand(errand, span)
+                crate::net::pictures::run_media_errand(errand, span)
             }
             Call::Describe { viewer, target } => {
                 let Ok(hub) = self.hub.lock() else {
@@ -301,7 +346,14 @@ pub async fn serve_gate(
     tracing::info!(socket = %socket.display(), "connected to the gate");
 
     let (to_gate, frames) = tokio::sync::mpsc::unbounded_channel();
-    hub.lock().expect("hub lock").attach_gate(to_gate.clone());
+    {
+        let mut hub = hub.lock().expect("hub lock");
+        hub.attach_gate(to_gate.clone());
+        // Queued behind the hello, which is written first.
+        hub.tell_gate_settings();
+        // And the ban table, which the gate cannot read for itself.
+        hub.tell_gate_bans();
+    }
 
     // Two ways this world ends, and the restart is the one that has to *win*.
     //
@@ -390,6 +442,7 @@ pub fn couple(
     let (gate, to_gate, frames) = crate::net::gate::Gate::new();
     hub.lock().expect("hub lock").attach_gate(to_gate.clone());
     let (link, outbound) = WorldLink::new();
+    gate.speaks_through(Arc::clone(&link));
 
     // Generously sized. A room pushed to twenty people is twenty frames at
     // once, and a pipe that filled would stall the world mid-command.

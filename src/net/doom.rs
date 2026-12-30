@@ -67,7 +67,7 @@ impl Settings {
         let whole = |path: &std::path::Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         Settings {
             program: whole(&config.doom.program()),
-            wad: whole(&config.doom.wad),
+            wad: whole(&config.doom_wad()),
             fps: config.doom.fps.clamp(1, TICS_PER_SECOND),
             skill: config.doom.skill.clamp(1, 5),
             run_dir: whole(&config.db.dir.join("doom")),
@@ -113,6 +113,12 @@ impl Hall {
         if let Ok(mut held) = self.settings.lock() {
             *held = Some(settings);
         }
+    }
+
+    /// What games will be started with.
+    #[cfg(test)]
+    pub fn settings(&self) -> Option<Settings> {
+        self.settings.lock().ok().and_then(|held| held.clone())
     }
 
     /// Make one room's game match what the world wants.
@@ -825,7 +831,7 @@ mod tests {
         assert!(settings.wad.is_absolute(), "{}", settings.wad.display());
         assert!(settings.run_dir.is_absolute());
         assert!(settings.program.is_absolute());
-        assert!(settings.wad.ends_with("data/doom/freedoom2.wad"));
+        assert!(settings.wad.ends_with("data/doom/freedoom2.wad"), "the default is the data folder's");
     }
 
     #[test]

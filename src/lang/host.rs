@@ -54,6 +54,9 @@ pub struct WorldHost<'a> {
     /// This bounds the total, and is held by the hub rather than here because
     /// a host is built fresh for every tick.
     spoken: Option<&'a mut std::collections::HashMap<Dbref, usize>>,
+    /// How much that may be before an object's scripts are stopped: the
+    /// server's `script.max_output_lines`, [`MAX_LINES`] unless changed.
+    most_said: usize,
     /// A request just sent outside, waiting to be reported to the VM.
     request: Option<RequestId>,
     /// Where outside requests go. Absent when the world has no way out, in
@@ -88,15 +91,25 @@ pub struct WorldHost<'a> {
     /// Collected for the same reason as the two above: connections belong to
     /// the session layer, which a host cannot reach and should not. Draining
     /// this is the hub's job, exactly as it is for `@boot`.
-    booted: Vec<Dbref>,
+    booted: Vec<(Dbref, Option<u64>)>,
+    /// The connection the running script was set off from, if a person did
+    /// it from one. Set per process by the scheduler.
+    origin: Option<u64>,
 }
 
 /// One script asking another object to answer an event.
 #[derive(Debug, Clone)]
 pub struct Sent {
+    /// Who asked — the object whose script said `send`. Kept so the limit on
+    /// how many one script may set off counts that script's own sends and not
+    /// everybody's together: the host is shared by every script in a tick.
+    pub from: Dbref,
     pub to: Dbref,
     pub event: String,
     pub actor: Dbref,
+    /// The connection the sending script was set off from, carried on so a
+    /// chain of `send`s ending in `quit` finishes the one window too.
+    pub origin: Option<u64>,
 }
 
 /// An editor a script has asked to be put in front of somebody.
@@ -155,6 +168,7 @@ impl<'a> WorldHost<'a> {
             actor: Dbref::NOTHING,
             pause: None,
             spoken: None,
+            most_said: MAX_LINES,
             drafts: None,
             shown: Vec::new(),
             alerted: Vec::new(),
@@ -162,9 +176,16 @@ impl<'a> WorldHost<'a> {
             opened: Vec::new(),
             explored: Vec::new(),
             booted: Vec::new(),
+            origin: None,
             request: None,
             fetcher: None,
         }
+    }
+
+    /// Stop an object's scripts once they have said this much.
+    pub fn with_most_said(mut self, most: usize) -> Self {
+        self.most_said = most.max(1);
+        self
     }
 
     /// Keep count of how much each object's scripts have said.
@@ -563,6 +584,14 @@ impl Host for WorldHost<'_> {
         self.actor = actor;
         self.me = object;
         self.owner = owner;
+        // Reset here and set by `acting_on` right after when the scheduler
+        // knows one: a host serves every script in a tick, so a leftover
+        // origin would otherwise follow the next script that had none.
+        self.origin = None;
+    }
+
+    fn acting_on(&mut self, origin: Option<u64>) {
+        self.origin = origin;
     }
 
     fn perform(&mut self, verb: &str, args: &[Value]) -> Result<Value, String> {
@@ -575,10 +604,11 @@ impl Host for WorldHost<'_> {
             if let Some(tally) = self.spoken.as_deref_mut() {
                 let said = tally.entry(me).or_insert(0);
                 *said += 1;
-                if *said > MAX_LINES {
+                if *said > self.most_said {
                     return Err(format!(
-                        "this has said {MAX_LINES} things and shows no sign of stopping. \
-                         Is it speaking inside a repeat with no way out?"
+                        "this has said {} things and shows no sign of stopping. \
+                         Is it speaking inside a repeat with no way out?",
+                        self.most_said
                     ));
                 }
             }
@@ -715,15 +745,21 @@ impl Host for WorldHost<'_> {
                 if !self.may(to, perm::Access::Read) {
                     return Err("this script may not reach that".into());
                 }
-                if self.sent.len() >= MAX_SENT {
+                // Only this script's own sends count against it. The host —
+                // and so this list — is shared by every script in the tick,
+                // and the limit used to be read off the whole list: sixteen
+                // sends server-wide, charged to whoever spoke seventeenth.
+                if self.sent.iter().filter(|s| s.from == self.me).count() >= MAX_SENT {
                     return Err(format!(
                         "a script may set off {MAX_SENT} other things in one turn"
                     ));
                 }
                 self.sent.push(Sent {
+                    from: self.me,
                     to,
                     event: event.trim().to_lowercase(),
                     actor: self.actor,
+                    origin: self.origin,
                 });
                 Ok(Value::Nothing)
             }
@@ -746,6 +782,9 @@ impl Host for WorldHost<'_> {
                         .map_err(|e| e.to_string())?;
                 } else {
                     crate::net::pictures::remove(self.world, target)?;
+                    if crate::net::shared::is_shared(self.world, target) {
+                        crate::net::shared::expire(self.world, target);
+                    }
                 }
                 Ok(Value::Nothing)
             }
@@ -815,8 +854,8 @@ impl Host for WorldHost<'_> {
                 if !args.is_empty() {
                     return Err("quit takes nothing: it always means whoever set it off".into());
                 }
-                if !self.booted.contains(&self.actor) {
-                    self.booted.push(self.actor);
+                if !self.booted.iter().any(|(who, _)| *who == self.actor) {
+                    self.booted.push((self.actor, self.origin));
                 }
                 Ok(Value::Nothing)
             }
@@ -926,6 +965,51 @@ impl Host for WorldHost<'_> {
             // a total all want the same line.
             "display" => {
                 self.draft_mut()?.display = Self::text_of(args, 0);
+                Ok(Value::Nothing)
+            }
+            // A line under the items, above the buttons: whose turn it is,
+            // who is playing, the score. Said once a line, up to four. The
+            // title says what the window is; a game that put its state there
+            // had it cut short to fit the bar.
+            "status" => {
+                let line = Self::text_of(args, 0);
+                self.draft_mut()?.add_status(&line)?;
+                Ok(Value::Nothing)
+            }
+            // The coordinates of a board: `across "a b c d e f g h"` along
+            // the bottom, one to a column, and `down "8 7 6 5 4 3 2 1"` along
+            // the left, one to a row. A game that says "play d3" and shows a
+            // board with no d and no 3 on it is asking the player to count.
+            // The script says what they are, because only it knows which way
+            // round the board is: black's chess board runs h to a.
+            "across" => {
+                let text = Self::text_of(args, 0);
+                self.draft_mut()?.across = Draft::edge_labels(&text)?;
+                Ok(Value::Nothing)
+            }
+            "down" => {
+                let text = Self::text_of(args, 0);
+                self.draft_mut()?.down = Draft::edge_labels(&text)?;
+                Ok(Value::Nothing)
+            }
+            // `tally "black" 12 "Ada"`: a piece in the row under the board,
+            // the colour of the ones on it, with the count written on it and
+            // the name beside it. `tally "red" "Ada"` is a bare piece, for a
+            // game with nothing to count. Said in the order it is drawn.
+            "tally" => {
+                let colour = Self::colour_named(&Self::text_of(args, 0))?;
+                let (count, label) = match args.len() {
+                    0 | 1 => {
+                        return Err("whose piece? tally \"black\" 12 \"Ada\", or tally \"red\" \"Ada\"".into());
+                    }
+                    2 => (String::new(), Self::text_of(args, 1)),
+                    _ => (Self::text_of(args, 1), Self::text_of(args, 2)),
+                };
+                self.draft_mut()?.add_tally(crate::net::panel::Tally {
+                    colour: colour.to_string(),
+                    count,
+                    label,
+                })?;
                 Ok(Value::Nothing)
             }
             // The colour behind the things in a panel, which is the part of
@@ -1254,7 +1338,7 @@ pub type Parts = (
     Output,
     Vec<Shown>,
     Vec<Sent>,
-    Vec<Dbref>,
+    Vec<(Dbref, Option<u64>)>,
     Vec<Opened>,
     Vec<Explored>,
     Vec<Alerted>,
@@ -1274,8 +1358,10 @@ pub fn into_parts(host: WorldHost<'_>) -> Parts {
 
 /// How many other things one script may set off in a single turn.
 ///
-/// Not a deep guard — the scheduler's own per-object queue limit is what stops
-/// a runaway — but it keeps one statement from spawning a hundred.
+/// Per script, not per tick: the list it is checked against is shared by every
+/// script the tick runs, so each one's sends are counted apart. Not a deep
+/// guard — the scheduler's own per-object queue limit is what stops a runaway
+/// — but it keeps one statement from spawning a hundred.
 pub const MAX_SENT: usize = 16;
 
 /// How much one object's scripts may say before they are stopped.
@@ -1363,12 +1449,48 @@ mod tests {
         host.enter(lamp, alice, alice);
         loop {
             match vm.run(&mut host) {
-                Outcome::Finished(_) => return Ok(into_parts(host).3),
+                Outcome::Finished(_) => return Ok(into_parts(host).3.into_iter().map(|(who, _)| who).collect()),
                 Outcome::Paused | Outcome::Waiting(_) => continue,
                 Outcome::Blocked(_) => panic!("unexpectedly reached outside"),
                 Outcome::Failed(e) => return Err(e.message),
             }
         }
+    }
+
+    #[test]
+    fn each_scripts_sends_are_counted_apart() {
+        // One host serves every script a tick runs, and the send limit used
+        // to be read off the host's whole list: sixteen sends server-wide,
+        // refused to whoever happened to speak seventeenth.
+        let mut scene = scene();
+        let bell = scene.world.create(ObjType::Thing, "Bell", scene.alice).unwrap();
+        scene.world.move_to(bell, Dbref::LIMBO).unwrap();
+        let (lamp, alice) = (scene.lamp, scene.alice);
+        let mut host = WorldHost::new(&mut scene.world, &scene.presence);
+
+        // Ten sends each from two scripts: both fit, because the limit is
+        // each script's own.
+        host.enter(lamp, alice, alice);
+        for _ in 0..10 {
+            host.perform("send", &[Value::text("ping"), Value::Object(bell)])
+                .expect("the lamp's own sends were counted against somebody else");
+        }
+        host.enter(bell, alice, alice);
+        for _ in 0..10 {
+            host.perform("send", &[Value::text("pong"), Value::Object(lamp)])
+                .expect("the bell's own sends were counted against the lamp");
+        }
+
+        // And one script's seventeenth is still refused.
+        host.enter(lamp, alice, alice);
+        for _ in 0..(MAX_SENT - 10) {
+            host.perform("send", &[Value::text("ping"), Value::Object(bell)]).unwrap();
+        }
+        let refused = host
+            .perform("send", &[Value::text("ping"), Value::Object(bell)])
+            .expect_err("the seventeenth went through");
+        assert!(refused.contains("16"), "{refused}");
+        assert_eq!(into_parts(host).2.len(), 10 + MAX_SENT);
     }
 
     #[test]
@@ -2220,6 +2342,93 @@ say it"#).unwrap(),
         )
         .unwrap();
         assert_eq!(shown[0].draft.clone().finish("s").display, "42");
+    }
+
+    #[test]
+    fn a_script_can_put_status_lines_under_its_panel() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Othello"
+            add "1" ""
+            status "Black: Ada 2" && "·" && "White: Bob 2"
+            put "" into nothing
+            status nothing
+            status "Your turn."
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        let panel = shown[0].draft.clone().finish("o1");
+        assert_eq!(panel.title, "Othello");
+        assert_eq!(panel.status, ["Black: Ada 2 · White: Bob 2", "Your turn."]);
+    }
+
+    #[test]
+    fn a_board_can_say_what_its_edges_read() {
+        // Letters along the bottom and numbers down the side, the way the
+        // script wants them: black's chess board runs the other way.
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Chess"
+            columns 8
+            put "h g f e d c b a" into files
+            across files
+            down "1 2 3 4 5 6 7 8"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        let draft = &shown[0].draft;
+        assert_eq!(draft.across, ["h", "g", "f", "e", "d", "c", "b", "a"]);
+        assert_eq!(draft.down, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+
+        // An edge is a strip the width of a letter or two; a word is refused.
+        let refused = run_with_panels(
+            &mut s,
+            &mut drafts,
+            "new panel \"P\"\nacross \"a b column\"",
+        )
+        .unwrap_err();
+        assert!(refused.contains("\"column\""), "{refused}");
+    }
+
+    #[test]
+    fn a_tally_is_a_piece_a_count_and_a_name_in_the_order_they_are_drawn() {
+        let mut s = scene();
+        let mut drafts = std::collections::HashMap::new();
+        let shown = run_with_panels(
+            &mut s,
+            &mut drafts,
+            r#"
+            new panel "Othello"
+            put 12 into black
+            tally "black" black "Ada"
+            tally "White" (black + 1) (upper("bob"))
+            tally "red" "Cy"
+            show panel to the actor
+            "#,
+        )
+        .unwrap();
+        let tally = &shown[0].draft.tally;
+        assert_eq!(tally.len(), 3);
+        assert_eq!((tally[0].colour.as_str(), tally[0].count.as_str(), tally[0].label.as_str()), ("black", "12", "Ada"));
+        // The colour is one of ours, in our spelling, however it was written.
+        assert_eq!((tally[1].colour.as_str(), tally[1].count.as_str(), tally[1].label.as_str()), ("white", "13", "BOB"));
+        // Two words is a bare piece and a name: nothing to count.
+        assert_eq!((tally[2].colour.as_str(), tally[2].count.as_str(), tally[2].label.as_str()), ("red", "", "Cy"));
+
+        let unnamed = run_with_panels(&mut s, &mut drafts, "new panel \"P\"\ntally \"red\"").unwrap_err();
+        assert!(unnamed.contains("whose piece"), "{unnamed}");
+        let not_a_colour = run_with_panels(&mut s, &mut drafts, "new panel \"P\"\ntally \"Ada\" 2 \"Ada\"").unwrap_err();
+        assert!(not_a_colour.contains("I do not know the colour"), "{not_a_colour}");
     }
 
     #[test]

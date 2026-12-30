@@ -96,6 +96,10 @@ pub enum Kind {
     Boot,
     /// Said to everybody on the server.
     Wall,
+    /// Changed one of the server's settings.
+    Settings,
+    /// Banned an address for probing, or learned a probe pattern.
+    Ban,
 }
 
 /// Which checkbox a kind belongs to.
@@ -122,7 +126,7 @@ impl Kind {
         match self {
             Kind::Speech | Kind::Page => Group::Speech,
             Kind::Connect | Kind::Disconnect => Group::Connections,
-            Kind::Boot | Kind::Wall => Group::Admin,
+            Kind::Boot | Kind::Wall | Kind::Settings | Kind::Ban => Group::Admin,
         }
     }
 }
@@ -171,6 +175,13 @@ impl Entry {
                 None => format!("{} booted somebody", self.name),
             },
             Kind::Wall => format!("{} announced: {}", self.name, self.text),
+            Kind::Settings => format!("{} changed a setting: {}", self.name, self.text),
+            // The address lives in `target` and nowhere else, so a reading
+            // that may not see addresses can drop it cleanly.
+            Kind::Ban => match &self.target {
+                Some(host) => format!("{} banned {host}: {}", self.name, self.text),
+                None => format!("{}: {}", self.name, self.text),
+            },
         }
     }
 }
@@ -245,13 +256,15 @@ impl History {
         Ok(())
     }
 
-    /// Throw away day files older than [`KEEP_DAYS`].
+    /// Throw away day files older than `keep_days` (the server's
+    /// `history.keep_days`, [`KEEP_DAYS`] unless changed).
     ///
     /// Returns how many were removed. Named by the day they hold rather than
     /// by when they were written, so a file's age is a fact about its name and
     /// the clock, never about the filesystem's idea of when it was touched.
-    pub fn prune(&mut self, today: Date) -> usize {
-        let Some(oldest) = today.checked_sub(time::Duration::days(KEEP_DAYS - 1)) else {
+    pub fn prune(&mut self, today: Date, keep_days: u32) -> usize {
+        let keep = i64::from(keep_days.max(1));
+        let Some(oldest) = today.checked_sub(time::Duration::days(keep - 1)) else {
             return 0;
         };
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -665,7 +678,7 @@ mod tests {
             log.append(&said(day, 10, 5, "spoke")).unwrap();
         }
         assert_eq!(log.days().len(), 10);
-        let removed = log.prune(today);
+        let removed = log.prune(today, KEEP_DAYS as u32);
         assert_eq!(removed, 3, "ten days kept back to seven");
         let days = log.days();
         assert_eq!(days.len(), KEEP_DAYS as usize);
@@ -680,7 +693,7 @@ mod tests {
         fs::write(dir.join("notes.txt"), b"mine").unwrap();
         fs::write(dir.join("2026-09-01.txt"), b"also mine").unwrap();
         log.append(&said(a_day(2026, 8, 1), 10, 5, "ancient")).unwrap();
-        assert_eq!(log.prune(a_day(2026, 9, 9)), 1);
+        assert_eq!(log.prune(a_day(2026, 9, 9), KEEP_DAYS as u32), 1);
         assert!(dir.join("notes.txt").exists());
         assert!(dir.join("2026-09-01.txt").exists());
     }

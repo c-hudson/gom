@@ -47,8 +47,11 @@ The certificate is self-signed, so a browser will warn about it the first time.
 For a real one, drop `cert.pem` and `key.pem` beside the server — the full
 chain and the private key — and they are used without anything to configure.
 `[tls] cert` and `key` name a path instead, which turns that search off. Either
-way, `kill -HUP` after a renewal re-reads them without stopping; a reload that
-fails changes nothing and the certificate already serving keeps serving.
+way, `kill -USR1` after a renewal re-reads them without stopping anything; a
+reload that fails changes nothing and the certificate already serving keeps
+serving. `kill -HUP` is more: it re-reads the certificate *and* replaces the
+world with the binary on disk, exactly as `@reload` does — the whole deploy,
+from outside, without dropping a connection.
 
 Either way there are three ways in, and no account is needed for two of them:
 connect as an existing character, make one, or take a guest. Guests are named
@@ -57,6 +60,26 @@ around at once; one nobody is using is emptied out and handed to the next
 visitor rather than left lying about. A guest may talk and move and nothing
 else, which is the `guest` profile's command list rather than a rule about
 guests written anywhere in particular.
+
+### Putting it on another machine
+
+Copy `target/release/gom` there and start it. That is the whole of it: the
+page — every script, stylesheet and picture the browser is sent — is **built
+into the binary**, so there is no `web` folder to bring along and none to go
+stale. On its first start it makes its data folder (`data/` beside where it is
+started, or `[db] dir`), a certificate, and God.
+
+- `gom-doom` goes beside `gom` if that machine is to have Doom. It is a
+  separate program on purpose (see [Doom](#doom)); without it, everything but
+  Doom works, and Doom says what is missing.
+- Doom's game data is fetched the first time somebody starts a game.
+- `gom.toml` is optional, as above.
+
+An old `gom.toml` that still says `[web] root = "web"` is fine: the setting is
+ignored, with a line in the log saying so, because obeying it is how a new
+binary once came to serve an old page. While working on the page itself,
+`[web] dev_root = "web"` serves the folder instead of the built-in copy, so an
+edit shows up on the next reload without rebuilding.
 
 Behind the login page is the master room's own background. `#0` is a container
 for global objects rather than a place anyone stands in, which makes it exactly
@@ -86,6 +109,15 @@ type before the banner arrives, so the server waits `protocol_detect_ms` (250 by
 default) and then greets them. Browsers and TLS clients announce themselves
 immediately and never wait.
 
+A MUD client connecting over TLS (Mudlet's secure connection, TinTin++'s
+`#ssl`, `openssl s_client`) is silent once the handshake is done, waiting for
+the banner. It is told apart from a browser by the handshake itself: the server
+offers `http/1.1` by ALPN, every browser asks for it, and a MUD client asks for
+nothing. A TLS connection that asked for nothing is greeted after
+`protocol_detect_ms`, whatever `greet_silent_telnet` says. Such clients check
+the certificate, so point `[tls] cert` and `key` at a real one (Let's Encrypt,
+say) rather than the self-signed pair, or players will be warned or refused.
+
 ## What greets a stranger
 
 The master room says it. Its `BACKGROUND` is the picture behind the web login
@@ -107,6 +139,35 @@ write `#0`, so an enormous one is self-inflicted rather than an attack — but i
 goes to every connection before anybody has proved who they are, and a
 megabyte down every socket is worth not doing by accident.
 
+## A split screen for telnet
+
+Somebody on plain `telnet`, with no MUD client, can have the server draw the
+part of one they need most — the look of clay's visual mode:
+
+```
+&VISUAL me=on        # or off; it is also in the settings window
+```
+
+The window splits into what is said, a bar, and three rows to type in. Lines
+wrap at a word. When a page has gone by since you last pressed Enter, output
+stops and the bar says `More` and how many rows are waiting; **Tab** lets the
+next page through. Enter does not: a page is counted from the last thing you
+did, so typing a command while something long is waiting does not throw it
+past you. The bar shows the game's name and the time.
+
+Typing is edited on the server: ←/→, Home/End (^A/^E), Backspace, Delete,
+^U, ^K, ^W, ↑/↓ (^P/^N) for the last fifty lines, and ^L to draw everything
+again. The server asks the client for its window size and redraws when it
+changes.
+
+That is all it does. There are no `/commands`, no macros, no triggers, no
+scrollback, no other worlds, and nothing it runs: a line typed into it reaches
+the world exactly as one typed into any client. A real client is better at all
+of it, and anybody with one should leave this off — it takes the echo and the
+line editing away from the client while it is on. It has no effect on the
+desktop. It lives in the gate, so it survives `@reload`; the server needed a
+full restart to get it.
+
 ## Keeping a page up to date
 
 `@reload` replaces the world and keeps every socket, which is the point — but
@@ -121,9 +182,15 @@ JavaScript against today's world for as long as it is left open.
  "page":"…","shell":"…","app":"…","css":"…"}
 ```
 
-The file versions are length and modification time — the same tag the files are
-served with. The gate answers it **alone**, so it still works during the one
-moment a page most wants to ask: while the world is being replaced.
+The file versions are hashes of the files built into the world — the same tag
+the files are served with, so a `@reload` that brings a new page is noticed and
+one that does not is not. They are worked out from the bytes when the server
+starts, not written down at build time, so a tag can never stay behind its
+file and answer a browser's "I have this one" with a 304 for a file it has
+never seen. While the world is being replaced it answers 503 and
+nothing else: the only files to hand then are the gate's own copies, which can
+be older than the page, and a page told about those would swap itself to an old
+desktop and back again. It asks again on the hello the new world sends.
 
 Both halves report their build, and `stale` says whether the binary on disk has
 moved on from the one the gate is running. That matters because `@reload`
@@ -133,15 +200,43 @@ log saying so, and some of what is below still needs the server restarted.
 The desktop asks at every hello — one when the page boots, one from every world
 that takes the connections over — and again when a tab is brought back to the
 front or its window clicked into, held to one look every thirty seconds. The
-hello covers a restart; the other two cover a deploy of nothing but page files,
-which needs no restart and so produces no hello. What happens next depends on
+hello covers a restart; the other two cover a page being worked on from a
+`dev_root`, which changes without a restart and so produces no hello. What happens next depends on
 what changed:
 
 | changed | what happens | the socket |
 |---|---|---|
 | `desktop.css` | the `<link>` is swapped | untouched |
 | `app.js` | the new desktop is imported and attached | untouched |
-| `shell.js`, `index.html` | a Reload button is offered | lost on reload |
+| `shell.js`, `index.html` | the page reloads by itself, and puts back what was open | the same connection, resumed |
+
+**A page knows what it is running.** Every one of the four files says which
+version it is, written into it by the server as it is sent — the page in a
+`<meta>`, the shell in a constant, the desktop in what it exports, the
+stylesheet in a custom property — and the shell compares *that* with
+`/version`, not the server's first answer. It used to take the first answer on
+trust, and that was the hole: Chrome, going back through its history or putting
+a tab back, uses the page, shell and desktop it kept **without asking**, whatever
+`no-cache` says (measured in a headless Chrome), and a page that had done that
+believed it was current and ran the old desktop against the new world until
+somebody pressed Ctrl+Shift+R.
+
+So the page is never kept (`no-store`), and it asks for the shell, the
+stylesheet and the desktop **by version** — `/shell.js?v=…`, `/app.js?v=…`,
+`/desktop.css?v=…` — so a new server is a new address for each, and nothing a
+browser or anything in between kept from before can stand in for it. The login
+page asks for its stylesheet the same way.
+
+**Reloading for a new shell or page** happens on its own: straight away if the
+tab is in the background, otherwise once nobody has typed or clicked for three
+seconds. What was on screen is written to the tab's `sessionStorage` first —
+the open windows, what was typed into them, and the line in the input box —
+and the reloaded page puts it back through the same `restore` a swap uses, and
+says *GOM was updated.* The connection is the same one, resumed by the tab's
+token. It is done once per version: if the reloaded page is still behind, or
+what was on screen could not be kept, a bar across the top says *GOM has been
+updated* with a **Reload** button (and, the second time, names Ctrl+Shift+R).
+Music may need a click afterwards; the media window says so when it does.
 
 The page is in two halves for exactly this reason. `shell.js` holds the
 WebSocket and imports `app.js`; when the server reports a new desktop it
@@ -165,6 +260,218 @@ swappable, and both are enforced by tests: anything listened to on `document`,
 `window` or an element from `index.html` goes through `bind`, and any timer
 through `every` or `after`, so `detach` can take them all away again; and the
 socket is not reachable from `app.js` at all.
+
+## Reacting and replying
+
+Every line somebody says — a say, a pose, a whisper, a page — carries an id
+to the pages that hear it, which is what lets the speaker change the words for
+ten minutes afterwards. Two more things hang off the same id.
+
+**A reaction** is an emoji given to a line. Hover a line on the desktop and
+two small controls appear at its end; the first opens a quick row (👍 ❤️ 😂
+😮 😢 🎉) with a way into the full emoji picker, and the right-click menu
+offers the same under *React…*. What was given is shown as chips under the
+line — the emoji and how many — on every page that heard the line; hovering a
+chip names who, and pressing a chip gives the same emoji or takes your own
+back. Only somebody who heard the line, or said it, may react to it. A
+terminal that heard the line is told `Bob reacts 👍 to "hello"` when one is
+given, and nothing when one is taken back, since a line printed cannot be
+unprinted.
+
+**A reply** is a line said in answer to another. The second hover control,
+or *Reply* on the menu, chooses a line; what is being answered shows above
+the box until the next line is sent, and that line goes out as the reply (a
+paste of several lines makes only the first one the reply). On the pages the
+reply reaches, a marker above it quotes who is being answered and the start
+of what they said; pressing the marker scrolls to the original and lights it
+for a moment, when it is still on the screen. A terminal gets the quote on
+the end of the line instead: `Bob says, "yes" (replying to Ada: "hello…")`,
+and an edited reply keeps it.
+
+Who sees the quote is decided line by line: the replier, and whoever heard the
+original. An answer said aloud to a whisper does not repeat the whisper to the
+room, and somebody who never heard a line cannot quote it by naming its id.
+
+Lines are remembered for a day for this, and never more than two thousand of
+them, though the words may still only be changed within the edit window. Ids
+are taken from the clock rather than counted from one, so a page that keeps
+its scrollback across `@reload` never sees a new line wearing an old id. On a
+page reload, the gate gives back edits and reactions with the lines they
+belong to, in the order they happened.
+
+## The live board
+
+A board is a canvas everybody in the room draws on together and sees drawn
+on as it happens. One is seeded in Limbo beside the games, and any thing
+becomes one with `@set thing/VIEW=board`. Open it and you get a 1000×700
+sheet of paper, eight colours and an eraser, a pen and a line, three
+widths, *Undo*, which takes back your own last stroke, and *Erase*, which
+wipes the whole board for everybody once you say yes. The pen follows the
+hand; the line runs from where you press to where you let go, and moves
+with the hand until then, for you and for everybody watching. Whoever may
+change the board may also erase it from another room, and gets *Save as
+picture*, which makes the drawing the board's own picture through the same
+upload and approval a dropped file goes through, so its icon wears the
+drawing.
+
+Who may draw is who is standing in the room — the board is in the room, and
+`@lock/use board=…` narrows it, the way a jukebox's controls work. Who may
+draw may erase: anybody who can draw could paint the board out with the
+eraser anyway, so *Erase* gives nobody a power they did not have. Walk out
+with the window open and it says so and takes nothing more; walk back and it
+asks for the drawing again, since whatever was drawn meanwhile never reached
+you.
+
+Two kinds of thing cross the wire. A finished stroke — colour, width, and a
+run of points — goes to everybody in the room and is kept. While the hand is
+still moving, the stroke so far goes the same way a few times a second,
+marked `live`, so the others see it move; nothing keeps those. Not the
+world, and not the gate either: every frame a page is sent is normally held
+for a reconnect, and a hand drawing at thirty frames a second would push a
+page's whole scrollback out of that buffer in half a minute, so a live frame
+is counted and let go. A window that opens asks for the whole drawing, and
+nothing is added to any window's copy until the server sends it back, which
+is what lets *Undo* name a stroke by its number and mean the same stroke
+everywhere.
+
+The drawing lives in memory while the world runs and is written to the
+board's `_BOARD` attribute ten seconds after it last changed, when it is
+cleared, and always before the journal is flushed — never per stroke, since
+an attribute write journals the whole value before and after. A board holds
+two thousand strokes of up to five hundred points, and sixty thousand points
+in all; past that it says it is full until something is taken back or it is
+cleared.
+
+## The Calendar
+
+Two calendars: everybody's, and your own. The Calendar is on the shortcut
+bar beside News and opens as a month, Monday first, with a dot on each day
+that has something — one colour for everybody's events, another for yours —
+the day picked below it, a form to add an event, and the week ahead. Times
+are shown in your browser's own zone; the server keeps seconds since the
+epoch and a terminal is told UTC.
+
+An event is a title at a time, for so many minutes, with a reminder so many
+minutes before (an hour, and a quarter of an hour, unless you say). Anyone
+may keep their own calendar; who may put an event on everybody's is the
+Calendar's receive lock, `profile^admin` as made, which `@lock/receive
+Calendar=…` changes. A guest may read both and keep neither, since a guest's
+character goes to the next visitor.
+
+What happens around an event:
+
+- **Posted** on everybody's calendar, from the window or `@calendar/post`,
+  it is announced once to everyone but the poster — a notice on a page, a
+  line on a terminal — and nothing to anybody who is HAVEN.
+- **Reminded of**: when the reminder time comes, everybody is told *Coming
+  up in 15 minutes: Standup, the hall* (your own events are told to you
+  alone, HAVEN or not). Reminders are looked for every fifteen seconds and
+  each goes out once; an event put on inside its own reminder window is not
+  reminded of, and one whose owner is away waits until they are back, or is
+  dropped if it is over by then.
+- **On the bell** from the reminder time until the event ends, counted until
+  you open the Calendar, and listed after that so it can be opened again.
+- **Answered**: on everybody's events, *Going* or *Not going*, and who is
+  going is shown to all. Your own calendar has nobody to tell.
+- **Taken off** by whoever posted it, or God; anything on your own calendar
+  by you.
+
+From a terminal: `@calendar` is the week ahead, `@calendar all` everything
+to come, numbered; `@calendar/add 2026-10-07 18:00 Dinner` puts one on yours
+(UTC), `@calendar/post …` on everybody's, `@calendar/rsvp 3=yes` answers one
+and `@calendar/remove 3` takes one off.
+
+A calendar is one attribute of JSON on its holder — `_CALENDAR` on the
+master room for everybody's, on each character for their own — read and
+written whole: five hundred events at most, and anything that ended more
+than a month ago goes with the next write. What you have been reminded of
+is `_CAL_SEEN` on you, kept by event and time so an event moved to another
+day is new again.
+
+## Staying connected
+
+A socket that dies is not, on its own, somebody leaving. A phone is locked, a
+laptop sleeps, Wi-Fi blinks, a router or a mobile carrier forgets a connection
+that has been quiet — and the page is back a moment later. So:
+
+- **The server keeps the connection, not the socket.** When a page's socket is
+  lost, the connection it was on is kept for a while — two minutes by default,
+  counted from when the page was last heard from — with everything the world
+  says to it kept as well. When the page comes back, it brings a token and says
+  how much it had already received: it is given its own connection back, and
+  everything it missed, in order. The world never hears that anything happened,
+  so the room is told nothing — no "has disconnected", no "has reconnected" —
+  and nothing anybody said is lost. Only a page that does not come back in time
+  is taken to have gone, and then the room is told as before.
+- **Reloading is the same.** The token is kept per tab, so a reloaded page picks
+  its connection back up, is drawn again, and is given back the last lines of its
+  text window. A tab that is closed is waited for only fifteen seconds.
+- **Quiet connections stay alive.** The server pings every page's socket every
+  20 seconds — which the browser answers by itself, even in a background tab —
+  so no router sees the connection go quiet, and a socket that has gone silent
+  for 45 seconds is taken to be dead rather than trusted. The page asks too,
+  while it is being looked at, and the moment somebody comes back to it or the
+  network returns; a socket that does not answer is replaced at once, rather
+  than left to swallow whatever is typed into it.
+- **Nothing is in the way meanwhile.** The page gets its connection back
+  straight away, and only if that takes more than a few seconds does a small
+  strip at the top say *Reconnecting…*. Nothing is blocked: what is typed is
+  kept, in order, and sent once the connection is back.
+- **A login lasts while it is used.** It used to run out a day after logging in,
+  however active its owner was, so the first lost socket after a day meant
+  logging in again. Now it lasts a day *without being used*, and a page that
+  stays open keeps it going.
+
+The server's log says which of these happened: `browser away; keeping its
+connection` with the reason (`silent`, `closed 1001`, `lost: …`), `browser
+resumed` with how long it was away and how much it was sent again, and `browser
+gone: it did not come back`.
+
+These arrive with a change to the gate, the half that holds the sockets, which
+`@reload` cannot replace — so the server has to be stopped and started once.
+
+## On a phone
+
+On a narrow screen, or a phone held on its side, the desktop becomes four
+sections with a row of tabs across the top. Each section uses the whole screen
+below the tabs:
+
+| tab | what it shows |
+|---|---|
+| **Text** | the scrollback, and one line to type into |
+| **Desktop** | the room's things, as a grid over the room's picture |
+| **Applications** | the things on every desktop, over the room's picture, and a Dark / Light switch |
+| **Modules** | the map, the same size as on a computer, with room below it for more |
+
+Tap a tab, or swipe sideways anywhere but the map and the box you type into.
+Double-tap a thing to open it, as you would double-click it. A window fills its
+section: one opened from Applications stays there, and anything else,
+including a window opened by a command or a script, opens in Desktop and the
+phone moves there. Text that arrives while another section is showing brings
+up a "New text" note for a few seconds and puts a dot on the Text tab. The
+Applications tab carries the bell's count.
+
+The Text tab is built to show as much of the log as a phone can hold. The
+text starts small, at 10px, and two fingers change it: spread them to make it
+bigger, pinch them to make it smaller, anywhere from 7 to 22px. Only the log
+changes size, not the page, and the size is remembered. What you type goes on
+one line that scrolls sideways, with the keyboard's Enter to send it, and that
+line stays on top of the keyboard: it is placed from the part of the screen the
+browser says is visible, so a toolbar sliding in or out does not move it. The ☰ at
+the end of the tab row folds the row away, leaving only the ☰ in the corner and
+giving its height to whatever section is showing; tap it again for the tabs.
+That choice is remembered. The keyboard folds the row too, for as long as it
+is up: a tap on the ☰ then opens the tabs over it without putting the keyboard
+away, and choosing another section folds them again. Swiping sideways changes
+section whether the row is folded or not. The
+room's name and the faces of who is here are hidden on a phone for now; one
+rule in `desktop.css` (`html.phone #textwindow-bar`) brings them back.
+
+Dark is the desktop's default theme and light is paper. Until you choose, the
+phone's own setting decides. The choice and the section you were on are kept
+in that browser only, not on your character, so a phone never changes how the
+desktop looks on a computer. A phone doesn't tell the server its screen size,
+so it never makes the server lay a room's icons out small for everybody else.
 
 ## The object explorer
 
@@ -306,9 +613,33 @@ most effort on. A window that has never been placed still cascades, and one
 remembered on a wider screen is pulled back onto a narrower one rather than
 opening where it cannot be reached.
 
-Icons can be dragged anywhere on the desktop, and right-clicking the desktop
-offers four ways to tidy them — alphabetically, by arrival, snapped to a grid,
-or back to the default order.
+Icons can be dragged anywhere on the desktop, and they always sit on a grid:
+while one is carried it moves from slot to slot rather than following the
+pointer exactly, and it is put down in the slot it is showing. It never lands on
+another icon — dropped on one, it goes to the nearest free slot beside it, and
+the space an icon takes is its own square on the grid. Its name is not part of
+it: a placed icon is one slot wide whatever it is called, with a long name
+wrapping to two lines inside its slot and the whole of it in the tooltip. The
+shortcut bar and the map count as taken. The grid's first row is the top of the desktop, level with
+the icon column. The world keeps to the
+same rule for every placement it is sent, so two people letting go in the same
+place at once still end up side by side.
+
+The grid's first row used to be 90 pixels down, so nothing could go in the top
+row, and the first icon placed in a room moved the whole column down a row.
+When a world made before the change starts, every icon that had been placed is
+moved up by the same 75 pixels, once, so arrangements keep their shape. The
+master room's `_GRID_TOP` records that it has been done. Right-clicking the desktop offers four
+ways to tidy them — alphabetically, by arrival, snapped to a grid, or back to
+the default order.
+
+Right-clicking a thing you may destroy also offers **Delete**: on the desktop,
+on the shortcut bar, or inside an open folder. It asks first, since there is no
+getting it back, and then runs `@destroy` on it by number, so the rules are the
+command's — your profile has to allow `@destroy` and you have to control the
+thing — and the result is said in the log. Anything inside it is put down where
+it was. Characters are never offered; destroying one is typed out at the
+command line or not at all.
 
 **Where things sit is the room's, not yours.** A position lives on the object,
 so two people standing in one room see the same desktop and tidying it tidies
@@ -363,7 +694,7 @@ Every object carries a `VIEW`, and it decides what opening the object does:
 | `folder` | what is inside it, as icons |
 | `list` | what is inside it, as names |
 | `picture` | the picture and nothing else |
-| `note` | its `TEXT` as a readable page — a sign, a book, a letter |
+| `note` | its `TEXT` as a readable page — a sign, a book, a letter, a list |
 | `gallery` | what is inside it, as large thumbnails |
 | `script` | whatever its own `on double_click` opens |
 
@@ -372,6 +703,53 @@ that opens them, which is the only way to reach the settings of an object that
 answers its own clicks.
 
 Your own window also offers to change your password.
+
+### Writing on a note
+
+A note is written in the window that shows it, and the window holds nothing
+but the writing — no buttons, no fields. Whoever controls the note clicks
+anywhere in it and types, as in any editor:
+
+- **Enter** starts a new line, splitting the line it is pressed in.
+- **Backspace** at the start of a line joins it to the line above, and on an
+  empty line takes the line away. **Delete** at the end of a line brings the
+  next one up.
+- The **arrow keys** move from line to line, and **Escape** puts a line back as
+  it was. Moving away from a line keeps what was typed in it.
+- **Right-clicking** a line offers **Delete line**.
+- The **☑** in the window's title bar turns the checkmarks on and off.
+
+The window is the size of what is written on it, up to three quarters of the
+screen either way; past that, it scrolls.
+
+Two settings, both off until you turn them on — the checkmarks from the title
+bar, or either from the note's settings (right-click it, **Properties**) or
+with `@set <note>/CHECKMARKS=yes`:
+
+- **`CHECKMARKS`** puts a box beside each line. Ticking one does nothing but
+  stay ticked: it is a list, and the tick is saved, kept in the text as `[x]`
+  at the start of its line, so it moves with its line and reads the same at a
+  terminal. Only somebody who controls the note may tick it.
+- **`GUEST_ADD`** leaves a blank line at the foot of the note. Anybody, guests
+  included, clicks there — or anywhere under the writing — types, and presses
+  Enter to add what they typed as a line, with a fresh blank line under it.
+  They cannot change, tick or remove anything above it, and what they have
+  typed but not yet entered stays in the blank line rather than being added on
+  its own when they click elsewhere. A line they add is one line of at most 500
+  characters, and a note stops taking their additions at 64 KB; whoever
+  controls the note is held to neither.
+
+Everybody with the note open sees a change as it is made, and whatever
+somebody is in the middle of typing stays where it is while other people's
+changes arrive around it. Every change is to one line, or to two being joined,
+and names them by where they are and what they said: a change aimed at a line
+somebody else has changed or moved meanwhile is refused, with the note shown
+as it now is, rather than landing on whatever is there instead. Adding at the
+foot never gets in the way of a change further up.
+
+A new note starts empty. Until anything is written on it, a note shows its
+description instead, unless that is the *You see nothing special* every new
+thing is given.
 
 ## Naming a thing at the prompt
 
@@ -479,6 +857,30 @@ place. Administrators have no limit.
 @reject <object>      # destroy it — the object stays, the picture goes
 ```
 
+### Showing a picture to the room
+
+**Drop an image on the text window** and it is shown to everybody in the room
+rather than hung on anything. It goes on each of their bells, where a
+double-click opens it in the same picture window as any other. The room also
+gets a line with an address, for anybody at a terminal:
+
+```
+Ada shares a picture (http://mud.example.org:4201/shared/57/3f9c…).
+```
+
+The host in that address is the master room's `Hostname` attribute
+(`@set #0/Hostname=mud.example.org`), and the port is this server's. Without a
+`Hostname` the line has no address. The address needs no login, because
+somebody at a terminal has none; the long token in it is what stands in for
+one.
+
+It is blurred until it is approved, like any upload, and counts towards the same
+two-at-a-time limit. It lasts for as long as the **connections** it was shown
+to: it goes when the last one that was in the room at the time has closed.
+Logging in a second time does not keep it, because that second connection was
+never shown it. Opening it from the bell stops it counting as new, but leaves it
+on the list until it goes. `@reject` on one removes it everywhere at once.
+
 The bytes live in the database, keyed by their own SHA-256, with objects holding
 only the hash. That is not a detail: the change log records the whole before and
 after value of every attribute write, so a photograph pasted into an attribute
@@ -515,8 +917,9 @@ first frame.
 A game for two in room 2, written in GOMTalk like anything anybody else would
 build. Double-click it, pick somebody who is in the room, and they get a window
 asking whether they want to play. Then **press the square you mean** — or the
-number under its column — and a disc falls down it. The window's title says
-whose turn it is, and says "your turn" to the one who has to move. The winning
+number under its column — and a disc falls down it. Under the board the window
+says who is red and who is blue, and whose turn it is — "Your turn." to the one
+who has to move. The title is the game's name and nothing else. The winning
 four are ringed.
 
 It looks like the game: round red and blue pieces on a yellow board, with the
@@ -642,6 +1045,52 @@ ever reaches a stylesheet. A coloured piece wears its label as its *name*
 rather than across its face, so a counter is a counter and a player who cannot
 tell red from yellow is still told which is which.
 
+## Chess
+
+A game of chess for two, written in GOMTalk like Connect Four and seeded
+beside it (`src/db/scripts/chess.gom`). Double-click it, pick somebody who is
+here, and they get to accept or decline; whoever challenges plays white. The
+board comes back in a window for anyone who answered with a button and in
+words for anyone who answered by typing, and black sees it from black's side
+either way.
+
+In the window one click picks up a piece — the square goes orange and every
+square it may legally go to is ringed — and a second click puts it down. The
+last move is shown in yellow, a king in check is ringed, and the lines under
+the board say who is white and who is black, whose turn it is, check, a draw on
+offer and how the game ended. A pawn reaching the far rank asks what to become
+with four buttons. *Resign* asks a second time before it is taken; *Offer draw* stands
+until the other side answers or moves. Anybody else in the room may
+double-click the board while a game is on and get a board of their own that
+follows the game, with *Stop watching* to let it go. Typed, every word starts
+with `chess`, so nothing here answers a word meant for the games beside it:
+
+```
+chess <name>          challenge somebody here      chess accept / decline
+chess move e2e4       move (e7e8q to promote)      chess legal e2   where a piece may go
+chess board           the board again              chess moves      the game so far
+chess resign          give up (then "chess resign yes")
+chess draw            offer a draw, or accept one  chess watch / unwatch / help
+```
+
+The rules are the whole of the rules: castling (with every condition),
+capture in passing, promotion, check, checkmate, stalemate, fifty moves
+without a capture or a pawn move, and bare kings or a lone bishop or knight.
+Threefold repetition is not counted. Pieces are numbers in a hundred-word
+`BOARD` with a border, because every GOMTalk comparison ignores case and
+there is no way to cut a string; every rule is a function over that board,
+and a move is one rebuild of it. Finding checkmate — every move of the side
+to move tried against the attack on its king — takes about sixty
+milliseconds on a release build.
+
+It was checked three ways: the hub tests play the rules from set positions
+through the real script; the Opera Game (Morphy, 1858) was typed in full
+against a running server; and a few hundred random plies were compared
+square by square with an independent move generator.
+
+The seeder knows a copy somebody uploaded by hand — the script's first line
+says `-- gom:chess` — and adopts it rather than seeding a twin.
+
 ## Calculator
 
 It sits wherever Connect Four sits — the same room in a new world, and whatever
@@ -684,6 +1133,25 @@ Two things were added to panels for it, and neither is about calculators:
   and a total all want the same line — and a title is the one part of a window
   nobody reads for a number, and the one part that is not there at all when the
   window is behind another.
+* `status "Your turn."` adds a line **under** the items, above the buttons —
+  up to four, one per `status`, and an empty one is nothing. It is where a game
+  says who is playing and whose turn it is. Not the title: a title is one line,
+  cut short to fit the bar, and "Ada (black) to play" lost its end there. The
+  lines wrap to the width of what is above them and never widen the window, so
+  a long name goes onto a second line rather than off the edge.
+* `across "a b c d e f g h"` and `down "8 7 6 5 4 3 2 1"` are a board's
+  **coordinates**: labels along the bottom edge, one to a column, and down the
+  left edge, one to a row. They sit in a narrow strip of their own, so the
+  squares keep their size and the labels stay small enough not to be taken for
+  pieces. The script says what they read, because only it knows which way
+  round the board is: black's chess board runs h to a, Othello's row 1 is at
+  the top, and Connect Four's columns are numbers with no rows at all. A label
+  is a letter or a number — three characters at most.
+* `tally "black" 12 "Ada"` puts a **piece** in a row under the items: the
+  colour of the ones on the board, the count written on it and the name beside
+  it, in the order it is read. `tally "red" "Ada"` is a bare piece, for a game
+  with nothing to count. Up to eight. Othello's "Black: Ada 2 · White: Bob 2"
+  was a sentence where a player wanted a glance, and this is the glance.
 * A coloured **square** now wears its label on its face. It used to be that
   anything coloured hid its label and kept it as a name, which is right for a
   counter — a disc with a letter printed across it is not a disc — and wrong
@@ -739,7 +1207,9 @@ the world underneath you.
 An object is a jukebox because its `VIEW` says `media`, and nothing else — set
 the same attribute on a shoebox and you have a jukebox in a shoebox. Its `TEXT`
 is the playlist, one web address to a line, and things dropped into it are
-entries too. A room plays one thing at a time, so starting something replaces
+entries too. A link pasted out of a terminal, with a backslash before each `?`
+and `&`, is read as the link that was meant; the text itself is left as it was
+written. A room plays one thing at a time, so starting something replaces
 whatever the room had, and everybody standing there hears it at the same
 moment.
 
@@ -769,6 +1239,162 @@ queue is left out of this on purpose — it is a player whose playlist is
 everything waiting to be judged, so it would wear whichever video happened to
 be at the front of a queue.
 
+### Radio
+
+The media window can play internet radio to everyone in the room. Anyone who
+may change what a player plays — the same Write that lets them edit its
+playlist — finds a **Music search** in the player's properties (the gear on
+its title bar), just above the `TEXT` it writes into: type a name or a kind of
+music, and it lists real stations with their codec and bitrate; **Add** puts
+one in the playlist, the properties redraw to show the new line, and pressing
+play fills the room.
+
+Because radio is *live*, everyone in the room hears the same moment with no
+effort to keep them in step — tuning in is joining at the live edge. There is
+no seeking, and the window says **LIVE** with the station's name rather than a
+clock.
+
+Stations come from [Radio Browser](https://www.radio-browser.info), a free
+community directory that asks for no account or key. The **server itself**
+fetches each station and relays it to the room at an address of its own, which
+buys three things: an `http://` station plays on the `https://` desktop
+(no mixed-content block), the station sees one listener — the server — however
+many are in the room, and nobody's address but the server's reaches the
+station. The gate holds one connection per room and fans it out; walking out
+of the room ends the music, even on a page already playing.
+
+What the relay will fetch is guarded, because the addresses come from players:
+only `http`/`https`, never a private or loopback address (unless
+`radio.allow_private` is on, for an Icecast of your own on the LAN), the
+resolved address is pinned so a name cannot answer one thing to the check and
+another to the fetch, and redirects are followed by hand and re-checked. A
+station that speaks the old Shoutcast `ICY 200 OK` instead of HTTP cannot be
+relayed; the search favours ones that can. It is all in **Admin → Server
+Settings → Radio**: whether radio works at all, the directory, how many rooms
+may be on the air at once, and the private-address switch.
+
+### The list
+
+With more than one entry, the window shows the playlist in a box of its own,
+which scrolls once there are more entries than it has room for; a player with
+one entry shows no list. A station or a stored file is listed by its name and
+a link by its address (never by the end of it — that is "watch" for every
+YouTube link).
+
+**One entry is highlighted, and the controls work that one.** Click an entry
+to highlight it. While the room is playing the player, that plays it; while
+paused, it waits at its own beginning for play, so the handle is about it;
+while stopped, it is what play will start, and *Previous* and *Next* walk the
+highlight without starting anything. Whatever the room plays is the highlighted
+entry, whoever started it. Stopping leaves the highlight where it was, and the
+window opens on the last entry highlighted — remembered by the browser, so a
+reload keeps it too. Double-click or Enter plays an entry straight away, and
+the arrow keys move along the list.
+
+Taking something out is the same window: whoever may change the player sees a
+small **×** box on every entry written in its text — stations and links; a
+stored copy is a thing of its own — when there is more than one. It asks
+*Are you sure you want to delete …?* first. The comment lines and blank lines in
+the text stay where they were, whatever was playing goes on playing unless it
+was the one taken out, and an open properties window redraws to show the text
+without it. This works with the radio switched off: it is editing the list.
+
+### Arriving where something is playing
+
+Whatever a room is playing is played to everyone who arrives in it, however
+they arrive: logging in, a page that reconnected or reloaded, walking in,
+being teleported in by somebody else, being moved by a script, or being sent
+to a refuge when the room they stood in was destroyed. Walking tells on the
+way; everything else is caught by a sweep after every command that compares
+where each connected person is with where they were, so every way of
+arriving ends in the same place — told what is playing, and admitted to the
+room's radio relay. Leaving is the mirror: a hush, and the relay cut off.
+
+A terminal cannot play it but is told: *Playing here on Jukebox: Test FM
+(radio)*, on logging in and on arriving.
+
+A browser will not start sound on a page nobody has touched yet. When it
+refuses, the media window is raised with *Press play, or click anywhere, to
+listen*, and the next press or key anywhere on the page — the gesture the
+browser was waiting for — starts what the room is playing.
+
+What each room is playing is written on the room, as `_PLAYING`, whenever it
+changes — play, pause, seek, skip, stop — and read back when a world starts,
+so `@reload` (which keeps everybody connected) carries on where it was: the
+pages hear a moment's gap while the relay is re-made, and somebody who logs
+in afterwards hears the room. After a full restart a station comes back on
+too, since it is live whenever it is heard; a song that was playing more
+than an hour ago is left ended rather than started again.
+
+### A copy of what YouTube will not play
+
+Some videos play only on YouTube's own site. Their owners have told YouTube
+to refuse every embedded player, and the media window is one, so all it can
+do is say so: *YouTube will not let that one play outside its own site.*
+
+With `[download] command` naming [yt-dlp](https://github.com/yt-dlp/yt-dlp),
+the window also offers **Get a copy** beside that line. The server fetches the
+video and adds it to the player as a track of its own, and the copy then plays
+from this server like a file somebody dropped in. Over telnet the same thing is
+`@download <media player>=<YouTube link>`. Off as it ships: with no command
+named, the button never appears and the command says why.
+
+**Downloading from YouTube is against YouTube's terms of service.** Whether to
+switch this on is the operator's decision.
+
+**Sound, or the video with its sound.** `[download] keep` is the server's
+choice, `audio` unless you change it. A player can choose for itself with its
+`DOWNLOAD` attribute: `default` (follow the server), `audio` or `video`. So a
+television in the lounge can keep pictures while the jukebox in the bar keeps
+only sound: `@set tv/DOWNLOAD=video`. Sound is AAC in an M4A file and video is
+H.264 and AAC in an MP4, no taller than `max_height`, because those play in
+every browser, Safari included, without converting anything.
+
+**The copy is a track like any other.** It belongs to whoever asked. It waits
+for approval in Media Approval unless a moderator asked, and it counts against
+the same `pending_sounds_per_player` limit as an upload, as do copies still on
+their way. It is held to the same size limits as an upload
+(`web.max_upload_audio_bytes`, `web.max_upload_video_bytes`) and to
+`max_minutes`. It is named after the video's title, and tracks that were
+dropped in or fetched now show their names in the list. The YouTube link stays
+in the playlist beside the copy, and from then on it plays as the copy: pressing
+play on it, picking it in the list, or reaching it in the playlist all play the
+copy instead. The copy is listed straight after its link, so when it finishes
+the playlist carries on with whatever followed the link. If YouTube's refusal
+is still on screen when the copy arrives, the button becomes **Play the copy**,
+and a copy still waiting for approval is said to be. A player never holds two
+copies of one video, and asking again is refused.
+
+**Who is offered it:** somebody who controls the player and may upload (`@upload`
+and `@download`, which every built-in profile but guest has). It is not offered
+for a video YouTube says is private or gone, since there is no copy of that
+either. Whether you may add to a player is told to your window alone when it
+opens, because the list everybody in the room sees is the same for all of them.
+How the copy is going (started, in, or the reason it failed) is shown in the
+window and said in the text, since on a phone the text is another tab.
+
+**What reaches yt-dlp.** Only the video's id, made back into
+`https://www.youtube.com/watch?v=<id>` and placed after `--`. Nothing anybody
+types can become a flag, a playlist or another site. The arguments are passed
+directly and never through a shell, and `--ignore-config` keeps a config file
+in the server's home directory from changing what comes out. One copy is made
+at a time, from a queue of four, and a full queue refuses rather than joining
+the end. Each copy is made in a folder of its own under `data/scratch/` that is
+removed afterwards. yt-dlp starts ffmpeg, so it runs as the first process of a
+group of its own, and the whole group is killed when `timeout_secs` runs out or
+when the world is replaced by `@reload`. Nothing is left running for nobody.
+
+**Setting it up.** Install yt-dlp. Its standalone build updates itself with
+`yt-dlp -U`, and keeping it current matters: YouTube changes often, and an old
+copy stops working. Install ffmpeg as well: video needs it to join the picture
+to the sound, and without it a video copy is the small ready-made kind, about
+360 lines tall. Recent yt-dlp also needs a JavaScript runtime such as
+[Deno](https://deno.com) to read YouTube. At start the log says which version of
+yt-dlp it found and whether ffmpeg is there. If YouTube starts asking the server
+to sign in ("confirm you're not a bot"), `extra_args = ["--cookies",
+"/path/cookies.txt"]` passes a browser's cookies along.
+
+## Sending a file to somebody
 ## Sending a file to somebody
 
 Drop a file from your own machine on somebody's face in the title bar, and it
@@ -925,14 +1551,17 @@ watching through. A browser will not make a sound until the page has been
 clicked, so click the picture first. **Sound on / Sound off** in the window
 turns it off, and the setting is remembered. There is no music yet.
 
-It needs the game data, which is not committed:
+It needs the game data, which is not committed. The first time somebody starts
+a game on a server without it, Freedoom (28 MB) is fetched into
+`data/doom/freedoom2.wad`, checked against the hash it should have, and
+everybody who tried is told when it is ready. To fetch it ahead of time:
 
 ```sh
 cargo run --release --bin fetch-art -- --doom    # Freedoom, into data/doom/
 ```
 
 Freedoom is BSD-licensed, and any Doom II IWAD works in its place (set
-`doom.wad`). `cargo build --release` builds `gom-doom` next to `gom`, which is
+`doom.wad`). One named there is never fetched over; it is yours to put there. `cargo build --release` builds `gom-doom` next to `gom`, which is
 where the server looks for it.
 
 `gom-doom` is doomgeneric (GPL-2), vendored in `doom/c` with every change made
@@ -1132,8 +1761,16 @@ works. Then the world saves, exits, and the gate starts the new one and
 reintroduces everybody who was connected.
 
 What it cannot replace is the gate, and it says so when the binary on disk has
-moved on from the one the gate is running. Certificates *alone*, stopping
-nothing, is `SIGHUP` — which is what a renewal hook sends anyway, and what you
+moved on from the one the gate is running.
+
+The same thing from outside is `SIGHUP`: `kill -HUP <pid>` of the gate
+re-reads the certificate and asks the world to replace itself, which makes the
+same checks `@reload` makes (the binary on disk must at least start) and goes
+down the same way. The world listens for `SIGHUP` too, so `pkill -HUP gom`,
+which reaches both processes, is one orderly replacement and not a world ended
+mid-journal: both copies land on the world being replaced, and asking twice
+sets one flag. Certificates *alone*,
+stopping nothing, is `SIGUSR1` — what a renewal hook should send, and what you
 want at four in the morning when nobody has built anything.
 
 | Survives a restart | Does not |
@@ -1163,7 +1800,7 @@ one. That is the arrangement working, and it is also the limitation:
 **The limitation worth knowing:** the *gate* cannot be replaced this way. It is
 the process holding the sockets, so changing gate code needs a real restart that
 drops everyone. It is kept deliberately small for that reason — and it is why a
-renewed certificate is a `SIGHUP` rather than a restart.
+renewed certificate is a `SIGUSR1` rather than a restart.
 
 ## Persistence
 
@@ -1199,9 +1836,146 @@ The standby stops on the first thing it cannot trust, and re-checks the whole
 chain each round rather than only the new part. A standby that quietly diverged
 would be worse than none, because it would look ready.
 
+## Server Settings
+
+Everything that controls how the server works is kept in the database and
+changed from inside the game — by God, and nobody else. Open **Admin → Server
+Settings** on the desktop, or use `@config` from a terminal:
+
+```
+@config                          the sections
+@config login                    one section, with what each setting is now
+@config login.max_guests=3       change one, and be told exactly what changed
+```
+
+The window holds what you change until you press **Save**. **Review** shows
+every change first — the old value, the new one, and when it takes effect — and
+the server answers a save with the same summary of what it actually did. A value
+outside its limits, or a combination the server would refuse at startup (a
+keepalive longer than the timeout it is meant to beat), is refused whole, with
+the reason, and nothing changes.
+
+When a change takes effect is shown beside every setting:
+
+| Says | Means |
+|---|---|
+| now | read every time it is needed, so the next login, letter or tick uses it |
+| now (on the gate) | sent at once to the half that holds the sockets; the next connection uses it |
+| at the next @reload | read when the world starts. **Save and @reload** replaces the world straight away; nobody is disconnected |
+
+Only God can see the Server Settings icon — not even an admin, who may run every
+command there is — and only God is answered if the window is asked for anyway.
+Every change is written to the history log as an admin action, with the old and
+new value. **This includes the programs the server runs** (the picture describer,
+the file checker, the YouTube downloader, Doom): God's password is a key to
+running programs on the host machine, and should be kept like one.
+
+### What stays in `gom.toml`, and why
+
+Only what has to be known before there is a database to read: `server.bind`,
+`server.port`, `server.telnet_port` and `db.dir`. The window shows these too,
+greyed out.
+
+The first time a world starts without any settings of its own, it takes them
+from `gom.toml`, so a server that had been configured by file goes on behaving
+exactly as it did. From then on the database is what counts: a value in the
+file that disagrees is logged once, by name, as ignored. Settings travel with
+the database — a snapshot restored elsewhere brings them with it.
+
+### Settings that used to be fixed
+
+These were constants in the code and are settings now:
+
+| Setting | Default | |
+|---|---|---|
+| `login.max_attempts` | 5 | wrong passwords before a connection is closed |
+| `login.min_password` | 6 | shortest password for a new character, `@password`, or the web form |
+| `login.max_name` | 32 | longest name for a new character (64 at most) |
+| `login.max_guests` | 5 | guests at once; 0 turns guests off |
+| `login.history_lines` | 20 | logins listed on a character's own sheet |
+| `login.new_profile` | player | the profile new characters are given; must exist |
+| `login.remember_name_days` | 365 | how long the login page remembers the last name |
+| `speech.edit_window_secs` | 600 | how long something said may still be changed |
+| `mail.max_subject` / `max_body` / `max_recipients` | 200 / 20,000 / 100 | letter limits |
+| `history.keep_days` | 7 | days of speech, connections and admin actions kept |
+| `news.bell_items` | 50 | the most the bell's list shows |
+| `notes.max_line` / `max_note` | 500 / 64 KB | what other people may add to a note |
+| `script.top_speed` | 100 | statements a tick for a script of the best priority |
+| `script.max_output_lines` | 500 | lines an object's scripts may say before being stopped |
+| `script.max_size` | 256 KB | the largest script, or attribute saved from the web editor |
+| `media.quality` | 82 | JPEG quality uploaded pictures are stored at |
+| `server.max_banner` | 8 KB | the most of the master room's text used as the telnet login screen |
+| `terminal.history` / `max_waiting` | 50 / 10,000 | the split telnet screen's command recall and paused rows |
+| `db.keep_snapshots` | 0 | daily snapshots kept; 0 keeps them all |
+
+`db.keep_snapshots` is new. Winding the world back to a moment older than every
+snapshot kept still works — from the earliest one left, by undoing changes,
+since every change carries what it replaced — it just takes longer.
+
+Five script limits had been in `gom.toml` for a long time without anything
+reading them (`script.max_ops_per_tick`, `max_ops_per_process`,
+`max_recursion_depth`, `max_ops_per_statement`, `max_queue_per_object`); the
+scheduler used the same numbers written into its own code. They are obeyed now,
+and so are `world.icons_before_crowd`, `crowd_individual` and
+`crowd_thumbnails`, which the desktop had also been ignoring.
+`world.master_room` and `world.start_room` never did anything and are retired:
+still accepted in the file, and said to be ignored.
+
+## Keeping scanners out
+
+Anything listening on the open internet is probed for other people's holes:
+`/wp-login.php`, `/cgi-bin/luci`, `/.env`, command injections carrying
+`wget`. GOM serves none of that — its routes are a fixed list and its page is
+built in — so such a request is an attack by definition, and the address that
+sends one is banned on sight: a plain 404, the connection closed, and every
+connection after that refused before it costs anything, telnet included.
+
+It is all settings, in **Admin → Server Settings → Bans** (or `@config
+security`):
+
+| Setting | Default | |
+|---|---|---|
+| `security.bans` | on | the whole mechanism |
+| `security.ban_hours` | 24 | how long a ban lasts |
+| `security.ban_patterns` | `.php .asp .aspx .jsp .cgi cgi-bin wp-login wp-admin phpmyadmin .env .git wget boaform hnap1` | URL text that bans on sight |
+| `security.never_ban` | `127.0.0.1 ::1` | never banned, with `*` wildcards — `192.168.2.*` is a neighbourhood |
+| `security.learn` | on | store new probe shapes by itself |
+| `security.learn_after` | 3 | distinct addresses probing one new shape before it is stored |
+
+**The server also learns.** A URL nobody answered whose shape is probe-like —
+an extension GOM has no use for, a dotfile like `/.aws/credentials` — is
+tallied, and once `learn_after` different addresses have asked for the same
+shape, it joins `ban_patterns` by itself and the addresses that taught it are
+banned by it. Everyday shapes (`.pdf`, a typoed path) are never suspects, so
+three people following one dead link cannot teach the server anything.
+
+**Admin → Bans** (God only) is the window onto it: every banned address with
+how long it has left and the request that earned it, a checkmark on each row,
+and a **Pardon** button for the ones ticked in error — plus the shapes the
+learner is watching and a shortcut to the whitelist. It refreshes itself
+while open. `@bans` is the same thing at a terminal; `@bans pardon
+<address>` lifts one. Bans are kept in the
+database, so they survive restarts; every one is in the History window as an
+admin action, with the address readable only by those who may see addresses.
+
+Two deliberate choices worth knowing:
+- **The address is the socket's own**, never `X-Forwarded-For` — that header
+  is whatever the client typed, and believing it would let a scanner borrow
+  the whitelist's address or spend somebody else's. (It also means that
+  behind a reverse proxy every request looks like the proxy's address — keep
+  the proxy in `never_ban`, which the loopback default already does for a
+  proxy on the same machine.)
+- **Keep the loopback whitelisted.** It is the way back in if an admin ever
+  manages to ban their own address.
+
+Existing connections from a newly banned address are not cut — only new ones
+are refused. `@boot` handles whoever is already inside.
+
 ## Configuration
 
-`gom.toml`, all optional. The values most worth knowing:
+`gom.toml`, all optional — and, apart from `server.bind`, `server.port`,
+`server.telnet_port` and `db.dir`, only read once, to fill a new database's
+Server Settings (see above). The values most worth knowing:
 
 | Key | Default | |
 |---|---|---|
@@ -1220,6 +1994,16 @@ would be worse than none, because it would look ready.
 | `web.max_animation_bytes` | 8 MB | the most an animated GIF may weigh |
 | `web.animation_edge` | 480 | longest edge an animation is kept at |
 | `web.max_animation_frames` | 300 | the most frames an animation may have |
+| `download.command` | empty | yt-dlp, for copies of what YouTube will not play here; empty means off |
+| `download.keep` | audio | what a copy keeps, `audio` or `video`, unless a player says otherwise |
+| `download.max_height` | 720 | the tallest picture a video copy keeps |
+| `download.max_minutes` | 20 | the longest video worth copying |
+| `download.timeout_secs` | 600 | how long one copy may take before it is given up |
+| `web.session_ttl_secs` | 86,400 | how long a login lasts without being used |
+| `web.reconnect_grace_secs` | 120 | how long a page whose socket was lost is waited for |
+| `web.closed_grace_secs` | 15 | the same, for a page that closed its own socket (a tab closed, a reload) |
+| `web.keepalive_secs` | 20 | how often a page's socket is pinged |
+| `web.dead_after_secs` | 45 | silence after which a page's socket is taken to be dead |
 | `transfer.command` | empty | the virus checker; empty means files cannot be sent |
 | `transfer.max_bytes` | 64 MB | the most a file sent to somebody may weigh |
 | `transfer.expire_secs` | 86,400 | how long an offer, or an accepted file, is kept |
@@ -1256,6 +2040,10 @@ assembled program, not about any function in it.
 | `sandbox` | the outbound allowlist, and the absence of any way to touch the machine |
 | `restart` | `@reload` loads a new binary and nobody is disconnected |
 | `login` | the front door: the backdrop, a guest, and a character made from the page |
+| `settings` | `@config` through the real binary: a change, a refusal, `@reload`, and an admin turned away |
+| `radio` | a room hears its relayed station, and a leaver does not |
+| `visual` | the split telnet screen: negotiation, a resize, keys one at a time, More and Tab, and turning it off |
+| `bans` | a probe is banned over real sockets, pardoned over telnet, and the whitelist holds |
 
 `desktop` also covers the whole picture story end to end: a real upload over
 HTTP, a stranger being served the blur while an administrator is served the
@@ -1373,6 +2161,33 @@ cost is that somebody at a raw telnet prompt sees nothing until they press a
 key. `server.greet_silent_telnet = true` puts the old behaviour back for a
 server that serves no browsers, where there is no HTTP to be incompatible
 with.
+
+For a player whose client cannot press a key first, there is a second port
+that greets at once:
+
+```toml
+[server]
+telnet_port = 4202
+```
+
+Nothing arrives there but straight telnet — no TLS, no HTTP, nothing to tell
+apart — so every connection is a person and is sent the login screen the moment
+it opens. It is off unless set, and it is the exception rather than the way in:
+the main port still takes telnet exactly as before, Enter and all. A MUD client
+connecting with TLS needs neither, since its handshake already says it is not a
+browser and it is greeted on the main port without a keypress. Opening or
+closing the second port takes a full restart; `@reload` keeps whatever is open.
+
+Before this was added, waiting longer before greeting was measured, in headless
+Chrome 154 and Firefox 156 (October 2026). Neither failed a login, with a two
+second wait or with 250 ms — but neither reproduced the original failure either,
+so the measurement could not say the wait was safe, and the main port still does
+not speak first. A banner sent ahead of a reply was measured too, and is not
+survivable whatever it says: Chrome refuses a reply with more than four stray
+bytes in front of it (`ERR_INVALID_HTTP_RESPONSE`), and Firefox shows the whole
+reply as text from even three — an HTML comment around the banner included,
+because the bytes are in front of the HTTP status line and no HTML parser ever
+sees them.
 
 ## Sessions, and the two schemes
 
@@ -1718,6 +2533,23 @@ The keys that edit text keep first claim on themselves. `End` means the end of
 the line you are typing, and only means the end of the log once there is no
 line left to go to the end of — the same bargain the arrow keys already make
 with the command history.
+
+The typing box also answers to a shell's control keys. These are fixed rather
+than bound:
+
+| | |
+|---|---|
+| `Ctrl+P` | the command before this one, from anywhere in the box |
+| `Ctrl+N` | the command after it |
+| `Ctrl+U` | take away everything before the cursor (`Ctrl+Z` puts it back) |
+
+Walking back keeps the line you were writing, and walking forward past the
+newest command brings it back. In the typing box these keys no longer print
+the page or show its source. Chrome keeps `Ctrl+N` for itself in an ordinary
+tab, where it opens a new window and the page never sees it. It does reach the
+page in an app window: started with `google-chrome --app=<address>`, or a
+shortcut made from Chrome's menu with *Open as window* ticked. In a tab,
+`ArrowDown` goes forward instead.
 
 ## Tidying up after a destroyed room
 

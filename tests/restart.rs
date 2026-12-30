@@ -113,6 +113,87 @@ fn a_restart_keeps_the_connection_it_was_asked_on() {
     server.stop();
 }
 
+/// `kill -<signal> <pid>`, from the test.
+fn signal(pid: u32, which: &str) {
+    let status = std::process::Command::new("kill")
+        .args([which, &pid.to_string()])
+        .status()
+        .expect("running kill");
+    assert!(status.success(), "kill {which} {pid} failed");
+}
+
+/// The world's process id: the gate's one child called gom.
+fn world_pid(server: &Server) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let listed = std::process::Command::new("pgrep")
+            .args(["-P", &server.pid().to_string()])
+            .output()
+            .expect("running pgrep");
+        if let Some(pid) = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .find_map(|l| l.trim().parse::<u32>().ok())
+        {
+            return pid;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    panic!("the gate has no world process");
+}
+
+#[test]
+fn a_hangup_to_the_gate_replaces_the_world_without_dropping_anybody() {
+    // `kill -HUP` is `@reload` from outside: the same socket is still God's
+    // afterwards, and the world on the other end is a new process.
+    let server = Server::start("hangup-gate");
+    let mut god = server.as_god();
+    god.send("@dig Vault = north");
+    says(&god.send("look"), "Limbo");
+
+    signal(server.pid(), "-HUP");
+    assert!(
+        server.wait_for_log("asked the world to replace itself", Duration::from_secs(20)),
+        "the gate did not pass the signal on:\n{}",
+        server.log()
+    );
+    let back = wait_for_world(&server, &mut god, "Limbo");
+    assert!(back.contains("Limbo"), "{back}");
+    assert!(
+        server.log().contains("re-read the certificate on SIGHUP")
+            || server.log().contains("could not re-read the certificate"),
+        "the certificate was not looked at:\n{}",
+        server.log()
+    );
+    let who = god.send_slow("who");
+    assert!(who.contains("God"), "the connection lost its character:\n{who}");
+    says(&god.send_slow("north"), "Vault");
+    server.stop();
+}
+
+#[test]
+fn a_hangup_to_the_world_itself_is_a_reload_and_not_a_death() {
+    // `pkill -HUP gom` reaches the world as well as the gate. Without a
+    // handler the default action would end the world mid-journal and the gate
+    // would count a crash; with one it is the same orderly replacement.
+    let server = Server::start("hangup-world");
+    let mut god = server.as_god();
+    god.send("@dig Vault = north");
+    let world = world_pid(&server);
+    assert_ne!(world, server.pid());
+
+    signal(world, "-HUP");
+    let back = wait_for_world(&server, &mut god, "Limbo");
+    assert!(back.contains("Limbo"), "{back}");
+    assert!(
+        !server.log().contains("the world stopped unexpectedly"),
+        "the signal was taken for a crash:\n{}",
+        server.log()
+    );
+    assert_ne!(world_pid(&server), world, "the same world is still running");
+    says(&god.send_slow("north"), "Vault");
+    server.stop();
+}
+
 #[test]
 fn a_browser_cookie_outlives_the_world() {
     // Sessions were only ever kept in memory. Had they stayed in the world,

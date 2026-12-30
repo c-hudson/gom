@@ -123,6 +123,8 @@ pub struct Options {
     /// More configuration, appended as written. For sections the harness
     /// has no opinion about, like `[transfer]`.
     pub extra_config: String,
+    /// Open the telnet-only port as well, on any free port.
+    pub telnet_port: bool,
 }
 
 impl Default for Options {
@@ -132,6 +134,7 @@ impl Default for Options {
             journal_flush_secs: 2,
             data_dir: None,
             extra_config: String::new(),
+            telnet_port: false,
         }
     }
 }
@@ -150,6 +153,11 @@ impl Server {
         Self::start_with(label, Options::default())
     }
 
+    /// The gate's process id — the one an operator would signal.
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
+
     pub fn start_with(label: &str, options: Options) -> Self {
         let (data_dir, scratch) = match options.data_dir {
             Some(dir) => (dir, None),
@@ -162,7 +170,6 @@ impl Server {
 
         // 0 means "any free port"; the server says which it got.
         let port = 0;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let config = data_dir.join("gom.toml");
         fs::write(
             &config,
@@ -172,6 +179,7 @@ impl Server {
                  port = {port}\n\
                  name = \"Test GOM\"\n\
                  protocol_detect_ms = 120\n\
+                 {telnet_port}\
                  [tls]\n\
                  enabled = {tls}\n\
                  cert = \"{dir}/cert.pem\"\n\
@@ -181,14 +189,13 @@ impl Server {
                  dir = \"{dir}\"\n\
                  journal_flush_secs = {flush}\n\
                  [web]\n\
-                 root = \"{web}\"\n\
                  {extra}",
                 port = port,
                 tls = options.tls,
                 dir = data_dir.display(),
                 flush = options.journal_flush_secs,
-                web = root.join("web").display(),
                 extra = options.extra_config,
+                telnet_port = if options.telnet_port { "telnet_port = 0\n" } else { "" },
             ),
         )
         .expect("writing the test configuration");
@@ -203,7 +210,9 @@ impl Server {
         command
             .arg("-c")
             .arg(&config)
-            .current_dir(root)
+            // Started in its own data directory, with no `web` folder anywhere
+            // near it: the page is built in, and every test here proves it.
+            .current_dir(&data_dir)
             .env("GOM_GOD_PASSWORD", GOD_PASSWORD)
             .env("RUST_LOG", "info")
             .stdin(Stdio::null())
@@ -274,6 +283,19 @@ impl Server {
 
     pub fn telnet(&self) -> Telnet {
         Telnet::connect(self.port)
+    }
+
+    /// The telnet-only port, for a server started with one.
+    pub fn telnet_port(&self) -> u16 {
+        let plain = without_colour(&fs::read_to_string(&self.log).unwrap_or_default());
+        plain
+            .lines()
+            .find(|line| line.contains("telnet-only port open"))
+            .and_then(|line| line.split("addr=").nth(1))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|addr| addr.rsplit(':').next())
+            .and_then(|port| port.parse().ok())
+            .expect("the server never said which telnet-only port it opened")
     }
 
     /// A logged-in session, which is what most tests actually want.
@@ -375,7 +397,13 @@ impl Telnet {
     }
 
     pub fn read_for(&mut self, patience: Duration) -> String {
-        let mut text = String::new();
+        String::from_utf8_lossy(&self.read_bytes_for(patience)).into_owned()
+    }
+
+    /// What the server sent, as bytes: telnet negotiation is not text, and
+    /// reading it as text turns it into replacement characters.
+    pub fn read_bytes_for(&mut self, patience: Duration) -> Vec<u8> {
+        let mut text = Vec::new();
         let mut buffer = [0u8; 8192];
         let deadline = Instant::now() + patience;
         let mut quiet_since = Instant::now();
@@ -383,7 +411,7 @@ impl Telnet {
             match self.stream.read(&mut buffer) {
                 Ok(0) => break, // the far end closed
                 Ok(n) => {
-                    text.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                    text.extend_from_slice(&buffer[..n]);
                     quiet_since = Instant::now();
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
@@ -414,6 +442,14 @@ impl Telnet {
     pub fn send(&mut self, line: &str) -> String {
         self.send_only(line);
         self.read()
+    }
+
+    /// Bytes exactly as given: keys pressed one at a time, or telnet
+    /// negotiation, rather than a line.
+    pub fn send_bytes(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.stream.write_all(bytes).expect("writing to the server");
+        self.stream.flush().expect("flushing");
+        self.read_bytes_for(Duration::from_millis(1500))
     }
 
     pub fn send_only(&mut self, line: &str) {

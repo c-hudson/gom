@@ -140,6 +140,22 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_unglobal,
     },
     Command {
+        name: "@config",
+        aliases: &[],
+        help: "@config — the server's settings. @config <section> to list one; \
+               @config <key>=<value> to change one. God only. The same settings \
+               as Admin → Server Settings.",
+        handler: cmd_config,
+    },
+    Command {
+        name: "@bans",
+        aliases: &[],
+        help: "@bans — addresses banned for probing, and the shapes being \
+               watched. @bans pardon <address> lifts one. God only. The \
+               whitelist and ban length are in Admin → Server Settings.",
+        handler: cmd_bans,
+    },
+    Command {
         name: "@netallow",
         aliases: &[],
         help: "@netallow <profile>=<host> [host…] — where scripts may connect. \
@@ -147,6 +163,38 @@ pub static COMMANDS: &[Command] = &[
         handler: cmd_netallow,
     },
 ];
+
+/// `@config`: answered by the hub, which holds the settings.
+fn cmd_config(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    let args = args.trim();
+    ctx.config_wanted = Some(match args.split_once('=') {
+        Some((key, value)) => {
+            crate::cmd::ConfigAsk::Set(key.trim().to_lowercase(), value.trim().to_string())
+        }
+        None if args.is_empty() => crate::cmd::ConfigAsk::List(None),
+        None => crate::cmd::ConfigAsk::List(Some(args.to_string())),
+    });
+    Ok(())
+}
+
+/// `@bans`: answered by the hub, which holds the table.
+fn cmd_bans(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
+    only_god(ctx)?;
+    let args = args.trim();
+    ctx.bans_wanted = Some(match args.split_once(char::is_whitespace) {
+        Some((word, address)) if word.eq_ignore_ascii_case("pardon") => {
+            crate::cmd::BansAsk::Pardon(address.trim().to_string())
+        }
+        None if args.is_empty() => crate::cmd::BansAsk::List,
+        _ => {
+            return Err(fail(
+                "@bans lists them; @bans pardon <address> lifts one.",
+            ));
+        }
+    });
+    Ok(())
+}
 
 /// Refuse anyone but God.
 fn only_god(ctx: &Ctx<'_>) -> Result<(), CmdError> {
@@ -486,6 +534,7 @@ fn cmd_password(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let actor = ctx.actor;
     crate::db::password::verify(ctx.world, actor, old)
         .map_err(|_| fail("That is not your current password."))?;
+    crate::db::password::long_enough(new, ctx.password_min).map_err(|e| fail(e.to_string()))?;
     crate::db::password::set_password(ctx.world, actor, new)
         .map_err(|e| fail(e.to_string()))?;
 
@@ -745,7 +794,7 @@ fn cmd_reload(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     // way round rather than refusing the whole command: somebody whose build
     // is broken and whose certificate has expired needs the half that works,
     // and telling them to go and find `SIGHUP` would be a poor answer.
-    if let Err(why) = check_replacement() {
+    if let Err(why) = crate::exe::check_replacement() {
         ctx.reply(format!(
             "Not replacing the world: {why} The one you have is still running."
         ));
@@ -794,51 +843,6 @@ fn cmd_reload(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     ctx.reply("Saving. You will be told when the new world is up.");
     ctx.restart = true;
     Ok(())
-}
-
-/// Run the binary that would replace this world, and see whether it starts.
-fn check_replacement() -> Result<(), String> {
-    // The path taken at startup, not `current_exe`. Rebuilding is the whole
-    // reason anybody types `@reload`, and a rebuild unlinks the running
-    // binary — after which `current_exe` names a file that no longer exists
-    // and this check refuses every restart, which is the one moment it must
-    // not.
-    let binary = crate::exe::path();
-    let output = std::process::Command::new(&binary)
-        .arg("--check")
-        .arg("--config")
-        .arg(crate::config::path())
-        .output()
-        .map_err(|e| format!("{} would not run ({e}).", binary.display()))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    // The reason, not merely the fact. An operator who has just deployed
-    // something broken wants to know what is wrong with it.
-    let said = String::from_utf8_lossy(&output.stderr);
-    // All of it to the log. A parse error is five lines with a caret under the
-    // offending column, which is exactly what somebody fixing it wants and is
-    // not what a line of MUD output can carry.
-    tracing::error!(binary = %binary.display(), "{}", said.trim());
-    Err(format!("{} says: {}.", binary.display(), why_it_failed(&said)))
-}
-
-/// The one line of a failed `--check` worth putting in front of a person.
-///
-/// The *first* line that says anything, not the last. A configuration error
-/// leads with the file and the position and then draws a caret under the
-/// column, so the last line is the fragment without the context — and, because
-/// the output ends with a blank line, `lines().last()` was the blank one.
-/// Somebody whose deploy was broken was told `says: .` and nothing else.
-fn why_it_failed(stderr: &str) -> String {
-    let line = stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("it would not start");
-    // The binary is already named by the caller, and it names itself again at
-    // the front of everything it prints.
-    line.strip_prefix("gom: ").unwrap_or(line).to_string()
 }
 
 fn cmd_find(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
@@ -1004,6 +1008,10 @@ fn cmd_reject(ctx: &mut Ctx<'_>, args: &str) -> CmdResult {
     let id = picture_named(ctx, args, "@reject")?;
     let name = ctx.world.expect(id)?.name.clone();
     let removed = crate::net::pictures::remove(ctx.world, id).map_err(fail)?;
+    // One shown to a room is nothing but its picture, so it goes altogether.
+    if crate::net::shared::is_shared(ctx.world, id) {
+        crate::net::shared::expire(ctx.world, id);
+    }
     ctx.reply(format!(
         "{name}'s picture is gone{}.",
         if removed == 0 {
@@ -1158,7 +1166,7 @@ mod tests {
         // line after it, so the *last* line was the blank one; and the last
         // line would have been the wrong one to pick anyway, because the
         // context — which file, which line, which column — is at the front.
-        let said = why_it_failed(
+        let said = crate::exe::why_it_failed(
             "gom: parsing config file /srv/gom.toml: TOML parse error at line 1, column 6\n               |\n1 | this is not toml\n  |      ^\nkey with no value, expected `=`\n\n",
         );
         assert!(said.contains("/srv/gom.toml"), "no file named: {said}");
@@ -1171,8 +1179,8 @@ mod tests {
     fn a_deploy_that_fails_silently_still_says_something() {
         // Nothing on stderr at all — a binary that exits non-zero without a
         // word. There is still a sentence to finish.
-        assert_eq!(why_it_failed(""), "it would not start");
-        assert_eq!(why_it_failed("\n  \n\n"), "it would not start");
+        assert_eq!(crate::exe::why_it_failed(""), "it would not start");
+        assert_eq!(crate::exe::why_it_failed("\n  \n\n"), "it would not start");
     }
 
     fn scene() -> (World, Presence, Dbref) {

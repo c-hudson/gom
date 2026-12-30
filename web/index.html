@@ -2,7 +2,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GOM</title>
-<link rel="stylesheet" href="/desktop.css">
+<!-- Which version of each file this page is, filled in by the server as it
+     sends the page: its own, and the desktop's, which the shell imports by
+     it. The stylesheet and the shell are asked for by version too, so a new
+     server is a new address for each of them and nothing a browser kept from
+     before can stand in for it. -->
+<meta name="gom-page" content="__GOM_TAG__">
+<meta name="gom-app" content="__GOM_TAG_APP__">
+<link rel="stylesheet" href="/desktop.css?v=__GOM_TAG_CSS__">
 
 <!-- Shown until the desktop has something to draw, and then taken away.
      Inline rather than in the stylesheet, so it is on screen while the
@@ -102,6 +109,12 @@
        arrangement every chat window has, and the opposite of what a textarea
        does left alone. -->
   <form id="inputbar" autocomplete="off">
+    <!-- What the next line answers, while a reply has been chosen. -->
+    <div id="replying" hidden>
+      <span id="replying-to"></span>
+      <button id="replying-drop" type="button" title="Stop replying"
+              aria-label="Stop replying">×</button>
+    </div>
     <!-- No placeholder. It is the one box on the screen and the cursor is
          already in it, so the grey text was telling somebody what they were
          already doing — and it sat under the caret for as long as they had not
@@ -194,4 +207,4 @@
      connection — the same bargain the gate and the world already have. A
      module, because that is what `import` needs, and deferred by nature, so
      the elements above are all there by the time it runs. -->
-<script type="module" src="/shell.js"></script>
+<script type="module" src="/shell.js?v=__GOM_TAG_SHELL__"></script>

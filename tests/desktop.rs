@@ -24,20 +24,35 @@ struct Socket {
     stream: TcpStream,
     /// Bytes read past the end of the handshake, which are already frames.
     spare: Vec<u8>,
+    /// The token that gets this page its connection back, once given one.
+    token: Option<String>,
+    /// How many frames from the world it has had, counted as the page counts
+    /// them.
+    seen: u64,
 }
 
 impl Socket {
     /// Log in the way the login page does, then upgrade with the cookie it set.
     fn open(server: &Server, name: &str, password: &str) -> Self {
-        let cookie = log_in(server, name, password);
+        Socket::open_at(server, name, password, "/ws")
+    }
 
+    /// The same, asking at a particular address — to have a connection back.
+    fn open_at(server: &Server, name: &str, password: &str, path: &str) -> Self {
+        let cookie = log_in(server, name, password);
+        Socket::on_cookie(server, &cookie, path)
+    }
+
+    /// Upgrade a WebSocket on a cookie already in hand — for a test that has to
+    /// keep the cookie to see what a logout does to it.
+    fn on_cookie(server: &Server, cookie: &str, path: &str) -> Self {
         let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connecting");
         stream
             .set_read_timeout(Some(Duration::from_millis(300)))
             .expect("setting a read timeout");
         write!(
             stream,
-            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
              Sec-WebSocket-Key: {WS_KEY}\r\nCookie: {cookie}\r\n\r\n"
         )
@@ -69,7 +84,23 @@ impl Socket {
         Self {
             stream,
             spare: Vec::new(),
+            token: None,
+            seen: 0,
         }
+    }
+
+    /// Where to ask for this page's connection back.
+    fn back_at(&self) -> String {
+        format!(
+            "/ws?resume={}&seen={}",
+            self.token.as_deref().expect("never given a token"),
+            self.seen
+        )
+    }
+
+    /// Lose the socket the way a network loses one: no goodbye.
+    fn cut(self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
     fn fill(&mut self, wanted: usize, deadline: Instant) -> bool {
@@ -124,11 +155,25 @@ impl Socket {
             match opcode {
                 1 => {
                     if let Ok(value) = serde_json::from_slice::<Value>(&payload) {
+                        // Counted as the page counts: everything but what the
+                        // gate says about the socket itself.
+                        match value["type"].as_str() {
+                            Some("session") => {
+                                self.token = value["resume"].as_str().map(str::to_string);
+                                self.seen = 0;
+                            }
+                            Some("resumed") => self.seen = value["seen"].as_u64().unwrap_or(0),
+                            Some("pong") | Some("doom_sound") => {}
+                            _ => self.seen += 1,
+                        }
                         return Some(value);
                     }
                 }
                 8 => return None, // closed
-                _ => continue,    // ping, pong, binary: not the desktop's business
+                // Answered, as every browser answers one by itself: a socket
+                // that never did would be taken for a dead one.
+                9 => self.send_frame(0x8a, &payload),
+                _ => continue, // pong, binary: not the desktop's business
             }
         }
     }
@@ -172,8 +217,12 @@ impl Socket {
     /// Send any message the page could send.
     fn send_raw(&mut self, message: serde_json::Value) {
         let body = message.to_string();
-        let payload = body.as_bytes();
-        let mut frame = vec![0x81u8];
+        self.send_frame(0x81, body.as_bytes());
+    }
+
+    /// One masked frame, as a client must send it.
+    fn send_frame(&mut self, first: u8, payload: &[u8]) {
+        let mut frame = vec![first];
         // A client frame must be masked, so the mask is not optional even here.
         let mask = [0x37u8, 0xfa, 0x21, 0x3d];
         if payload.len() < 126 {
@@ -186,6 +235,25 @@ impl Socket {
         frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
         self.stream.write_all(&frame).expect("sending a frame");
         self.stream.flush().expect("flushing");
+    }
+}
+
+/// Close the socket the way a tab closing or a page reloading does: a close
+/// frame saying "going away".
+impl Socket {
+    fn going_away(mut self) {
+        // 1001, masked like every frame a client sends.
+        self.send_frame(0x88, &1001u16.to_be_bytes());
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Read until nothing more arrives for a moment, so the count is current.
+    fn settle(&mut self) -> Vec<Value> {
+        let mut had = Vec::new();
+        while let Some(frame) = self.next(Duration::from_millis(700)) {
+            had.push(frame);
+        }
+        had
     }
 }
 
@@ -321,6 +389,28 @@ fn a_browser_gets_a_desktop_and_can_drive_it() {
         exits.iter().any(|e| e["dir"] == "south"),
         "the way back was not offered as a direction: {arrived}"
     );
+}
+
+#[test]
+fn the_desktop_and_the_way_in_are_never_framed_and_frame_only_https() {
+    let server = Server::start("sealed");
+    let cookie = log_in(&server, "God", harness::GOD_PASSWORD);
+    // The desktop, and the login page somebody without a cookie is given.
+    for who in [cookie.as_str(), ""] {
+        let (status, head, _) = get(&server, who, "/");
+        assert!(status.contains("200"), "{status}");
+        let head = head.to_lowercase();
+        assert!(head.contains("x-frame-options: deny"), "{head}");
+        assert!(
+            head.contains("content-security-policy: frame-ancestors 'none'; frame-src https:; object-src 'none'"),
+            "{head}"
+        );
+    }
+    // What a page loads is not framed by being loaded.
+    let (status, head, _) = get(&server, &cookie, "/assets/icons/whiteboard.svg");
+    assert!(status.contains("200"), "{status}");
+    assert!(!head.to_lowercase().contains("x-frame-options"), "{head}");
+    server.stop();
 }
 
 #[test]
@@ -980,25 +1070,27 @@ fn fetch_with_cookie(server: &Server, cookie: &str, path: &str) -> String {
 }
 
 #[test]
-fn the_logout_shortcut_ends_the_session_rather_than_only_the_socket() {
-    // Closing the socket is not logging out. The cookie is what gets a browser
-    // a socket, and a page whose socket closes asks for another one at once —
-    // so a logout that left the cookie alone would put somebody straight back
-    // on the desktop they had just left.
+fn the_logout_shortcut_ends_the_window_that_pressed_it_and_no_other() {
+    // Closing the socket is not logging out: the cookie is what gets a browser
+    // a socket, and a page whose socket closes asks for another one at once, so
+    // a logout that left the cookie alone would put somebody straight back on
+    // the desktop they had just left. But it is *this* window the person is
+    // finished with, not every window they have open — pressing Logout in one
+    // tab used to log them out of all of them, which is the thing being fixed.
     let server = Server::start("logout");
 
     let mut ada = server.telnet();
     ada.banner();
     ada.send_slow("create Ada swordfish99");
 
-    // A second browser, logged in before any of this. It is here to show that
-    // logging out ends every session the character has and not just the one
-    // that pressed the button.
+    // Two browsers for the one character. One presses Logout; the other is
+    // here to show it is left alone.
+    let acting = log_in(&server, "Ada", "swordfish99");
     let other = log_in(&server, "Ada", "swordfish99");
-    let before = fetch_with_cookie(&server, &other, "/");
-    assert!(before.contains("200"), "the cookie was not good to begin with");
+    assert!(fetch_with_cookie(&server, &acting, "/").contains("200"), "the acting cookie was not good to begin with");
+    assert!(fetch_with_cookie(&server, &other, "/").contains("200"), "the other cookie was not good to begin with");
 
-    let mut desktop = Socket::open(&server, "Ada", "swordfish99");
+    let mut desktop = Socket::on_cookie(&server, &acting, "/ws");
     desktop.next_of("room", Duration::from_secs(10));
 
     // Everybody has a Logout, which is the point of it: a way out only some
@@ -1025,13 +1117,21 @@ fn the_logout_shortcut_ends_the_session_rather_than_only_the_socket() {
     }
     assert!(said_goodbye, "the page was never told it was being logged out");
 
-    // And the other browser's cookie is dead too, so a reload lands on the
-    // login page rather than back on the desktop.
-    let after = fetch_with_cookie(&server, &other, "/");
+    // This window's cookie is dead — a reload lands on the login page rather
+    // than back on the desktop.
+    let after = fetch_with_cookie(&server, &acting, "/");
     assert!(
         after.contains("action=\"/login\""),
-        "the session outlived the logout:\n{}",
+        "the window that pressed Logout kept its session:\n{}",
         after.lines().take(20).collect::<Vec<_>>().join("\n")
+    );
+
+    // The other window is untouched: its cookie still gets it the desktop.
+    let elsewhere = fetch_with_cookie(&server, &other, "/");
+    assert!(
+        elsewhere.contains("200") && !elsewhere.contains("action=\"/login\""),
+        "a logout in one window logged the other out too:\n{}",
+        elsewhere.lines().take(20).collect::<Vec<_>>().join("\n")
     );
 
     server.stop();
@@ -1706,6 +1806,290 @@ fn with_nothing_to_check_files_nothing_can_be_sent() {
         body["error"].as_str().unwrap_or_default().contains("not switched on"),
         "{body}"
     );
+    server.stop();
+}
+
+/// A stand-in for yt-dlp.
+///
+/// Writes a few bytes that begin the way an M4A begins wherever `-o` said, and
+/// prints a title and then the path, which is what the real one does when
+/// asked for `--print "%(title)s" --print after_move:filepath`. One video id
+/// is refused the way YouTube refuses a server it takes for a robot.
+fn fake_downloader(server_dir: &std::path::Path) -> String {
+    let script = server_dir.join("fake-yt-dlp");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         out=''; url=''\n\
+         while [ $# -gt 0 ]; do\n\
+           case \"$1\" in\n\
+             -o) out=\"$2\"; shift 2 ;;\n\
+             --) url=\"$2\"; shift 2 ;;\n\
+             *) shift ;;\n\
+           esac\n\
+         done\n\
+         case \"$url\" in\n\
+           *v=REFUSEDxxxx) echo \"ERROR: [youtube] REFUSEDxxxx: Sign in to confirm you're not a bot\" >&2; exit 1 ;;\n\
+         esac\n\
+         file=$(printf '%s' \"$out\" | sed 's/%(ext)s/m4a/')\n\
+         printf '\\000\\000\\000\\030ftypM4A \\000\\000\\000\\000GOM-TEST-COPY' > \"$file\"\n\
+         echo 'A Song Called Test'\n\
+         echo \"$file\"\n",
+    )
+    .expect("writing the fake downloader");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("making the fake downloader runnable");
+    }
+    format!("[download]\ncommand = \"{}\"\n", script.display())
+}
+
+/// The next `download` event that has got as far as `state`.
+fn download_in(socket: &mut Socket, state: &str, patience: Duration) -> Value {
+    let deadline = Instant::now() + patience;
+    while Instant::now() < deadline {
+        let event = socket.next_of("download", deadline.saturating_duration_since(Instant::now()));
+        if event["state"] == state {
+            return event;
+        }
+    }
+    panic!("no download reached {state:?}");
+}
+
+#[test]
+fn a_copy_of_a_youtube_video_becomes_a_track_waiting_for_approval() {
+    let scratch = harness::Scratch::new("download");
+    let server = Server::start_with(
+        "download",
+        harness::Options {
+            data_dir: Some(scratch.path.clone()),
+            extra_config: fake_downloader(&scratch.path),
+            ..harness::Options::default()
+        },
+    );
+    let mut telnet = server.telnet();
+    telnet.banner();
+    telnet.send_slow("create Ada swordfish99");
+    let mut ada = Socket::open(&server, "Ada", "swordfish99");
+    let hello = ada.next_of("hello", Duration::from_secs(10));
+    assert_eq!(hello["download"]["enabled"], true, "the page was not told: {hello}");
+
+    ada.command("@create Jukebox");
+    ada.command("@set Jukebox/VIEW=media");
+    ada.command("drop Jukebox");
+    // The link as it is pasted from YouTube, with a playlist on the end.
+    ada.command("@download Jukebox=https://www.youtube.com/watch?v=GWOIDN-akrY&list=RDGWOIDN-akrY");
+    let going = download_in(&mut ada, "going", Duration::from_secs(10));
+    assert_eq!(going["video"], "GWOIDN-akrY", "{going}");
+    let jukebox = going["dbref"].as_i64().expect("which player it is for");
+    let kept = download_in(&mut ada, "kept", Duration::from_secs(30));
+    assert!(
+        kept["text"].as_str().unwrap_or_default().contains("\"A Song Called Test\" is in Jukebox, waiting to be approved."),
+        "{kept}\n{}",
+        server.log()
+    );
+
+    // Opening the window: Ada may add to it, and the copy is in the list,
+    // named, waiting, and marked with what it is a copy of.
+    ada.send_raw(serde_json::json!({ "type": "sound", "dbref": jukebox, "action": "ask" }));
+    let rights = ada.next_of("sound_rights", Duration::from_secs(10));
+    assert_eq!(rights["may_add"], true, "{rights}");
+    let shown = ada.next_of("sound", Duration::from_secs(10));
+    let tracks = shown["tracks"].as_array().expect("no tracks");
+    let copy = tracks
+        .iter()
+        .find(|t| t["from"] == "GWOIDN-akrY")
+        .unwrap_or_else(|| panic!("the copy is not in the list: {shown}"));
+    assert_eq!(copy["name"], "A Song Called Test");
+    assert_eq!(copy["waiting"], true);
+
+    // And a moderator hears it as what it is.
+    let track = copy["dbref"].as_i64().expect("the copy has no number");
+    let god_cookie = log_in(&server, "God", harness::GOD_PASSWORD);
+    let (status, head, bytes) = get(&server, &god_cookie, &format!("/sound/{track}?review=1"));
+    assert!(status.contains("200"), "{status}\n{head}");
+    assert!(head.to_lowercase().contains("content-type: audio/mp4"), "{head}");
+    assert!(bytes.ends_with(b"GOM-TEST-COPY"), "{bytes:?}");
+
+    // A refusal from YouTube comes back as the reason, to the window.
+    ada.command("@download Jukebox=https://youtu.be/REFUSEDxxxx");
+    let failed = download_in(&mut ada, "failed", Duration::from_secs(30));
+    assert!(
+        failed["text"].as_str().unwrap_or_default().contains("Sign in to confirm you're not a bot"),
+        "{failed}"
+    );
+    server.stop();
+}
+
+#[test]
+fn with_nothing_to_download_with_no_copy_is_offered() {
+    let server = Server::start("download-off");
+    let mut god = Socket::open(&server, "God", harness::GOD_PASSWORD);
+    let hello = god.next_of("hello", Duration::from_secs(10));
+    assert_eq!(hello["download"]["enabled"], false, "{hello}");
+    server.stop();
+}
+
+/// A server that waits for lost pages for a set while.
+///
+/// Silence is given a generous limit: these sockets answer a ping only when
+/// the test reads them, which a browser does not wait to do, and a test busy
+/// with one page must not have the other taken for dead meanwhile.
+fn server_that_waits(label: &str, grace: u64, closed: u64) -> Server {
+    server_that_waits_and_listens(label, grace, closed, 30)
+}
+
+/// The same, taking a socket for dead after `dead_after` seconds of silence.
+fn server_that_waits_and_listens(label: &str, grace: u64, closed: u64, dead_after: u64) -> Server {
+    Server::start_with(
+        label,
+        harness::Options {
+            extra_config: format!(
+                "reconnect_grace_secs = {grace}\nclosed_grace_secs = {closed}\n\
+                 keepalive_secs = 1\ndead_after_secs = {dead_after}\n"
+            ),
+            ..harness::Options::default()
+        },
+    )
+}
+
+/// Ada, made at a terminal that she then leaves, and God, each with a desktop
+/// open in Limbo.
+fn ada_and_god(server: &Server) -> (Socket, Socket) {
+    let mut telnet = server.telnet();
+    telnet.banner();
+    telnet.send_slow("create Ada swordfish99");
+    telnet.send_slow("quit");
+    let mut god = Socket::open(server, "God", harness::GOD_PASSWORD);
+    god.next_of("hello", Duration::from_secs(10));
+    let mut ada = Socket::open(server, "Ada", "swordfish99");
+    ada.next_of("hello", Duration::from_secs(10));
+    ada.settle();
+    god.settle();
+    (ada, god)
+}
+
+/// Every line a desktop is sent in its text window over a while.
+fn lines_over(socket: &mut Socket, how_long: Duration) -> Vec<String> {
+    let deadline = Instant::now() + how_long;
+    let mut lines = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(frame) = socket.next(Duration::from_millis(300))
+            && frame["type"] == "text"
+        {
+            lines.push(frame["text"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    lines
+}
+
+#[test]
+fn a_page_that_loses_its_socket_has_its_connection_and_what_it_missed_given_back() {
+    let server = server_that_waits("resume-back", 30, 15);
+    let (ada, mut god) = ada_and_god(&server);
+    let back = ada.back_at();
+    ada.cut();
+    std::thread::sleep(Duration::from_millis(400));
+    god.command("say Where did Ada go?");
+    god.settle();
+
+    // Back, with the token: her own connection, and what she missed.
+    let mut ada = Socket::open_at(&server, "Ada", "swordfish99", &back);
+    let resumed = ada.next_of("resumed", Duration::from_secs(10));
+    assert_eq!(resumed["gap"], false, "{resumed}");
+    let missed = lines_over(&mut ada, Duration::from_secs(2));
+    assert!(
+        missed.iter().any(|l| l.contains("Where did Ada go?")),
+        "what was said while she was away was lost: {missed:?}\n{}",
+        server.log()
+    );
+
+    // Nobody was told she had gone or come back.
+    god.command("say Still here?");
+    let heard = lines_over(&mut god, Duration::from_secs(2));
+    assert!(heard.iter().any(|l| l.contains("Still here?")), "{heard:?}");
+    assert!(!heard.iter().any(|l| l.contains("Ada has")), "{heard:?}");
+    assert!(server.log().contains("browser resumed"), "{}", server.log());
+    server.stop();
+}
+
+#[test]
+fn a_page_that_does_not_come_back_is_said_to_have_gone_once_the_wait_is_over() {
+    let server = server_that_waits("resume-gone", 2, 1);
+    let (ada, mut god) = ada_and_god(&server);
+    ada.cut();
+    let heard = lines_over(&mut god, Duration::from_secs(6));
+    assert!(
+        heard.iter().any(|l| l.contains("Ada has disconnected.")),
+        "a page that never came back was never said to have gone: {heard:?}\n{}",
+        server.log()
+    );
+    server.stop();
+}
+
+#[test]
+fn a_reloaded_page_has_its_chat_back_and_nobody_hears_a_thing() {
+    let server = server_that_waits("resume-reload", 30, 15);
+    let (mut ada, mut god) = ada_and_god(&server);
+    god.command("say Before the reload.");
+    ada.settle();
+    god.settle();
+    let token = ada.token.clone().expect("Ada was never given a token");
+    ada.going_away();
+
+    // A reloaded page has nothing on it: it asks to be drawn again.
+    let mut ada = Socket::open_at(
+        &server,
+        "Ada",
+        "swordfish99",
+        &format!("/ws?resume={token}&seen=0&fresh=1"),
+    );
+    let resumed = ada.next_of("resumed", Duration::from_secs(10));
+    assert_eq!(resumed["fresh"], true, "{resumed}");
+    let had = ada.settle();
+    assert!(
+        had.iter()
+            .any(|f| f["type"] == "text" && f["text"].as_str().unwrap_or_default().contains("Before the reload.")),
+        "the chat was not given back: {had:?}"
+    );
+    assert!(had.iter().any(|f| f["type"] == "hello"), "the page was not drawn again: {had:?}");
+    assert!(had.iter().any(|f| f["type"] == "room"), "the page was not drawn again: {had:?}");
+
+    let heard = lines_over(&mut god, Duration::from_secs(2));
+    assert!(!heard.iter().any(|l| l.contains("Ada has")), "{heard:?}");
+    server.stop();
+}
+
+#[test]
+fn a_socket_that_stops_answering_is_taken_for_dead() {
+    // Nothing read from Ada's socket from here on, so her pings go unanswered
+    // — which is what a socket into a sleeping laptop looks like from here.
+    // God watches from a terminal, which has no pings to fall behind on.
+    let server = server_that_waits_and_listens("resume-silent", 1, 1, 3);
+    let mut telnet = server.telnet();
+    telnet.banner();
+    telnet.send_slow("create Ada swordfish99");
+    telnet.send_slow("quit");
+    let mut god = server.telnet();
+    god.banner();
+    god.send_slow(&format!("connect God {}", harness::GOD_PASSWORD));
+    let mut ada = Socket::open(&server, "Ada", "swordfish99");
+    ada.next_of("hello", Duration::from_secs(10));
+    // Read on until it is said: a terminal read ends at the first pause, and
+    // her arrival is said some seconds before her departure.
+    let mut heard = String::new();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline && !heard.contains("Ada has disconnected.") {
+        heard.push_str(&god.read_for(Duration::from_secs(1)));
+    }
+    assert!(
+        heard.contains("Ada has disconnected."),
+        "a socket that had gone silent was never given up on: {heard}\n{}",
+        server.log()
+    );
+    assert!(server.log().contains("\"silent\""), "it was not given up on for its silence: {}", server.log());
     server.stop();
 }
 
